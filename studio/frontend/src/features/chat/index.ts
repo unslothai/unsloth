@@ -80,6 +80,7 @@ export {
   CHAT_HISTORY_UPDATED_EVENT,
   fetchSidebarThreadRows,
 } from "./api/chat-api";
+export { useServerFolderPick } from "./hooks/use-server-folder-pick";
 export type {
   ApiMonitorEntry,
   BackendModelDetails,

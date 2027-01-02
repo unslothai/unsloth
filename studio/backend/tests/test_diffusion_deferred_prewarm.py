@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import logging
 import sys
 import threading
@@ -160,6 +161,65 @@ def test_warm_triton_key_never_raises(monkeypatch):
     assert bg.warm_triton_key(LOG) is False
     _fake_triton(monkeypatch)
     assert bg.warm_triton_key(LOG) is False
+
+
+@pytest.fixture
+def key_thread(monkeypatch):
+    monkeypatch.setattr(bg, "_TRITON_KEY_THREAD", None)
+    calls, began, go, cache = [], threading.Event(), threading.Event(), []
+
+    def key():  # as functools.lru_cache: a second caller computes too while the first one still does
+        if not cache:
+            calls.append(threading.current_thread().name)
+            began.set()
+            go.wait(10)
+            cache.append("k")
+        return cache[0]
+
+    _fake_triton(monkeypatch, runtime_key = key)
+    yield calls, began, go
+    go.set()
+    bg.join_triton_key()
+
+
+@pytest.mark.parametrize("impl", ["triton", "cuda"])
+def test_a_load_waits_for_the_key_the_page_began(key_thread, monkeypatch, impl):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_int8_attention as I
+
+    calls, began, go = key_thread
+    assert bg.start_triton_key(LOG) is True and bg.start_triton_key(LOG) is False
+    assert began.wait(10)
+    monkeypatch.setattr(I, "_VERDICTS", {})
+    monkeypatch.setattr(I, "implementation", lambda index, head_dim: impl)
+    monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
+    monkeypatch.setattr(
+        I, "_adopt_verdict", lambda *a: {"ok": True, "impl": impl, "key_was_ready": go.is_set()}
+    )
+    timer = threading.Timer(0.3, go.set)
+    timer.start()
+    found = I.verdict(torch.device("cuda", 0), torch.bfloat16, 24, 128)
+    assert found["key_was_ready"] is (impl == "triton")
+    timer.join()
+    assert bg.warm_triton_key(LOG) is True
+    assert calls == ["unsloth-triton-key"]
+
+
+def test_a_thread_that_cannot_start_does_not_stop_a_load(key_thread, monkeypatch):
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            bg.start_triton_key(LOG)
+    bg.join_triton_key()
+
+
+def test_the_page_key_follows_the_switch(key_thread, monkeypatch):
+    monkeypatch.setenv(bg.PREWARM_ENV, "0")
+    assert bg.start_triton_key(LOG) is False and key_thread[0] == []
+    bg.join_triton_key()
 
 
 def test_warm_triton_key_real_triton_is_cached():

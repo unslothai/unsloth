@@ -734,6 +734,7 @@ function pickInNewChat(preset: Preset): void {
     minPChoiceEdited: true,
     fromPreset: true,
     pinsSampling: source === "custom",
+    syncPresetDefaults: true,
   });
   state.setActivePreset(preset.name);
   state.setActivePresetSource(source);

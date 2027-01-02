@@ -794,14 +794,20 @@ def test_the_hf_diffusion_refusal_also_lands_above_the_teardown():
     assert "or _pv_diffusion_unpinnable" in src[: src.index("_preflight_is_diffusion =")]
 
 
-def test_the_crash_replay_keeps_the_extras_the_caller_still_sends():
+@pytest.mark.parametrize(
+    "gpu_ids, kept",
+    [
+        (None, ["--spec-type", "draft-mtp", "--device", "CUDA0", "--top-k", "5"]),
+        ((0,), ["--spec-type", "draft-mtp", "--top-k", "5"]),
+    ],
+)
+def test_the_crash_replay_keeps_the_extras_the_caller_still_sends(gpu_ids, kept):
     """Comparators must see the caller's original extras, or the crashed MTP setup reloads."""
-    src = inspect.getsource(llama_cpp.LlamaCppBackend._maybe_recover_from_mtp_crash)
-    load_at = src.index("self.load_model(fallback)")
-    restore_at = src.index('restored["_requested_extra_args"] = (')
-    assert load_at < restore_at
-    assert "if fallback_extra_args is not snapshot.extra_args:" in src
-    assert "self._strip_device_extra_args(_ea)" in src
+    extras = ("--spec-type", "draft-mtp", "--device", "CUDA0", "--top-k", "5")
+    asked = llama_cpp.GgufLoadIntent(model_identifier = "m", extra_args = extras, gpu_ids = gpu_ids)
+    fallback, restored = llama_cpp.LlamaCppBackend()._reload_without_drafter(asked)
+    assert fallback.extra_args == ("--device", "CUDA0", "--top-k", "5")
+    assert restored["_requested_extra_args"] == kept
 
 
 def test_a_pinnable_drafter_survives_on_the_same_hardware():
@@ -1645,13 +1651,16 @@ def _restore_requested_spec_mode(
     backend = None,
     short_ctx_kind = None,
     intent = None,
+    win16_drafts = None,
+    spec_flags = None,
 ):
     block = _if_block(
         lambda test: "_pv_suppressed_spec_extra_args" in _names(test),
     )
     backend = backend or llama_cpp.LlamaCppBackend()
     # The gemma drop builds its flags as "off", so the restore must bring Auto back.
-    backend._requested_spec_mode = "off" if gemma_mtp_dropped or disk_spill_dropped else "auto"
+    dropped = (gemma_mtp_dropped and not win16_drafts) or disk_spill_dropped
+    backend._requested_spec_mode = "off" if dropped else "auto"
     scope = {
         "self": backend,
         "_pv_suppressed_spec_extra_args": requested_extras,
@@ -1663,6 +1672,8 @@ def _restore_requested_spec_mode(
         "_floor_spec": "ngram" if short_ctx_kind else "",
         "_as_auto": types.SimpleNamespace(own = types.SimpleNamespace(draft_kind = short_ctx_kind)),
         "intent": intent,
+        "_win16_uncounted": win16_drafts,
+        "spec_flags": [] if spec_flags is None else spec_flags,
     }
     # Supply every load_model local the block reads, or only the branch reaching it fails.
     assigned = {
@@ -1715,6 +1726,20 @@ def test_a_gemma_mtp_cache_drop_keeps_the_auto_ask():
     assert backend._spec_fallback_reason == "drafter_moe_spill"
     assert backend._spec_mtp_dropped_for_cache is True
     assert backend._spec_draft_n_max == 8
+
+
+def test_nemochonk_on_a_16gb_windows_card_keeps_its_drafter():
+    backend, flags = llama_cpp.LlamaCppBackend(), []
+    asked = _restore_requested_spec_mode(
+        requested_extras = None,
+        gemma_mtp_dropped = True,
+        win16_drafts = True,
+        spec_flags = flags,
+        backend = backend,
+    )
+    assert asked == "auto"
+    assert flags == ["--spec-draft-n-ubatch", "256", "--spec-draft-p-min", "0.5"]
+    assert (backend._spec_fallback_reason, backend._spec_mtp_dropped_for_cache) == (None, False)
 
 
 def test_a_disk_spill_drop_keeps_the_auto_ask():

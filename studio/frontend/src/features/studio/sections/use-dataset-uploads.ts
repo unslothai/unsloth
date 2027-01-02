@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useIsAccountOwner } from "@/features/auth";
+import { useServerFolderPick } from "@/features/chat";
 import { bumpInventoryVersion } from "@/features/hub";
 import {
+  type NativeIntent,
   consumeNativePathToken,
   nativeDropTargetAt,
+  pickNativeDataset,
   registerNativeDatasetPath,
+  useNativePathLeasesSupported,
 } from "@/features/native-intents";
 import {
   formatUploadSize,
@@ -19,8 +24,11 @@ import {
   TRAINING_DATASET_UPLOAD_EXTENSIONS,
   TRAINING_DOCUMENT_REDIRECT_EXTENSIONS,
   classifyNativeTrainingDatasetDrop,
+  findTrainingDataset,
   isTrainingDatasetUploadPath,
+  linkTrainingDataset,
   nativeDropPositionHitsBounds,
+  nativePathFilename,
   uploadNativeTrainingDataset,
   uploadTrainingDataset,
   useTrainingConfigStore,
@@ -43,6 +51,7 @@ import {
 import { getFileExtension } from "./dataset-panel-helpers";
 
 type ImportToggles = { pandasJson: boolean; semicolonCsv: boolean };
+export type DatasetPurpose = "train" | "eval";
 
 function importOptions(
   filename: string,
@@ -55,7 +64,7 @@ function importOptions(
   };
 }
 
-const TRAINING_UPLOAD_EXTENSIONS = [
+export const TRAINING_UPLOAD_EXTENSIONS = [
   ...TRAINING_DATASET_UPLOAD_EXTENSIONS,
   ...TRAINING_DOCUMENT_REDIRECT_EXTENSIONS,
 ] as const;
@@ -94,6 +103,12 @@ export function useDatasetUploads() {
   const [uploadLimitLabel, setUploadLimitLabel] = useState(
     getCachedUploadLimitLabel,
   );
+  const isOwner = useIsAccountOwner();
+  const nativeLeases = useNativePathLeasesSupported();
+  const serverPaths = useServerFolderPick(isOwner);
+  const nativePicker = isTauri && isOwner && nativeLeases;
+  const inPlace = nativePicker || serverPaths;
+  const [browsingFor, setBrowsingFor] = useState<DatasetPurpose | null>(null);
   const [documentRedirectOpen, setDocumentRedirectOpen] = useState(false);
   const [redirectFileName, setRedirectFileName] = useState<string | null>(null);
   const datasetDropTargetId = useId();
@@ -191,20 +206,61 @@ export function useDatasetUploads() {
     }
   };
 
-  const uploadNativeFile = async (path: string, filename: string) => {
+  const togglesFor = (purpose: DatasetPurpose): ImportToggles =>
+    purpose === "train"
+      ? { pandasJson, semicolonCsv }
+      : { pandasJson: pandasEvalJson, semicolonCsv: semicolonEvalCsv };
+
+  const showAdded = (
+    added: { filename: string; stored_path: string },
+    purpose: DatasetPurpose,
+    options: DatasetImportOptions,
+  ) => {
+    bumpInventoryVersion();
+    if (purpose === "train") {
+      selectLocalDataset(added.stored_path);
+    } else {
+      setUploadedEvalFile(added.stored_path);
+    }
+    const converted = options.jsonColumns || options.csvDelimiter === ";";
+    toast.success(t("studio.dataset.datasetAdded"), {
+      description:
+        converted || !isOwner
+          ? added.filename
+          : t("studio.dataset.usedInPlace", { file: added.filename }),
+    });
+  };
+
+  const showAddError = (error: unknown) => {
+    toast.error(t("studio.dataset.uploadFailed"), {
+      description:
+        error instanceof Error
+          ? error.message
+          : typeof error === "string"
+            ? error
+            : t("studio.dataset.unknownError"),
+    });
+  };
+
+  const addNativeDataset = async (
+    register: () => Promise<NativeIntent>,
+    path: string,
+    purpose: DatasetPurpose,
+  ) => {
     if (!acquireUploadLock()) {
       return;
     }
     try {
-      const latestLimit = await getLatestUploadLimit();
-      const intent = await registerNativeDatasetPath(path);
+      const intent = await register();
+      const latestLimit = isOwner ? null : await getLatestUploadLimit();
       if (
+        latestLimit &&
         intent.path.sizeBytes != null &&
         intent.path.sizeBytes > latestLimit.maxUploadSizeBytes
       ) {
         toast.error(t("studio.dataset.fileTooLarge"), {
           description: t("studio.dataset.fileTooLargeDescription", {
-            file: filename,
+            file: nativePathFilename(path),
             size: formatUploadSize(intent.path.sizeBytes),
             limit: latestLimit.maxUploadSizeLabel,
           }),
@@ -215,27 +271,85 @@ export function useDatasetUploads() {
         intent.path.token,
         "dataset-import",
       );
-      const uploaded = await uploadNativeTrainingDataset(
-        grant.nativePathLease,
-        importOptions(path, { pandasJson, semicolonCsv }),
+      const options = importOptions(path, togglesFor(purpose));
+      showAdded(
+        await uploadNativeTrainingDataset(grant.nativePathLease, options),
+        purpose,
+        options,
       );
-      bumpInventoryVersion();
-      selectLocalDataset(uploaded.stored_path);
-      toast.success(t("studio.dataset.datasetUploaded"), {
-        description: uploaded.filename,
-      });
     } catch (error) {
-      toast.error(t("studio.dataset.uploadFailed"), {
-        description:
-          error instanceof Error
-            ? error.message
-            : typeof error === "string"
-              ? error
-              : t("studio.dataset.unknownError"),
-      });
+      showAddError(error);
     } finally {
       releaseUploadLock();
     }
+  };
+
+  const redirectDocument = (filename: string) => {
+    setRedirectFileName(filename);
+    setDocumentRedirectOpen(true);
+  };
+
+  /** Rejects, so that the folder browser stays open and shows why. */
+  const addServerDataset = async (path: string, purpose: DatasetPurpose) => {
+    if (DOCUMENT_REDIRECT_EXTENSIONS.has(getFileExtension(path))) {
+      redirectDocument(nativePathFilename(path));
+      return;
+    }
+    if (!acquireUploadLock()) {
+      return;
+    }
+    try {
+      const options = importOptions(path, togglesFor(purpose));
+      showAdded(await linkTrainingDataset(path, options), purpose, options);
+    } finally {
+      releaseUploadLock();
+    }
+  };
+
+  const chooseDataset = (purpose: DatasetPurpose, folder = false): boolean => {
+    if (!inPlace) {
+      return false;
+    }
+    if (!nativePicker) {
+      setBrowsingFor(purpose);
+      return true;
+    }
+    pickNativeDataset(folder)
+      .then(async (picked) => {
+        if (!picked) {
+          return;
+        }
+        const { intent, name } = picked;
+        if (intent) {
+          await addNativeDataset(() => Promise.resolve(intent), name, purpose);
+        } else {
+          redirectDocument(name);
+        }
+      })
+      .catch(showAddError);
+    return true;
+  };
+
+  const usedInPlace = async (file: File): Promise<boolean> => {
+    if (isTauri || !serverPaths) {
+      return false;
+    }
+    const path = await findTrainingDataset(file).catch(() => null);
+    if (path) {
+      try {
+        await addServerDataset(path, "train");
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const limit = await getLatestUploadLimit();
+    if (file.size <= limit.maxUploadSizeBytes) {
+      return false;
+    }
+    toast.info(t("studio.dataset.chooseLargeFile", { file: file.name }));
+    setBrowsingFor("train");
+    return true;
   };
 
   const handleDatasetFile = async (file: File) => {
@@ -249,8 +363,10 @@ export function useDatasetUploads() {
       return;
     }
     if (DOCUMENT_REDIRECT_EXTENSIONS.has(extension)) {
-      setRedirectFileName(file.name);
-      setDocumentRedirectOpen(true);
+      redirectDocument(file.name);
+      return;
+    }
+    if (await usedInPlace(file)) {
       return;
     }
     await uploadFile(
@@ -279,6 +395,13 @@ export function useDatasetUploads() {
     }
     const files = Array.from(event.dataTransfer.files);
     if (files.length === 0) {
+      return;
+    }
+    const isFolder = Array.from(event.dataTransfer.items).some(
+      (item) => item.webkitGetAsEntry?.()?.isDirectory,
+    );
+    if (isFolder && !isTauri && serverPaths) {
+      setBrowsingFor("train");
       return;
     }
     if (files.length > 1) {
@@ -316,11 +439,14 @@ export function useDatasetUploads() {
       return;
     }
     if (dropped.kind === "document") {
-      setRedirectFileName(dropped.filename);
-      setDocumentRedirectOpen(true);
+      redirectDocument(dropped.filename);
       return;
     }
-    void uploadNativeFile(dropped.path, dropped.filename);
+    void addNativeDataset(
+      () => registerNativeDatasetPath(dropped.path),
+      dropped.path,
+      "train",
+    );
   });
   const canHandleNativeDrop = useEffectEvent(() => !uploadLockRef.current);
 
@@ -467,6 +593,9 @@ export function useDatasetUploads() {
   }, [navigate]);
 
   return {
+    addServerDataset,
+    browsingFor,
+    chooseDataset,
     datasetDropTargetId,
     documentRedirectOpen,
     handleDatasetDragOver,
@@ -474,13 +603,16 @@ export function useDatasetUploads() {
     handleDatasetFileChange,
     handleEvalFileChange,
     handleOpenLearningRecipes,
+    inPlace,
     isDatasetDragOver,
     isUploading,
+    nativePicker,
     pandasJson,
     pandasEvalJson,
     redirectFileName,
     semicolonCsv,
     semicolonEvalCsv,
+    setBrowsingFor,
     setDocumentRedirectOpen,
     setIsDatasetDragOver,
     setPandasJson,

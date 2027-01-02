@@ -47,6 +47,7 @@ _ACTIVATION_SHARE = 0.2
 _EP_ACTIVATION_SHARE = 0.27
 # The GGUF sizes count every expert adapter; a prequantized bitsandbytes stack's are undercounted.
 _EP_GGUF_ACTIVATION_SHARE = 0.22
+_FORCED_FLOAT32_ACTIVATIONS = 2
 # Layers kept on the GPU by offload_layers = N: the running one plus prefetch_depth (2).
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
@@ -69,6 +70,7 @@ _STATE = {
     "offload": False,
     "offload_pending": False,
     "offload_credit": None,
+    "ep_later": None,
 }
 
 
@@ -553,7 +555,8 @@ def _gguf_moe_estimate(call, probe):
         if architecture not in _EP_AUTO_GGUF or not _fused_experts_transformers():
             return None
         mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
-        loaded = _loaded_dtype(call.get("dtype") or call.get("torch_dtype"), _loader_precision()[0])
+        supports_bf16, force_float32 = _loader_precision()
+        loaded = _loaded_dtype(call.get("dtype") or call.get("torch_dtype"), supports_bf16)
         sizes = _gguf_moe_sizes(
             architecture, tensors, 4 if loaded == "float32" else 2, tables = mode != "gpu"
         )
@@ -566,6 +569,14 @@ def _gguf_moe_estimate(call, probe):
     except Exception:
         return None
     probe["refusal"] = "a gguf_file load is not sized for block swap"
+    wide = 1
+    if (
+        loaded == "float16"
+        and not supports_bf16
+        and _forced_float32([_EP_AUTO_GGUF[architecture]], force_float32)
+    ):
+        wide = _FORCED_FLOAT32_ACTIVATIONS
+        probe["share"] = wide * _ACTIVATION_SHARE
     full_state = training_state_bytes(lora, grad_itemsize = 4)
     if ep is not None:
         mine = lora - expert_lora + expert_lora // ep
@@ -579,7 +590,7 @@ def _gguf_moe_estimate(call, probe):
             experts = experts,
             weights = base + adapters,
             state = state,
-            share = _EP_GGUF_ACTIVATION_SHARE,
+            share = wide * _EP_GGUF_ACTIVATION_SHARE,
             refusal = "it is not measured with packed GGUF experts",
         )
     return weights + 4 * lora, full_state, 0
@@ -987,11 +998,14 @@ def _resolve(
     try:
         weights, state, held, *rest = estimate()
         capacity, total = _budget(held, *rest)
-        fits, need = decide(weights, state, capacity, total)
+        fits, need = decide(
+            weights, state, capacity, total, share = (offload or {}).get("share", _ACTIVATION_SHARE)
+        )
         entry = dict(
             fits = bool(fits),
             need = need,
             capacity = capacity,
+            total = total,
             weights = weights,
             state = state,
             margin = need - weights - state,
@@ -1053,6 +1067,7 @@ def _resolve(
     if streamed:
         choice = DDP
     reason = _describe(choice, entries, streamed)
+    _STATE["ep_later"] = _ep_later((offload or {}).get("ep"), entries) if choice == FSDP2 else None
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
@@ -1140,17 +1155,74 @@ def _resolve_ep(
     return EP
 
 
+def _ep_later(ep, entries):
+    """Expert-parallel sizing for the Trainer; the load assumed LoRA on every layer, experts too."""
+    if not ep or "frozen" not in ep or not all("total" in e for e in entries):
+        return None
+    return dict(
+        size = ep["size"],
+        frozen = ep["frozen"],
+        share = ep.get("share", _EP_ACTIVATION_SHARE),
+        room = [(e["capacity"], e["total"]) for e in entries],
+    )
+
+
+def _ep_note_for_trainer(model, training_args, optimizer):
+    later, _STATE["ep_later"] = _STATE.get("ep_later"), None
+    if not later or _STATE["choice"] != FSDP2 or getattr(model, "peft_config", None) is None:
+        return None
+    if str(os.environ.get("RANK", "0")).strip() not in ("", "0"):
+        return None
+    moments, size, need, trained, routed = (
+        _trainer_state_bytes(training_args, optimizer), later["size"], later["frozen"], 0, 0,
+    )  # fmt: skip
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        count, width = p.numel(), p.element_size()
+        trained += count
+        if _is_routed_expert(name):
+            # Experts sit outside DDP, so their gradients get no bucket copy.
+            routed += count
+            need += count // size * width + training_state_bytes(
+                count // size, width, "sgd", bucket_copy = False
+            )
+            need += count // size * moments
+        else:
+            need += count * width + training_state_bytes(count, width, "sgd") + count * moments
+    needs = [(need + int(later["share"] * total), capacity) for capacity, total in later["room"]]
+    if not trained or any(n > capacity for n, capacity in needs):
+        return None
+    most, capacity = max(needs, key = lambda x: x[0] - x[1])
+    note = (
+        f"Unsloth: this run trains {trained / 1e6:.1f}M LoRA parameters"
+        + ("" if routed else ", none of them on the experts")
+        + f", so expert parallel would fit too ({_gib(most)} of {_gib(capacity)} on each GPU) and is usually faster "
+        f'than FSDP2. To use it, start again with {FLAG}="ep={size}".'
+    )
+    print(note)
+    return note
+
+
 def _ep_advice(entries):
     if not all("ep_need" in e for e in entries):
         return None
     short = max(e.get("ep_short", 0) for e in entries)
     if short <= 0:
         return None
+    held = all(
+        e.get("ep_short", 0) <= e["total"] - e["capacity"] for e in entries if e.get("total")
+    )
     ram = max(e.get("host_short", 0) for e in entries) * _local_world()
+    ways = [
+        f"{_gib(short)} more on each GPU (close other programs that use it)" if held else "",
+        f"{_gib(ram)} of system RAM (it then offloads some layers)" if ram else "",
+    ]
+    if not any(ways):
+        return None
     return (
-        f"Unsloth: expert parallel would train this model faster than FSDP2. For that, free {_gib(short)} more on each "
-        "GPU (close other programs that use it)"
-        + (f", or {_gib(ram)} of system RAM (it then offloads some layers)" if ram else "")
+        "Unsloth: expert parallel would train this model faster than FSDP2. For that, free "
+        + ", or ".join(w for w in ways if w)
         + "."
     )
 
@@ -1555,6 +1627,18 @@ def _quant_skip_modules(model_types):
     return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules(model_types))
 
 
+def _forced_float32(model_types, force_float32):
+    joined = ",".join(model_types) + ","
+    return any(
+        f in joined or any(f == t.replace("-", "").replace("_", "") for t in model_types)
+        for f in force_float32
+    )
+
+
+def _norm_numel(tensors):
+    return sum(math.prod(s) if s else 1 for n, _, s in tensors if "norm" in n.lower())
+
+
 def _loaded_dtype(dtype, supports_bf16):
     text = "" if dtype is None else str(dtype).lower()
     if dtype is None or text == "auto":
@@ -1847,11 +1931,13 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         ep_trainable * optimizer_state_bytes(),
         largest = optimizer_state_bytes() * largest,
     )
+    ep_weights = weights - expert_weights + local_weights - 4 * gone_lora
     probe["ep"] = dict(
         size = ep,
         experts = experts,
-        weights = weights - expert_weights + local_weights - 4 * gone_lora,
+        weights = ep_weights,
         state = ep_state,
+        frozen = ep_weights - 4 * ep_trainable,
     )
     probe["ep"].update(_ep_layers(tensors, routed, sizing, ep), slots = _ep_swap_slots(call))
     probe["ep"]["refusal"] = _block_swap_refusal(call) or (
@@ -1992,13 +2078,11 @@ def resolve_for_load(loader, args, kwargs):
             probe["refusal"] = _checkpoint_block_swap_refusal(
                 name, call, revision, tensors, model_types
             )
-        joined = ",".join(model_types) + ","
-        if loaded == "float16" and any(
-            f in joined or any(f == t.replace("-", "").replace("_", "") for t in model_types)
-            for f in force_float32
-        ):
+        forced = loaded == "float16" and _forced_float32(model_types, force_float32)
+        if forced and (full or supports_bf16):
+            what = "full finetuning" if full else "dtype float16 on a card with bfloat16"
             raise ValueError(
-                f"{model_types[0]} loads in a forced float32 mode on float16; not sized"
+                f"{model_types[0]} loads in a forced float32 mode on float16; {what} is not sized"
             )
         if full:
             # Mirrors FastBaseModel.post_patch_model, which decides when master weights are fp32.
@@ -2029,6 +2113,14 @@ def resolve_for_load(loader, args, kwargs):
             fp8 = fp8,
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
+        if forced:
+            # Frozen weights stay float16; norms load in float32: 2 extra bytes per element.
+            weights += 2 * _norm_numel(tensors)
+            probe["share"] = _FORCED_FLOAT32_ACTIVATIONS * _ACTIVATION_SHARE
+            # Two T4s: 7% slower to 5% faster than FSDP2, and Gemma 4 E4B, mostly embeddings, found no plan.
+            probe["refusal"] = (
+                probe["refusal"] or "training in float32 streams layers no faster than FSDP2"
+            )
         if full:
             largest_trainable = max((math.prod(s) if s else 1 for _, _, s in tensors), default = 0)
         else:  # a LoRA A / B matrix: rank x the widest dimension
@@ -2078,6 +2170,9 @@ def resolve_for_load(loader, args, kwargs):
                     weights,
                     trainable,
                 )
+                if forced and probe.get("ep") is not None:
+                    ep_share = probe["ep"].get("share", _EP_ACTIVATION_SHARE)
+                    probe["ep"]["share"] = _FORCED_FLOAT32_ACTIVATIONS * ep_share
             except Exception as exc:
                 probe["ep_why"] = f"could not size expert parallel ({type(exc).__name__}: {exc})"
         return weights, state, 0
@@ -2276,6 +2371,11 @@ def resolve_for_trainer(
 ):
     """`optimizer` is the Trainer's supplied instance or class, which `optim` does not describe."""
     _check_load_offload_credit(training_args, optimizer, model)
+    if model is not None and _STATE.get("ep_later"):
+        try:
+            _ep_note_for_trainer(model, training_args, optimizer)
+        except Exception:
+            pass
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 

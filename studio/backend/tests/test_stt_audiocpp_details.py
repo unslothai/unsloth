@@ -3,8 +3,10 @@
 
 import json
 import math
+import subprocess
 import sys
 import textwrap
+import threading
 import wave
 from dataclasses import replace
 from pathlib import Path
@@ -858,6 +860,16 @@ def test_edit_does_not_reload_over_a_new_selection_during_decode(fake, side, mon
     assert side.loaded_model == MOSS
     assert len(fake.log("starts.jsonl")) == 2
     assert not fake.bodies
+
+
+def test_the_server_outlives_the_thread_that_started_it(fake, side):
+    """Linux ends a child with the thread that forked it; asyncio.run() above ends its worker threads."""
+    starter = threading.Thread(target = side.load, args = (QWEN3,))
+    starter.start()
+    starter.join()
+    with pytest.raises(subprocess.TimeoutExpired):
+        side._server.process.wait(1)
+    assert side.loaded_model == QWEN3
 
 
 def test_a_silent_recording_is_not_sent_to_the_model(fake, side, tmp_path):

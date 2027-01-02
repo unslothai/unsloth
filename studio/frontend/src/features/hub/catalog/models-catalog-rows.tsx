@@ -60,6 +60,7 @@ import {
 } from "react";
 import { missingPartsHint, missingPartsLabel, ownFileRowProblem } from "../lib/missing-parts";
 import { paramLabelFromId } from "../lib/view-models";
+import { useArmBetweenPresses } from "../hooks/use-arm-between-presses";
 import type {
   CachedInventoryRow,
   DiscoverRow,
@@ -276,10 +277,13 @@ function CatalogRow({
 }) {
   const [interactive, setInteractive] = useState(COARSE_POINTER);
   const arm = useCallback(() => setInteractive(true), []);
+  const armOnHover = useArmBetweenPresses(interactive, arm);
   const rowRef = useRef<HTMLDivElement>(null);
   const refocusIndex = useRef<number | null>(null);
   const armFromFocus = (event: FocusEvent<HTMLDivElement>) => {
-    if (interactive) return;
+    // A mouse press focuses the button too, and must not remount it.
+    if (interactive || !event.target.matches(":focus-visible")) return;
+    if (!event.currentTarget.contains(event.target)) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
     refocusIndex.current = buttons.indexOf(event.target as Element as HTMLButtonElement);
     arm();
@@ -295,7 +299,7 @@ function CatalogRow({
     <div
       ref={rowRef}
       data-selected={selected || undefined}
-      onPointerEnter={arm}
+      {...armOnHover}
       onFocusCapture={armFromFocus}
       className={cn(
         "group/row relative w-full select-none overflow-hidden text-left",
@@ -922,6 +926,24 @@ export const InventoryRow = memo(function InventoryRow({
           },
           onDeleted: onChange,
         } : undefined}
+      />
+    ) : isDataset && row.kind === "local" && row.datasetSource === "linked" ? (
+      <ModelRowMenu
+        ariaLabel={`More options for ${title}`}
+        buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        del={{
+          title: "Remove dataset from Unsloth?",
+          description: (
+            <>
+              <span className="break-all font-mono text-xs">{row.path}</span>{" "}
+              leaves the list. The file stays where it is.
+            </>
+          ),
+          successMessage: `Removed ${title}`,
+          keepsFiles: true,
+          onConfirm: () => deleteUploadedDataset(row.id),
+          onDeleted: onChange,
+        }}
       />
     ) : isDataset && row.kind === "local" && row.datasetSource === "upload" ? (
       <ModelRowMenu

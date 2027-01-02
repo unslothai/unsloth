@@ -6299,7 +6299,6 @@ def test_a_speech_arch_is_the_same_answer_in_every_layer():
 # Names once importable from routes.models; external code may still import them.
 MOVED_OUT_OF_ROUTES_MODELS = (
     "SPEECH_GGUF_ARCHS",
-    "_H3_DENOISER_GGUF_PREFIXES",
     "_LOADABLE_MEDIA_GGUF_TASKS",
     "_MAX_TASK_CLASSIFY_GGUFS",
     "_PLACEHOLDER_DIFFUSION_GGUF_ARCHS",

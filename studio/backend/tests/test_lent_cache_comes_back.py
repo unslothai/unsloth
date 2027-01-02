@@ -52,6 +52,7 @@ def _env(
 @pytest.fixture(autouse = True)
 def _plain(monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     for name in ("UNSLOTH_KV_LEND", SWITCH):
         monkeypatch.delenv(name, raising = False)
 
@@ -71,6 +72,14 @@ def test_launches_that_lend_nothing_stay(tmp_path, kw):
 @pytest.mark.parametrize("switch", [None, "on"])
 def test_windows_keeps_its_launch(tmp_path, monkeypatch, switch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    if switch:
+        monkeypatch.setenv(SWITCH, switch)
+    assert _env(_build(tmp_path)) == LENDS
+
+
+@pytest.mark.parametrize("switch", [None, "on"])
+def test_wsl2_keeps_its_launch(tmp_path, monkeypatch, switch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     if switch:
         monkeypatch.setenv(SWITCH, switch)
     assert _env(_build(tmp_path)) == LENDS
@@ -124,3 +133,49 @@ def test_prompt_groups_keep_the_launch_they_were_timed_in(tmp_path, monkeypatch,
         monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", switch)
     assert launch("2", link) == (True, False)
     assert launch("1", link) == (False, True)
+
+
+def _radeon(
+    path,
+    chip = "gfx1200",
+    hip = b"GGML_HIP_LENDABLE",
+    env = None,
+    waits = True,
+):
+    binary = _build(path)
+    if waits:
+        with open(path / "libllama.so", "ab") as lib:
+            lib.write(b"LLAMA_MOE_PROMPT_JOIN\0")
+    (path / "libggml-hip.so").write_bytes(b"\x7fELF" + b"\0" * 32 + hip + b"\0" * 32)
+    env = dict(env or {})
+    model = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    lc._pin_opt_in_env(
+        [binary, "-m", model, "-c", "170496", "--moe-cache-mib", "auto"],
+        env,
+        architecture = "qwen4exp",
+        backend = "rocm",
+        n_gpus = 1,
+        gpu_free_mib = FREE16,
+        hip_arch = chip,
+    )
+    return {k: v for k, v in env.items() if k in {**RETURNS, **LENDS, "GGML_HIP_LENDABLE": ""}}
+
+
+def test_qwen4_on_an_rx_9060_xt_gets_its_cache_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert _radeon(tmp_path) == {**LENDS, **RETURNS, "GGML_HIP_LENDABLE": "1"}
+    assert _radeon(tmp_path, hip = b"GGML_HIP") == LENDS
+    assert _radeon(tmp_path, waits = False) == LENDS
+    own = {"LLAMA_KV_LEND_KEEP": "0"}
+    assert _radeon(tmp_path, env = own) == {**LENDS, **own}
+    own = {"GGML_HIP_LENDABLE": "0"}  # without it the other three do nothing useful
+    assert _radeon(tmp_path, env = own) == {**LENDS, **own}
+    for chip in ("gfx1201", "gfx1101", None):
+        assert _radeon(tmp_path, chip = chip) == LENDS
+    monkeypatch.setenv(SWITCH, "off")
+    assert _radeon(tmp_path) == LENDS
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _radeon(tmp_path) == LENDS
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _radeon(tmp_path) == LENDS
