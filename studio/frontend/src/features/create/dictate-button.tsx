@@ -23,7 +23,7 @@ export function usePromptDictation(
 ) {
   const { dictating, finalizing, start, stop } = useDictation((transcript) => {
     const box = getBox();
-    if (!box || box.readOnly) return;
+    if (!box || box.readOnly || box.disabled) return;
     Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
       "value",
@@ -50,9 +50,12 @@ export function DictateButton({
 }: { active: boolean; className?: string }) {
   const t = useT();
   const button = useRef<HTMLButtonElement>(null);
+  const covered = useCreateView(
+    (s) => Boolean(s.favorites && s.favoriteKind === null),
+  ) === true;
   const { dictating, finalizing, start, stop } = usePromptDictation(
     () => promptBox(button.current),
-    active,
+    active && !covered,
   );
   const label = t(
     finalizing

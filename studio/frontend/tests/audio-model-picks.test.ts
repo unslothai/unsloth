@@ -461,6 +461,10 @@ test("the covered Speak box gives up dictation until the script closes", async (
     await page.act(() => page.find("StoryStage")[0].props.onClose());
   }
   assert.equal(canDictate(), true);
+  await page.act(() => { page.world.wallOpen = true; });
+  assert.equal(canDictate(), false);
+  await page.act(() => { page.world.wallOpen = false; });
+  assert.equal(canDictate(), true);
 });
 
 test("the box under an open story takes its text when the story closes", async () => {

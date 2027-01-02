@@ -90,6 +90,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     actions: [] as { label: string; onClick: () => void }[],
     listening: { here: new Set<string>(), fetching: null as string | null, cancelled: null as string | null, error: null as string | null, open: null as string | null, opening: null as Promise<void> | null, reads: 0, broken: 0 },
     active: true,
+    wallOpen: false,
     address,
   };
   const kept = new Map<string, string>();
@@ -206,7 +207,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     "@/hooks/use-media-rail-width": withPlain({ useMediaRailWidth: () => ({ rootStyle: {} }) }),
     "@/hooks/use-llama-update-check": { useLlamaUpdateCheck: () => ({ status: null, apply: async () => ({ ok: true }) }) },
     "@/features/tour": withPlain({ useGuidedTourController: () => ({ tourProps: {} }) }),
-    "@/features/create": withPlain({ useCreateView: create(() => ({ setPanelOpen: () => {}, setViewing: () => {}, setFavorites: () => {}, viewing: null, favorites: false })), usePictures: () => [], useOnlyFavorites: () => false }),
+    "@/features/create": withPlain({ useCreateView: create(() => ({ setPanelOpen: () => {}, setViewing: () => {}, setFavorites: () => {}, viewing: null, favorites: false })), usePictures: () => [], useOnlyFavorites: () => world.wallOpen }),
     "@/features/create/library-examples": { useExampleElsewhere: () => () => {} },
     "@/features/library/store": withPlain({ useLibraryStore: create(() => ({ items: [], refresh: async () => {} })) }),
     "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => {} },

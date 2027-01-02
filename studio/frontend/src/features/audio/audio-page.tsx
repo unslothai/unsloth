@@ -3179,7 +3179,7 @@ export function AudioPage({
         )
       }
       dictate={
-        active && storyOpen === null && (
+        active && !wallOpen && storyOpen === null && (
           ttsWorkflow === "edit"
             ? editing && edit.mode === "words"
             : ttsWorkflow === "clone"
