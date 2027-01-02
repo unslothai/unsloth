@@ -99,6 +99,7 @@ _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
         "qwencloud",
         "xai",
         "azure",
+        "minimax",
     }
 )
 
