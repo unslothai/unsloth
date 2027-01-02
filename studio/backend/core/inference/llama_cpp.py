@@ -21062,8 +21062,10 @@ def _rocm_card16_fit_target_argv(
 # After loading, the fit misses about 390 MiB of rocBLAS blocks, 55 to 150 MiB per ROCm queue, llama.cpp's scratch pool
 # and the picture encoder: a whole R9700 fell from 978 MiB to 169 (Flash-Next) and to 0 (DeepSeek), which hangs the driver.
 _ROCM_SPILL_FREE_MIB = _ROCM_CARD16_FREE_MIB[1]
-# DeepSeek is calculated, not measured: that run took about 860 MiB after loading and wanted more. 16 GB cards too.
-_ROCM_SPILL_DEEPSEEK_MIB = 1024
+# DeepSeek: with 1024 an R9700 fell to 103 MiB in an 8K prompt after short chats. Those buffers grow with the micro-batch
+# (1080 MiB at 1024 rows, 1617 at 1536), so each row above 1536 adds one MiB. 16 GB cards too, not measured there.
+_ROCM_SPILL_DEEPSEEK_MIB = 1536
+_ROCM_SPILL_DEEPSEEK_UBATCH = 1536
 # Long prompts take what is free down to this, llama.cpp's 128 MiB ended at 43 in a long second chat whatever --fit-target.
 _ROCM_SPILL_PROMPT_ROOM_MIB = 576
 # With less than a quarter of the experts in the cache, each layer of a prompt is copied to the card, and llama.cpp leaves
@@ -21095,6 +21097,7 @@ def _rocm_spills_moe(
 
 def _rocm_spill_fit_target_argv(
     cmd: Sequence[str],
+    env: Mapping[str, str],
     arch: Optional[str],
     hidden_mib: int,
     total_mib: int,
@@ -21102,8 +21105,10 @@ def _rocm_spill_fit_target_argv(
 ) -> Optional[list[str]]:
     """The extra reserve of Qwen4's drafter for every launch of _rocm_spills_moe."""
     share = int(max(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib))
-    deepseek = arch == _DSV41_BOS_SINK_GUARD_ARCH
-    more = _ROCM_SPILL_DEEPSEEK_MIB if deepseek else _SPILLED_MOE_MTP_SCRATCH_MIB
+    more = _SPILLED_MOE_MTP_SCRATCH_MIB
+    if arch == _DSV41_BOS_SINK_GUARD_ARCH:
+        rows = _extra_args_n_ubatch(cmd, env) or 0
+        more = _ROCM_SPILL_DEEPSEEK_MIB + max(0, rows - _ROCM_SPILL_DEEPSEEK_UBATCH)
     want = max(min(int(_LLAMA_FIT_TARGET_DEFAULT_MIB), share) + more, least_mib) + hidden_mib
     if sys.platform == "win32":
         want += _WINDOWS_RADEON_UNSEEN_MIB
@@ -57193,7 +57198,7 @@ class LlamaCppBackend:
                         self._rocm_prompt_room_mib += _WINDOWS_RADEON_UNSEEN_MIB
                     raised = (
                         _rocm_spill_fit_target_argv(
-                            raised or cmd, arch, hidden, total_mib[0], least
+                            raised or cmd, env, arch, hidden, total_mib[0], least
                         )
                         or raised
                     )

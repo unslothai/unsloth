@@ -379,10 +379,11 @@ def _spill(
     total = (32624,),
     free = (32480,),
     hidden = 0,
+    env = None,
 ):
-    if not L._rocm_spills_moe(cmd, {}, arch, experts, total, free):
+    if not L._rocm_spills_moe(cmd, env or {}, arch, experts, total, free):
         return None
-    return L._rocm_spill_fit_target_argv(cmd, arch, hidden, total[0])
+    return L._rocm_spill_fit_target_argv(cmd, env or {}, arch, hidden, total[0])
 
 
 @pytest.mark.parametrize(
@@ -403,12 +404,26 @@ def test_a_whole_radeon_keeps_qwen4s_reserve_for_every_spilled_moe(
 
 
 @pytest.mark.parametrize(
-    "total, have, want", [(16304, 512, 1536), (24560, 736, 1760), (32624, 978, 2002)]
+    "total, have, want", [(16304, 512, 2048), (24560, 736, 2272), (32624, 978, 2514)]
 )
-def test_deepseek_on_a_radeon_keeps_a_gib_more(monkeypatch, total, have, want):
+@pytest.mark.parametrize(
+    "rows, env, more",
+    [
+        (None, None, 0),
+        ("512", None, 0),
+        ("1024", None, 0),
+        ("1536", None, 0),
+        ("2048", None, 512),
+        (None, {"LLAMA_ARG_UBATCH": "2048"}, 512),
+    ],
+)
+def test_deepseek_on_a_radeon_keeps_room_for_its_prompts(
+    monkeypatch, total, have, want, rows, env, more
+):
     monkeypatch.setattr(sys, "platform", "linux")
-    kw = dict(arch = "deepseek41", total = (total,), free = (total - 144,))
-    assert _spill(_card16(str(have)), **kw) == _card16(str(want))
+    kw = dict(arch = "deepseek41", total = (total,), free = (total - 144,), env = env)
+    ub = ["--ubatch-size", rows] if rows else []
+    assert _spill([*_card16(str(have)), *ub], **kw) == [*_card16(str(want + more)), *ub]
     assert _spill(_card16(str(have)), **{**kw, "free": (13 * 1024,)}) is None
 
 
