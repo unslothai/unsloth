@@ -6725,6 +6725,24 @@ def test_a_drafters_capture_window_is_what_the_prefill_keeps(
     assert mm._capture_window(drafter, "target") == kept
 
 
+@_NEEDS_MLX
+@pytest.mark.parametrize("lag, crops", [(7, True), (8, False)])
+def test_the_installed_prefill_answers_the_capture_probe(monkeypatch, lag, crops):
+    speculative = pytest.importorskip("unsloth_zoo.mlx.speculative")
+    drafter = speculative.ContextDrafter.__new__(speculative.ContextDrafter)
+    drafter.model = SimpleNamespace(config = SimpleNamespace(target_layer_ids = [0, 1]))
+    drafter.target_language = lambda: None
+    drafter.capture = {"capture_layer_ids": [0, 1]}
+    drafter.context_rows, drafter.max_lag = 7, lag
+    unanswered = []
+    monkeypatch.setattr(mm.logger, "debug", lambda *args: unanswered.append(args))
+    chunks = SimpleNamespace(chunked_prefill_policy = lambda **_: True)
+    # unsloth_zoo up to 2026.12.16 crops batched prompts only.
+    assert mm._capture_window(drafter, chunks) in ((7, None) if crops else (None,))
+    assert mm._capture_window(drafter, SimpleNamespace()) is None
+    assert not unanswered
+
+
 def _sized_by_hand(plan, **over):
     fields = {"weights": 0, "dtype": SimpleNamespace(size = 2), "plan": plan, "quant_start": None}
     fields |= {"facts": {"whole_prompt": False, "layers": len(plan)}, "widths": (0,) * 6}
