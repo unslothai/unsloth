@@ -66,7 +66,6 @@ _task_classify_sort_key = _catalog_classification._task_classify_sort_key
 # core.inference.llama_cpp imports this; without it the probe wrongly reports buildable.
 _video_family_buildable = _catalog_classification._video_family_buildable
 # Kept importable for downstream users of routes.models.
-_H3_DENOISER_GGUF_PREFIXES = _catalog_classification._H3_DENOISER_GGUF_PREFIXES
 _LOADABLE_MEDIA_GGUF_TASKS = _catalog_classification._LOADABLE_MEDIA_GGUF_TASKS
 _MAX_TASK_CLASSIFY_GGUFS = _catalog_classification._MAX_TASK_CLASSIFY_GGUFS
 _PLACEHOLDER_DIFFUSION_GGUF_ARCHS = _catalog_classification._PLACEHOLDER_DIFFUSION_GGUF_ARCHS

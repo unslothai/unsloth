@@ -488,7 +488,7 @@ def test_unload_stops_every_replica_and_ends_their_renders(monkeypatch, tmp_path
     assert "replicas" not in b.status()
 
 
-def test_a_dead_primary_takes_its_replicas_with_the_load(monkeypatch, tmp_path):
+def test_a_primary_that_dies_twice_takes_its_replicas_with_the_load(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
     first = _start(b, "a")
     rig.wait(lambda: len(rig.entered) == 1)
@@ -496,7 +496,15 @@ def test_a_dead_primary_takes_its_replicas_with_the_load(monkeypatch, tmp_path):
     rig.wait(lambda: len(rig.entered) == 2)
     rig.gate.release(2)
     first.join(5), second.join(5)
+    pool = b._replicas
     rig.servers[0].alive = False
+    assert b.status()["loaded"] is True and not rig.servers[1].stopped
+    third = _start(b, "c")
+    rig.wait(lambda: len(rig.entered) == 3)
+    rig.gate.release(1)
+    third.join(5)
+    assert third.error is None and b._replicas is pool and b._state.server is rig.servers[2]
+    rig.servers[2].alive = False
     assert b.status()["loaded"] is False
     rig.wait(lambda: rig.servers[1].stopped)
     rig.wait(lambda: b._stopping_servers == 0)

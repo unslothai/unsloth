@@ -15,6 +15,8 @@ from collections.abc import Mapping
 
 import torch
 
+from ._int8_lora_offload import LayersLeftInRam
+
 __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
@@ -452,7 +454,7 @@ def _short(free, need):
 
 def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
     from . import _utils as u
-    from ._int8_lora_offload import codes_in, more_layers, without_codes
+    from ._int8_lora_offload import codes_in, grow_swap, more_layers, without_codes
 
     if (
         getattr(model, "_unsloth_offload_layers_auto", None) is None
@@ -487,7 +489,9 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
             swapper.unlift()
         u._drop_layer_int8(layers, picks)
         with without_codes(model, layers, picks, getattr(swapper, "device", None)):
-            moved = swapper.extend(layers, picks)
+            moved = grow_swap(swapper, layers, picks)
+    except LayersLeftInRam:
+        raise  # the next forward would stop with a mix of devices
     except Exception as error:
         _say(
             f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."
@@ -568,10 +572,19 @@ def _as_free_as_before(trainer, state, moved):
     return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
 
 
+def _skip_checkpoint_again(model, layers, moved, back):
+    planner = getattr(model, "_unsloth_auto_skip", None)
+    for i in set(moved.get("kept", ())).intersection(back):
+        if planner is None or i in (planner.kept or ()):
+            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+
+
 def _shrink(model, swapper, layers, moved):
     codes = moved.get("codes")
     if not codes:
-        return swapper.shrink(layers, moved["layers"])
+        back = swapper.shrink(layers, moved["layers"])
+        _skip_checkpoint_again(model, layers, moved, back)
+        return back
     from ._int8_lora_offload import codes_again
 
     # One by one: the GPU has no room for all of their 16-bit weights at once.
@@ -580,6 +593,7 @@ def _shrink(model, swapper, layers, moved):
         if not swapper.shrink(layers, [i]):
             break
         codes_again(model, [c for c in codes if c[0] == i])
+        _skip_checkpoint_again(model, layers, moved, [i])
         moved["layers"].remove(i)
         back.append(i)
     if moved["layers"]:
@@ -608,11 +622,6 @@ def _out_of_the_swap_again(trainer, state, moved):
     except Exception as error:
         _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")
         return False
-    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
-    for i in moved["kept"]:
-        # A planner that chose again since the move would never take back a mark it does not know.
-        if planner is None or i in (planner.kept or ()):
-            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
     _int8_again(trainer.model, moved["int8"])
     plan = swapper.__dict__.get(_MEASURED_PLAN)
     if plan is None:
@@ -1305,6 +1314,8 @@ def patch_merged_accumulation(Trainer):
             if isinstance(samples, list) and samples:
                 _plan_step(self, samples, items)
                 _announce(self.__dict__[_STATE])
+        except LayersLeftInRam:
+            raise
         except Exception as error:
             state = self.__dict__.setdefault(_STATE, {"size": 0, "step": None, "said": True})
             state.update(size = 0, step = None)

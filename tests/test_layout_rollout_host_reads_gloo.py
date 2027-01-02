@@ -27,6 +27,8 @@ pytestmark = pytest.mark.skipif(
     ],
 )
 def test_a_rollout_reads_no_value_per_token(family, layout, tmp_path):
+    if layout == "cp=2":
+        pytest.importorskip("trl", minversion = "0.24.0", reason = "GRPO refuses this layout with it")
     pytest.importorskip("trl")
     if (family, layout) == ("qwen3_moe", "cp=2"):
         pytest.importorskip(

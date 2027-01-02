@@ -9,6 +9,7 @@ bnb = pytest.importorskip("bitsandbytes")
 
 from unsloth.import_fixes import (  # noqa: E402
     _BNB_PREQUANTIZED_SAVE_FLAG,
+    _dense_param_names,
     fix_transformers_bnb_prequantized_save,
 )
 
@@ -167,7 +168,12 @@ def test_patched_revert_keeps_the_converter_of_a_dense_stack():
 def _packed_saved(saved, state_dict, prefix):
     for key, value in state_dict.items():
         if key.startswith(prefix):
-            assert torch.equal(saved[_saved_name(key)], value), key
+            # As bytes: packed bfloat16 can read as NaN.
+            got = saved[_saved_name(key)]
+            assert got.dtype == value.dtype, key
+            assert torch.equal(
+                got.flatten().view(torch.uint8), value.flatten().view(torch.uint8)
+            ), key
 
 
 def test_a_dense_sibling_sharing_the_stack_prefix_does_not_keep_the_converter():
@@ -198,6 +204,43 @@ def test_an_aliased_packed_stack_is_skipped_under_every_name():
     saved = cml.revert_weight_conversion(model, dict(state_dict))
     assert torch.equal(saved[alias], state_dict[alias])
     _packed_saved(saved, state_dict, "model.language_model.experts.gate_up_proj")
+
+
+def _model_with_joined_experts(storage):
+    model = _Model(quantized = True)
+    param = model.model.language_model.experts.gate_up_proj
+    param.data = param.data.flatten().view(storage).view(4, -1, 1)
+    return model
+
+
+_storages = pytest.mark.parametrize("storage", [torch.uint8, torch.bfloat16])
+
+
+@_storages
+def test_joined_experts_count_as_packed(storage):
+    model = _model_with_joined_experts(storage)
+    name = "model.language_model.experts.gate_up_proj"
+    assert name not in _dense_param_names(model, {name}, _state_dict(model))
+    assert name in _dense_param_names(model, {name}, {name: torch.zeros(4, 64, 1, dtype = storage)})
+
+
+@_storages
+def test_joined_experts_are_saved_packed(storage):
+    cml = _modules()
+    fix_transformers_bnb_prequantized_save()
+    model = _model_with_joined_experts(storage)
+    model._weight_conversions = _conversions(cml)
+    state_dict = _state_dict(model)
+    saved = cml.revert_weight_conversion(model, dict(state_dict))
+    assert set(saved) == {_saved_name(k) for k in state_dict}
+    name = "model.language_model.experts.gate_up_proj"
+    shape = (
+        (4, state_dict[name].shape[1], 1)
+        if storage == torch.uint8
+        else (state_dict[name].numel(), 1)
+    )
+    assert tuple(saved[_saved_name(name)].shape) == shape
+    _packed_saved(saved, state_dict, name)
 
 
 def test_a_supplied_dense_state_dict_keeps_the_converter():

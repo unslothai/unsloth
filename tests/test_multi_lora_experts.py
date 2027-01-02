@@ -396,7 +396,8 @@ def _oracle(experts, hidden, index, weights, ids, rslora):
                     A, B = factors[name][u]
                     r = A.shape[1]
                     scale = ALPHAS[u] / (r**0.5 if rslora else r)
-                    W = W + scale * B[e] @ A[e]
+                    delta = scale * B[e] @ A[e]
+                    W = W + (delta.t() if experts.transposed else delta)
                 return x @ W.t()
 
             gate, up = proj("gate_up_proj", hidden[t]).chunk(2, dim = -1)
@@ -415,7 +416,6 @@ def test_grouped_matches_a_float64_oracle(monkeypatch, rslora, present):
     if present == "no_adapter_1":
         ids[ids == 1] = 2
     experts = _wrapped(_Experts(E), RANKS, ALPHAS, rslora, ids)
-    assert not experts.transposed and not experts.reversed_io
     index, weights = _routes(T, k, E)
     hidden = torch.randn(T, 20, generator = torch.Generator().manual_seed(2))
     hidden64, weights64 = hidden.double().requires_grad_(), weights.double().requires_grad_()
