@@ -45,12 +45,21 @@ def _rms_layernorm_forward(
     X_row = tl.load(X + col_offsets, mask = mask, other = 0).to(tl.float32)
     W_row = tl.load(W + col_offsets, mask = mask, other = 0)
 
+    RESCALE: tl.constexpr = 2.0**-76
     row_var = tl.sum(X_row * X_row, axis = 0) / n_cols
     # Explicit float32 scalar to ensure correct type promotion on HIP/ROCm.
     eps_f32 = tl.full((), eps, tl.float32)
     inv_var = tl.math.rsqrt(row_var + eps_f32)
-    tl.store(r, inv_var)
     normed = X_row * inv_var
+    saved_inv_var = inv_var
+    # Squares overflowed: redo the row scaled (exact, eps vanishes; fits fp32 max at MAX_FUSED_SIZE).
+    # Branched: normal rows keep their exact rounding.
+    if row_var == float("inf"):
+        X_scaled = X_row * RESCALE
+        inv_scaled = tl.math.rsqrt(tl.sum(X_scaled * X_scaled, axis = 0) / n_cols)
+        normed = X_scaled * inv_scaled
+        saved_inv_var = inv_scaled * RESCALE
+    tl.store(r, saved_inv_var)
     normed = normed.to(W_row.dtype)  # Exact copy from HF
     output = normed * W_row
     tl.store(Y + col_offsets, output, mask = mask)
@@ -229,12 +238,21 @@ def _gemma_rms_layernorm_forward(
     X_row = tl.load(X + col_offsets, mask = mask, other = 0).to(tl.float32)
     W_row = tl.load(W + col_offsets, mask = mask, other = 0).to(tl.float32)
 
+    RESCALE: tl.constexpr = 2.0**-76
     row_var = tl.sum(X_row * X_row, axis = 0) / n_cols
     # Explicit float32 scalar to ensure correct type promotion on HIP/ROCm.
     eps_f32 = tl.full((), eps, tl.float32)
     inv_var = tl.math.rsqrt(row_var + eps_f32)
-    tl.store(r, inv_var)
     normed = X_row * inv_var
+    saved_inv_var = inv_var
+    # Squares overflowed: redo the row scaled (exact, eps vanishes; fits fp32 max at MAX_FUSED_SIZE).
+    # Branched: normal rows keep their exact rounding.
+    if row_var == float("inf"):
+        X_scaled = X_row * RESCALE
+        inv_scaled = tl.math.rsqrt(tl.sum(X_scaled * X_scaled, axis = 0) / n_cols)
+        normed = X_scaled * inv_scaled
+        saved_inv_var = inv_scaled * RESCALE
+    tl.store(r, saved_inv_var)
     output = normed * (W_row + 1.0)
 
     tl.store(Y + col_offsets, output, mask = mask)
@@ -353,11 +371,22 @@ def _rms_layernorm_forward_rows(
     else:
         W_row = tl.load(W + col_offsets, mask = col_mask, other = 0)
 
+    RESCALE: tl.constexpr = 2.0**-76
     row_var = _row_dot_in_row_kernel_order(X_rows, X_rows, ROWS, WARPS) / n_cols
     eps_f32 = tl.full((), eps, tl.float32)
     inv_var = tl.math.rsqrt(row_var + eps_f32)
-    tl.store(r + rows, inv_var, mask = row_mask)
     normed = X_rows * inv_var[:, None]
+    saved_inv_var = inv_var
+    # Squares overflowed: redo overflowing rows scaled; normal rows keep their exact rounding.
+    overflow = row_var == float("inf")
+    if tl.sum(overflow.to(tl.int32), axis = 0) != 0:
+        X_scaled = X_rows * RESCALE
+        inv_scaled = tl.math.rsqrt(
+            _row_dot_in_row_kernel_order(X_scaled, X_scaled, ROWS, WARPS) / n_cols
+        )
+        normed = tl.where(overflow[:, None], X_scaled * inv_scaled[:, None], normed)
+        saved_inv_var = tl.where(overflow, inv_scaled * RESCALE, saved_inv_var)
+    tl.store(r + rows, saved_inv_var, mask = row_mask)
     if GEMMA:
         output = normed * (W_row[None, :] + 1.0)
     else:
