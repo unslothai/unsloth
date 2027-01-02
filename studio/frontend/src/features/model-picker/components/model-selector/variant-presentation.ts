@@ -16,8 +16,11 @@ export type GgufVariantPresentationGroup<T extends PresentableGgufVariant> = {
   variants: T[];
 };
 
-// `.gguf` optional: an H3 quant key is the file stem; lazy quant group so the suffix wins.
-const H3_FILENAME = /^minimax_h3_(fl2va|ref2va)(?:_pruned)?-(.+?)(?:\.gguf)?$/i;
+// `.gguf` optional: an H3 quant key is the file stem; lazy quant group so the suffix wins. Same names as the backend's
+// h3_partition: minimax_h3_fl2va_pruned-Q4_K, MiniMax-H3-FL2VA-Pruned-Q4_K_M, NAME-MiniMax-H3-Ref2VA-Q8_0.
+const H3_FILENAME =
+  /(?:^|[-_. ])(?:minimax[-_. ]?)?h3[-_. ]+(fl2va|ref2va)(?![a-z0-9])(?:[-_. ]pruned(?![a-z0-9]))?[-_. ]+(.+?)(?:\.gguf)?$/i;
+const PRUNED = /(?:^|[-_. ])pruned(?![a-z0-9])/i;
 const GGUF_SHARD_SUFFIX = /-\d{5}-of-\d{5}$/i;
 const PATH_SEPARATOR = /[\\/]/;
 
@@ -43,7 +46,7 @@ function h3PresentationFor(name: string): H3Presentation | null {
     group:
       match[1].toLowerCase() === "ref2va" ? "reference-media" : "text-frames",
     quantLabel: match[2].replace(GGUF_SHARD_SUFFIX, ""),
-    build: leaf.toLowerCase().includes("_pruned-") ? "Pruned" : "Full",
+    build: PRUNED.test(leaf) ? "Pruned" : "Full",
   };
 }
 

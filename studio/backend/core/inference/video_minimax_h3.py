@@ -1108,9 +1108,12 @@ def validate_h3_reference_trim(
     return start, end
 
 
-def h3_transformer_task(filename: str) -> str:
-    name = Path(filename).name.lower()
-    return H3_TASK_REFERENCES if name.startswith("minimax_h3_ref2va") else H3_TASK_KEYFRAMES
+def h3_transformer_task(filename: str, asked: Optional[str] = None) -> str:
+    """The mode in the name, else the one asked for: a file that names none (or both) runs in either."""
+    from utils.gguf_names import h3_named_task
+
+    task = h3_named_task(filename) or str(asked or "").strip().lower()
+    return H3_TASK_REFERENCES if task == H3_TASK_REFERENCES else H3_TASK_KEYFRAMES
 
 
 def h3_denoiser_component(task: Optional[str]) -> str:
@@ -2415,10 +2418,10 @@ def h3_text_encoder_filename(transformer_filename: str) -> str:
     return H3_QWEN_Q2 if "-q2_" in transformer_filename.lower() else H3_QWEN_Q4
 
 
-def validate_h3_transformer_filename(filename: str) -> None:
-    name = Path(filename).name.lower()
-    partitions = ("minimax_h3_fl2va", "minimax_h3_ref2va")
-    if not name.startswith(partitions) or not name.endswith(".gguf"):
+def validate_h3_transformer_filename(filename: str, header: Any = None) -> None:
+    """``header``: what the file itself says (gguf_header_facts); it outranks a name that says nothing."""
+    from utils.gguf_names import is_h3_gguf
+    if not is_h3_gguf(filename) and getattr(header, "family", None) != "minimax-h3":
         raise ValueError(
             "MiniMax-H3 needs a minimax_h3_fl2va*.gguf transformer (text-to-video and "
             "first/last-frame video) or a minimax_h3_ref2va*.gguf one (reference video). The "
