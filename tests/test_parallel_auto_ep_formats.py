@@ -502,8 +502,10 @@ def _lora_model(experts, rank = 16):
     return Lora()
 
 
-@pytest.mark.parametrize("experts, says", [(False, True), (True, False)])
-def test_the_trainer_says_when_ep_would_have_fit_the_real_lora(clean, capsys, experts, says):
+@pytest.mark.parametrize(
+    "experts, rank, says", [(False, "0", True), (True, "0", False), (False, "1", False)]
+)
+def test_the_trainer_says_when_ep_would_have_fit_the_real_lora(clean, capsys, experts, rank, says):
     # Two 16 GB cards: LoRA on every layer does not fit with ep=2, on the attention layers alone it does.
     mp, _, auto = clean
     _ep_env(mp, auto, QWEN, budget_gib = 14.5)
@@ -516,6 +518,7 @@ def test_the_trainer_says_when_ep_would_have_fit_the_real_lora(clean, capsys, ex
     ), at_load
     args = types.SimpleNamespace(optim = "adamw_8bit", optim_args = None)
     model = _lora_model(experts)
+    mp.setenv("RANK", rank)
     assert auto.resolve_for_trainer(model, args) == "fsdp2"
     said = capsys.readouterr().out
     assert ('UNSLOTH_PARALLEL="ep=2"' in said) is says, said

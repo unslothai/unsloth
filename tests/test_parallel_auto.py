@@ -570,6 +570,12 @@ def test_unmodelled_loads_decline_with_a_reason(clean):
         auto.resolve_for_load(from_pretrained, ("org/model",), {"full_finetuning": True}) == "fsdp2"
     )
     assert "forced float32" in auto._STATE["reason"], auto._STATE["reason"]
+    # An explicit float16 on a card with bf16 keeps FSDP2.
+    _stub_loader_facts(auto, mp.setattr, model_types = ("gemma3",), force_float32 = ("gemma3",))
+    auto._STATE.update(choice = None, reason = None)
+    kwargs = {"load_in_4bit": True, "dtype": "float16"}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "fsdp2"
+    assert "on a card with bfloat16 is not sized" in auto._STATE["reason"], auto._STATE["reason"]
 
 
 @pytest.mark.parametrize("expert_parallel", [False, True])

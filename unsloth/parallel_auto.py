@@ -571,7 +571,11 @@ def _gguf_moe_estimate(call, probe):
         return None
     probe["refusal"] = "a gguf_file load is not sized for block swap"
     wide = 1
-    if loaded == "float16" and _forced_float32([_EP_AUTO_GGUF[architecture]], force_float32):
+    if (
+        loaded == "float16"
+        and not supports_bf16
+        and _forced_float32([_EP_AUTO_GGUF[architecture]], force_float32)
+    ):
         wide = _FORCED_FLOAT32_ACTIVATIONS
         probe["share"] = wide * _ACTIVATION_SHARE
     full_state = training_state_bytes(lora, grad_itemsize = 4)
@@ -2078,9 +2082,10 @@ def resolve_for_load(loader, args, kwargs):
                 name, call, revision, tensors, model_types
             )
         forced = loaded == "float16" and _forced_float32(model_types, force_float32)
-        if forced and full:
+        if forced and (full or supports_bf16):
+            what = "full finetuning" if full else "dtype float16 on a card with bfloat16"
             raise ValueError(
-                f"{model_types[0]} loads in a forced float32 mode on float16; full finetuning is not sized"
+                f"{model_types[0]} loads in a forced float32 mode on float16; {what} is not sized"
             )
         if full:
             # Mirrors FastBaseModel.post_patch_model, which decides when master weights are fp32.
