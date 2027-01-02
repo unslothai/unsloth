@@ -1,0 +1,294 @@
+{
+  "schema_version": 2,
+  "description": "Curated Qualcomm GenieX GGUF checkpoints. Sizes estimate text weights in decimal GB.",
+  "models": [
+    {
+      "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
+      "size_gb": 0.38,
+      "n_layers": 28,
+      "min_ram_gb": 4,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3-1.7B-GGUF:Q4_0",
+      "size_gb": 1.06,
+      "n_layers": 28,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3-4B-GGUF:Q4_0",
+      "size_gb": 2.38,
+      "n_layers": 36,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_0",
+      "size_gb": 2.38,
+      "n_layers": 36,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Llama-3.2-1B-Instruct-GGUF:Q4_0",
+      "size_gb": 0.77,
+      "n_layers": 16,
+      "min_ram_gb": 4,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Llama-3.2-3B-Instruct-GGUF:Q4_0",
+      "size_gb": 1.92,
+      "n_layers": 28,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/gemma-3-1b-it-GGUF:Q4_0",
+      "size_gb": 0.72,
+      "n_layers": 26,
+      "min_ram_gb": 4,
+      "max_context_window": 32768,
+      "labels": [
+        "chat"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/gemma-3-4b-it-GGUF:Q4_0",
+      "size_gb": 2.37,
+      "n_layers": 34,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat"
+      ]
+    },
+    {
+      "checkpoint": "tablinum/Moon-Beam-8B-A1B-NPU:Q4_0",
+      "text_gguf": "Moon-Beam-8B-A1B-Q4_0.gguf",
+      "revision": "12219db2dab2351f67043741340e9126b02485eb",
+      "weight_bytes": 4705469280,
+      "size_gb": 4.71,
+      "n_layers": 24,
+      "min_ram_gb": 12,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "moe"
+      ]
+    },
+    {
+      "checkpoint": "tablinum/Moon-Beam-8B-A1B-GGUF:Q4_K_M",
+      "text_gguf": "Moon-Beam-8B-A1B-Q4_K_M.gguf",
+      "revision": "fe9a4d180ae55c2f3c29fed0d8e7a21440332227",
+      "weight_bytes": 4943185472,
+      "size_gb": 4.94,
+      "n_layers": 24,
+      "min_ram_gb": 12,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "moe"
+      ]
+    },
+    {
+      "checkpoint": "tablinum/Moon-Beam-16B-A3B-GGUF:IQ4_XS",
+      "text_gguf": "Moon-Beam-16B-A3B-IQ4_XS.gguf",
+      "revision": "94e9a49b9cb1667715a4e5e0368b20f787afcbcf",
+      "weight_bytes": 9668285984,
+      "size_gb": 9.67,
+      "n_layers": 27,
+      "min_ram_gb": 16,
+      "max_context_window": 8192,
+      "labels": [
+        "chat",
+        "reasoning",
+        "moe"
+      ]
+    },
+    {
+      "checkpoint": "tablinum/Moon-Beam-2-8B-A1B-GGUF:IQ4_XS",
+      "text_gguf": "Moon-Beam-2-8B-A1B-IQ4_XS.gguf",
+      "revision": "c4147191946c691ece86b9f1e6381cde97db0d06",
+      "weight_bytes": 4287511808,
+      "size_gb": 4.29,
+      "n_layers": 24,
+      "min_ram_gb": 12,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "moe"
+      ]
+    },
+    {
+      "checkpoint": "tablinum/Moon-Beam-2-8B-A1B-NPU-Research-Preview:Q4_0",
+      "text_gguf": "Moon-Beam-2-8B-A1B-RP-Q4_0.gguf",
+      "revision": "04efd523b53b6905813f40c10cd704fe22add1c3",
+      "weight_bytes": 4477158400,
+      "size_gb": 4.48,
+      "n_layers": 24,
+      "min_ram_gb": 12,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "moe"
+      ]
+    },
+    {
+      "checkpoint": "tablinum/Moon-Beam-3-35B-A3B-GGUF:IQ1_S",
+      "text_gguf": "Moon-Beam-3-35B-A3B-LB-IQ1_S.gguf",
+      "revision": "479fc0d589e854c70cdaa416c7fde4abfefa8dbe",
+      "weight_bytes": 21272334560,
+      "size_gb": 21.27,
+      "n_layers": 40,
+      "min_ram_gb": 16,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "moe"
+      ]
+    },
+    {
+      "checkpoint": "google/gemma-4-E2B-it-qat-q4_0-gguf:Q4_0",
+      "size_gb": 3.35,
+      "n_layers": 35,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning"
+      ]
+    },
+    {
+      "checkpoint": "ibm-granite/granite-4.2-3b-GGUF:Q4_0",
+      "size_gb": 2.05,
+      "n_layers": 32,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "google/gemma-4-E4B-it-qat-q4_0-gguf:Q4_0",
+      "size_gb": 5.15,
+      "n_layers": 42,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3.5-2B-GGUF:Q4_0",
+      "size_gb": 1.21,
+      "n_layers": 24,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3.5-4B-GGUF:Q4_0",
+      "size_gb": 2.58,
+      "n_layers": 32,
+      "min_ram_gb": 8,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "ibm-granite/granite-4.2-8b-GGUF:Q4_0",
+      "size_gb": 4.75,
+      "n_layers": 40,
+      "min_ram_gb": 12,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3.5-9B-GGUF:Q4_0",
+      "size_gb": 5.38,
+      "n_layers": 32,
+      "min_ram_gb": 16,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/gemma-4-12b-it-GGUF:Q4_0",
+      "size_gb": 6.85,
+      "n_layers": 48,
+      "min_ram_gb": 16,
+      "max_context_window": 32768,
+      "labels": [
+        "chat",
+        "reasoning"
+      ]
+    },
+    {
+      "checkpoint": "unsloth/Qwen3.8-27B-GGUF:Q4_0",
+      "size_gb": 15.2,
+      "n_layers": 64,
+      "mtp_file": "mtp-Qwen3.8-27B-Q4_0.gguf",
+      "min_ram_gb": 32,
+      "max_context_window": 65536,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ]
+    }
+  ]
+}

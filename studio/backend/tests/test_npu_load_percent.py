@@ -104,6 +104,32 @@ def test_the_first_sample_looks_up_the_luid_even_right_after_boot(host):
     assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 1
 
 
+@pytest.mark.parametrize("uptime", [5.0, 1000.0], ids = ["just-booted", "past-lookup-interval"])
+def test_qualcomm_uses_its_device_node_on_the_first_sample(host, monkeypatch, uptime):
+    from utils import qualcomm_npu
+
+    node = r"ACPI\QCOM0D0A\0"
+    host["clock"].now = uptime
+    monkeypatch.setitem(hw._npu_hardware, "vendor", "qualcomm")
+    monkeypatch.setitem(hw._npu_hardware, "device_node", node)
+    probes = []
+
+    def adapter_luid(instance):
+        probes.append(instance)
+        return _NPU_LUID
+
+    monkeypatch.setattr(qualcomm_npu, "adapter_luid", adapter_luid)
+    assert hw.npu_load_percent() == 42.5
+    assert probes == [node]
+    assert all("Get-PnpDeviceProperty" not in ps for ps in host["calls"])
+
+
+def test_a_missing_qualcomm_device_node_does_not_select_an_amd_adapter(host, monkeypatch):
+    monkeypatch.setitem(hw._npu_hardware, "vendor", "qualcomm")
+    assert hw.npu_load_percent() is None
+    assert host["calls"] == []
+
+
 def test_an_idle_npu_reads_zero(host):
     host["counters"] = "pid_10_luid_0x00000000_0x0001a5c9_phys_0_eng_0_engtype_Compute|0\n"
     assert hw.npu_load_percent() == 0.0
