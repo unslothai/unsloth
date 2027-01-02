@@ -99,6 +99,9 @@ def build(
             if "norm" in type(module).__name__.lower():
                 module.float()
     if kind not in ("full", "full_mixed", "full_tied"):
+        from _layer_major_ddp_worker import _class_old_peft_imports
+
+        _class_old_peft_imports()
         import peft
 
         targets = ["q_proj", "k_proj", "v_proj", "o_proj"]

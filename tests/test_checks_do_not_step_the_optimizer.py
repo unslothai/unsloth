@@ -101,6 +101,34 @@ def test_a_check_leaves_the_weights_and_the_next_step_trains(optimizer, make):
     assert all(not torch.equal(p, before[n]) for n, p in model.named_parameters())
 
 
+@pytest.mark.parametrize("reentrant", [None, True, False])
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_check_inside_the_step_is_not_a_reuse(reentrant, raises):
+    model, check, loss = _packing_check()
+    if reentrant is not None:
+        model.gradient_checkpointing_enable({"use_reentrant": reentrant})
+        model.enable_input_require_grads()
+    optimizer = InBackwardOptimizer(torch.optim.AdamW(model.parameters(), lr = 0.1), model = model)
+    before = {n: p.detach().clone() for n, p in model.named_parameters()}
+
+    def stop(*_):
+        raise ValueError("stopped")
+
+    with optimizer.armed():
+        if raises:
+            handle = model.lm_head.register_forward_hook(stop)
+            with pytest.raises(ValueError, match = "stopped"):
+                check()
+            handle.remove()
+        else:
+            check()
+        loss().backward()
+        held = [n for n, p in model.named_parameters() if p.grad is not None]
+    optimizer.step()
+    assert held == []
+    assert all(not torch.equal(p, before[n]) for n, p in model.named_parameters())
+
+
 def test_a_check_keeps_no_gradients_of_a_layerwise_optimizer():
     model, check, _ = _packing_check()
     _layerwise(model)

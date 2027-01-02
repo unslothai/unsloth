@@ -202,6 +202,20 @@ def _table_shard_in(snapshots: Sequence[Path], table: EngramTable) -> Optional[s
     )
 
 
+def cached_table_files(repo_dir: Path) -> dict[Path, str]:
+    """Every file in this repo's cache that holds an Engram table and nothing else, with its
+    precision; one path per copy."""
+    try:
+        snapshots = [s for s in (repo_dir / "snapshots").iterdir() if s.is_dir()]
+    except OSError:
+        return {}
+    paths = [table for snapshot in snapshots for table in cached_engram_tables(snapshot)]
+    paths += [Path(path) for path, _size in _cached_shards(snapshots)]
+    copies = {os.path.realpath(path): path for path in paths}
+    types = {path: _ple_table_type(str(path)) for path in copies.values()}
+    return {path: precision for path, precision in types.items() if precision}
+
+
 def _any_table_shard(snapshots: Sequence[Path]) -> bool:
     from hub.utils.gguf_lookup_tables import ple_only_local
     return any(ple_only_local(path) for path, _size in _cached_shards(snapshots))

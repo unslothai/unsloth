@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.util
 import multiprocessing
 import os
 
@@ -274,6 +275,7 @@ def check_saved(results):
     "arch", ["qwen3_5", "gemma4", "gemma4_moe", "gemma4_unified", "muse_glimmer"]
 )
 def test_pp2_text_only_matches_one_process(arch):
+    pytest.importorskip(f"transformers.models.{arch.removesuffix('_moe')}")
     results = spawn("parity", arch = arch)
     print(arch, "worst gradient error", check_parity(results))
     check_saved(results)
@@ -318,6 +320,8 @@ def test_towers_are_found_beside_the_language_model():
         "muse_glimmer": {"vision_tower", "vision_adapter", "vision_projection"},
     }
     for arch, names in expected.items():
+        if importlib.util.find_spec(f"transformers.models.{arch}") is None:
+            continue
         parts = ppn._find_parts(tiny.build(arch, lora = False))
         assert {name for _, name, _ in parts.towers} == names, (arch, parts.towers)
         assert type(parts.decoder).__name__.endswith("TextModel"), type(parts.decoder)

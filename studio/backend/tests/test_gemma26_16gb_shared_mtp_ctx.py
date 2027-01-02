@@ -46,13 +46,14 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
         return on_4080(cuda_card = card50, total_mib = 16303, free_mib = free, **more)
 
     longer = {
-        "lin_5080": ("cuda-linux", 16, on_5080(15685)),
         "lin_5080_four_chats": ("cuda-linux", 16, on_5080(14900)),
         "lin_5080_desk": ("cuda-linux", 16, on_5080(14144)),
     }
     same = {
         "lin_4080": ("cuda-linux", 16, on_4080()),
         "win_5080": ("cuda-win", 16, on_5080(15685)),
+        # 16-bit K/V with the projector in RAM: no reserve to measure.
+        "lin_5080": ("cuda-linux", 16, on_5080(15685)),
         "lin_5080_f16": ("cuda-linux", 16, on_5080(15540)),
         "own_draft_length": ("cuda-linux", 16, on_5080(15685, spec = "mtp", depth = 3)),
         "text_only": ("cuda-linux", 16, on_5080(15685, disable_vision = True)),

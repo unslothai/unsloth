@@ -6388,7 +6388,8 @@ def _remove_same_device_compressed_tensors_offload(model):
     split = len(onload_devices) > 1
     for module in same_device:
         remove_module_offload(module)
-        if split:
+        # Unsloth's rotary classes answer on their input's device, so they need no wrapper.
+        if split and not hasattr(module, "multi_gpu_cos_cached"):
             # The original mover disables autograd and compares data pointers.
             module.forward = _compressed_tensors_input_forward(
                 module.forward.__func__, module
@@ -6446,7 +6447,14 @@ def unpack_compressed_tensors_while_loading(state):
 
     def unpack_and_evict(i, force = False):
         layer = state.layers[i]
-        if i not in state.done and all(p.device.type != "meta" for p in layer.parameters()):
+        # A layer that misses only its expert stacks leaves for RAM now: unpacked later, the CPU would do it.
+        waiting = getattr(
+            state, "waiting", None
+        )  # an older unsloth_zoo keeps such a layer on the card
+        if i not in {*state.done, *(waiting or ())} and all(
+            p.device.type != "meta" or (waiting is not None and "unsloth_packed_" in name)
+            for name, p in layer.named_parameters()
+        ):
             if not unpacker:
                 unpacker.append(_compressed_tensors_unpacker(state.model_ref()))
             if unpacker[0] is None:

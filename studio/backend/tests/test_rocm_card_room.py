@@ -597,6 +597,43 @@ def test_a_timing_run_does_not_stream_layers(fake_runtime, tmp_path, monkeypatch
     assert not asked
 
 
+def test_the_work_after_a_load_leaves_the_limit_for_the_first_picture(
+    fake_runtime, tmp_path, monkeypatch
+):
+    from core.inference import diffusion as D
+
+    backend, pipe, asked = _streaming_backend(tmp_path, monkeypatch, 1)
+    with D.batch_idle_race.idle_render([1]), pytest.raises(RuntimeError, match = "out of memory"):
+        backend.generate(prompt = "p", seed = 7)
+    assert not asked and pipe.seeds == [[7]]
+    pipe.failures = 2
+    assert backend.generate(prompt = "p", seed = 8)["seeds"] == [8]
+    assert asked == ["card"] and pipe.seeds == [[7], [8], [8]]
+
+
+@pytest.mark.parametrize(
+    "native, cached, fits",
+    [
+        (300, 0, True),
+        (8_000, 0, False),
+        (7_000, 1_600, True),
+        (7_000, 600, True),
+        (7_900, 700, False),
+    ],
+)
+def test_no_early_work_while_other_programs_fill_the_card(card, native, cached, fits):
+    card.native, card.cached = native, cached
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    assert R.kernels_fit(state) is fits
+    assert card.fraction == 1.0
+
+
+def test_other_cards_never_ask_for_the_room(card, monkeypatch):
+    card.native = 8_000
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
+    assert R.kernels_fit(SimpleNamespace(device = "cuda")) is True and not card.emptied
+
+
 def test_a_stop_while_layers_are_released_ends_the_picture(fake_runtime, tmp_path, monkeypatch):
     backend, pipe, _ = _streaming_backend(tmp_path, monkeypatch, 9, whole = False)
     calls = []

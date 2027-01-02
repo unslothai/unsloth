@@ -388,6 +388,12 @@ except ModuleNotFoundError:
 except:
     raise
 
+# Before anything compiles: compiled code is made again when the thread count changes.
+from ._cpu_thread_limit import keep_torch_within_the_cpu_limit
+
+keep_torch_within_the_cpu_limit()
+del keep_torch_within_the_cpu_limit
+
 try:
     from .import_fixes import fix_torch_compiler_disable_unless_decode
     fix_torch_compiler_disable_unless_decode()
