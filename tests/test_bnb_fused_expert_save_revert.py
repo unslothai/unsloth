@@ -207,14 +207,12 @@ def test_an_aliased_packed_stack_is_skipped_under_every_name():
 
 
 def _model_with_joined_experts(storage):
-    """unsloth_zoo joins experts the file stores one by one: a column for each, [experts, n, 1]."""
     model = _Model(quantized = True)
     param = model.model.language_model.experts.gate_up_proj
     param.data = param.data.flatten().view(storage).view(4, -1, 1)
     return model
 
 
-# bfloat16: bnb_4bit_quant_storage, as FSDP needs it.
 _storages = pytest.mark.parametrize("storage", [torch.uint8, torch.bfloat16])
 
 
@@ -223,7 +221,6 @@ def test_joined_experts_count_as_packed(storage):
     model = _model_with_joined_experts(storage)
     name = "model.language_model.experts.gate_up_proj"
     assert name not in _dense_param_names(model, {name}, _state_dict(model))
-    # A dense stack whose experts have one column.
     assert name in _dense_param_names(model, {name}, {name: torch.zeros(4, 64, 1, dtype = storage)})
 
 
@@ -237,7 +234,6 @@ def test_joined_experts_are_saved_packed(storage):
     saved = cml.revert_weight_conversion(model, dict(state_dict))
     assert set(saved) == {_saved_name(k) for k in state_dict}
     name = "model.language_model.experts.gate_up_proj"
-    # unsloth_zoo loads a 3-D float stack as dense, so that one is written flat.
     shape = (
         (4, state_dict[name].shape[1], 1)
         if storage == torch.uint8

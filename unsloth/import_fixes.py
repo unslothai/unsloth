@@ -3985,7 +3985,6 @@ def _converter_matches(conversion, names):
 
 
 def _packed_4bit(value, has_quant_state = False):
-    """[n, 1], or [experts, n, 1] beside its quant state where unsloth_zoo joined experts the file stores one by one."""
     shape = getattr(value, "shape", None)
     if shape is None or not shape or shape[-1] != 1:
         return False
@@ -3993,7 +3992,7 @@ def _packed_4bit(value, has_quant_state = False):
 
 
 def _flat_float_stacks(state_dict):
-    """Joined experts in a float bnb_4bit_quant_storage as [n, 1]: unsloth_zoo loads a 3-D float stack as dense."""
+    """Flatten joined float-storage experts to [n, 1]: unsloth_zoo loads a 3-D float stack as dense."""
     return {
         name: value.reshape(-1, 1)
         if len(getattr(value, "shape", ())) == 3
