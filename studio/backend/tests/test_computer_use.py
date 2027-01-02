@@ -1179,9 +1179,30 @@ def test_after_allow_blocks_typing_into_another_window_of_the_same_app(desktop, 
         assert done(desktop) == []
 
 
-def test_after_allow_key_chain_stops_if_focus_moves_to_another_window(desktop, monkeypatch):
+def test_after_allow_ctrl_s_then_type_types_into_the_save_as_dialog(desktop, monkeypatch):
     look()
-    chain = {"action": "key", "keys": "alt+tab", "then": [{"action": "type", "text": "secret"}]}
+    doc = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Doc", pid = 7, handle = 101, bounds = virtual.WINDOW
+    )
+    save_as = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Save As", pid = 7, handle = 102, bounds = virtual.WINDOW
+    )
+    chain = {"action": "key", "keys": "ctrl+s", "then": [{"action": "type", "text": "name.txt"}]}
+    asked_about(desktop, chain, window = doc)
+    original_key = desktop.key
+
+    def open_dialog(mods, key):
+        original_key(mods, key)
+        desktop.front = save_as
+
+    monkeypatch.setattr(desktop, "key", open_dialog)
+    assert run(chain, approved = True).startswith("Done:")
+    assert ("type", "name.txt") in done(desktop)
+
+
+def test_after_allow_key_chain_continues_when_its_own_key_switches_window(desktop, monkeypatch):
+    look()
+    chain = {"action": "key", "keys": "alt+tab", "then": [{"action": "type", "text": "hello"}]}
     asked_about(desktop, chain)
     original_key = desktop.key
 
@@ -1190,10 +1211,8 @@ def test_after_allow_key_chain_stops_if_focus_moves_to_another_window(desktop, m
         desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "Inbox", pid = 11)
 
     monkeypatch.setattr(desktop, "key", switch_on_key)
-    refused = run(chain, approved = True)
-    assert refused.startswith("Error:") and "another window came to the front" in refused
-    assert ("type", "secret") not in done(desktop)
-    assert "mail" not in state.session(state.session_key(SESSION)).apps
+    assert run(chain, approved = True).startswith("Done:")
+    assert ("type", "hello") in done(desktop)
 
 
 def test_after_allow_click_then_type_still_works_and_security_prompt_is_never_covered(

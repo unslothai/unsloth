@@ -642,7 +642,7 @@ class _Run:
                 break
             done.append(describe(action))
             self.done += 1
-            if action["op"] in ("click", "drag", "open_app"):
+            if action["op"] in ("click", "drag", "open_app", "key", "type"):
                 self.asked = None
             if action["op"] in INPUT_OPS or action["op"] in ("open_app", "wait"):
                 acted = True
