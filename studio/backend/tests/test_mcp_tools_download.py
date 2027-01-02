@@ -467,3 +467,94 @@ def test_a_gguf_repo_is_known_by_its_listing_not_its_name():
 def test_a_speech_repo_with_variants_downloads_one():
     studio = fake_studio({("GET", "/api/hub/gguf-variants"): VARIANTS, ("POST", START): STARTED})
     assert start(studio, model = "org/speech", kind = "tts").id == "org/speech::Q4_K_M"
+
+
+LOAD = ("POST", "/api/inference/images/load")
+
+
+def _load_studio(status, answers = None):
+    return fake_studio(
+        {
+            ("GET", "/api/hub/gguf-variants"): {},
+            ("POST", "/api/inference/images/download-plan"): PLAN,
+            ("POST", START): STARTED,
+            ("GET", STATUS): status,
+            ("POST", CANCEL): {"state": "cancelling"},
+            LOAD: {"loaded": False},
+            ("GET", "/api/inference/images/load-progress"): {"phase": "ready"},
+            ("GET", "/api/inference/images/status"): {"loaded": True, "repo_id": "org/FLUX"},
+            **(answers or {}),
+        }
+    )
+
+
+def _posts(studio):
+    return [c[1] for c in studio.state.calls if c[1] in (START, STATUS, CANCEL, LOAD[1])]
+
+
+def test_an_image_load_sends_nothing_before_its_files_are_here(monkeypatch):
+    running, done = {"state": "running"}, {"state": "complete"}
+    broken = JSONResponse({"detail": "boom"}, status_code = 500)
+    idle = {"state": "idle"}
+    studio = _load_studio(sequence(idle, running, running, broken, done))
+    result, _ = run_tool(monkeypatch, studio, "load_model", {"model": "org/FLUX", "kind": "image"})
+    assert result["structuredContent"]["loaded"] is True
+    posts = _posts(studio)
+    assert posts.count(LOAD[1]) == 1 and posts[-1] == LOAD[1]
+    assert [b["repo_id"] for b in bodies(studio, START)] == [FLUX, VAE]
+    assert bodies(studio, START)[0]["files"] == ["flux-q4.gguf"]
+
+
+@pytest.mark.parametrize("state", ["error", "cancelled"])
+def test_a_download_that_ends_without_its_files_unloads_nothing(monkeypatch, state):
+    ended = {"state": state, "error": "disk full" if state == "error" else None}
+    studio = _load_studio(sequence({"state": "idle"}, ended))
+    result, _ = run_tool(monkeypatch, studio, "load_model", {"model": "org/FLUX", "kind": "image"})
+    said = result["content"][0]["text"]
+    assert result["isError"] is True and "nothing was unloaded" in said
+    assert ("disk full" if state == "error" else "cancelled") in said
+    assert LOAD[1] not in _posts(studio)
+
+
+def test_a_download_replaced_by_a_newer_one_unloads_nothing(monkeypatch):
+    started = {("POST", START): {**STARTED, "generation": 1}}
+    studio = _load_studio(
+        sequence({"state": "idle"}, {"state": "running", "generation": 2}), started
+    )
+    result, _ = run_tool(monkeypatch, studio, "load_model", {"model": "org/FLUX", "kind": "image"})
+    said = result["content"][0]["text"]
+    assert result["isError"] is True and "nothing was unloaded" in said and "newer download" in said
+    assert LOAD[1] not in _posts(studio)
+
+
+def test_stopping_the_load_stops_its_download(monkeypatch):
+    studio = _load_studio(sequence({"state": "idle"}, {"state": "running"}))
+    caller = make_caller(studio_app = studio)
+
+    async def scenario():
+        await loading.load_media(
+            caller,
+            None,
+            kind = "image",
+            model = "org/FLUX",
+            variant = None,
+            hf_token = None,
+            deadline = 0.1,
+        )
+        job = loading.LOADS.jobs_of(caller.account_id)[-1]
+        while job.phase != "Downloading" and not job.finished:
+            await asyncio.sleep(0.01)
+        await loading.cancel_load(caller, job.job_id)
+        await asyncio.wait({job.task}, timeout = 5)
+        return job
+
+    job = asyncio.run(scenario())
+    assert (job.status, job.error) == ("cancelled", None)
+    assert _posts(studio).count(CANCEL) == 2 and LOAD[1] not in _posts(studio)
+
+
+def test_a_plan_that_could_not_be_made_still_loads(monkeypatch):
+    plan = {("POST", "/api/inference/images/download-plan"): {**PLAN, "plan_failed": True}}
+    studio = _load_studio({"state": "idle"}, plan)
+    run_tool(monkeypatch, studio, "load_model", {"model": "org/FLUX", "kind": "image"})
+    assert START not in _posts(studio) and LOAD[1] in _posts(studio)

@@ -49,6 +49,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
+  EnginesInViewContext,
   NumericValueInput,
   fetchTemplateReasoningSupport,
   isServedByLlamaCpp,
@@ -130,6 +131,7 @@ import {
 } from "./presets/preset-load-config";
 import {
   type ProviderCapabilities,
+  limitSamplingTemperature,
   externalMaxTokensUnboundedAtMax,
   externalServedWindowPending,
   getExternalMaxOutputTokens,
@@ -157,6 +159,7 @@ import {
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
+import { isImeKey } from "@/lib/ime-key";
 
 // Only character chats show it, so ordinary chats do not load it.
 const CharacterChatPanel = lazy(() =>
@@ -1262,6 +1265,7 @@ export function ChatSettingsPanel({
                       onKeyDown={(e) => {
                         if (
                           e.key === "Enter" &&
+                          !isImeKey(e.nativeEvent) &&
                           settingsHydrated &&
                           presetSaveState.canSubmit
                         ) {
@@ -1517,9 +1521,9 @@ export function ChatSettingsPanel({
             {showTemperature ? (
               <ParamSlider
                 label={t("runSettings.sampling.temperature")}
-                value={params.temperature}
+                value={limitSamplingTemperature(params.temperature, providerCapabilities)}
                 min={0}
-                max={2}
+                max={providerCapabilities?.maxTemperature ?? 2}
                 step={0.01}
                 onChange={set("temperature")}
                 info={t("runSettings.sampling.temperatureInfo")}
@@ -1768,6 +1772,7 @@ export function ChatSettingsPanel({
   }
 
   const aside = (
+    <EnginesInViewContext.Provider value={open}>
     <aside
       ref={asideRef}
       data-tour="chat-settings"
@@ -1775,7 +1780,9 @@ export function ChatSettingsPanel({
       data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
-        "relative z-50 shrink-0 font-heading",
+        // Below the titlebar line (z-45).
+        dockSlot ? "z-50" : "z-[44]",
+        "relative shrink-0 font-heading",
         open ? "w-(--chat-settings-width)" : "w-0 overflow-hidden",
         dockSlot
           ? open && "unsloth-plus-menu pointer-events-auto max-w-full bg-popover text-popover-foreground !p-0"
@@ -1853,6 +1860,7 @@ export function ChatSettingsPanel({
         {settingsContent}
       </div>
     </aside>
+    </EnginesInViewContext.Provider>
   );
   return dockSlot ? createPortal(aside, dockSlot) : aside;
 }

@@ -21,14 +21,15 @@ export type SubscriptionUsage = {
   windows: CodexUsageWindow[];
 };
 
-const useStore = create<{ windows: Record<string, CodexUsageWindow[]> }>(
-  () => ({ windows: {} }),
-);
+const useStore = create<{
+  windows: Record<string, CodexUsageWindow[]>;
+  settled: Record<string, true>;
+}>(() => ({ windows: {}, settled: {} }));
 const readAt = new Map<string, number>();
 
 window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
   readAt.clear();
-  useStore.setState({ windows: {} });
+  useStore.setState({ windows: {}, settled: {} });
 });
 
 export async function refreshSubscriptionUsage(
@@ -42,10 +43,11 @@ export async function refreshSubscriptionUsage(
       if (started - (readAt.get(id) ?? 0) < maxAge) return;
       readAt.set(id, started);
       const windows = await fetchCodexUsage(id).catch(() => null);
-      if (!windows || getAuthSessionEpoch() !== session) return;
+      if (getAuthSessionEpoch() !== session) return;
       if (readAt.get(id) !== started) return;
       useStore.setState((state) => ({
-        windows: { ...state.windows, [id]: windows },
+        settled: { ...state.settled, [id]: true },
+        ...(windows && { windows: { ...state.windows, [id]: windows } }),
       }));
     }),
   );
@@ -87,6 +89,11 @@ export function useSubscriptionUsage(): SubscriptionUsage[] {
       })),
     [connected, windows],
   );
+}
+
+export function useSubscriptionsSettled(usage: SubscriptionUsage[]): boolean {
+  const settled = useStore((state) => state.settled);
+  return usage.every(({ id }) => settled[id]);
 }
 
 export function useWatchSubscriptionUsage(usage: SubscriptionUsage[]): void {

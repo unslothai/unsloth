@@ -10,6 +10,14 @@ import sys
 import torch
 from transformers import StoppingCriteria, StoppingCriteriaList
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = [
     "fused_head",
     "hidden_states_forward",
@@ -798,7 +806,7 @@ def rloo_fused_logps(
                     )
             except Exception as error:
                 out = None
-                if isinstance(error, torch.cuda.OutOfMemoryError):
+                if is_out_of_memory(error):
                     torch.cuda.empty_cache()
                     unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
                     total = layout[2]

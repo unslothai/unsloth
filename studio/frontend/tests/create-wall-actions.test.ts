@@ -95,7 +95,7 @@ test("a picture restored from the archive before its delete is due is kept", asy
     assert.deepEqual(sent, ["PATCH a", "PATCH b"]);
     mark(["image:a"], false);
     await offers[0].commit(leaving);
-    assert.deepEqual(sent.slice(2), ["DELETE b"]);
+    assert.deepEqual(sent.slice(2), ["DELETE b?archived_only=true"]);
   }
 });
 
@@ -111,7 +111,7 @@ test("what a closing page could not delete is deleted on the next visit, unless 
   mark(["image:b"], false);
   sent.length = 0;
   await finishDeletes();
-  assert.deepEqual(sent, ["DELETE c"]);
+  assert.deepEqual(sent, ["DELETE c?archived_only=true"]);
   await finishDeletes();
   assert.equal(sent.length, 1, "done once");
 });

@@ -49,7 +49,7 @@ async function readSound(
 ): Promise<RecordSound> {
   if (seconds !== null && seconds <= DECODE_MAX_SECONDS) {
     const blob = await fetchAudioBlobWithin(fileUrl, DECODE_MAX_BYTES, signal);
-    const sound = blob && (await soundOfBlob(blob).catch(() => null));
+    const sound = blob && (await soundOfBlob(blob, signal).catch(() => null));
     if (sound) return sound;
   }
   return soundFromPeaks(await fetchAudioPeaks(fileUrl, signal), seconds);

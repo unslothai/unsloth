@@ -130,9 +130,11 @@ def _load(config: dict) -> tuple[Any, Any]:
     import torch
     import transformers
 
+    from utils.large_file_maps import install as _open_files_larger_than_ram
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    _open_files_larger_than_ram()
     if str(config.get("device") or "").startswith("cuda"):
         from utils.rocm_blas_env import protect_torch_matmuls
         protect_torch_matmuls(torch)
@@ -704,10 +706,9 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
     kind = device.split(":", 1)[0]
     room: Optional[int] = None
     try:
-        if kind == "cuda":
-            from core.inference.diffusion_memory import cuda_mem_get_info as reading
-        else:
-            reading = torch.xpu.mem_get_info
+        from core.inference.diffusion_memory import cuda_mem_get_info, xpu_mem_get_info
+
+        reading = cuda_mem_get_info if kind == "cuda" else xpu_mem_get_info
         free, total = reading(torch.device(device))
         share = float(config.get("vram_reserve_share") or 0.0)
         room = (int(free) - int(int(total) * share)) >> 20
@@ -829,7 +830,8 @@ FIT_HOST_TABLE_ENV = "UNSLOTH_LTX25_TE_FIT_HOST_TABLE"
 
 def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
     """Runs before the plan prices the streamed need; a table that is not a file view may stay on the host too."""
-    if "_embed_host_bytes" in config or not _discrete_card(device) or not _onloads_whole(model):
+    # A 0 is no answer: an earlier prompt with more room asked for a file view only, which Windows never has.
+    if config.get("_embed_host_bytes") or not _discrete_card(device) or not _onloads_whole(model):
         return
     from core.inference.diffusion_te_embed_host import keep_on_host
 
@@ -1144,8 +1146,19 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             list(host.values()) + list(buffers.values()), _widened_table_bytes(model)
         ):
             return 0
+        from core.inference.pin_pace import PinStop
+
+        stop = PinStop(sum(t.nbytes for t in (*host.values(), *buffers.values())))
         return int(
-            _pin_host_weights(model, host, None, buffer_host = buffers, exact = True, device = device)
+            _pin_host_weights(
+                model,
+                host,
+                None,
+                buffer_host = buffers,
+                exact = True,
+                device = device,
+                stop = stop,
+            )
             or 0
         )
     except Exception as exc:
@@ -2561,6 +2574,11 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
         install_rocm_wide_head_sdpa_guard()
+        from core._gtx10_attention import attend_in_float32_on_gtx10
+        from core.inference.diffusion_slow_half import float32_where_half_is_slow
+
+        attend_in_float32_on_gtx10()
+        float32_where_half_is_slow()
         if config.get("wait_for_server"):
             config["_wait_on"] = cmd_queue
         tokenizer, model = _load(config)
@@ -2659,6 +2677,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host": bool(config.get("_owned_host")),
                     "owned_host_mib": int(config.get("_owned_host_bytes") or 0) >> 20,
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
+                    "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
                     "bounced_mib": int(_BOUNCED["bytes"]) >> 20,
                     **{f"plan_{k}": v for k, v in (config.get("_plan") or {}).items()},
                     **_memory_stats(config.get("device") or ""),

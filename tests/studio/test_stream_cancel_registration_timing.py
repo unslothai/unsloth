@@ -549,7 +549,7 @@ def _steps_generator_off_loop(fn) -> bool:
         if not isinstance(sub, ast.Call):
             continue
         f = sub.func
-        if isinstance(f, ast.Name) and f.id == "ThreadStepper":
+        if isinstance(f, ast.Name) and f.id in ("ThreadStepper", "stepper"):
             return True
         if (
             isinstance(f, ast.Attribute)
@@ -646,6 +646,8 @@ def test_generate_stream_cancels_backend_on_stream_cancelled_error():
             if not isinstance(call, ast.Call):
                 continue
             fn_expr = call.func
+            if ast.unparse(call) == "close_generator(gen)":
+                return True
             if not (
                 isinstance(fn_expr, ast.Attribute)
                 and fn_expr.attr == "to_thread"
@@ -665,13 +667,22 @@ def test_generate_stream_cancels_backend_on_stream_cancelled_error():
                 return True
         return False
 
+    # The call may go through a name that picks the backend's method for the engine.
+    generates = {
+        target.id
+        for sub in ast.walk(inner)
+        if isinstance(sub, ast.Assign)
+        and "backend.generate_chat_response" in ast.unparse(sub.value)
+        for target in sub.targets
+        if isinstance(target, ast.Name) and not isinstance(sub.value, ast.Call)
+    }
     found_cancel_kwarg = False
     found_cancel_handler = False
     found_finally_cleanup = False
     for sub in ast.walk(inner):
         if isinstance(sub, ast.Call):
             call_src = ast.unparse(sub.func)
-            if call_src.endswith("generate_chat_response"):
+            if call_src.endswith("generate_chat_response") or call_src in generates:
                 found_cancel_kwarg = any(
                     kw.arg == "cancel_event"
                     and isinstance(kw.value, ast.Name)

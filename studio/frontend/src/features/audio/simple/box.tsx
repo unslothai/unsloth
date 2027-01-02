@@ -21,6 +21,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useComposerTextFade } from "@/hooks/use-composer-text-fade";
 import { StopIcon } from "@/lib/media-control-icons";
 import { cn } from "@/lib/utils";
 import { RunArrow } from "@/features/create";
@@ -29,7 +30,6 @@ import type { GenerateBlocker } from "../generate-blocker";
 import { type GettingReady, modelLabel } from "../records/getting-ready";
 import { CARD, LINK, POPUP, POPUP_ROOM, SOFT } from "./look";
 import { ClosePopup, popupFocus } from "./popup-list";
-import { useEdgeFade } from "./use-edge-fade";
 import { useKeepsFocus } from "./use-keeps-focus";
 
 export interface Asked {
@@ -101,7 +101,7 @@ export function Box({
       data-testid="audio-composer"
       className={cn(
         CARD,
-        "create-composer unsloth-composer-surface @container/composer relative grid gap-3 p-3.5! outline-none",
+        "create-composer unsloth-composer-surface @container/composer relative grid grid-cols-1 gap-3 p-3.5! outline-none",
       )}
     >
         {children}
@@ -367,7 +367,7 @@ export function WriteField({
     return () => observer.disconnect();
   }, [value, rows]);
   const wide = useRef(0);
-  const fade = useEdgeFade(box, value);
+  useComposerTextFade(box, value);
   return (
     <textarea
       {...field}
@@ -382,10 +382,10 @@ export function WriteField({
       onChange={(event) => onChange(event.target.value)}
       placeholder={placeholder}
       className={cn(
-        "hover-scrollbar block max-h-[46dvh] w-full resize-none overflow-y-auto bg-transparent px-1.5 py-1 text-ui-18 leading-[1.6] outline-none placeholder:text-muted-foreground/70 disabled:opacity-60",
+        "hover-scrollbar composer-text-fade block max-h-[46dvh] w-full resize-none overflow-y-auto bg-transparent px-1.5 py-1 text-ui-18 leading-[1.6] outline-none placeholder:text-muted-foreground/70 disabled:opacity-60",
         className,
       )}
-      style={{ minHeight: `calc(${rows * 1.6}em + 0.5rem)`, ...fade }}
+      style={{ minHeight: `calc(${rows * 1.6}em + 0.5rem)` }}
     />
   );
 }

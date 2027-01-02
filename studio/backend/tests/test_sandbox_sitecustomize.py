@@ -920,12 +920,13 @@ def test_a_chart_that_cannot_be_drawn_leaves_the_code_running(monkeypatch, tmp_p
 def test_a_wide_table_keeps_all_its_columns(monkeypatch, tmp_path, show):
     pytest.importorskip("pandas")
     from core.inference import tools
+    from core.inference.tool_loop_controller import strip_result_for_model
 
     monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
     monkeypatch.setattr(tools, "_workdirs", {})
     code = f"import pandas as pd\ntable = pd.DataFrame([range(12)]).add_prefix('column number ')\n{show}"
     result = tools._python_exec(code, session_id = "table", timeout = 120)
-    assert result.count("column number") == 12
+    assert strip_result_for_model(result, "python").count("column number") == 12
 
 
 @pytest.mark.parametrize(

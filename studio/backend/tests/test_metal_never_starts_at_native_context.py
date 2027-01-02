@@ -447,7 +447,8 @@ class TestAnInheritedContextEnvironment:
     @pytest.mark.parametrize("value", ["", "  ", "abc", "-1"])
     def test_only_a_zero_counts(self, tmp_path, monkeypatch, value):
         cmd, env_ctx = _launch_env(tmp_path, monkeypatch, env_ctx = value, **self.AUTO_LAYERS)
-        assert env_ctx == value
+        # llama-server stops at an empty number, so Studio leaves the variable out.
+        assert env_ctx == (value or None)
 
 
 class TestAVirtualisedMetalDevice:

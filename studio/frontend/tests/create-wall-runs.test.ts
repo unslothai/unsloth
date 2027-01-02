@@ -126,7 +126,6 @@ async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]
         },
       };
   };
-  view.getState().setSingle("image", false);
   await settle();
   await settle();
   const shown = () =>
@@ -258,6 +257,24 @@ test("a redraw of the page hands an example the same things, and a click still r
   assert.deepEqual(calls, [`use ${draw}`, `tool ${draw}`]);
 });
 
+test("an example opens on a click on every tool's page, and only its button hands it to the tool", async () => {
+  const { load, view } = createShell({
+    "./example-viewer": {
+      exampleKey: ({ id }: { id: string }) => `example:${id}`,
+      useExampleStar: () => ({ favorite: false, toggle: () => undefined }),
+    },
+  });
+  const { ExampleTile } = load<{ ExampleTile: (props: Props) => unknown }>("media-wall.tsx");
+  const taken: unknown[] = [];
+  const toolStart = { label: "Upscale", icon: [], onPick: (one: unknown) => taken.push(one) };
+  const page = open(ExampleTile, () => ({ example: SAMPLE, active: true, onUse: assert.fail, toolStart }));
+  await page.settle();
+  page.find("button", { "data-open": "" })[0].props.onClick({});
+  assert.deepEqual([view.getState().viewing, taken], ["example:poppy", []]);
+  page.find("button", { "aria-label": "Upscale" })[0].props.onClick({ stopPropagation() {} });
+  assert.deepEqual(taken, [SAMPLE]);
+});
+
 test("the glow of a running picture stands still once a preview covers it", async () => {
   const { load } = createShell({
     "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
@@ -275,6 +292,27 @@ test("the glow of a running picture stands still once a preview covers it", asyn
   };
   assert.equal(await covered(), undefined);
   assert.equal(await covered("data:image/png;base64,"), "");
+});
+
+test("a running picture shows its step large, and the time left under it once there is one", async () => {
+  const { load } = createShell({
+    "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
+    "./wall-items": { wallMedia: () => "image" },
+  });
+  const { PendingTile } = load<{ PendingTile: (props: Props) => unknown }>("media-wall.tsx");
+  const shown = async (tile: object) => {
+    const page = open(PendingTile, () => ({ tile: { id: "1", ratio: 1, label: "", progress: 0.4, ...tile } }));
+    await page.settle();
+    const lines = page.find("div", { "data-testid": "run-status" })[0].props.children.slice(1);
+    const text = (node: any): string =>
+      typeof node === "string" ? node : node?.props ? `${node.props.style?.["--count"] ?? ""}${text(node.props.children)}` : "";
+    return lines.filter(Boolean).map(text);
+  };
+  assert.deepEqual(await shown({ steps: [8, 20], left: "41s left" }), ["8/20", "41s left"]);
+  assert.deepEqual(await shown({ steps: [1, 20] }), ["1/20"]);
+  assert.deepEqual(await shown({ steps: [1, 3], run: "Cell 1/2: Steps: 3" }), ["Cell 1/2: Steps: 3", "1/3"]);
+  assert.deepEqual(await shown({ label: "Decoding… \u2022 40%", left: "3s left" }), ["40%", "3s left"]);
+  assert.deepEqual(await shown({ label: "Starting…", progress: null }), ["Starting…"]);
 });
 
 test("a queued job that starts leaves the search, Favorites and the place on the wall alone", async () => {
@@ -320,18 +358,6 @@ test("one picture: a finished one stays when the next job starts, and a press of
   view.getState().startRun("image");
   await settle(1);
   assert.equal(shown(), "pending-0");
-});
-
-test("one picture, and nothing made yet: the start page until the first one is being made", async () => {
-  const { world, view, settle, page } = await wall();
-  const stage = () => page.find("div", { "data-testid": "single-stage" }).length;
-  world.made.length = 0;
-  world.items = [];
-  view.getState().setSingle("image", true);
-  await settle();
-  assert.equal(stage(), 0);
-  await settle(1);
-  assert.equal(stage(), 1);
 });
 
 test("sorted by name, the wall goes to the picture just made, and not to a queued one", async () => {

@@ -504,13 +504,31 @@ class _Warnings:
         return self._logger.warning(text, *args, **kwargs)
 
 
-def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch):
-    """A planner throw before devices are priced still launches (the pin gate reads the device count)."""
+# The first step of the planner, and one just before it prices the devices.
+@pytest.mark.parametrize("step", ["_gguf_read_bytes", "_sysmem_fallback_risk"])
+@pytest.mark.parametrize("launch", ["plain", "qwen4", "parked_chats", "nemochonk"])
+def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch, step, launch):
+    """The launch reads values the planner sets, so each needs one before a planner throw (#28908)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from core.inference import llama_cpp
     from test_llama_cpp_placement import _backend, _launch
 
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
+    n_parallel, extra_args, n_ctx = 1, None, 0
+    if launch == "nemochonk":
+        backend._architecture, n_ctx = "nemochonk", 8192
+    elif launch == "qwen4":
+        backend._is_qwen4_model = lambda _path: True
+        backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+    elif launch == "parked_chats":
+        n_parallel, extra_args = 4, ["--preempt-ram", "1024"]
+        backend.probe_server_capabilities = lambda _binary = None: {
+            "found": True,
+            "supports_kv_unified": True,
+        }
+        monkeypatch.setattr(llama_cpp._preempt, "parking_planned", lambda *_a, **_kw: True)
+        monkeypatch.setattr(llama_cpp._preempt, "host_can_park", lambda *_a: True)
+        monkeypatch.setattr(llama_cpp._preempt, "resident_cap_possible", lambda **_kw: True)
 
     warnings = []
     monkeypatch.setattr(
@@ -518,15 +536,23 @@ def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch):
         "logger",
         _Warnings(llama_cpp.logger, warnings),
     )
+    answer = {"_gguf_read_bytes": 1024, "_sysmem_fallback_risk": False}[step]
 
     def boom(*_args, **_kwargs):
         # Fails until the planner has given up: the real method never raises, so a later question is answered.
         if not any("GPU selection failed" in text for text in warnings):
             raise RuntimeError("injected")
-        return False
+        return answer
 
-    backend._sysmem_fallback_risk = boom
-    launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1)
+    monkeypatch.setattr(backend, step, boom)
+    launched = _launch(
+        backend,
+        gguf,
+        speculative_type = "off",
+        n_ctx = n_ctx,
+        n_parallel = n_parallel,
+        extra_args = extra_args,
+    )
     assert any("GPU selection failed" in text for text in warnings), "the planner never failed"
     assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]
 
@@ -871,6 +897,13 @@ POOL = {"LLAMA_MOE_CPU_POOL": "1", "GGML_CPU_EXPERT_PIN": "0"}
 SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 
+@pytest.fixture
+def _linux(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_moe_cpu_pool_workers", lambda: None)
+
+
+@pytest.mark.usefixtures("_linux")
 def test_planned_cpu_share_gets_cpu_pool():
     assert _pin(SHARE_CMD, cpu_share = True) == POOL
     assert _pin([*QWEN4_CMD, "--moe-cache-cpu-share=0.75"], cpu_share = True) == POOL
@@ -887,6 +920,7 @@ def test_cpu_pool_needs_a_positive_share_in_argv(tail):
 
 
 @pytest.mark.parametrize("value", ["0", "off", "false"])
+@pytest.mark.usefixtures("_linux")
 def test_cpu_pool_kill_switch(value):
     assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": value}) is None
     assert (
@@ -895,6 +929,7 @@ def test_cpu_pool_kill_switch(value):
     assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_DOWN_OVERLAP": value}) == POOL
 
 
+@pytest.mark.usefixtures("_linux")
 def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
     def run():
         return lc._cuda_pin_env(
@@ -918,6 +953,7 @@ def test_inherited_cpu_pool_value_wins(value):
 
 
 @pytest.mark.parametrize("value", ["0", "", "1"])
+@pytest.mark.usefixtures("_linux")
 def test_inherited_expert_pin_wins(value):
     env = {"GGML_CPU_EXPERT_PIN": value}
     assert _pin(SHARE_CMD, env, cpu_share = True) == {"LLAMA_MOE_CPU_POOL": "1", **env}
@@ -928,6 +964,51 @@ def test_expert_pin_only_with_our_pool():
     # No pool from Studio, no pin setting: the user's own pool and launches without a share stay as they are.
     assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
     assert "GGML_CPU_EXPERT_PIN" not in (_pin(QWEN4_CMD, qwen4 = True) or {})
+
+
+@pytest.mark.parametrize(
+    "cores, logical, fast, allowed, workers",
+    [
+        (4, 4, 4, None, 1),
+        (6, 6, 6, None, 3),
+        (8, 8, 8, None, 5),
+        # Cores that are slower do no work: Core Ultra 5 225, 5 245K and 7 265K.
+        (10, 10, 6, None, 6),
+        (14, 14, 6, None, 6),
+        (20, 20, 8, None, 8),
+        (24, 24, 24, None, 8),
+        # A second thread for each core, or for the fast ones.
+        (8, 16, 8, None, None),
+        (24, 32, 8, None, None),
+        # A container or an affinity mask with fewer CPUs.
+        (8, 8, 8, 4, None),
+        (None, 8, None, None, None),
+    ],
+)
+def test_workers_leave_cores_free_without_hyper_threading(
+    monkeypatch, cores, logical, fast, allowed, workers
+):
+    import psutil
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical = True: cores)
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: logical)
+    monkeypatch.setattr(lc.os, "sched_getaffinity", lambda _pid: {0}, raising = False)
+    monkeypatch.setattr(lc, "_restricted_cpu_count", lambda *_a: allowed)
+    monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: fast)
+    assert lc._moe_cpu_pool_workers() == workers
+    number = {} if workers is None else {"LLAMA_MOE_CPU_POOL_THREADS": str(workers)}
+    assert _pin(SHARE_CMD, cpu_share = True) == {**POOL, **number}
+    # A number, the workers or the switch set by hand, and launches without workers, get none.
+    mine = {"LLAMA_MOE_CPU_POOL_THREADS": "4"}
+    assert _pin(SHARE_CMD, dict(mine), cpu_share = True) == {**POOL, **mine}
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
+    assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": "0"}) is None
+    assert _pin(SHARE_CMD) is None
+    # CPU misses turned on by hand: as without this rule.
+    assert "LLAMA_MOE_CPU_POOL_THREADS" not in _pin(
+        SHARE_CMD, {"LLAMA_MOE_CPU_MISS": "1"}, cpu_share = True
+    )
 
 
 @pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
@@ -1275,6 +1356,7 @@ PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
 @pytest.fixture
 def miss_lib(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_moe_cpu_pool_workers", lambda: None)
     (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
     return tmp_path
 

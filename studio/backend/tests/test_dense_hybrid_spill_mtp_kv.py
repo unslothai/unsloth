@@ -17,6 +17,7 @@ from test_kv_step_auto_planner import _clean_kv_env  # noqa: F401, E402
 from test_llama_cpp_placement import _discrete_linux_host, _pinned_host_ram  # noqa: F401, E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_planner  # noqa: E402
 
 # Qwen3.8-27B on 16 GB: f16 and q8_0 both hold the 32K floor only by spilling.
 _PLANS = {None: 32768, "q8_0": 32768}
@@ -29,7 +30,7 @@ def _pick(
     spills = _SPILLS,
     target = 131072,
 ):
-    return lc._kv_step_pick(
+    return load_planner.pick_kv_type(
         plans.get,
         target,
         ("q8_0",),

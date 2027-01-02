@@ -170,7 +170,10 @@ async def _installed_loras(caller: Caller, picks: list[LoraPick]) -> list[dict[s
     installed = {l.id: l for l in loaded_loras(await route_json("GET", LORAS_ROUTE, caller = caller))}
     unknown = [pick.id for pick in picks if pick.id not in installed]
     if unknown:
-        available = ", ".join(list(installed)[:24]) or "none for the loaded image model"
+        available = ", ".join(list(installed)[:24]) or (
+            "none for the loaded image model (an INT8 or FP8 model takes a LoRA only when it is loaded with it, "
+            "on the Images page)"
+        )
         raise ToolError(f"Unknown LoRA {', '.join(unknown)}. Available: {available}.")
     specs = []
     for pick in picks:
@@ -181,7 +184,10 @@ async def _installed_loras(caller: Caller, picks: list[LoraPick]) -> list[dict[s
 
 async def generate_image(
     prompt: str,
-    negative_prompt: Optional[str] = None,
+    negative_prompt: Annotated[
+        Optional[str],
+        Field(description = "What to avoid; left out, the model's own text, empty for none."),
+    ] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     steps: Optional[int] = None,

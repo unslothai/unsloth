@@ -6,6 +6,9 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Union
 
+# uvicorn drops an idle connection after 5 s. A script that pauses that long sends its next request into the close.
+KEEP_ALIVE_S = 75
+
 
 @lru_cache(maxsize = 1)
 def _shutdown_quiet_h11_protocol() -> Union[type, None]:
@@ -24,6 +27,12 @@ def _shutdown_quiet_h11_protocol() -> Union[type, None]:
             if conn is not None and conn.our_state in terminal_states:
                 return
             super().data_received(data)
+
+        def shutdown(self) -> None:
+            super().shutdown()
+            # asyncio waits 30 s for a TLS client to answer the close; a sleeping script never does.
+            if self.scheme == "https" and self.transport.is_closing():
+                self.loop.call_later(1, self.transport.abort)
 
     return _ShutdownQuietH11Protocol
 

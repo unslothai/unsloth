@@ -38,6 +38,7 @@ import {
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
+import { isImeKey } from "@/lib/ime-key";
 
 const LIST_PANEL = "w-[min(30rem,calc(100vw-32px))] gap-0 p-1.5";
 const CHIP =
@@ -307,7 +308,7 @@ const AnnotationRow: FC<{
             onChange={(event) => setDraft(event.target.value)}
             onBlur={save}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) {
+              if (isImeKey(event.nativeEvent)) {
                 return;
               }
               if (event.key === "Enter") {

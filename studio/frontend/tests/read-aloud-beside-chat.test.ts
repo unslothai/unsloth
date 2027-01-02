@@ -113,7 +113,7 @@ test("Keep multiple models loaded is read from every status, not only after Sett
 test("the Audio page shows and runs its own speech model, not the chat model", () => {
   assert.match(
     audioPage,
-    /const view = await describeAudioSlot\(\s*next,\s*\(model\) =>\s*getInferenceStatus\(undefined, model\),\s*selectedSpeaker\.current,\s*\);[\s\S]*?setAudioSlotModel\(view\.slotModel, view\.slotLabel\);\s*setStatus\(view\.status\);/,
+    /const view = await describeAudioSlot\(\s*next,\s*\(model\) =>\s*getInferenceStatus\(undefined, model\),\s*selectedSpeaker\.current,\s*\);[\s\S]*?setAudioSlotModel\(view\.slotModel, view\.slotLabel, view\.status\.model_ref \?\? null\);\s*storyModelIs\(view\.status\.active_model \?\? null\);\s*setStatus\(view\.status\);/,
   );
   // Requests naming no model reach the active one, here the chat model.
   assert.match(

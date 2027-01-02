@@ -141,9 +141,9 @@ def _residency_map(path: str) -> Any:
     if not sys.platform.startswith("linux") or not _switch_on(PREFETCH_SKIP_CACHED_ENV):
         return None
     try:
-        import mmap
+        from utils.large_file_maps import private_view
         with open(path, "rb") as handle:
-            return mmap.mmap(handle.fileno(), 0, access = mmap.ACCESS_COPY)
+            return private_view(handle.fileno(), os.path.getsize(path))
     except Exception:  # noqa: BLE001
         return None
 
@@ -901,6 +901,7 @@ def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
     """Windows counts the ring's device copies on an integrated GPU against RAM plus page file."""
     from utils.hardware import rocm_windows_apu_own_free_bytes
 
+    from .llama_cpp import _windows_pagefile_state
     from .safetensors_pread import pressure_decision
     from .windows_free_pages import _RESERVE_MIB
 
@@ -909,6 +910,10 @@ def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
         commit = _commit_room_mib()
         if commit is not None and commit - (nbytes >> 20) >= _RESERVE_MIB:
             return True, f"{own / 1024**3:.1f} GiB of the GPU's own memory are free"
+        pagefile = _windows_pagefile_state()
+        # A page file that was not read may still grow.
+        if commit is not None and pagefile is not None and not pagefile.partly_unread:
+            return False, f"Windows can only promise {commit / 1024:.1f} GiB more"
     pressure, reason = pressure_decision(nbytes)
     return not pressure, reason
 

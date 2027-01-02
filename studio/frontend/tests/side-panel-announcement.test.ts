@@ -23,7 +23,7 @@ test("the Create card and its popup wait until the side panel card is closed", a
   const news = await readSrcAsync("features/create/create-news.tsx");
   assert.match(news, /const ready = useSidePanelIntroDone\(\);/);
   assert.match(news, /if \(!active \|\| onboarding \|\| !ready \|\|/);
-  assert.match(news, /, reimagined`/);
+  assert.match(news, /title: "Meet Unsloth Creative Studio"/);
   assert.match(await readSrcAsync("features/create/create-announcement.tsx"), /onDismiss=\{skipNews\}/);
 });
 

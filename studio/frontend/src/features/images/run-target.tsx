@@ -25,7 +25,7 @@ import type { ExternalModelOption } from "@/features/model-picker/components/mod
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { cn } from "@/lib/utils";
 import type { ComputerLoadControl } from "./computer-models-api";
-import { type ComputerModels, loadChoice, loadingLine, mayUnloadNote, parseLoadChoice } from "./lib/computer-models";
+import { type ComputerModels, computerProblems, findOffer, loadChoice, loadingLine, mayUnloadNote, parseLoadChoice } from "./lib/computer-models";
 import {
   choiceOptionLabel,
   type ConnectedImageModel,
@@ -37,7 +37,6 @@ import {
 
 const LOCAL = "local";
 const LOADING = "loading";
-const NO_MODEL = "No image model is loaded. Pick one to load it there.";
 const isComputer = (model: ExternalModelOption) => model.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
 
 function byProvider(models: readonly ExternalModelOption[]) {
@@ -86,7 +85,8 @@ export function RunTarget({
     useSettingsDialogStore.getState().openConnectionSettings(newConnectionRequest(REMOTE_UNSLOTH_PROVIDER_TYPE));
   const computers = models.filter(isComputer);
   const providers = models.filter((model) => !isComputer(model));
-  const lost = lostComputer(unreachable, value);
+  const silent = computerProblems(unreachable, downloaded);
+  const lost = lostComputer(silent, value);
   const offKey = (computer: UnreachableComputer) => `off:${computer.provider_id}`;
   const offered = (providerId: string) => downloaded?.find((computer) => computer.provider_id === providerId);
   const { load, failed } = loads;
@@ -131,7 +131,7 @@ export function RunTarget({
           onValueChange={(id) => {
             const toLoad = parseLoadChoice(id);
             if (toLoad) {
-              const model = offered(toLoad.providerId)?.models.find((m) => m.id === toLoad.modelId);
+              const model = findOffer(downloaded, toLoad);
               if (model) onLoad(toLoad.providerId, model);
             } else if (id === LOCAL) onLocal();
             else if (id === "add") openConnections();
@@ -167,26 +167,23 @@ export function RunTarget({
                       {loadable(model.providerId)}
                     </Fragment>
                   ))}
-                  {unreachable.map((computer) => {
-                    const problem = offered(computer.provider_id) ? NO_MODEL : computer.problem;
-                    return (
-                      <Fragment key={offKey(computer)}>
-                        <SelectItem
-                          value={offKey(computer)}
-                          textValue={computer.provider_name}
-                          title={problem}
-                          disabled
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <HugeiconsIcon icon={ComputerIcon} className="size-3.5 shrink-0" />
-                            <span className="shrink-0">{computer.provider_name}</span>
-                            <span className="truncate text-muted-foreground">{problem}</span>
-                          </span>
-                        </SelectItem>
-                        {loadable(computer.provider_id)}
-                      </Fragment>
-                    );
-                  })}
+                  {silent.map((computer) => (
+                    <Fragment key={offKey(computer)}>
+                      <SelectItem
+                        value={offKey(computer)}
+                        textValue={computer.provider_name}
+                        title={computer.problem}
+                        disabled
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <HugeiconsIcon icon={ComputerIcon} className="size-3.5 shrink-0" />
+                          <span className="shrink-0">{computer.provider_name}</span>
+                          <span className="truncate text-muted-foreground">{computer.problem}</span>
+                        </span>
+                      </SelectItem>
+                      {loadable(computer.provider_id)}
+                    </Fragment>
+                  ))}
                 </SelectGroup>
               )}
               {byProvider(providers).map((rows) => (
@@ -246,7 +243,7 @@ export function RunTarget({
             <p role={lost ? "status" : undefined} className="text-ui-12 leading-snug text-muted-foreground">
               {hosted
                 ? runNote(hosted)
-                : `${lost?.provider_name}: ${lost && offered(lost.provider_id) ? NO_MODEL : lost?.problem}`}
+                : `${lost?.provider_name}: ${lost?.problem}`}
             </p>
           )}
     </div>

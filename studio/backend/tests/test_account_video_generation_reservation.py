@@ -167,9 +167,11 @@ def test_the_real_backend_records_the_account_inside_the_locked_reservation():
     backend._resolve_references = lambda *a, **k: None
     backend._resolve_flow_shifts = lambda *a, **k: (None, None)
     seen = {}
+    started = threading.Event()
 
     def worker(**kwargs):
         seen["at_start"] = backend.generate_job_account()
+        started.set()
 
     backend._run_generate = worker
     import core.inference.video as video_module
@@ -181,6 +183,7 @@ def test_the_real_backend_records_the_account_inside_the_locked_reservation():
         run_as(BOB, functools.partial(backend.begin_generate, prompt = "p", steps = 5))
     finally:
         video_module.validate_video_request_shape = original
+    assert started.wait(20)
     assert seen["at_start"] == BOB.account_id
     assert backend.generate_job_account() == BOB.account_id
 

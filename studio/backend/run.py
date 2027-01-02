@@ -677,6 +677,8 @@ def _print_cloudflare_line(
     loopback_host: str = "127.0.0.1",
     remote_access_starting: bool = False,
 ) -> None:
+    global _cloudflare_line_shown
+    _cloudflare_line_shown = True
     from startup_banner import stdout_supports_color
 
     accent = "\033[38;5;150;1m"
@@ -710,7 +712,12 @@ def _print_cloudflare_line(
                     warn,
                 )
         return
-    if remote_access_starting:
+    if remote_access_starting or _cloudflare_pending:
+        if _cloudflare_pending:
+            _emit(
+                "  Cloudflare tunnel: waiting for Cloudflare to publish the link, which can take "
+                "many minutes. The link is printed here as soon as it works."
+            )
         if _public_reachable is True:
             _emit(
                 "  The raw port is also reachable from the public internet (see the "
@@ -1699,7 +1706,10 @@ def _publish_cloudflare_url(app_state, cloudflare_url: "Optional[str]") -> None:
 _public_reachable = None
 
 _cloudflare_requested = False
+_cloudflare_pending = False
+_cloudflare_line_shown = False
 _cloudflare_flag = None
+_on_secure_link_wait = None
 
 
 _DEFAULT_FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -2226,6 +2236,54 @@ def _cloudflare_tunnel_should_start(
     if secure:
         return True
     return is_wildcard_host(host) and not api_only
+
+
+def _start_launch_tunnel(port: int, host: str, *, origin_host: str, secure: bool) -> None:
+    global _cloudflare_pending, _cloudflare_line_shown
+    from threading import Event, Thread
+
+    _cloudflare_pending = _cloudflare_line_shown = False
+    settled = Event()
+
+    def _waiting() -> None:
+        global _cloudflare_pending
+        if secure:
+            print(
+                "Cloudflare has not published the secure link yet, which can take many minutes. "
+                "Unsloth keeps waiting for it. Press Ctrl+C to stop.",
+                file = sys.stderr,
+                flush = True,
+            )
+            if _on_secure_link_wait is not None:
+                _on_secure_link_wait()
+            return
+        _cloudflare_pending = True
+        settled.set()
+
+    def _start() -> None:
+        global _cloudflare_pending
+        try:
+            from cloudflare_tunnel import ADDRESS_WAIT, start_studio_tunnel
+            start_studio_tunnel(
+                port,
+                managed_by = "launch",
+                origin_host = origin_host,
+                address_wait = ADDRESS_WAIT,
+                on_address_wait = _waiting,
+            )
+        except Exception as e:
+            logger.debug("Cloudflare tunnel skipped: %s", e)
+        late, _cloudflare_pending = _cloudflare_pending, False
+        settled.set()
+        if late and _cloudflare_line_shown and not (_shutdown_event and _shutdown_event.is_set()):
+            _print_cloudflare_line(loopback_host = _loopback_bind_host_for(host))
+
+    if secure:
+        _start()
+        return
+    Thread(target = _start, name = "cloudflare-launch", daemon = True).start()
+    while not settled.wait(0.5):
+        pass
 
 
 async def _hold_ipv6_loopback(protocol_factory, server, host: str, backlog: int):
@@ -2913,7 +2971,7 @@ def run_server(
                 cleanup.cancel()
 
     # Custom h11 class avoids Windows shutdown LocalProtocolError: utils/uvicorn_h11_shutdown.py
-    from utils.uvicorn_h11_shutdown import uvicorn_http_protocol
+    from utils.uvicorn_h11_shutdown import KEEP_ALIVE_S, uvicorn_http_protocol
 
     config_kwargs = dict(
         host = host,
@@ -2922,6 +2980,7 @@ def run_server(
         access_log = False,
         server_header = False,
         http = uvicorn_http_protocol(),
+        timeout_keep_alive = KEEP_ALIVE_S,
     )
     # Trust proxy headers selectively, or any loopback peer sets request.client.
     from utils.forwarded_headers import uvicorn_forwarded_kwargs, wrap_direct_server
@@ -3135,14 +3194,18 @@ def run_server(
 
     if _cloudflare_enabled:
         try:
-            from cloudflare_tunnel import start_studio_tunnel
-            start_studio_tunnel(
+            _start_launch_tunnel(
                 port,
-                managed_by = "launch",
+                host,
                 origin_host = app.state.server_request_host,
+                secure = secure,
             )
-        except Exception as e:
-            logger.debug("Cloudflare tunnel skipped: %s", e)
+        except KeyboardInterrupt:
+            print("\nShutting down...", file = sys.stderr, flush = True)
+            _graceful_shutdown(_server)
+            _shutdown_event.set()
+            _wait_for_server_shutdown()
+            sys.exit(130)
 
     from cloudflare_tunnel import close_studio_tunnel_lifecycle
 

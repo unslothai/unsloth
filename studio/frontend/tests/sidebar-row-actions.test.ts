@@ -103,7 +103,7 @@ test("a chat row reserves one gutter, whatever its state", () => {
 test("double-clicking a chat title opens the Rename chat dialog", () => {
   assert.match(
     APP_SIDEBAR,
-    /onDoubleClick=\{\(event\) => \{\n\s*event\.preventDefault\(\);\n\s*event\.stopPropagation\(\);\n\s*openRenameChat\(item\);\n\s*\}\}/,
+    /onDoubleClick=\{\(event\) => \{\n\s*event\.preventDefault\(\);\n\s*event\.stopPropagation\(\);\n\s*latest\.current\.openRenameChat\(item\);\n\s*\}\}/,
   );
 });
 

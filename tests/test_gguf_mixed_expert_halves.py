@@ -21,6 +21,7 @@ def _stack(
     first,
     second,
     device = "cpu",
+    K = K,
 ):
     from unsloth_zoo.gguf_kernels import GGMLType, dequantize_reference
     from unsloth_zoo.gguf_kernels.testing import random_packed
@@ -78,6 +79,29 @@ def test_grouped_product(pair, transpose_b, device):
     w = dense[owner]
     want = torch.einsum("mk,mnk->mn" if transpose_b else "mn,mnk->mk", x.float(), w)
     assert got.dtype == dtype and got.shape == want.shape
+    torch.testing.assert_close(got.float(), want, rtol = 0, atol = 2e-2 * float(want.abs().max()))
+
+
+def test_a_written_token_does_not_copy_the_stack(monkeypatch):
+    _skip()
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda() or torch.version.cuda is None:
+        pytest.skip("needs an NVIDIA GPU")
+    from unsloth.kernels import packed_experts_cuda as few
+
+    monkeypatch.setattr(few, "_ENV", "all")
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(False) else torch.float16
+    param, dense = _stack("IQ2_XXS", "IQ2_XS", device = "cuda", K = 2048)
+    counts = torch.tensor([1, 0, 2, 0, 0], device = "cuda")
+    x = torch.randn(3, 2048, device = "cuda", dtype = dtype)
+    copied, copies = param._halves, []
+    monkeypatch.setattr(type(param), "_halves", lambda self, c: copies.append(1) or copied(c))
+    before = few.STATS["calls"]
+    with torch.no_grad():
+        got = param.packed_grouped_mm(x, counts, True)
+    assert few.STATS["calls"] - before == 2 and not copies
+    want = torch.einsum("mk,mnk->mn", x.float(), dense[torch.tensor([0, 2, 2])])
     torch.testing.assert_close(got.float(), want, rtol = 0, atol = 2e-2 * float(want.abs().max()))
 
 

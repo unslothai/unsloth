@@ -179,14 +179,14 @@ def test_no_row_is_dead_on_arrival(label, reqs):
 # Checked per source: studio.txt and pyproject[studio] mirror, so a global check hides a lost row.
 WOA_ROWS_BY_SOURCE = {
     "extras.txt": {"av": "split", "soxr": "dropped"},
-    "no-torch-runtime.txt": {"pymupdf": "split", "sqlite-vec": "dropped"},
+    "no-torch-runtime.txt": {"sqlite-vec": "dropped"},
     "constraints.txt": {
         "av": "split",
         "pandas": "split",
         "pyarrow": "split",
     },
-    "studio.txt": {"pandas": "split", "pymupdf": "split"},
-    "pyproject[studio]": {"pandas": "split", "pymupdf": "split"},
+    "studio.txt": {"pandas": "split"},
+    "pyproject[studio]": {"pandas": "split"},
     "pyproject[triton]": {"triton-windows": "split"},
     "pyproject[windows]": {"xformers": "dropped"},
 }
@@ -342,6 +342,15 @@ def test_x64_python_on_an_arm64_pc_gets_the_x64_pandas_and_pyarrow(
             ), "no version fits both"
     names = lambda some: sorted(r.name for r in some if r.name not in ("pandas", "pyarrow"))
     assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
+
+
+def test_studio_takes_the_fixed_pyarrow_where_it_has_a_wheel():
+    # PyArrow before 26.0.1 bundles the old Brotli decoder.
+    for plat, py, env in ENVS:
+        pins = [str(r.specifier) for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
+        fixed = plat[0] != "win32" and tuple(map(int, py.split("."))) >= (3, 11)
+        if plat != WOA:
+            assert pins == ["==26.0.1" if fixed else "==23.0.1"], (plat, py)
 
 
 def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():

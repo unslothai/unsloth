@@ -13,8 +13,9 @@ WORKFLOWS = REPO / ".github" / "workflows"
 # Use pip-cache-restore/save: setup-python's `cache: 'pip'` saves on PR refs and evicts main's entry.
 PIP_CACHE_JOBS = {
     ("consolidated-tests-ci.yml", "consolidated"),
-    # Read-only borrower of consolidated's pip cache: restores, never saves.
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
+    ("consolidated-tests-ci.yml", "affected-zoo"),
+    ("consolidated-tests-ci.yml", "recorded-zoo"),
     ("consolidated-tests-ci.yml", "llama-cpp-smoke"),
     ("mlx-ci.yml", "dispatch"),
     ("notebooks-ci.yml", "api-introspect"),
@@ -30,6 +31,8 @@ PARTIAL_SAVE_JOBS = {("prebuilt-cuda-wheels.yml", "warm")}
 # Mirrors READ_ONLY_BORROWERS (owner side).
 PIP_CACHE_READ_ONLY_JOBS = {
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
+    ("consolidated-tests-ci.yml", "affected-zoo"),
+    ("consolidated-tests-ci.yml", "recorded-zoo"),
 }
 
 HEAVY = re.compile(

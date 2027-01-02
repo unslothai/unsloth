@@ -771,7 +771,7 @@ def test_every_start_of_the_server_drops_the_refused_exe_first(studio):
     ]
     starts = [i for i, line in enumerate(lines) if line.endswith("run_server(**run_kwargs)")]
     assert len(starts) == 2
-    assert all(lines[i - 1] == "_drop_refused_shim()" for i in starts)
+    assert all("_drop_refused_shim()" in lines[i - 3 : i] for i in starts)
 
 
 @pytest.mark.parametrize("winerror", POLICY_WINERRORS)
@@ -1065,7 +1065,9 @@ def real_venv(tmp_path_factory):
     site_packages = next(iter(root.glob("lib/python*/site-packages")), None) or (
         root / "Lib" / "site-packages"
     )
-    return python, site_packages
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("PYTHONPATH", raising = False)  # it may hold this checkout with its unsloth_cli
+        yield python, site_packages
 
 
 def test_orphaned_install_metadata_is_not_a_runnable_cli(monkeypatch, studio, real_venv):

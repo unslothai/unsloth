@@ -16,7 +16,8 @@ WORKER = Path(__file__).with_name("_ddp_token_rows_worker.py")
     sys.platform == "win32",
     reason = "torchrun's rendezvous needs libuv, which Windows torch builds lack",
 )
-def test_token_rows_train_on_two_ranks(tmp_path):
+@pytest.mark.parametrize("model", ["qwen3", "gemma3n"])
+def test_token_rows_train_on_two_ranks(tmp_path, model):
     for package in ("torch", "trl", "peft", "datasets"):
         pytest.importorskip(package)
     from tests._rendezvous_port import free_port
@@ -31,7 +32,7 @@ def test_token_rows_train_on_two_ranks(tmp_path):
         PYTHONPATH = os.pathsep.join([str(WORKER.parents[1]), env.get("PYTHONPATH", "")]),
     )
     command = [sys.executable, "-m", "torch.distributed.run", "--nproc-per-node", "2"]
-    command += ["--master-port", str(free_port()), str(WORKER), str(tmp_path)]
+    command += ["--master-port", str(free_port()), str(WORKER), str(tmp_path), model]
     proc = subprocess.run(
         command, env = env, cwd = tmp_path, capture_output = True, text = True, timeout = 900
     )

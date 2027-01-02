@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { LibraryItem } from "@/features/library/api";
-import { usePlayback } from "@/features/library/audio-playback";
+import { usePlaybackOf } from "@/features/library/audio-playback";
 import { cn } from "@/lib/utils";
 import { useItemOutline } from "../records/record-sound";
 import { Wave } from "./wave";
@@ -29,15 +29,14 @@ export function ItemWave({
   className,
 }: { item: LibraryItem; height: number; className?: string }) {
   const [box, sound] = useSeenSound(item);
-  const { track, playing, ended } = usePlayback();
-  const loaded = track?.id === item.id && !ended;
+  const playback = usePlaybackOf(item.id);
   return (
     <span ref={box} aria-hidden={true} className={cn("block", className)}>
       <Wave
         sound={sound}
         length={item.audio?.durationS ?? item.media?.durationS ?? null}
-        loaded={loaded}
-        playing={loaded && playing}
+        loaded={playback !== "off"}
+        playing={playback === "playing"}
         height={height}
         name={item.name}
       />

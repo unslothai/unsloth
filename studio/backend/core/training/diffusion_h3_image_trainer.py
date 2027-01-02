@@ -568,13 +568,30 @@ def _open_h3_image_cache(
         return None
 
 
+def _flattened_key(path: str) -> tuple[str, ...]:
+    from PIL import Image
+
+    from core.inference.mcp_images import flatten_background
+
+    try:
+        with Image.open(path) as im:
+            changed = im.mode.startswith("I;16") or flatten_background(im) is not None
+    except Exception:  # noqa: BLE001 -- load_picture raises the real error
+        return ()
+    return ("flat",) if changed else ()
+
+
 def _picture_key(pcache, path: str, resolution: int) -> Optional[str]:
     """The canvas follows from the picture's bytes and the resolution, so the key needs only those."""
     if pcache is None:
         return None
     try:
         return pcache.entry_key(
-            "h3img", _H3_IMAGE_LATENT_CACHE_VERSION, str(path), f"r{int(resolution)}"
+            "h3img",
+            _H3_IMAGE_LATENT_CACHE_VERSION,
+            str(path),
+            f"r{int(resolution)}",
+            *_flattened_key(path),
         )
     except OSError:
         # load_picture raises the real error for an unreadable picture.

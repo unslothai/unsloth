@@ -12,7 +12,7 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Literal, Optional
 from loggers import get_logger
 from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
@@ -23,7 +23,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
-from core.inference.diffusion_prequant import cached_prequant_stands_in
+from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
@@ -66,7 +66,6 @@ _task_classify_sort_key = _catalog_classification._task_classify_sort_key
 # core.inference.llama_cpp imports this; without it the probe wrongly reports buildable.
 _video_family_buildable = _catalog_classification._video_family_buildable
 # Kept importable for downstream users of routes.models.
-_H3_DENOISER_GGUF_PREFIXES = _catalog_classification._H3_DENOISER_GGUF_PREFIXES
 _LOADABLE_MEDIA_GGUF_TASKS = _catalog_classification._LOADABLE_MEDIA_GGUF_TASKS
 _MAX_TASK_CLASSIFY_GGUFS = _catalog_classification._MAX_TASK_CLASSIFY_GGUFS
 _PLACEHOLDER_DIFFUSION_GGUF_ARCHS = _catalog_classification._PLACEHOLDER_DIFFUSION_GGUF_ARCHS
@@ -323,6 +322,7 @@ from models import (
 from models.models import (
     AddScanFolderRequest,
     BrowseEntry,
+    BrowseFile,
     BrowseFoldersResponse,
     BrowsePlace,
     ExportSizeResponse,
@@ -591,10 +591,15 @@ async def remove_scan_folder_endpoint(
     folder_id: int, current_subject: str = Depends(get_current_subject)
 ):
     """Remove a registered custom scan folder."""
-    from storage.studio_db import remove_scan_folder
+    from hub.utils.companion_assets import forget_local_folders
+    from storage.studio_db import list_scan_folders, remove_scan_folder
 
+    folders = await asyncio.to_thread(list_scan_folders)
     removed = await asyncio.to_thread(remove_scan_folder, folder_id)
     if removed:
+        for folder in folders:
+            if folder["id"] == folder_id:
+                await asyncio.to_thread(forget_local_folders, folder["path"])
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 
@@ -1130,6 +1135,14 @@ def browse_folders(
         True,
         description = "Probe each folder for model files. Pickers that do not show the hint turn it off.",
     ),
+    files: Annotated[
+        str,
+        Query(
+            max_length = 200,
+            pattern = r"^(?:\.[a-z0-9]+(?:,\.[a-z0-9]+)*)?$",
+            description = "Also list files with these endings, e.g. `.jsonl,.csv`. Owner's UI only.",
+        ),
+    ] = "",
 ):
     """List immediate subdirectories of *path* for the Custom Folders picker.
 
@@ -1152,7 +1165,14 @@ def browse_folders(
     path, managed, media_roots, drive_roots, allowed_roots = _browse_scope(path)
     target = _resolve_logged_browse_target(path, allowed_roots)
 
+    endings = tuple(files.split(",")) if files else ()
+    if endings:
+        from utils.account_context import via_api_key_context
+        account_access.require_installation_owner()
+        if via_api_key_context():
+            raise HTTPException(status_code = 403, detail = "Files are listed in the Unsloth UI.")
     names: list[str] = []
+    found: list[BrowseFile] = []
     truncated = False
     visited = 0
     try:
@@ -1176,15 +1196,22 @@ def browse_folders(
                 if visited > _BROWSE_VISIT_CAP:
                     truncated = True
                     break
+                name = child.name
                 try:
-                    if not child.is_dir():
+                    is_dir = child.is_dir()
+                    if not is_dir and not (
+                        endings and name.lower().endswith(endings) and child.is_file()
+                    ):
                         continue
+                    size = 0 if is_dir else child.stat().st_size
                 except OSError:
                     continue
-                name = child.name
                 if name.startswith(".") and not show_hidden:
                     continue
                 if contains_sensitive_path_component(name):
+                    continue
+                if not is_dir:
+                    found.append(BrowseFile(name = name, size_bytes = size))
                     continue
                 try:
                     resolved_child = os.path.realpath(child.path)
@@ -1205,9 +1232,10 @@ def browse_folders(
         truncated = True
 
     names.sort(key = str.lower)
-    if len(names) > _BROWSE_ENTRY_CAP:
+    found.sort(key = lambda file: file.name.lower())
+    if max(len(names), len(found)) > _BROWSE_ENTRY_CAP:
         truncated = True
-        del names[_BROWSE_ENTRY_CAP:]
+        del names[_BROWSE_ENTRY_CAP:], found[_BROWSE_ENTRY_CAP:]
     entries = [
         BrowseEntry(
             name = name,
@@ -1286,6 +1314,7 @@ def browse_folders(
         current = str(target),
         parent = parent,
         entries = entries,
+        files = found,
         suggestions = [place.path for place in places],
         places = places,
         truncated = truncated,
@@ -2275,6 +2304,16 @@ def _scan_model_remote_code_sync(
         )
 
 
+@router.post("/gguf-review/approve")
+def approve_gguf_review(
+    fingerprint: str = Body(..., embed = True, pattern = r"^[0-9a-f]{64}$"),
+    current_subject: str = Depends(get_current_subject),
+):
+    from utils.security.gguf_scan import approve
+    approve(fingerprint)
+    return {"approved": True}
+
+
 @router.post("/discard-remote-code")
 async def discard_remote_code_download(
     model_name: str = Body(..., embed = True), current_subject: str = Depends(get_current_subject)
@@ -2484,6 +2523,7 @@ def _adapter_gguf_beside(folder: str) -> Optional[str]:
 def _scan_loras_sync(
     resolved_outputs_dir: str, resolved_exports_dir: str, hf_token: Optional[str]
 ) -> List[LoRAInfo]:
+    from core.export.embedding import is_embedding_folder
     from utils.models.checkpoints import parse_adapter_features
 
     lora_list: List[LoRAInfo] = []
@@ -2505,6 +2545,7 @@ def _scan_loras_sync(
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
                 is_decision = _is_decision_folder(model_path),
+                is_embedding = is_embedding_folder(model_path),
             )
         )
 
@@ -2527,6 +2568,7 @@ def _scan_loras_sync(
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
+                is_embedding = is_embedding_folder(model_path),
             )
         )
 
@@ -2538,6 +2580,10 @@ async def scan_diffusion_loras(
     family: Optional[str] = Query(
         default = None, description = "Filter to LoRAs compatible with this diffusion family"
     ),
+    h3_task: Annotated[
+        Optional[Literal["fl2va", "ref2va"]],
+        Query(description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"),
+    ] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """List diffusion image LoRA adapters for the Images workflow.
@@ -2549,7 +2595,7 @@ async def scan_diffusion_loras(
     """
     from core.inference import diffusion_lora
 
-    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family)
+    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family, task = h3_task)
     # Two-expert video models take only high/low-noise pairs, others only single adapters.
     two_expert = diffusion_lora.two_expert_family(family)
     entries = [e for e in entries if bool(e.weight_name_2) == two_expert]
@@ -3089,6 +3135,7 @@ async def delete_finetuned_model(
                 else []
             )
             held += list(getattr(backend, "loaded_repo_ids", tuple)())
+            held += list(getattr(backend, "loaded_files", tuple)())
             if any(h and _loaded_model_matches_deleted_path(str(h), target_path) for h in held):
                 raise HTTPException(
                     status_code = 400,
@@ -3096,7 +3143,10 @@ async def delete_finetuned_model(
                 )
             if any(
                 _loading_model_matches_deleted_path(lid, target_path)
-                for lid in getattr(backend, "loading_repo_ids", tuple)()
+                for lid in (
+                    *getattr(backend, "loading_repo_ids", tuple)(),
+                    *getattr(backend, "loading_files", tuple)(),
+                )
             ):
                 raise HTTPException(
                     status_code = 409,
@@ -3876,7 +3926,7 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"auto sidecar probe failed for '{repo_id}' {quant}: {e}")
 
-            projector = None
+            projector = mmproj = None
             if not disable_vision:
                 try:
                     from core.inference.llama_cpp import LlamaCppBackend as _Be
@@ -3925,12 +3975,14 @@ async def get_kv_cache_estimate(
                         _extract_model_size_b,
                         _is_mtp_model_name,
                         _mla_mtp_auto_enabled,
+                        _small_mtp_stands_down,
+                        _trained_drafter_sidecar,
                     )
+                    from routes.inference import _estimate_sees_a_gpu
 
                     drafter_path, drafter_bytes = _resolve_mtp_drafter(
                         path, search_root = repo_id if is_local else None
                     )
-                    # Auto declines MTP on a sub-3B embedded head (per-token cost regresses); separate drafter exempt
                     _mode = (speculative_type or "").lower()
 
                     _binary_lacks_mtp = not (be.probe_server_capabilities() or {}).get("mtp_token")
@@ -3956,7 +4008,22 @@ async def get_kv_cache_estimate(
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
-                            has_separate_drafter = bool(drafter_path),
+                            # The launch keeps a head that the user trained at every size.
+                            has_separate_drafter = bool(drafter_path)
+                            or _trained_drafter_sidecar(path)[1],
+                            small_pays = not tensor_parallel
+                            and not _small_mtp_stands_down(None)
+                            and be._small_mtp_pays(repo_id, gpus = _estimate_sees_a_gpu())
+                            and be._small_mtp_fits(
+                                path,
+                                mmproj if projector else None,
+                                n_ctx,
+                                _effective_cache_type,
+                                n_parallel,
+                                n_ubatch,
+                                draft_n_max = spec_draft_n_max,
+                                draft_cache_type = spec_draft_cache_type,
+                            ),
                         )
                     ):
                         pass
@@ -4839,7 +4906,10 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
                     # A cached prequant supplies the denoiser only for loads by repo id, not pinned snapshot paths.
-                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
+                    and not (
+                        model_load_id is None
+                        and cached_hosted_files_are_the_model(repo_id, selected)
+                    )
                 )
                 # A partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (
@@ -4921,7 +4991,7 @@ async def delete_cached_model(
     from hub.services.models import deletion
 
     # API-key callers can only name a copy by reference; omitting it acts on the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id, variant, hf_token, resolve_host_path_reference(cache_path) or cache_path
     )
 

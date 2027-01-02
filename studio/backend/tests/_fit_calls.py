@@ -80,7 +80,10 @@ def mispriced_checkpoints(calls: Calls) -> list[tuple[str, str]]:
             ok = got == "_fit_ctx_checkpoints"
         elif got in fit.params:
             # Helpers must not get the whole load's count.
-            callers = [args for name, args in calls.others if name == fit.owner]
+            # The planner is handed the helper by name, along with the placements it calls it for.
+            callers = [
+                args for name, args in calls.others if name == fit.owner or fit.owner in args
+            ]
             ok = bool(callers) and not any(_WHOLE_LOAD_COUNTS & set(args) for args in callers)
         else:
             ok = got.startswith("_subset_ckpts(")

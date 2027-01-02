@@ -12,6 +12,14 @@ import weakref
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     import triton
     import triton.language as tl
 except Exception:
@@ -356,7 +364,7 @@ def _triton_ok(device):
             _TRITON_OK[key] = bool(
                 torch.isfinite(p.float()).all().item() and q.float().eq(1).all().item()
             )
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             return False  # transient, so the verdict is not cached
         except Exception as exc:
             print(
@@ -536,7 +544,7 @@ def _bnb_triton_ok(device):
             torch.cuda.synchronize(device)
             # Adam's first step moves every weight by -lr * sign(g)
             _BNB_OK[key] = bool((p.float() + 1).abs().le(2**-8).all().item())
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             return False
         except Exception as exc:
             print(
@@ -629,7 +637,7 @@ def _bnb_fused_step(
             _seed_for(optimizer, owner, seed, int(step)),
             v_floor = _v_floor_owner(owner, p) is not None,
         )
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         state["step"] -= 1
         raise
     except Exception as error:  # launch failed after the device probe passed: nothing was written
@@ -842,7 +850,7 @@ class _Float32Step:
                     )
                     _round_cuda_(_local(p.detach()), _local(stepped), seed)
                     _count(self.optimizer, "_unsloth_sr_triton_rounds")
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     raise
                 except Exception as error:  # a launch failing after the device probe passed
                     _TRITON_OK[str(p.device)] = False
@@ -1665,7 +1673,7 @@ def _multi_ok(device):
                 print(
                     f"Unsloth: multi-tensor bfloat16 stochastic rounding differs on {device}; one launch per weight."
                 )
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             return False
         except Exception as exc:
             print(
@@ -1771,7 +1779,7 @@ def _multi_adamw_step(optimizer, group, params, states, ts, seed, group_scalars)
         try:
             chunks = _chunk_table(optimizer, device, [x[0].numel() for x in tensors])
             _multi_launch(device, g_dtype, tensors, scalars, chunks, group_scalars)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as exc:
             _MULTI_OK[str(device)] = False
@@ -1851,7 +1859,7 @@ def _fused_adamw_step(optimizer, group, params, seed):
                         BLOCK = _BLOCK,
                         enable_fp_fusion = False,
                     )
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 raise
             except Exception as exc:
                 # Nothing was written for this weight or later ones: undo their step count for the float32 route.
@@ -1944,7 +1952,7 @@ class _MuonRounding:
                     )
                     torch.cuda.synchronize(device)
                 _MUON_OK[key] = bool(p.float().eq(0).all().item())
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 return False
             except Exception as exc:
                 print(
@@ -1982,7 +1990,7 @@ class _MuonRounding:
                         pass
                 _count(optimizer, "_unsloth_sr_muon_fused")
                 return
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 raise
             except Exception as exc:
                 _MUON_OK[str(view.device)] = False

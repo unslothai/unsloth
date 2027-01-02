@@ -26,8 +26,10 @@ import {
 import { usePlatformStore } from "@/config/env";
 import { useT } from "@/i18n";
 import { getCachedModelPath, revealCachedModel } from "@/features/chat";
+import { useMediaGgufHost } from "@/features/media-catalog";
 import {
   formatFootprintBytes,
+  leadingMediaGguf,
   pinCoversId,
   pinKey,
   usePinnedModelsStore,
@@ -750,11 +752,12 @@ export function GgufDownloadCard({
   mediaPage?: MediaStudioPage;
 }) {
   const mediaRuntime = mediaPage !== undefined;
+  const mediaGgufHost = useMediaGgufHost();
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
   const partialsResumable = useHttpPartialsResumable();
   const localVariantPath = showMemoryBar ? null : cachePath?.trim() || null;
-  const { variants, loading, error, refreshError, refresh } =
+  const { variants, defaultVariant, loading, error, refreshError, refresh } =
     useGgufVariantFetchState({
       repoId,
       hfToken,
@@ -807,9 +810,11 @@ export function GgufDownloadCard({
       systemRamGb,
       budgetFraction,
       unifiedLoadBudgetGb,
+      defaultVariant,
     });
   }, [
     variants,
+    defaultVariant,
     gpuGb,
     gpuCount,
     audioCppCardGb,
@@ -848,9 +853,21 @@ export function GgufDownloadCard({
     selectedQuantState.adopted === true &&
     sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
   const first = sortedVariants?.[0];
+  // A stopped download goes on.
+  const mediaStart =
+    mediaPage && sortedVariants && !(first?.partial && !first.downloaded)
+      ? leadingMediaGguf(
+          repoId,
+          sortedVariants,
+          defaultVariant,
+          mediaPage === "images",
+          mediaGgufHost(repoId),
+          true,
+        )
+      : null;
   const start = startQuant
     ? sortedVariants?.find((v) => ggufVariantsMatch(v.quant, startQuant))
-    : undefined;
+    : mediaStart;
   const downloadedForTool = startTool
     ? sortedVariants?.find(
         (v) => v.downloaded && !v.partial && v.audio_tools?.includes(startTool),

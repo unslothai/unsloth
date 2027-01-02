@@ -12,6 +12,14 @@ import time
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "lora_fold_generate",
     "requested_new_tokens",
@@ -589,7 +597,7 @@ def _unfold(model, api, group, stream):
     try:
         api.exact_unfold(group, stream = stream)
         return
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # Retry only while no target is restoring: a second pass would subtract the delta twice.
         if not all(hasattr(t, "restoring") and not t.restoring for t in group):
             raise

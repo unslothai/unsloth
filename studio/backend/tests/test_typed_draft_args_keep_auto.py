@@ -56,7 +56,7 @@ DEFAULTS = [
 ]
 OTHER = [
     a.split()
-    for a in ("--spec-draft-n-max 2", "-ngl 99", "-ngld 0", "-ctkd q8_0 -ctvd q8_0", "-td 4")
+    for a in ("--spec-draft-n-max 4", "-ngl 99", "-ngld 0", "-ctkd q8_0 -ctvd q8_0", "-td 4")
 ]
 MIXED = "-ngl auto --spec-draft-ngl auto --spec-draft-p-min 0.5".split()
 ENV = {"LLAMA_ARG_N_GPU_LAYERS": "20", "LLAMA_ARG_N_GPU_LAYERS_DRAFT": "0"}

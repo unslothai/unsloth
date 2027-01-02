@@ -1032,7 +1032,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
         __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
-        assert seen.get("env") is None
+        assert seen["env"] == mod.child_env_without_native_path_secret()
 
     def test_the_help_probe_gets_the_loader_environment_on_mac(self, monkeypatch, tmp_path):
         binary = tmp_path / "llama-server"

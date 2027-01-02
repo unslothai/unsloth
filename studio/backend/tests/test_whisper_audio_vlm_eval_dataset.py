@@ -548,13 +548,12 @@ def _drive_whisper_branch(
 
 
 @pytest.mark.parametrize("full", [True, False])
-def test_a_full_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
+def test_a_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
     audio_trainer._full_finetuning = full
     trainer = _drive_whisper_branch(audio_trainer, tmp_path, monkeypatch, eval_rows = None)
     trainer.save_model(str(tmp_path / "checkpoint-1"))
     saved = {f.name for f in (tmp_path / "checkpoint-1").iterdir()}
-    assert "preprocessor_config.json" in saved
-    assert ("tokenizer.json" in saved) is full
+    assert {"preprocessor_config.json", "tokenizer.json"} <= saved
 
     monkeypatch.setattr(type(trainer.args), "should_save", property(lambda self: False))
     trainer._save(str(tmp_path / "other-process"))
@@ -791,3 +790,31 @@ def test_cast_column_really_does_not_validate_the_column_name():
     with pytest.raises(ValueError):
         # A feature without decode_example goes through Dataset.cast, which does validate.
         ds.cast_column("audio", datasets.Value("string"))
+
+
+def test_audio_vlm_trainer_saves_the_whole_processor(audio_trainer, tmp_path, monkeypatch):
+    """SFTTrainer is set up with the tokenizer, but checkpoints need the audio processor too."""
+    use_muon_stand_in(monkeypatch)
+    monkeypatch.setitem(sys.modules, "unsloth", types.SimpleNamespace(FastModel = MagicMock()))
+    monkeypatch.setattr(tmod, "resolve_output_dir", lambda p: tmp_path)
+    monkeypatch.setattr(tmod, "is_bfloat16_supported", lambda: False)
+    monkeypatch.setattr(tmod, "get_training_chat_template", lambda processor, *_: processor)
+    monkeypatch.setattr(tmod, "SFTConfig", types.SimpleNamespace)
+    init = MagicMock(side_effect = lambda **kwargs: MagicMock(**kwargs))
+    monkeypatch.setattr(tmod, "SFTTrainer", init)
+    t = audio_trainer
+    t.model_name = "unsloth/gemma-3n-E2B-it"
+    t.is_audio_vlm = True
+    t.tokenizer = types.SimpleNamespace(tokenizer = object(), feature_extractor = object())
+    monkeypatch.setattr(
+        t, "_configure_online_tokenization", lambda **kw: types.SimpleNamespace(enabled = False)
+    )
+
+    class SetupDone(BaseException):
+        pass
+
+    monkeypatch.setattr(t, "_create_progress_callback", MagicMock(side_effect = SetupDone))
+    with pytest.raises(SetupDone):
+        t._train_worker([{"messages": [], "audio": []}], max_steps = 1, train_on_completions = False)
+    assert init.call_args.kwargs["processing_class"] is t.tokenizer.tokenizer
+    assert t.trainer.processing_class is t.tokenizer

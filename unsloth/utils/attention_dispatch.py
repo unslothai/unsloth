@@ -23,6 +23,7 @@ from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
 from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
+from .._gtx10_attention import float32_if_it_fits, runs_in_half
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -39,6 +40,7 @@ from ..utils.packing import (
     packed_block_mask,
     packed_segment_lengths,
 )
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 flash_attn_func = None
 flash_attn_varlen_func = None
@@ -357,15 +359,11 @@ def _cudnn_first_eager(*args, **kwargs):
         return _cudnn_first_sdpa(*args, **kwargs)
     except RuntimeError as error:
         # Running out of memory is transient, so that shape class tries cuDNN again later.
-        if not _is_out_of_memory(error):
+        if not is_out_of_memory(error):
             _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
     finally:
         torch._C._set_sdp_priority_order(orders[0])
     return _cudnn_free_retry(*args, **kwargs)
-
-
-def _is_out_of_memory(error):
-    return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
 _NO_MEMORY = {}
@@ -1699,6 +1697,19 @@ def _warn_varlen_int32_overflow_once(backend: str, n_seqs: int, total_q: int, el
     )
 
 
+_XFORMERS_DROPOUT_NOTED = [False]
+
+
+def _note_xformers_dropout_once():
+    # _compiling() first: a traced read of the flag would recompile every layer once it flips.
+    if _compiling() or _XFORMERS_DROPOUT_NOTED[0]:
+        return
+    _XFORMERS_DROPOUT_NOTED[0] = True
+    print(
+        "Unsloth: Attention dropout runs on PyTorch attention, not xFormers, whose gradients with dropout are wrong."
+    )
+
+
 @dataclass
 class AttentionConfig:
     """Built on every forward pass: it can be invalid across passes (e.g. switching training / inference)."""
@@ -1728,6 +1739,7 @@ _OPT_IN_DROPOUT_FORWARDS = (
     "LlamaAttention_fast_forward",
     "MistralAttention_fast_forward",
     "Qwen3Attention_fast_forward",
+    "Gemma2Attention_fast_forward",
 )
 
 
@@ -1887,7 +1899,11 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
-def _sdpa_replaces_xformers(config, context) -> bool:
+def _sdpa_replaces_xformers(
+    config,
+    context,
+    window_bias = False,
+) -> bool:
     """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
     xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
     return (
@@ -1898,7 +1914,18 @@ def _sdpa_replaces_xformers(config, context) -> bool:
             context.causal_mask is None
             or context.seq_info is not None
             or type(context.causal_mask).__name__ == "LowerTriangularMask"
+            or (window_bias and _sdpa_builds_window_bias(context))
         )
+    )
+
+
+def _sdpa_builds_window_bias(context) -> bool:
+    bias = context.causal_mask
+    return (
+        context.sliding_window is not None
+        and type(bias).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+        and bias._window_size == context.sliding_window
+        and len(bias.q_seqinfo.seqstart_py) - 1 == context.bsz
     )
 
 
@@ -2067,7 +2094,7 @@ def _packed_varlen_ok_eager(
                     # A compiled graph asserts the op's outputs against its fake kernel.
                     ok = _flash_meta_matches(query, key_, cu_seqlens, 9, window)
             except Exception as error:
-                if _is_out_of_memory(error):
+                if is_out_of_memory(error):
                     return _wait_for_memory("varlen", key)
                 ok = False
         _PACKED_VARLEN_OK[key] = ok
@@ -2079,7 +2106,6 @@ _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 
 _NO_FLASH_CUDNN_OK = {}
 _NO_FLASH_CUDNN_OOMS = {}
-_OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
 def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
@@ -2124,7 +2150,7 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                             and float((a - b).norm()) <= 0.02 * float(b.norm()) + 1e-6
                             for a, b in zip(*grads)
                         )
-            except _OUT_OF_MEMORY:
+            except out_of_memory_errors():
                 # Transient: decline this call, retry later; a shape that keeps failing is declined for good.
                 _NO_FLASH_CUDNN_OOMS[key] = _NO_FLASH_CUDNN_OOMS.get(key, 0) + 1
                 if _NO_FLASH_CUDNN_OOMS[key] < 3:
@@ -2185,21 +2211,25 @@ if (
             compute_lse: bool,
         ) -> tuple[torch.Tensor, torch.Tensor]:
             groups = query.shape[2] // key.shape[2]
-            out, lse = torch.ops.aten._efficient_attention_forward(
-                query,
-                _expand_kv(key, groups),
-                _expand_kv(value, groups),
-                None,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                0.0,
-                1,  # causal from the top left of each document
-                compute_lse,
-                scale = scale,
-            )[:2]
-            return out.contiguous(), lse.contiguous()
+
+            def run(dtype):
+                out, lse = torch.ops.aten._efficient_attention_forward(
+                    query.to(dtype),
+                    _expand_kv(key.to(dtype), groups),
+                    _expand_kv(value.to(dtype), groups),
+                    None,
+                    cu_seqlens,
+                    cu_seqlens,
+                    max_seqlen,
+                    max_seqlen,
+                    0.0,
+                    1,  # causal from the top left of each document
+                    compute_lse,
+                    scale = scale,
+                )[:2]
+                return out.to(query.dtype).contiguous(), lse.contiguous()
+
+            return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
 
         @_packed_efficient_fwd.register_fake
         def _packed_efficient_fwd_fake(
@@ -2229,31 +2259,37 @@ if (
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
             groups = query.shape[2] // key.shape[2]
-            grads = torch.ops.aten._efficient_attention_backward(
-                grad.contiguous(),
-                query,
-                _expand_kv(key, groups),
-                _expand_kv(value, groups),
-                None,
-                out,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                lse,
-                0.0,
-                seed,
-                seed,
-                1,
-                False,
-                scale = scale,
-            )
-            dq, dk, dv = grads[:3]
-            if groups > 1:
-                # fp32 sum over each kv head's query group, as autograd reduces an expand.
-                shape = (*key.shape[:3], groups, key.shape[3])
-                dk, dv = (g.view(shape).sum(3, dtype = torch.float32).to(key.dtype) for g in (dk, dv))
-            return dq.contiguous(), dk.contiguous(), dv.contiguous()
+
+            def run(dtype):
+                grads = torch.ops.aten._efficient_attention_backward(
+                    grad.to(dtype).contiguous(),
+                    query.to(dtype),
+                    _expand_kv(key.to(dtype), groups),
+                    _expand_kv(value.to(dtype), groups),
+                    None,
+                    out.to(dtype),
+                    cu_seqlens,
+                    cu_seqlens,
+                    max_seqlen,
+                    max_seqlen,
+                    lse,
+                    0.0,
+                    seed,
+                    seed,
+                    1,
+                    False,
+                    scale = scale,
+                )
+                dq, dk, dv = grads[:3]
+                if groups > 1:
+                    # fp32 sum over each kv head's query group, as autograd reduces an expand.
+                    shape = (*key.shape[:3], groups, key.shape[3])
+                    dk, dv = (
+                        g.view(shape).sum(3, dtype = torch.float32).to(query.dtype) for g in (dk, dv)
+                    )
+                return tuple(g.to(query.dtype).contiguous() for g in (dq, dk, dv))
+
+            return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
 
         @_packed_efficient_bwd.register_fake
         def _packed_efficient_bwd_fake(
@@ -2317,12 +2353,46 @@ def _efficient_compiles(query, key, value, cu_seqlens, longest, scale, eager_out
     )
 
 
+_PACKED_EFFICIENT_RUN = [None, False]  # weakref of the trainer asked last, its answer
+
+
+def _packed_efficient_wanted():
+    """True: asked for. "auto": a long run on native Windows, which has no flash. False: neither."""
+    value = os.environ.get(_PACKED_EFFICIENT_ENV, "").strip().lower()
+    if value not in ("", "auto"):
+        return value in ("1", "true", "yes", "on")
+    if sys.platform != "win32":
+        return False
+    from ..models._gc_train_scope import active_trainer
+
+    trainer = active_trainer()
+    if trainer is None or not getattr(trainer.state, "max_steps", 0):
+        return False
+    asked, run = _PACKED_EFFICIENT_RUN[0], trainer.state
+    if asked is None or asked() is not run:
+        from .padding_choice import packed_blocks_repay_without_flash
+        try:
+            answer = "auto" if packed_blocks_repay_without_flash(trainer) else False
+        except Exception:
+            answer = False
+        _PACKED_EFFICIENT_RUN[:] = weakref.ref(run), answer
+    return _PACKED_EFFICIENT_RUN[1]
+
+
+def _packed_efficient_fits(seq_lengths, total, n_heads):
+    """Rows the automatic choice was measured on; longer documents run faster uncompiled, through cuDNN."""
+    from .padding_choice import _NO_FLASH_MAX_PACKED_TOKENS
+
+    longest = int(seq_lengths.max())
+    return (
+        total <= _NO_FLASH_MAX_PACKED_TOKENS
+        and n_heads * longest * longest < _NO_FLASH_CUDNN_MIN_WORK
+    )
+
+
 def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_heads):
-    # The opt-in switch and the SDPA mem-efficient policy can change mid process: read them on every call.
-    if not (
-        os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower() in ("1", "true", "yes", "on")
-        and torch.backends.cuda.mem_efficient_sdp_enabled()
-    ):
+    # The switch and the SDPA mem-efficient policy can change mid process: read them on every call.
+    if not (_packed_efficient_wanted() and torch.backends.cuda.mem_efficient_sdp_enabled()):
         return False
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads)
     if key not in _PACKED_EFFICIENT_OK:
@@ -2383,7 +2453,7 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
                             for r, f in zip(real, fake)
                         )
                 except Exception as error:
-                    if _is_out_of_memory(error):
+                    if is_out_of_memory(error):
                         return _wait_for_memory("efficient", key)
                     ok = False
         _PACKED_EFFICIENT_OK[key] = bool(ok)
@@ -2535,7 +2605,7 @@ def _packed_static_ok_eager(
                     results.append((out, *torch.autograd.grad(out, leaves, grad)))
                 ok = all(torch.equal(a, b) for a, b in zip(*results))
             except Exception as error:
-                if _is_out_of_memory(error):
+                if is_out_of_memory(error):
                     return _wait_for_memory("static", key)
                 ok = False
         _PACKED_STATIC_OK[key] = ok
@@ -2590,6 +2660,7 @@ def prepare_packed_block(layer, hidden_states, kwargs):
     total = hidden_states.shape[1] * max(shards, 1)
     device = hidden_states.device
     static = shards == 1 and _packed_static_layout(total)
+    wanted = _packed_efficient_wanted()
     # These switches decide kernel eligibility, so a cache hit must see them too.
     key = (
         seq_lengths,
@@ -2602,7 +2673,7 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         hidden_states.dtype,
         torch.backends.cuda.flash_sdp_enabled(),
         torch.backends.cuda.mem_efficient_sdp_enabled(),
-        os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower(),
+        wanted,
         torch.are_deterministic_algorithms_enabled(),
     )
     entry = _PACKED_BLOCK_PREP[0]
@@ -2611,7 +2682,12 @@ def prepare_packed_block(layer, hidden_states, kwargs):
     else:
         _PACKED_BLOCK_PREP[0] = None
         prepared = None
-        if _packed_block_kernel(layer, hidden_states):
+        if _packed_block_kernel(layer, hidden_states) and (
+            wanted != "auto"
+            or _packed_efficient_fits(
+                seq_lengths, total, layer.self_attn.config.num_attention_heads
+            )
+        ):
             seq_info = get_packed_info_from_kwargs(kwargs, device)
             if seq_info is not None and sum(packed_segment_lengths(seq_info)) <= total:
                 cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
@@ -3013,6 +3089,16 @@ def _run_attention(
         and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
         and _sdpa_replaces_xformers(config, context)
     ):
+        backend = SDPA
+
+    if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
+        if not _sdpa_replaces_xformers(config, context, window_bias = True):
+            raise RuntimeError(
+                "Unsloth: Attention dropout has wrong gradients on xFormers, and PyTorch attention cannot "
+                "run this call: it has a custom xFormers causal_mask, attention softcapping or its own "
+                "scale. Set attention_dropout to 0, or pass packed_seq_lengths instead of a causal_mask."
+            )
+        _note_xformers_dropout_once()
         backend = SDPA
 
     int32_groups = None

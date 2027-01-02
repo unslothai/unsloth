@@ -88,6 +88,7 @@ def _models_from(payload_args: str) -> list[str]:
         # Must track run_studio_gpu.py's defaults (tests/kaggle/test_t4_ci_transport.py checks).
         ("--chat-model", "unsloth/Qwen3.5-2B-MTP-GGUF"),
         ("--train-model", "unsloth/Qwen3.5-2B"),
+        ("--mtp-model", "unsloth/Qwen3.5-4B-MTP-GGUF"),
         # Studio loads one quant; an unfiltered snapshot would pull every quant in the repo.
         ("--chat-variant", "UD-Q4_K_XL"),
     ):
@@ -100,8 +101,11 @@ def _models_from(payload_args: str) -> list[str]:
         picked[flag] = value
     # Glob is loose on both ends so split GGUF shards (`-00001-of-00002`) also match.
     variant = picked["--chat-variant"]
-    chat = (picked["--chat-model"], [f"*{variant}*"]) if variant else picked["--chat-model"]
-    return [chat, picked["--train-model"]]
+    chat, mtp = (
+        (picked[flag], [f"*{variant}*"]) if variant else picked[flag]
+        for flag in ("--chat-model", "--mtp-model")
+    )
+    return [chat, picked["--train-model"], mtp]
 
 
 def build_payload_notebook(

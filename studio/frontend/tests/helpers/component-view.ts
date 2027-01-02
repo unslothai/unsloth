@@ -35,6 +35,7 @@ export const react = {
     return [slot.value, (next: any) => (slot.value = typeof next === "function" ? next(slot.value) : next)];
   },
   useRef: (init: unknown) => hook(() => ({ current: init })).value,
+  useContext: () => undefined,
   useId: () => `id${cursor}`,
   useEffectEvent: (handler: unknown) => handler,
   useEffect: effect,

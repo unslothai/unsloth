@@ -15,7 +15,10 @@ pytest.importorskip("accelerate")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # spawned ranks inherit sys.path
 import _ddp_comm_defaults_worker as worker  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
+pytestmark = [
+    pytest.mark.xdist_group("test_ddp_comm_defaults"),
+    pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost"),
+]
 
 
 def _bf16_hook_supported():
@@ -32,6 +35,10 @@ CASES = [
     ("full", "full", {}, {}),
     ("full_off", "full", {"UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW": "0"}, {}),
     ("peft", "peft", {}, {}),
+    ("peft_large", "peft", {}, {}),
+    ("peft_large_off", "peft", {"UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW": "0"}, {}),
+    ("grpo_peft_large", "peft", {}, {}),
+    ("ep_peft_large", "peft", {}, {}),
     ("fp16_hook", "peft", {"UNSLOTH_DDP_COMM_HOOK": "fp16"}, {}),
 ]
 _HAS_LAZY = (
@@ -134,6 +141,17 @@ def test_lora_keeps_gradients_unaliased(ranks):
     case = ranks[0]["peft"]
     assert case["view"] is False
     _assert_parity(case, "peft")
+
+
+def test_large_lora_keeps_one_copy_of_its_gradients(ranks):
+    """offload_layers = "auto" plans for one copy; the second one was 2.4 GiB for a LoRA on Qwen3-30B-A3B's experts."""
+    for rank in (0, 1):
+        on, off = ranks[rank]["peft_large"], ranks[rank]["peft_large_off"]
+        assert on["view"] is True and on["n_grad_storages"] == 1
+        assert off["view"] is False and off["n_grad_storages"] > 1
+        assert on["grads"] == off["grads"] and on["params"] == off["params"]
+        assert ranks[rank]["grpo_peft_large"]["view"] is False  # it averages its gradients itself
+        assert ranks[rank]["ep_peft_large"]["view"] is False
 
 
 def test_comm_hook_opt_in(ranks):

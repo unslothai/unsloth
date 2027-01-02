@@ -198,6 +198,19 @@ def _waiting() -> int:
     return sum(len(batch.members) for batch in batching._OPEN.values())
 
 
+async def _all_queued(sent, count) -> None:
+    try:
+        await _until(lambda: _waiting() >= count)
+    except AssertionError:
+        answers = [
+            repr(task.exception() or task.result().text) if task.done() else "no answer yet"
+            for task in sent
+        ]
+        raise AssertionError(
+            f"{_waiting()} of {count} requests queued; answers: {answers}"
+        ) from None
+
+
 def _openai(prompt: str, **extra) -> dict:
     return {"prompt": prompt, "size": "256x256", "response_format": "b64_json", **extra}
 
@@ -225,8 +238,8 @@ def _post_while_rendering(
                     )
                 )
                 count = len(sent)
-                await _until(lambda: _waiting() >= min(count, waiting))
-            await _until(lambda: _waiting() >= waiting)
+                await _all_queued(sent, min(count, waiting))
+            await _all_queued(sent, waiting)
             if then is not None:
                 await then()
             backend.rendering = False

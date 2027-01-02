@@ -1,4 +1,4 @@
-import { isTauri } from "@/lib/api-base";
+import { getApiPort, isTauri } from "@/lib/api-base";
 import type {
   NativeIntent,
   NativePathLeaseResponse,
@@ -33,6 +33,7 @@ export async function pickNativeDocumentFolder(): Promise<NativeDocumentFolderSe
   }
   return invokeNative<NativeDocumentFolderSelection | null>(
     "pick_native_document_folder",
+    { port: getApiPort() },
   );
 }
 
@@ -55,6 +56,19 @@ export async function pickNativeModelFolder(
 
 export async function pickNativeWorkingFolder(): Promise<string | null> {
   return invokeNative<string | null>("pick_native_working_folder");
+}
+
+export interface NativeDatasetPick {
+  name: string;
+  intent: NativeIntent | null;
+}
+
+export async function pickNativeDataset(
+  folder: boolean,
+): Promise<NativeDatasetPick | null> {
+  return invokeNative<NativeDatasetPick | null>("pick_native_dataset", {
+    folder,
+  });
 }
 
 export async function registerNativeModelPath(
@@ -93,6 +107,7 @@ export async function consumeNativePathToken(
   return invokeNative<NativePathLeaseResponse>("consume_native_path_token", {
     token,
     operation,
+    port: getApiPort(),
   });
 }
 

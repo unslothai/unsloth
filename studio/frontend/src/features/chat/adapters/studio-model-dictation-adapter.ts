@@ -289,6 +289,8 @@ export interface SttEngineStatus {
   loaded_variant?: string | null;
   loading: boolean;
   device: string | null;
+  /** Auto kept it off a GPU that the chat model fills. */
+  yielded_gpu?: boolean;
   keep_alive_seconds: number;
   default_model: string | null;
   models: string[];

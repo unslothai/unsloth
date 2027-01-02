@@ -60,6 +60,7 @@ from storage.studio_db import (
     ChatMessageConflictError,
     ChatMessageProtectedError,
     ChatMessagesMissingError,
+    ChatNotArchivedError,
     ChatThreadDeletedError,
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
@@ -72,6 +73,7 @@ from storage.studio_db import (
     clear_chat_history,
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
+    one_reference_scan,
     record_clear_operation_reap_scope,
     reclaim_free_space,
     unreaped_clear_operation_image_ids,
@@ -654,6 +656,7 @@ class ChatMessageSyncRequest(BaseModel):
 class ChatDeleteRequest(BaseModel):
     ids: list[str]
     delete_files: bool = False
+    archived_only: bool = False
 
 
 class ChatClearRequest(BaseModel):
@@ -1314,10 +1317,16 @@ async def delete_threads(
     # Before the rows go, so a thread id that comes back in the gap is cut here.
     cutoff = _archive_cutoff()
     files = await run_in_threadpool(chat_attachment_files, payload.ids)
-    deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
-        delete_chat_threads_with_active_runs,
-        payload.ids,
-    )
+    try:
+        deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
+            delete_chat_threads_with_active_runs,
+            payload.ids,
+            archived_only = payload.archived_only,
+        )
+    except ChatNotArchivedError as exc:
+        raise HTTPException(
+            status_code = 409, detail = {"code": "chat_not_archived", "message": str(exc)}
+        ) from exc
     _cancel_research_runs(request, deleted_research_run_ids)
     _cancel_chat_generation_runs(request, deleted_chat_run_ids)
     _cancel_active_generations(payload.ids)
@@ -1455,6 +1464,7 @@ def _copy_thread_rag_documents(
 async def _remove_sandboxes(thread_ids, delete_files: bool) -> "tuple[int, list[str]]":
     from starlette.concurrency import run_in_threadpool
 
+    @one_reference_scan(thread_ids)
     def _remove() -> "tuple[int, list[str]]":
         from core.inference.tools import (
             record_kept_sandbox,
@@ -3420,7 +3430,7 @@ def get_thread_net_changes(
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import file_history
-    from core.project_files import net_file_diff
+    from core.project_files import kept_net_file_diff
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
@@ -3429,7 +3439,7 @@ def get_thread_net_changes(
     def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
         listed, size = [], 0
         for contents in file_history.store().net_changes(thread_id, edits, turn_id):
-            change = net_file_diff(*contents)
+            change = kept_net_file_diff(*contents)
             if change is None:
                 continue
             length = len(change.get("diff") or "")

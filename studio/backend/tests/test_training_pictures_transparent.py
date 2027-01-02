@@ -168,3 +168,25 @@ def test_image_model_pictures_get_a_white_background(png, tmp_path, monkeypatch)
     monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: rows)
     assert training._materialize_hf_dataset({"repo": "a/b"}, tmp_path, 1) == 1
     assert _dark_half(Image.open(tmp_path / "img_0000.png"))
+
+
+@pytest.mark.parametrize(
+    "kind", ["icon", "16 bit", "opaque RGBA", "opaque P", "RGB", "L", "broken"]
+)
+def test_h3_image_training_prepares_a_picture_again_if_it_was_read_wrong(kind, tmp_path):
+    pytest.importorskip("torch")
+    from core.training import diffusion_h3_image_trainer as h3
+    from core.training.diffusion_train_extras import PersistentConditioningCache
+
+    path = tmp_path / "a.png"
+    if kind == "icon":
+        _icon().save(path)
+    elif kind == "16 bit":
+        Image.new("I;16", (8, 8), 4096).save(path)
+    elif kind == "broken":
+        path.write_bytes(b"no picture")
+    else:
+        Image.new("RGB", (8, 8), (10, 200, 30)).convert(kind.split()[-1]).save(path)
+    cache = PersistentConditioningCache(str(tmp_path / "cache"), "h3img", 64)
+    before = cache.entry_key("h3img", h3._H3_IMAGE_LATENT_CACHE_VERSION, str(path), "r64")
+    assert (h3._picture_key(cache, str(path), 64) != before) is (kind in ("icon", "16 bit"))

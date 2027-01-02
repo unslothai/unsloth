@@ -189,7 +189,6 @@ class MockApi:
 # Each card's menu renders about three times as the wall scrolls past; re-rendering every card per step exceeds this.
 MENU_RENDER_BOUND = 4 * ITEMS
 TILE = "[data-wall-id]"
-WALL_VIEW = json.dumps({"state": {"single": {"image": False, "video": False}}, "version": 4})
 
 
 def open_wall(page, route: str) -> None:
@@ -269,8 +268,6 @@ def main() -> int:
                 context.add_init_script(
                     "localStorage.setItem('unsloth_auth_token','x.eyJleHAiOjk5OTk5OTk5OTl9.y');"
                     "localStorage.setItem('unsloth_auth_refresh_token','r');"
-                    # The wall is under test; without a choice both pages open on one large picture.
-                    f"localStorage.setItem('unsloth_create_view', {json.dumps(WALL_VIEW)});"
                 )
                 context.add_init_script(RENDER_COUNTER)
                 context.route(

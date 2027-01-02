@@ -315,11 +315,44 @@ def _unseen_for_pictures(cached: dict, seeded: dict, unchecked: dict) -> set:
     return touched
 
 
+def float_scales(recs: list) -> frozenset:
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    out = set()
+    for module, rec in recs:
+        codes, scale = g8._payload(rec[0], rec[3])
+        if scale.dtype == torch.float32:
+            bias = getattr(module, "bias", None) is not None
+            out.add((int(codes.shape[0]), int(codes.shape[1]), bias))
+    return frozenset(out)
+
+
+def _shipped(doc: dict, lend: frozenset) -> list:
+    """Shapes in ``lend`` (32-bit scales) take the 16-bit-scale verdict: their scales cost next to nothing."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    race = doc["race"]
+    out = [(skey, skey) for skey in race]
+    for n, k, bias in sorted(lend):
+        mine, lent = (
+            repr(g8._cut_key(n, k, torch.float32, dt, bias))
+            for dt in (torch.float32, torch.bfloat16)
+        )
+        if mine not in race and lent in race:
+            out.append((mine, lent))
+    return out
+
+
 def seed(
     index: int,
     logger: Any = None,
     image_load: bool = True,
     video_load: bool = False,
+    lend: frozenset = frozenset(),
 ) -> int:
     """image_load: arms the whole-step check after its first image; video_load: never runs that check."""
     try:
@@ -335,7 +368,7 @@ def seed(
             (cut.step_check_enabled() and bool(image_load))
             or (bool(video_load) and video_enabled())
         )
-        state = (ckey, on, enabled(), bool(image_load))
+        state = (ckey, on, enabled(), bool(image_load), lend)
         if not ckey or g8._CUT_PRERACED.get(index) == state:
             return 0
         g8._CUT_PRERACED[index] = state
@@ -384,11 +417,11 @@ def seed(
         unchecked = dict(prov.get("unchecked") or {})
         added = 0
         touched = set() if video_load else _unseen_for_pictures(cached, seeded, unchecked)
-        for skey, hit in doc["race"].items():
+        for skey, source in _shipped(doc, lend):
             if skey in cached:
                 continue  # this card's own entry wins, complete or not
-            hit = dict(hit)
-            if not same_build:
+            hit = dict(doc["race"][source])
+            if not same_build or skey != source:
                 huge = str(cut._RACE_M_HUGE)
                 if not video_load and type(hit.get(huge)) is int:
                     # the whole-step check does not reach these rows: raced after the first image that has them
@@ -399,7 +432,7 @@ def seed(
             cached[skey] = hit
             seeded[skey] = dict(hit)
             added += 1
-            got = doc.get("rows", {}).get(skey)
+            got = doc.get("rows", {}).get(source)
             if got and skey not in rows:
                 rows[skey] = list(got)
                 seeded_rows[skey] = list(got)

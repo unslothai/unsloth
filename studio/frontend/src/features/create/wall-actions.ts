@@ -108,6 +108,10 @@ const setArchived = (
 
 const idsOf = (items: readonly LibraryItem[]) => items.map(({ id }) => id);
 
+// Even a just-refreshed library can miss a restore in another tab.
+const removeArchived = (id: string, keepalive = false) =>
+  send(id, "DELETE", { suffix: "?archived_only=true", keepalive, mayBeGone: true });
+
 // Deletes unconfirmed at page close: the browser can drop the last requests, leaving those pictures archived.
 const UNFINISHED_KEY = "unsloth_create_unfinished_deletes";
 
@@ -136,9 +140,7 @@ export async function finishDeletes() {
     items.filter(({ archived }) => archived).map(({ id }) => id),
   );
   const doomed = unfinished.filter((id) => archive.has(id));
-  const results = await settleEach(doomed, (id) =>
-    send(id, "DELETE", { mayBeGone: true }),
-  );
+  const results = await settleEach(doomed, (id) => removeArchived(id));
   keepUnfinished(doomed.filter((_, i) => results[i].status === "rejected"));
   if (doomed.length > 0) announce(doomed, true);
 }
@@ -164,8 +166,7 @@ export async function deleteFromWall(items: readonly LibraryItem[]) {
             .map(({ id }) => id),
         );
         const doomed = gone.filter((id) => !kept.has(id));
-        const remove = (id: string) =>
-          send(id, "DELETE", { keepalive: leaving, mayBeGone: true });
+        const remove = (id: string) => removeArchived(id, leaving);
         if (leaving) {
           keepUnfinished([...readUnfinished(), ...doomed]);
           await Promise.all(doomed.map(remove));

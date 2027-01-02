@@ -11,6 +11,7 @@ import torch
 
 from .._module_walk import walk_modules
 from ._cache_kwarg import get_cache_kwarg
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["enabled", "RowCompactor", "STATS"]
 
@@ -336,7 +337,7 @@ class RowCompactor:
             if keep:
                 try:
                     self._regrow()
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     # The cache is then dropped (restorable stays False), not kept half rebuilt.
                     self.restorable = False
                     STATS["regrow out of memory"] += 1

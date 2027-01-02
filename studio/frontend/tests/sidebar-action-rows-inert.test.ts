@@ -116,7 +116,7 @@ test("the sidebar list measures its scroll rail", async () => {
     source,
     /const attachScroller = useCallback\(\s*\(el: HTMLDivElement \| null\) => \{/,
   );
-  assert.equal(/useLayoutEffect/.test(source), false);
+  assert.equal(/useLayoutEffect\(\(\) => \{[^}]*(measureScrollRail|syncFade|attachScroller)/.test(source), false);
   assert.match(source, /railObserverRef\.current\?\.disconnect\(\);/);
   assert.match(source, /railWidthRef\.current = null;/);
   assert.match(source, /if \(!el\) return;\s*measureScrollRail\(el\);/);

@@ -1951,21 +1951,49 @@ test("a long run of regional indicators keeps its parity", () => {
 });
 
 test("a capped search does not pay twice for the same segmentation", () => {
-  const body = "\uac00\ub098\ub2e4".repeat(20_000);
-  const index = buildTextIndex(el("DIV", [el("P", [text(body)])]));
-  const anchor = () => index.text.length - 10;
-  const first = Date.now();
-  assert.equal(
-    findMatches(index, "\uac00", MAX_MATCHES + 1, anchor).length,
-    MAX_MATCHES + 1,
+  const probe = `
+    let scans = 0;
+    let seeks = 0;
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
+    const Real = Intl.Segmenter;
+    Intl.Segmenter = class {
+      constructor(...args) { this.inner = new Real(...args); }
+      segment(input) {
+        const segments = this.inner.segment(input);
+        return {
+          containing: (at) => { seeks += 1; clock += 0.01; return segments.containing(at); },
+          [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
+        };
+      }
+    };
+    const { buildTextIndex, findMatches, MAX_MATCHES } = await import(${JSON.stringify(
+      new URL(
+        "../src/features/find-in-page/lib/find-text-index.ts",
+        import.meta.url,
+      ).href,
+    )});
+    const el = (tagName, childNodes) => ({
+      nodeType: 1, tagName, childNodes, getAttribute: () => null,
+    });
+    const body = "\uac00\ub098\ub2e4".repeat(20000);
+    const index = buildTextIndex(el("DIV", [el("P", [{ nodeType: 3, data: body }])]));
+    const search = () => findMatches(index, "\uac00", MAX_MATCHES + 1, () => index.text.length - 10);
+    const found = search().length;
+    if (found !== MAX_MATCHES + 1) throw new Error("expected a capped search, got " + found);
+    if (scans !== 1) throw new Error("expected one boundary scan, got " + scans);
+    const before = seeks;
+    search();
+    if (scans !== 1 || seeks !== before) {
+      throw new Error("the second search paid " + (scans - 1) + " scans and " + (seeks - before) + " seeks");
+    }
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--input-type=module", "--eval", probe],
+    { encoding: "utf8" },
   );
-  const cost = Date.now() - first;
-  const second = Date.now();
-  findMatches(index, "\uac00", MAX_MATCHES + 1, anchor);
-  assert.ok(
-    Date.now() - second <= cost + 50,
-    `second search took ${Date.now() - second}ms against ${cost}ms`,
-  );
+  assert.equal(run.status, 0, run.stderr);
 });
 
 test("a cluster is offered its longest spelling first", () => {
@@ -2029,14 +2057,17 @@ test("the time between two searches is not charged to either", () => {
 test("what a seek is allowed to cost is time, not a number of them", () => {
   const probe = `
     let seeks = 0;
+    let scans = 0;
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
     const Real = Intl.Segmenter;
     Intl.Segmenter = class {
       constructor(...args) { this.inner = new Real(...args); }
       segment(input) {
         const segments = this.inner.segment(input);
         return {
-          containing: (at) => { seeks += 1; return segments.containing(at); },
-          [Symbol.iterator]: () => segments[Symbol.iterator](),
+          containing: (at) => { seeks += 1; clock += 1; return segments.containing(at); },
+          [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
         };
       }
     };
@@ -2055,12 +2086,11 @@ test("what a seek is allowed to cost is time, not a number of them", () => {
     const nodes = [];
     for (let at = 0; at < 13; at += 1) nodes.push({ nodeType: 3, data: run });
     const index = buildTextIndex(el("DIV", [el("P", nodes)]));
-    const started = Date.now();
     // A pair that straddles two flags, so every candidate is rejected and every one asks.
     findMatches(index, flag(1) + flag(2), MAX_MATCHES);
-    const took = Date.now() - started;
-    // A count-based cap spends about 20,000 of these; a budget stops inside a few blocks of them.
-    if (seeks > 2000) throw new Error("seeks: " + seeks + " in " + took + "ms");
+    // One scan would cost about 41 ms and a seek costs 1, so two blocks of them are enough.
+    if (scans !== 1) throw new Error("expected one boundary scan, got " + scans);
+    if (seeks > 100) throw new Error("seeks: " + seeks);
   `;
   const run = spawnSync(
     process.execPath,
@@ -2074,13 +2104,16 @@ test("a capped search does not segment the whole index to answer its first pass"
   const probe = `
     let scans = 0;
     let seeks = 0;
+    // The budget is time. A real clock also counts a pause of the machine, which buys a scan.
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
     const Real = Intl.Segmenter;
     Intl.Segmenter = class {
       constructor(...args) { this.inner = new Real(...args); }
       segment(input) {
         const segments = this.inner.segment(input);
         return {
-          containing: (at) => { seeks += 1; return segments.containing(at); },
+          containing: (at) => { seeks += 1; clock += 0.005; return segments.containing(at); },
           [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
         };
       }
@@ -2099,29 +2132,12 @@ test("a capped search does not segment the whole index to answer its first pass"
       nodes.push({ nodeType: 3, data: "\uac00".repeat(MAX_NODE_CHARS) });
     }
     const index = buildTextIndex(el("DIV", [el("P", nodes)]));
-    // What a seek costs on THIS machine, since that is what the budget is spent in and it varies
-    // by orders of magnitude between engines and hosts. Measured through the same wrapper, then
-    // discounted so the count it feeds is not itself the thing under test.
-    const sample = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(index.text);
-    sample.containing(0);
-    const startedSample = performance.now();
-    for (let at = 0; at < 200; at += 1) sample.containing((at * 9871) % index.text.length);
-    const perSeek = (performance.now() - startedSample) / 200;
-    seeks = 0;
     // Anchored at the top, so the cap stops the search after one bounded pass.
     const found = findMatches(index, "\uac00", MAX_MATCHES, 0);
     if (found.length !== MAX_MATCHES) throw new Error("expected a capped search, got " + found.length);
     if (seeks > 4 * MAX_MATCHES) throw new Error("seeks: " + seeks);
-    // The budget is what one scan of this index would cost, so a bounded pass reaches it only
-    // where seeking is expensive enough that the scan is the better buy anyway. Assert the waste
-    // this guards against, which is scanning while the seeks were still the cheaper option.
-    const budgetMs = index.text.length / 16000;
-    if (scans !== 0 && seeks * perSeek < budgetMs / 2) {
-      throw new Error(
-        "scanned after " + seeks + " seeks costing " + (seeks * perSeek).toFixed(1) +
-        "ms, well inside a budget of " + budgetMs.toFixed(0) + "ms"
-      );
-    }
+    // One scan of this index would cost 125 ms, and these seeks cost about 14.
+    if (scans !== 0) throw new Error("scanned after " + seeks + " cheap seeks");
   `;
   const run = spawnSync(
     process.execPath,

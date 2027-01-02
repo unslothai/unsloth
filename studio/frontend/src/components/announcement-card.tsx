@@ -17,7 +17,9 @@ export const AnnouncementCard: FC<{
   onOpen: () => void;
   onDismiss: () => void;
   className?: string;
-}> = ({ title, art, onOpen, onDismiss, className }) => {
+  /** Padding that keeps the title off wider art. */
+  artRoom?: string;
+}> = ({ title, art, onOpen, onDismiss, className, artRoom }) => {
   const t = useT();
   const underHint = usePlusMenuHintOnScreen();
   return (
@@ -34,7 +36,10 @@ export const AnnouncementCard: FC<{
         <button
           type="button"
           onClick={onOpen}
-          className="group/card announcement-surface glass-float-surface relative flex h-[calc(108px*var(--ui-space-scale,1))] w-full items-center overflow-hidden rounded-[calc(20px*var(--ui-space-scale,1))] bg-white ps-6 pe-[calc(168px*var(--ui-space-scale,1))] text-start shadow-[var(--composer-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-card"
+          className={cn(
+            "group/card announcement-surface glass-float-surface relative flex h-[calc(108px*var(--ui-space-scale,1))] w-full items-center overflow-hidden rounded-[calc(20px*var(--ui-space-scale,1))] bg-white ps-6 pe-[calc(168px*var(--ui-space-scale,1))] text-start shadow-[var(--composer-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-card",
+            artRoom,
+          )}
         >
           <span className="flex min-w-0 flex-col gap-1">
             <span className="font-heading font-semibold text-foreground text-balance text-ui-17 max-[25rem]:text-ui-15 leading-tight tracking-[-0.015em]">

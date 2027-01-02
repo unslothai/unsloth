@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.machinery
+import json
 import sys
 from pathlib import Path
 
@@ -181,6 +182,46 @@ class TestMtpReserveFollowsTheLoader:
             speculative_type = "mtp",
         )
         assert out["spec_bytes"] and out["spec_bytes"] > 0
+
+    def test_a_small_models_head_is_charged_where_auto_runs_it(self, monkeypatch, tmp_path):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        gguf = _write_gguf(
+            tmp_path / "Qwen3.5-2B-Q8_0.gguf", {**_PLAIN_GQA, "nextn_predict_layers": 1}
+        )
+        monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *a: 1))
+        monkeypatch.setattr("core.inference.llama_cpp._lib_reads_env", lambda *_a: True)
+        monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", lambda *_a, **_k: [(0, 8000, 8192)])
+
+        fits = [True]
+        monkeypatch.setattr(LlamaCppBackend, "_small_mtp_fits", lambda *_a, **_k: fits[0])
+
+        def spec_bytes(card, switch, **kwargs):
+            monkeypatch.setattr(
+                LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, binary = None: card
+            )
+            monkeypatch.setenv("UNSLOTH_SMALL_MODEL_MTP", switch)
+            return _call_std_route(
+                monkeypatch, path = gguf, repo_id = gguf.name, speculative_type = "auto", **kwargs
+            )["spec_bytes"]
+
+        assert spec_bytes("rocm", "") > 0
+        assert spec_bytes("rocm", "0") is None
+        assert spec_bytes("cuda", "") is None
+        assert spec_bytes("sycl", "") is None
+        assert spec_bytes("rocm", "", tensor_parallel = True) is None
+        import routes.inference as ri
+
+        monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *a: 0))
+        assert spec_bytes("rocm", "") is None
+        monkeypatch.setattr(ri, "_cached_inference_devices", lambda: [(0, 0, 0)])
+        assert spec_bytes("rocm", "") > 0
+        fits[0] = False
+        assert spec_bytes("rocm", "") is None
+        (tmp_path / "drafter.json").write_text(
+            json.dumps({"strategy": "mtp", "mtp_trained": True, "draft_steps": 2})
+        )
+        assert spec_bytes("cuda", "") > 0
 
     @pytest.mark.parametrize("confirmed", [True, False])
     def test_the_draft_cache_follows_a_quantized_main_cache(self, monkeypatch, tmp_path, confirmed):

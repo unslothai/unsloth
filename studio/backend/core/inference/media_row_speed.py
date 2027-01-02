@@ -12,6 +12,7 @@ from typing import Any
 IMAGE_GGUF_ROWS = (
     "unsloth/flux-3-image-klein-GGUF",
     "unsloth/flux-3-image-klein-base-GGUF",
+    "unsloth/FLUX.2-klein-4B-GGUF",
     "unsloth/Qwen-Image-2.1-GGUF",
     "unsloth/Qwen-Image-2.1-Turbo-GGUF",
     "unsloth/Qwen-Image-2512-GGUF",

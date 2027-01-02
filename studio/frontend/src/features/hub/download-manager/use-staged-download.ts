@@ -92,7 +92,7 @@ export function useStagedDownload({
   cancelOnUnmount?: boolean;
   onReady: () => void;
   /** Clear pending auto-load here, or a later completion may load it. */
-  onCancelled?: () => void;
+  onCancelled?: (reason?: StagedFailure) => void;
   /** Cross-tab session change; a new plan from onCancelled would carry the old queue. */
   onReset?: () => void;
 }) {
@@ -239,7 +239,7 @@ export function useStagedDownload({
           FAILURE_TOASTS[reason]?.();
           queueRef.current = null;
           setQueue(null);
-          onCancelledRef.current?.();
+          onCancelledRef.current?.(reason);
         },
       });
       run.current = { generation: generation.current, staged };

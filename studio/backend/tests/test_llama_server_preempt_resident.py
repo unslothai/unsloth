@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -717,10 +716,8 @@ def plans(tmp_path_factory):
     out = root / "plan.json"
     ids = {_cid(m, p, g, v): (g, m, v, p) for g, m, v, p in _keys()}
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in ids) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -728,12 +725,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         data = json.load(f)
     res = data["results"]
@@ -993,19 +986,14 @@ def test_parking_lost_after_the_context_grew_restores_todays_plan(plans, tmp_pat
     m = "gemma4_26b_a4b_q4kxl"
     cid = _cid(m, "kvpre_r15_auto")
     out = tmp_path / "plan.json"
-    r = subprocess.run(
-        [sys.executable, os.path.join(HERE, "_launch_plan_harness.py"), "--out", str(out)]
-        + ["--root", str(tmp_path / "work")],
-        capture_output = True,
-        text = True,
-        timeout = 900,
+    H.run(
+        ["--out", str(out)] + ["--root", str(tmp_path / "work")],
         env = {
             **os.environ,
             "LAUNCH_PLAN_FILTER": "^" + cid.replace("|", r"\|") + "$",
             "LAUNCH_PLAN_PREEMPT_FLIP": "1",
         },
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         data = json.load(f)
     argv = H.normalize(data["results"][cid]["argv"], data["models_dir"])

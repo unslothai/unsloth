@@ -149,6 +149,31 @@ def test_start_plan_step_keeps_auto_with_a_vram_budget(spoof, monkeypatch, budge
     assert kwargs["offload_layers"] == "auto", kwargs
 
 
+@pytest.mark.parametrize("budget", [{}, {"offload_vram_gb_per_device": [None, 6.0]}])
+def test_auto_expert_parallel_starts_without_offload_and_the_preview_agrees(
+    client, spoof, monkeypatch, budget
+):
+    facts = {
+        **parallel_plan.model_facts("m"),
+        "is_moe": True,
+        "family": "qwen3_moe",
+        "num_experts": 128,
+        "expert_gb": 16.0,
+        "weights_gb": 18.0,
+        "safetensors": True,
+        "required_gb": 20.0,
+    }
+    monkeypatch.setattr(parallel_plan, "model_facts", lambda name, **kw: facts)
+    spoof["host"].update(transformers = (5, 0), host_available_gb = 64.0)
+    spoof["host"]["core"]["ep"] = True
+    kwargs = {**_kwargs(), "offload_layers": "auto", **budget}
+    asyncio.run(training_routes._plan_parallel_training(_request("auto"), kwargs, None))
+    sent = (kwargs["parallel"]["mode"], kwargs["parallel"]["spec"], kwargs["offload_layers"])
+    assert sent == (("ddp", "dp=2", "auto") if budget else ("ep", "ep=2", 0)), kwargs
+    body = {"model_name": "m", "load_in_4bit": False, "offload_layers": "auto", **budget}
+    assert client.post("/api/train/parallel/plan", json = body).json()["mode"] == sent[0]
+
+
 def test_start_plan_step_refuses_with_400(spoof):
     spoof["host"] = _host(reason = "Windows has no NCCL ...")
     with pytest.raises(HTTPException) as err:

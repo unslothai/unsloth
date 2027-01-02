@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { visibleInterval } from "../../../lib/visible-interval";
 import { useInventoryVersion } from "../../hub/stores/inventory-events";
 import { fetchAudioCatalog, searchAudioModels } from "../api";
 import {
@@ -35,8 +36,7 @@ export function useAudioCatalog(enabled: boolean): AudioCatalogSnapshot {
     if (!enabled) return;
     void store.refresh();
     // The page stays mounted, so poll.
-    const timer = setInterval(() => void store.refresh(), CATALOG_POLL_MS);
-    return () => clearInterval(timer);
+    return visibleInterval(() => void store.refresh(), CATALOG_POLL_MS);
   }, [enabled]);
   const inventory = useInventoryVersion();
   const seen = useRef(inventory);

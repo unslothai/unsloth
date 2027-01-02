@@ -57,6 +57,8 @@ def test_hooks_install_on_trl_sources(which):
     found_trunc = found_npr = False
     for name in ("_generate", "_generate_and_score_completions"):
         body = _method(src, name)
+        if body is None and name == "_generate":
+            continue  # TRL before 0.24 does it all in the other one
         new = R.grpo_trainer_scalerl_hooks(name, body)
         ast.parse(textwrap.dedent(new))
         found_trunc |= "_unsloth_grpo_truncation_warn(self, mode)" in new

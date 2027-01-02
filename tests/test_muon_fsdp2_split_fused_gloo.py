@@ -84,7 +84,7 @@ ARCHS = {
         "gpt_oss",
         dict(
             _SMALL,
-            intermediate_size = 32,
+            intermediate_size = 48,  # not half the hidden size: transformers 4 stacks carry no layout flag
             head_dim = 16,
             num_hidden_layers = 2,
             num_local_experts = 4,
@@ -342,6 +342,9 @@ def _spawn(cases):
     for r in results:
         assert r["ok"], r.get("error")
     return results[0]["cases"]
+
+
+pytestmark = pytest.mark.xdist_group("test_muon_fsdp2_split_fused_gloo")
 
 
 @pytest.fixture(scope = "module")

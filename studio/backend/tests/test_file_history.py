@@ -2691,6 +2691,56 @@ def test_a_cut_off_diff_still_counts_every_line(monkeypatch):
     assert (added["added"], added["diff"], added["truncated"]) == (500, "é" * 49, True)
 
 
+def test_a_change_is_compared_once_for_the_same_contents(chat, monkeypatch):
+    from core import project_files
+
+    workdir, _history = chat
+    monkeypatch.setattr(project_files, "_net_diffs", type(project_files._net_diffs)())
+    monkeypatch.setattr(project_files, "_net_diffs_bytes", 0)
+    compared = []
+    compare = project_files.net_file_diff
+    monkeypatch.setattr(
+        project_files,
+        "net_file_diff",
+        lambda path, *contents: compared.append(path) or compare(path, *contents),
+    )
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    (workdir / "b.txt").write_text("", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "two")
+    first = _latest(monkeypatch, ("u1", "a.txt"))["a.txt"]
+    first["diff"] = "changed by the caller"
+    again = _net(monkeypatch, ("u1", "a.txt"))["a.txt"]
+    assert compared == ["a.txt"] and again["diff"] == "@@ -1,1 +1,1 @@\n-one\n+two\n"
+    _edit("a.txt", "two", "three")
+    edits = [("u1", "a.txt")] * 2
+    assert "+three" in _net(monkeypatch, *edits)["a.txt"]["diff"] and len(compared) == 2
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
+    # A file that was not there is not an empty one.
+    added, filled = (
+        project_files.kept_net_file_diff("b.txt", before, b"one\n") for before in (None, b"")
+    )
+    assert (added["status"], filled["status"]) == ("added", "modified")
+
+
+def test_kept_changes_stay_within_their_size(monkeypatch):
+    from core import project_files
+
+    monkeypatch.setattr(project_files, "_net_diffs", type(project_files._net_diffs)())
+    monkeypatch.setattr(project_files, "_net_diffs_bytes", 0)
+    monkeypatch.setattr(project_files, "_NET_DIFFS_KEPT_BYTES", 4000)
+    for at in range(20):
+        project_files.kept_net_file_diff(f"{at}.txt", None, b"line\n" * 100)
+    kept = project_files._net_diffs
+    assert 0 < sum(map(project_files._kept_bytes, kept.values())) <= 4000
+    assert project_files._net_diffs_bytes == sum(map(project_files._kept_bytes, kept.values()))
+    assert next(reversed(kept))[0] == "19.txt"
+    wide = ("\U0001f600\n" + "line\n" * 400).encode()
+    project_files.kept_net_file_diff("wide.txt", None, wide)
+    assert not kept and project_files._net_diffs_bytes == 0
+
+
 def test_a_file_too_large_to_compare_is_left_out_unless_restored(chat, monkeypatch):
     from core import project_files
 

@@ -94,14 +94,23 @@ function useSweep(count: number): number {
   const [pos, setPos] = useState(0);
   useEffect(() => {
     if (count <= 0) return;
-    let frame = 0;
+    const step = SWEEP_MS / count;
     const start = performance.now();
-    const tick = (now: number) => {
-      setPos(Math.floor(((now - start) % SWEEP_MS) / (SWEEP_MS / count)));
-      frame = requestAnimationFrame(tick);
+    let timer = window.setTimeout(() => tick(), step);
+    const tick = () => {
+      window.clearTimeout(timer);
+      if (document.hidden) {
+        return;
+      }
+      const passed = performance.now() - start;
+      setPos(Math.floor((passed % SWEEP_MS) / step));
+      timer = window.setTimeout(tick, step - (passed % step) + 1);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [count]);
   return pos;
 }

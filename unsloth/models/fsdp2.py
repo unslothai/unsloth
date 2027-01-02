@@ -13,6 +13,14 @@ import weakref
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "fsdp2_trainer_setup",
     "install_fsdp2_hooks",
@@ -393,7 +401,7 @@ def _gate_fused_lora(
     try:
         from .gguf_packed import drop_gguf_int8_outside_fused
         drop_gguf_int8_outside_fused(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         pass
@@ -633,7 +641,7 @@ def fsdp2_gather_output_head(trainer, model):
     ):
         try:
             plan = _output_head_plan(trainer, model, FSDPModule)
-        except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
+        except out_of_memory_errors():
             raise
         except Exception:
             plan = None
@@ -662,6 +670,11 @@ def after_fsdp2_wrap(accelerator, model):
         return
     model._unsloth_fsdp2_prepared = True
     _FSDP2_ROOTS.add(model)
+    from .fsdp2_native import _share_kv_between_layers
+
+    for module in model.modules():
+        if isinstance(module, FSDPModule):
+            _share_kv_between_layers(module)
     parents = _parents(model)
     blocks = _block_units(model, parents, FSDPModule)
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)

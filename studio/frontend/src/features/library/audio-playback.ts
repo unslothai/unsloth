@@ -436,7 +436,7 @@ export function dismissEnded(): void {
   if (state.ended) set({ dismissed: true });
 }
 
-function subscribe(listener: () => void): () => void {
+export function onPlaybackChange(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -445,7 +445,16 @@ const current = () => state;
 export const getPlayback = current;
 
 export const usePlayback = (): Playback =>
-  useSyncExternalStore(subscribe, current, current);
+  useSyncExternalStore(onPlaybackChange, current, current);
+
+/** For lists: a row that is not the one playing sleeps through play, pause, seek and volume. */
+export function usePlaybackOf(id: string): "off" | "loaded" | "playing" {
+  const read = () => {
+    if (state.track?.id !== id || state.ended) return "off";
+    return state.playing ? "playing" : "loaded";
+  };
+  return useSyncExternalStore(onPlaybackChange, read, read);
+}
 
 if (typeof document !== "undefined")
   // Capture: media events do not bubble.

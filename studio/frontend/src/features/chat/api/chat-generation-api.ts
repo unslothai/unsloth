@@ -53,6 +53,7 @@ export interface CreateChatGenerationRunInput {
   requestPayload: OpenAIChatCompletionsRequest;
   stopWhenUnattended?: boolean;
   assistantRoleplay?: CharacterReplyMeta;
+  assistantClaudeParent?: string;
 }
 
 export interface ChatGenerationEvent {
@@ -133,11 +134,11 @@ export class ChatGenerationStalledError extends Error {
 export class ChatGenerationApiError extends Error {
   readonly status: number;
 
-  readonly unsupportedResearchSettings: boolean;
+  readonly unsupportedInput: boolean;
 
-  constructor(message: string, status: number, unsupportedResearchSettings = false) {
+  constructor(message: string, status: number, unsupportedInput = false) {
     super(message);
-    this.unsupportedResearchSettings = unsupportedResearchSettings;
+    this.unsupportedInput = unsupportedInput;
     this.name = "ChatGenerationApiError";
     this.status = status;
   }
@@ -167,7 +168,7 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
-    (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
+    (error instanceof ChatGenerationApiError && error.unsupportedInput) ||
     isRequestNotStoredError(error) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
@@ -192,17 +193,20 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    // Only this 422 (an older schema rejecting researchSettings) falls back.
-    const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
+    const issues = Array.isArray(body?.detail) ? body.detail : [];
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
         `Chat generation request failed (${response.status})`,
       response.status,
       response.status === 422 &&
-        issue?.type === "extra_forbidden" &&
-        issue.loc?.length === 2 &&
-        issue.loc[0] === "body" &&
-        issue.loc[1] === "researchSettings",
+        issues.length > 0 &&
+        issues.every(
+          (issue: { type?: string; loc?: unknown[] } | null) =>
+            issue?.type === "extra_forbidden" &&
+            issue.loc?.length === 2 &&
+            issue.loc[0] === "body" &&
+            (issue.loc[1] === "researchSettings" || issue.loc[1] === "assistantClaudeParent"),
+        ),
     );
   }
   return body as T;

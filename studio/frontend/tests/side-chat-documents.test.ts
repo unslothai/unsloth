@@ -31,7 +31,7 @@ const chunk = (delta: object, finish_reason: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
 globalThis.fetch = (async (url, init) => {
   const { pathname } = new URL(String(url), "http://localhost");
-  if (!pathname.endsWith("/chat/completions")) return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : {});
+  if (!pathname.endsWith("/chat/completions")) return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : { active_model: "local" });
   sent.push(JSON.parse(String(init?.body)));
   return new Response(`${chunk({ content: "Hartmann." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`, {
     headers: { "Content-Type": "text/event-stream" },

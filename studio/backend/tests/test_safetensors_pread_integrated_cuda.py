@@ -356,6 +356,24 @@ def test_diffusers_wrapper_reroutes_only_the_plain_shard_read(
         assert seen == [] and stock == [str(path)] and got == {"stock": True}
 
 
+@requires_backend
+@pytest.mark.parametrize("rocm", [False, True])
+@pytest.mark.parametrize("header", [None, {"format": "pt", "alpha": "4"}])
+def test_diffusers_pread_keeps_the_file_metadata(monkeypatch, tmp_path, rocm, header):
+    monkeypatch.setenv(sp.PREAD_ENV, "pread")
+    path = str(tmp_path / "model.safetensors")
+    save_file({"w": torch.ones(8)}, path, metadata = header)
+    stock = mlu.load_state_dict(path)
+    seen = _spy_backends(monkeypatch)
+    with sp.pread_safetensors(integrated_cuda = not rocm, integrated_rocm = rocm):
+        state = mlu.load_state_dict(path)
+    assert seen == [("diffusers", "pread")]
+    assert type(state) is type(stock)
+    assert state["w"].equal(stock["w"])
+    if hasattr(stock, "metadata"):
+        assert state.metadata == stock.metadata == (header or {})
+
+
 _FRESH = """
 import os
 import sys
@@ -384,8 +402,13 @@ if outer is not None:
 with sp.pread_safetensors(integrated_cuda = target == "integrated"):
     imported = all(name in sys.modules for name in sp._DIFFUSERS_LOADERS)
     from diffusers.models.model_loading_utils import load_state_dict
-    load_state_dict(sys.argv[3])
-print("RESULT", imported, seen)
+    state = load_state_dict(sys.argv[3])
+    print("RESULT", imported, seen)
+    if target == "integrated" and first == "alone":
+        from diffusers.loaders.single_file_utils import load_single_file_checkpoint
+        checkpoint = load_single_file_checkpoint(sys.argv[3])
+        assert checkpoint["w"].equal(state["w"])
+        assert seen == ["pread", "pread"]
 if outer is not None:
     outer.__exit__(None, None, None)
 from diffusers.models import modeling_utils, model_loading_utils

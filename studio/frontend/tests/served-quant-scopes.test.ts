@@ -55,10 +55,9 @@ test("the API page's Run settings open on the live config Chat holds for the mon
 });
 
 test("adopting a model loaded elsewhere drops the previous file grant", () => {
-  // Keyed on the name alone: a file pick's post-load read brings its first quant.
   assert.match(
     RUNTIME,
-    /if \(checkpointId !== selectedCheckpoint\) \{\s*useChatRuntimeStore\.setState\(\{\s*activeNativePathToken: null,\s*activeNativePathExpiresAtMs: null,/,
+    /if \(file \|\| checkpointId !== selectedCheckpoint\) \{\s*useChatRuntimeStore\.setState\(file \?\? NO_FILE_ACCESS\);/,
   );
   const hub = readSrc("features/hub/hub-page.tsx");
   assert.match(

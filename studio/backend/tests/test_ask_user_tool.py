@@ -82,6 +82,30 @@ def test_a_short_question_may_follow_a_line_of_context(gap):
     assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
 
 
+@pytest.mark.parametrize(
+    "context",
+    [
+        "Two suppliers use the same product codes, and 312 rows clash.\n" * 5,
+        "The import stopped halfway:\n- Supplier A is saved\n- Supplier B is waiting\n",
+    ],
+)
+def test_a_question_may_follow_several_lines_of_context(context):
+    question = f"{context}How should I handle the clashing rows?"
+    result = tools_mod._ask_user_result({"question": question, "options": ["Keep both", "Skip"]})
+    assert result.startswith("Asked the user:")
+
+
+def test_a_question_over_the_limit_is_told_the_limit():
+    from core.inference.tool_loop_controller import is_tool_error
+
+    options = ["Yes", "No"]
+    shown = tools_mod._ask_user_result({"question": "a" * 799 + "?", "options": options})
+    assert shown.startswith("Asked the user:")
+    refused = tools_mod._ask_user_result({"question": "a" * 800 + "?", "options": options})
+    assert is_tool_error(refused)
+    assert "800" in refused
+
+
 def test_a_question_padded_with_blank_lines_is_checked_quickly():
     question = "Staging is broken." + "\n" * 40_000 + "Where should I deploy?"
     started = time.perf_counter()
@@ -475,7 +499,11 @@ def test_only_shown_unanswered_questions_count_toward_the_streak():
         "**Which language?**\n**Which framework?**",
         "Which language? (pick one)\nWhich framework?",
         "Which one?\n- Paris\n- Tokyo",
-        "Why " + "really " * 40 + "?",
+        "Before I start, tell me:\n- Your name\n- Your city",
+        "Before I start:\n1. Tell me your name\n2. Where do you live?",
+        "Before I start:\n- Tell me your name\n- Where do you live?",
+        "Before I start:\n1. Tell me your name\n2. Tell me your city\nReady?",
+        "Why " + "really " * 115 + "?",
     ],
 )
 def test_a_long_or_multi_part_question_is_not_shown(question):

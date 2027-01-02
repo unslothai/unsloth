@@ -14,6 +14,14 @@ from typing import List, Optional
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:  # loaded by its path, without the package
     import importlib.util as _importlib_util
@@ -47,6 +55,9 @@ MARGIN_MIN_BYTES = 1 << 30
 MARGIN_FRAC = 0.05
 TRANSIENT_SLACK = 2.0
 _CHECK_EVERY = 8
+# With this much memory free beyond the margin, not more often than this: a query takes 40 us, 750 hits a step made 93.
+_ROOMY_BYTES = 2 << 30
+_ROOMY_SECONDS = 0.01
 
 
 def parse_mode(raw):
@@ -87,6 +98,7 @@ _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points onl
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
 _SEEN = set()
 _CALLS = collections.Counter()  # device index -> lookups since the last memory check
+_NEXT_CHECK = {}  # device index -> when free memory is read again
 _HELD = collections.Counter()  # device index -> bytes cached
 _DISABLED = False  # set for good after an out-of-memory error while anything was cached
 _ROWS_SEEN = {}  # device index -> most matmul rows of any lookup before the last safe point (budget covers these)
@@ -229,7 +241,7 @@ def clear_dequant_cache(oom = False, release = False):
             STATS["oom_clears"] += 1
         STATS["bytes"] = 0
     for index in shrunk:
-        _note_shrink(index, "clear")
+        _note_shrink(index, "pressure" if oom else "clear")
     if release and held:
         try:
             torch.cuda.empty_cache()
@@ -320,18 +332,27 @@ def _free_bytes(index):
     return spare_gpu_bytes(free, index), total
 
 
+def _idle_reserved(index, reserved, allocated):
+    try:
+        from .._graph_pool import idle_reserved_bytes
+    except ImportError:
+        return max(reserved - allocated, 0)
+    return idle_reserved_bytes(index, reserved, allocated)
+
+
 def _usable(index):
     try:
         free, total = _free_bytes(index)
         stats = torch.cuda.memory_stats(index)
         allocated = stats.get("allocated_bytes.all.current", 0)
-        unused = stats.get("reserved_bytes.all.current", 0) - allocated
-        usable = free + max(unused, 0)
+        reserved = stats.get("reserved_bytes.all.current", 0)
+        idle = _idle_reserved(index, reserved, allocated)
+        usable = free + idle
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator caps at this fraction of total, whatever is free.
             total = int(fraction * total)
-            usable = min(usable, total - allocated)
+            usable = min(usable, total - max(allocated, reserved - idle))
         return usable, total, stats
     except Exception:
         return None
@@ -504,10 +525,15 @@ def _guard(index):
     if _CALLS[index] < _CHECK_EVERY:
         return
     _CALLS[index] = 0
+    if time.perf_counter() < _NEXT_CHECK.get(index, 0.0):
+        return
     try:
         # Under a per-process memory fraction the driver's free memory does not bound the allocator.
         free, total = _free_bytes(index)
-        if free >= _margin(total) and _fraction(index) >= 1.0:
+        margin = _margin(total)
+        if free >= margin and _fraction(index) >= 1.0:
+            if free >= margin + _ROOMY_BYTES:
+                _NEXT_CHECK[index] = time.perf_counter() + _ROOMY_SECONDS
             return
     except Exception:
         pass
@@ -657,7 +683,7 @@ def _miss(
             return decode(False)
         try:
             out = decode(True)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             out = None
         if out is None:
             _DISABLED = True
@@ -1022,6 +1048,8 @@ except Exception:
 
 # Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
 KEEPING = [False]
+# Whether this step's layer-major window may reuse decoded weights while KEEPING is off.
+WINDOWS_MAY_KEEP = [False]
 
 
 def keeps_linear(inputs):

@@ -348,6 +348,7 @@ function SomebodyElse({ onChoose }: { onChoose: (name: string) => void }) {
   const [name, setName] = useState("");
   const add = (event: FormEvent) => {
     event.preventDefault();
+    event.stopPropagation();
     const who = name.trim();
     if (who) onChoose(who.charAt(0).toUpperCase() + who.slice(1));
   };

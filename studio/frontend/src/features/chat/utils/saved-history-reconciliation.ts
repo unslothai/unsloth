@@ -163,7 +163,7 @@ export function reconcileOrdinarySavedMessagesInExport(
       ...statistics,
       ...(statusChanged && { incomplete: incomplete ?? undefined }),
       ...(edited && { revision: storedRevision }),
-      ...(edited && savedSteps !== undefined && { claudeSteps: savedSteps }),
+      ...(edited && savedSteps !== undefined && { claudeSteps: savedSteps, claudeParent: stored.metadata?.claudeParent }),
       ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });

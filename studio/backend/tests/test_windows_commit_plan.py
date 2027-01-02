@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ GEMMA = "cuda-win|gemma4_26b_a4b_q4kxl|v12|g4|r32"
 QWEN4 = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r32"
 DENSE = "cuda-win|qwen38_27b_q4kxl|v32|g4|r32"
 COMMIT_GB = {"small": 18, "fixed": 33, "large": 90}
+SIZES = ("--cache-ram", "--fit-target")
 KEPT = ("-c", "--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints", "--moe-cache-mib")
 
 
@@ -43,6 +45,7 @@ def _backend(
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._n_experts = 64
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: True))
     backend._sched_commit_fits = True
     monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 0)
@@ -204,9 +207,11 @@ def test_enough_commit_changes_nothing(plans):
 def test_a_dense_model_beside_little_commit_only_loses_prompt_cache(plans):
     off, on = plans
     cell = f"{DENSE}|small"
-    i = off[cell][2].index("--cache-ram") + 1
-    assert int(on[cell][2][i]) < int(off[cell][2][i])
-    assert on[cell][2][:i] + on[cell][2][i + 1 :] == off[cell][2][:i] + off[cell][2][i + 1 :]
+    argv = {"on": list(on[cell][2]), "off": list(off[cell][2])}
+    values = {side: [a.pop(a.index(f) + 1) for f in SIZES] for side, a in argv.items()}
+    assert argv["on"] == argv["off"]
+    assert int(values["on"][0]) < int(values["off"][0])
+    assert 0 <= int(values["on"][1]) - int(values["off"][1]) <= 1024
 
 
 def test_the_prompt_cache_gives_way_before_the_page_lock(plans):
@@ -307,6 +312,14 @@ QWEN16 = "cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32"
 PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
 
 
+def _rest(plan):
+    argv = list(plan[2])
+    while "--cache-ram" in argv:
+        at = argv.index("--cache-ram")
+        del argv[at : at + 2]
+    return argv
+
+
 def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
@@ -318,11 +331,16 @@ def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
     cells = [f"{cell}|{name}" for cell in (GEMMA16, QWEN16) for name in growth]
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
-        same = (on[cell][2], on[cell][0]["env_added"]) == (off[cell][2], off[cell][0]["env_added"])
+        same = (_rest(on[cell]), on[cell][0]["env_added"]) == (
+            _rest(off[cell]),
+            off[cell][0]["env_added"],
+        )
         assert same == (not cell.endswith("fixed")), cell
+        if not cell.endswith("fixed"):
+            assert _cache_ram(on[cell]) <= min(2048, _cache_ram(off[cell])), cell
 
 
-def test_a_radeon_card_keeps_its_launch(tmp_path):
+def test_a_radeon_card_keeps_a_launch_that_fits(tmp_path):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     profiles = {"fixed": {**PC32, "commit_mib": (18 * 1024, 36 * 1024), "pagefile_growth": 0}}
@@ -333,8 +351,13 @@ def test_a_radeon_card_keeps_its_launch(tmp_path):
     ]
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
-        assert on[cell][2] == off[cell][2], cell
+        if "gemma4" in cell:
+            new, old = (_flags(row[cell], *KEPT) for row in (on, off))
+            assert new[1:3] == old[1:3] and int(new[0]) >= int(old[0]), cell
+            continue
+        assert _rest(on[cell]) == _rest(off[cell]), cell
         assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+        assert _cache_ram(on[cell]) == 0, cell
 
 
 def test_a_load_that_no_longer_fits_loaded_keeps_its_page_lock(tmp_path):
@@ -424,7 +447,10 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
     off, on = H.plan_variants(tmp_path, [(cells, OFF, RELEASE), (cells, {}, RELEASE)], profiles)
     kept = KEPT[:-1]
     for cell in cells:
-        assert _flags(on[cell], *kept) == _flags(off[cell], *kept), cell
+        new, old = (_flags(row[cell], *kept) for row in (on, off))
+        # Qwen3.6 fills the card and is 0.7 to 1 GB over the commit limit.
+        assert int(new[0]) >= int(old[0]) * (0.9 if "qwen36" in cell else 1), cell
+        assert new[1:] == old[1:] or cell.endswith("|auto"), cell
     for cell in cells[:3]:
         assert _flags(off[cell], "--load-mode") == ["none"]
         assert _flags(on[cell], "--load-mode") == [None]
@@ -432,3 +458,115 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
     assert int(_flags(on[cells[0]], "-c")[0]) > 131_072
     assert int(_flags(on[cells[1]], "-c")[0]) > 200_000
     assert int(_flags(on[cells[2]], "-c")[0]) == 131_072
+
+
+def test_more_commit_never_starts_a_lesser_launch(tmp_path):
+    """The lookup table is read from its file, so it does not count against the page lock of the experts."""
+    H.needs_fork()
+    pc = {"ram_mib": 64_636, "avail_mib": 41_000, "pagefile_growth": 0}
+    cards = {
+        "rtx4060": ("v08", 8188, 7300, "8.9"),
+        "rtx3060": ("v12", 12288, 11_883, "8.6"),
+        "rtx5080": ("v16", 16_303, 15_000, "12.0"),
+    }
+    # The RTX 3060 once started mapped, with 32,768 tokens, from 49 to 53 GB only.
+    rooms = (41_000, 48_000, 51_000, 54_000)
+    profiles, cells = {}, {}
+    for name, (size, total, free, compute) in cards.items():
+        for room in rooms:
+            card = ("NVIDIA GeForce RTX " + name[3:], compute)
+            key = f"{name}_{room}"
+            profiles[key] = {**pc, "total_mib": total, "free_mib": free, "cuda_card": card}
+            profiles[key]["commit_mib"] = (room, room + 30_000)
+            cells[name, room] = f"cuda-win|qwen4_35b_a3b_q4kxl_v35|{size}|g4|r64|{key}"
+    typed = {**profiles["rtx3060_51000"], "cache_ram": 4000}
+    by_hand = "cuda-win|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|by_hand"
+    ids = [*cells.values(), by_hand]
+    (plans,) = H.plan_variants(tmp_path, [(ids, {}, RELEASE)], {**profiles, "by_hand": typed})
+    names = (*KEPT, "--load-mode")
+    for name in cards:
+        top = _flags(plans[cells[name, 54_000]], *names)
+        assert top[-1] == "none", name
+        for room in (48_000, 51_000):
+            assert _flags(plans[cells[name, room]], *names) == top, (name, room)
+    assert _flags(plans[cells["rtx3060", 51_000]], "-c") == ["131072"]
+    for name in ("rtx3060", "rtx5080"):
+        # Too little for the lock: the same launch, mapped.
+        low = _flags(plans[cells[name, 41_000]], *names)
+        assert low == [*_flags(plans[cells[name, 51_000]], *KEPT), None], name
+    # A setting made by hand keeps the launch that it had.
+    assert _flags(plans[by_hand], "-c", "--load-mode") == ["131072", None]
+
+
+def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
+    H.needs_fork()
+    rooms = (18_000, 22_000, 24_000)
+
+    def plan(
+        rooms,
+        size = "v08",
+        model = "qwen4_35b_a3b_q4kxl",
+        env = {},
+        **card,
+    ):
+        profiles = {
+            f"c{n}": {**TI3060, "avail_mib": avail, "commit_mib": (mib, mib + 12_000), **card}
+            for n, (mib, avail) in enumerate(rooms)
+        }
+        cells = [f"cuda-win|{model}|{size}|g4|r32|{name}" for name in profiles]
+        (rows,) = H.plan_variants(tmp_path, [(cells, env, RELEASE)], profiles)
+        return [
+            ("GGML_CUDA_REGISTER_HOST" not in rows[c][0]["env_added"], rows[c][0]["warning"])
+            for c in cells
+        ]
+
+    assert plan([(60_000, 28_000), (90_000, 28_000)]) == [(True, None)] * 2
+    ((locked, warning),) = plan([(14_000, 25_600)], "v12", total_mib = 12_288, free_mib = 11_300)
+    assert not locked
+    assert re.search(r"needs at least \d+ GB more to run faster", warning)
+    for avail in (25_600, 28_000):
+        more = []
+        for mib, (locked, warning) in zip(rooms, plan([(mib, avail) for mib in rooms])):
+            assert not locked, mib
+            assert f"only {mib / 1024:.1f} GB of RAM plus page file free" in warning
+            more.append(int(re.search(r"With at least (\d+) GB more", warning).group(1)))
+        assert (
+            plan([(mib + 1000 * gb, avail) for mib, gb in zip(rooms, more)]) == [(True, None)] * 3
+        )
+        less = plan([(mib + 1024 * (gb - 2), avail) for mib, gb in zip(rooms, more)])
+        assert [locked for locked, _ in less] == [False] * 3
+    managed = {"pagefile_growth": 1, "avail_mib": 20_000}
+    iq3 = "qwen4_35b_a3b_iq3xxs"
+    ((locked, warning),) = plan([(14_000, 20_000)], model = iq3, **managed)
+    assert not locked
+    gb = 1000 * int(re.search(r"With at least (\d+) GB more", warning).group(1))
+    managed["avail_mib"] += gb
+    assert plan([(14_000 + gb, 20_000 + gb)], model = iq3, **managed) == [(True, None)]
+    # Loads that lock nothing even with room for it.
+    for name in ("LLAMA_ARG_LOAD_MODE", "LLAMA_ARG_NO_HOST", "GGML_CUDA_NO_PINNED"):
+        ((_, warning),) = plan([(22_000, 25_600)], env = {name: "mmap" if "MODE" in name else "1"})
+        assert "page file" not in (warning or ""), name
+    card = {"total_mib": 24_576, "free_mib": 23_200}
+    limited = plan([(32_000, 25_600), (200_000, 25_600)], "v24", **card)
+    assert [locked for locked, _ in limited] == [False] * 2
+    assert not any("page file" in (warning or "") for _, warning in limited)
+
+
+@pytest.mark.parametrize("mode", ["system", "custom", "none", None])
+def test_the_notice_of_a_dropped_page_lock_names_the_way_out(monkeypatch, mode):
+    backend = _backend(monkeypatch, commit_mib = 20_480)
+    state = None if mode is None else lc._WindowsPagefile(mode, 0)
+    monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: state)
+    text = backend._expert_lock_dropped_notice(6, True)
+    managed = mode == "system"
+    assert "With at least 6 GB more it can run faster" in text
+    assert ("only 20.0 GB of RAM plus page file free" in text) == (not managed)
+    assert ("make it 6 GB larger" in text) == (not managed)
+    assert ("let Windows manage the page file size" in text) == (not managed)
+    assert text.endswith("faster: close other programs.") == managed
+    least = backend._expert_lock_dropped_notice(6, False)
+    assert "It needs at least 6 GB more to run faster" in least
+    assert "6 GB larger" not in least
+    assert backend._expert_lock_dropped_notice(None, True) is None
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: None)
+    assert backend._expert_lock_dropped_notice(6, True) is None

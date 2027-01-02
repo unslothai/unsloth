@@ -6,19 +6,25 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 from typing import Any, Iterator, Optional
+
+logger = logging.getLogger(__name__)
 
 # Trained sigma table; the repo's flow_shift does not apply.
 DMD_TRAINING_SHIFT = 8.0
 DMD_TRAIN_TIMESTEPS = 1000
 
 _DMD_RECIPES: tuple[tuple[str, tuple[int, ...]], ...] = (
-    (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b-fullattn(?![a-z0-9])", (1000, 757, 522)),
+    (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b(?![a-z0-9])", (1000, 757, 522)),
     # Distilled with sparse attention, but sampled dense.
     (r"(?<![a-z0-9])fastwan-?2-1-t2v-1-3b(?![a-z0-9])", (1000, 757, 522)),
 )
 DMD_STEPS_DEFAULT = 3
+
+# sha256[:16] of head.head.bias as bf16 bits: the same in every GGUF of the student, and never quantized.
+_FASTWAN22_5B_HEAD_BIAS = "58f0a55879279dd9"
 
 _ENGAGED = {"renders": 0, "steps": 0}
 
@@ -40,23 +46,41 @@ def dmd_timesteps(*identifiers: Optional[str]) -> Optional[tuple[int, ...]]:
     return None
 
 
-def training_sigma_table():
-    import torch
+def gguf_student_identifier(path: Any) -> Optional[str]:
+    """The FastWan2.2-TI2V-5B name when the file's weights are that student's: a renamed file does not say it."""
+    import hashlib
 
-    s = torch.linspace(1.0, float(DMD_TRAIN_TIMESTEPS), DMD_TRAIN_TIMESTEPS, dtype = torch.float64)
-    s = s.flip(0) / DMD_TRAIN_TIMESTEPS
-    shift = DMD_TRAINING_SHIFT
-    sigmas = shift * s / (1.0 + (shift - 1.0) * s)
-    return sigmas, sigmas * DMD_TRAIN_TIMESTEPS
+    try:
+        import numpy as np
+        from gguf import GGUFReader
+
+        kinds = {"F32": np.float32, "F16": np.float16, "BF16": np.uint16}
+        for tensor in GGUFReader(str(path)).tensors:
+            if not str(tensor.name).endswith("head.head.bias"):
+                continue
+            kind = kinds.get(tensor.tensor_type.name)
+            if kind is None:
+                return None
+            bits = np.asarray(tensor.data).reshape(-1).view(kind)
+            if kind is not np.uint16:
+                bits = (bits.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+            found = hashlib.sha256(bits.tobytes()).hexdigest()[:16]
+            return "fastwan2.2-ti2v-5b" if found == _FASTWAN22_5B_HEAD_BIAS else None
+    except Exception as exc:  # noqa: BLE001 - the name decides instead
+        logger.debug("video.dmd: could not read the head bias of %s: %s", path, exc)
+    return None
+
+
+def state_dmd_timesteps(state: Any) -> Optional[tuple[int, ...]]:
+    names = ("variant_id", "gguf_filename", "display_repo_id", "repo_id")
+    return dmd_timesteps(*(getattr(state, name, None) for name in names))
 
 
 def dmd_sigmas(timesteps: tuple[int, ...]) -> list[float]:
-    import torch
-
-    sigmas, table = training_sigma_table()
-    t = torch.tensor([float(x) for x in timesteps], dtype = torch.float64)
-    idx = (table.unsqueeze(0) - t.unsqueeze(1)).abs().argmin(dim = 1)
-    return [float(v) for v in sigmas[idx]]
+    """The trained noise levels nearest to the timesteps. No torch: the native engine asks too."""
+    n, shift = DMD_TRAIN_TIMESTEPS, DMD_TRAINING_SHIFT
+    table = [shift * k / (n + (shift - 1.0) * k) for k in range(n, 0, -1)]
+    return [min(table, key = lambda sigma: abs(sigma * n - float(t))) for t in timesteps]
 
 
 def renoise_seed(seed: int) -> int:

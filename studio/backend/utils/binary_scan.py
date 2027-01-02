@@ -29,6 +29,7 @@ _results: "OrderedDict[tuple, dict]" = OrderedDict()
 _failed: "OrderedDict[tuple, None]" = OrderedDict()
 _globs: "OrderedDict[tuple, tuple]" = OrderedDict()
 _families: dict[Hashable, dict] = {}
+_reals: "OrderedDict[tuple, str]" = OrderedDict()
 maps = 0
 probes = 0
 map_counts: dict[str, int] = {}
@@ -50,6 +51,29 @@ def file_identity(path: Union[str, os.PathLike]) -> Optional[tuple]:
         st.st_mtime_ns,
         getattr(st, "st_ctime_ns", 0),
     )
+
+
+def _known_identity(path) -> Optional[tuple]:
+    # The resolved name may be outdated (a renamed folder), so open only what file_identity() returns.
+    name = os.fspath(path)
+    try:
+        st = os.stat(name)
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    key = (name, st.st_dev, st.st_ino)
+    with _lock:
+        real = _reals.get(key)
+    if real is not None:
+        return (real, *key[1:], st.st_size, st.st_mtime_ns, getattr(st, "st_ctime_ns", 0))
+    ident = file_identity(name)
+    if ident is not None and ident[1:3] == key[1:] and os.path.isabs(name):
+        with _lock:
+            _reals[key] = ident[0]
+            while len(_reals) > _MAX_FILES:
+                _reals.popitem(last = False)
+    return ident
 
 
 def _key(query: Query, kind: str) -> tuple:
@@ -245,7 +269,7 @@ def _query_status(
     family: Hashable = None,
 ) -> tuple[list, bool]:
     """(answers, readable); an unreadable file answers every query with its fail value."""
-    ident = file_identity(path)
+    ident = _known_identity(path)
     if ident is None:
         return [_fail_value(kind) for _key_, kind, _q in items], False
     keys = [key for key, _kind, _q in items]
@@ -258,6 +282,9 @@ def _query_status(
     if hit is not None:
         return hit, readable
     global maps
+    ident = file_identity(path)
+    if ident is None:
+        return [_fail_value(kind) for _key_, kind, _q in items], False
     with _scan_lock:
         with _lock:
             hit = _lookup(ident, keys)
@@ -474,6 +501,7 @@ def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
 def clear() -> None:
     with _lock:
         _results.clear()
+        _reals.clear()
         _failed.clear()
         _globs.clear()
         _derived.clear()

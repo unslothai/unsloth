@@ -557,11 +557,18 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
 _MEDIA_PROMPT_CHARS = 500
 
 
+def prompt_key(line: str) -> dict:
+    if len(line) < _MEDIA_PROMPT_CHARS:
+        return {}
+    return {"promptKey": hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()}
+
+
 def _media_details(record: dict) -> dict:
     from core.inference import image_sources
 
     full = str(record.get("prompt") or record.get("text") or "").strip()
-    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
+    line = " ".join(full.split())
+    prompt = line[:_MEDIA_PROMPT_CHARS]
     source = image_sources.entry(record.get("sources"), "init")
     return {
         "width": record.get("width"),
@@ -569,11 +576,15 @@ def _media_details(record: dict) -> dict:
         "durationS": record.get("duration_s"),
         "prompt": prompt,
         "promptCut": prompt != full,
+        **prompt_key(line),
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
-        "edited": source is not None,
+        "edited": source is not None or record.get("workflow") == "outpaint",
+        "hasOriginal": source is not None,
         "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
+        "continuedFrom": record.get("continued_from"),
+        "joined": bool(record.get("joined_from")),
     }
 
 
@@ -1653,6 +1664,22 @@ _replace_lock = threading.Lock()
 def overlay_write():
     """Hold across a fingerprint check and its overlay write, so no edit_file swap lands between."""
     with _replace_lock:
+        yield
+
+
+@contextlib.contextmanager
+def starring(item_id: str):
+    """Hold across a favorite's write: the audio gallery deletes its oldest clips that have none."""
+    kind, _, ref = item_id.partition(":")
+    if kind != "audio":
+        yield
+        return
+    from core.inference import gallery_flags
+
+    gallery = _gallery(kind)
+    with gallery_flags.exclusive(gallery.module.gallery_dir()):
+        if gallery.resolve(ref) is None:
+            raise LookupError(item_id)
         yield
 
 

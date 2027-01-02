@@ -6,6 +6,7 @@ import triton.language as tl
 import torch
 from .utils import (
     calculate_settings,
+    rounded_product,
     triton_tanh,
     torch_gpu_device,
 )
@@ -40,7 +41,7 @@ def _exact_forward_kernel(
 
     f_row = 0.5 * e_row * (tl.math.erf(tl.math.rsqrt(2.0) * e_row) + 1.0)
     f_row = f_row.to(g_row.dtype)
-    h_row = f_row * g_row
+    h_row = rounded_product(f_row, g_row)
 
     tl.store(h + offsets, h_row, mask = mask)
 
@@ -94,15 +95,15 @@ def _exact_backward_kernel(
 
     f_row = f_row.to(DW_row.dtype)
     # h = f * g
-    h_row = f_row * g_row
+    h_row = rounded_product(f_row, g_row)
     # df = DW * f
-    df_row = DW_row * f_row
+    df_row = rounded_product(DW_row, f_row)
     # dg = DW * g
     if DW.dtype.element_ty == tl.float16:
         # fp16: DW * g overflows where de is finite; keep dg in fp32.
         dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
     else:
-        dg_row = DW_row * g_row
+        dg_row = rounded_product(DW_row, g_row)
 
     # df/de = 1/2 * (1 + erf(1/sqrt(2) * e)) + 1/sqrt(2*pi) * e * exp(-1/2 * e^2).
     t = 0.3989422804014327
@@ -167,7 +168,7 @@ def _approx_forward_kernel(
 
     f_row = 0.5 * e_row * (triton_tanh(s * e_row * (1.0 + 0.044715 * e_row * e_row)) + 1.0)
     f_row = f_row.to(g_row.dtype)  # Exact copy from HF
-    h_row = f_row * g_row
+    h_row = rounded_product(f_row, g_row)
 
     tl.store(h + offsets, h_row, mask = mask)
 
@@ -230,15 +231,15 @@ def _approx_backward_kernel(
     f_row = T2 * e_row
     f_row = f_row.to(DW_row.dtype)
     # h = f * g
-    h_row = f_row * g_row
+    h_row = rounded_product(f_row, g_row)
     # df = DW * f
-    df_row = DW_row * f_row
+    df_row = rounded_product(DW_row, f_row)
     # dg = DW * g
     if DW.dtype.element_ty == tl.float16:
         # fp16: DW * g overflows where de is finite; keep dg in fp32.
         dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
     else:
-        dg_row = DW_row * g_row
+        dg_row = rounded_product(DW_row, g_row)
 
     de_row = dg_row.to(tl.float32) * df_de
     de_row = de_row.to(DW_row.dtype)

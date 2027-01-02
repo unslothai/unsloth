@@ -159,6 +159,7 @@ class SdCppClipParams:
     hires_upscaler: Optional[str] = None
     hires_sigmas: tuple[float, ...] = ()
     sample_method: Optional[str] = "euler"
+    scheduler: Optional[str] = None
     lossless_output: bool = False
     preview_path: Optional[str] = None
     decode_frames: int = 0
@@ -1000,6 +1001,9 @@ IMAGE_VRAM_RETRY_SCALE = 0.5
 
 
 # The Images page shows this text as is; it must match no failure marker.
+ENGINE_RESTARTS_HINT = (
+    "The image engine stopped unexpectedly and restarts by itself with your next image."
+)
 LOW_VRAM_BUDGET_HINT = (
     "The VRAM Budget setting leaves this render too little memory. Raise the VRAM Budget and load the model again, "
     "or lower the resolution."
@@ -1723,6 +1727,8 @@ def build_sd_cpp_clip_command(
             cmd += ["--high-noise-sampling-method", str(params.sample_method)]
         if params.moe_boundary is not None:
             cmd += ["--moe-boundary", _fmt_float(params.moe_boundary)]
+    if params.scheduler:
+        cmd += ["--scheduler", str(params.scheduler)]
     if params.flow_shift is not None:
         cmd += ["--flow-shift", _fmt_float(params.flow_shift)]
     if params.strength is not None and (params.init_img or params.end_img):
@@ -1768,6 +1774,8 @@ def build_clip_request(
         sample["sample_steps"] = int(params.steps)
     if params.sample_method:
         sample["sample_method"] = str(params.sample_method)
+    if params.scheduler:
+        sample["scheduler"] = str(params.scheduler)
     if params.flow_shift is not None:
         sample["flow_shift"] = float(params.flow_shift)
     if params.sigmas:

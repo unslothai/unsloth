@@ -9,9 +9,13 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import type { Plugin } from "unified";
-import { attachmentFileKind } from "../../features/chat/lib/attachment-file-kind.ts";
 import { normalizeEscapedInlineMath } from "../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../lib/latex.ts";
+import {
+  SOURCE_REF,
+  readableSourceMarks,
+  sourceMark,
+} from "../../lib/source-marks.ts";
 import { type TextEdit, spansBeforeEdits } from "../../lib/text-edits.ts";
 
 export const CITATION_REF_TAG = "citation-ref";
@@ -22,16 +26,16 @@ export interface NumberedPassage {
 }
 
 const NUMBER_LIST = String.raw`\d{1,4}(?:\s*[,;]\s*\d{1,4})*`;
-// [3], [1, 2], 【3】, and what small models write from the passage markup: [chunk 3], [id="3"], (chunk id: 3).
-const MARKER = new RegExp(
-  String.raw`(?:\[|【)(?:chunk\s*)?(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?(?:\]|】)|\(chunk\s+(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?\)`,
+// Replies from before the source mark: [3], [1, 2], 【3】, [chunk 3], [id="3"], (chunk id: 3).
+const BRACKETED = new RegExp(
+  String.raw`(?:\[|【)(?:chunk\s*)?(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?(?:\]|】)|\(chunk\s+(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?\)|${SOURCE_REF.source}`,
   "gi",
 );
 
 const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
 
 const citedNumbers = (match: readonly (string | undefined)[]): number[] =>
-  (match[1] ?? match[2] ?? "").split(/[,;]/).map(Number);
+  (match[1] ?? match[2] ?? match[3] ?? "").split(/[,;]/).map(Number);
 
 function splitSentences(text: string): string[] {
   const out: string[] = [];
@@ -50,22 +54,26 @@ const SKIPPED = new Set(
 );
 const BLOCKS = new Set("p li td th h1 h2 h3 h4 h5 h6 blockquote dd dt".split(" "));
 
-export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
-  function rehypeCitationRefs({ numbers }) {
+export const rehypeCitationRefs: Plugin<[{ numbers: number[]; bracketed?: boolean }], Root> =
+  function rehypeCitationRefs({ numbers, bracketed }) {
     const known = new Set(numbers);
+    const marker = bracketed ? BRACKETED : SOURCE_REF;
     return (tree) => {
-      if (known.size === 0) return;
       let said = "";
       const split = (node: Text): ElementContent[] => {
+        if (node.value.search(marker) < 0) {
+          said += node.value;
+          return [node];
+        }
         const out: ElementContent[] = [];
         let at = 0;
-        for (const match of node.value.matchAll(MARKER)) {
+        for (const match of node.value.matchAll(marker)) {
           const cited = citedNumbers(match);
           if (!cited.every((number) => known.has(number))) continue;
           const before = node.value.slice(at, match.index);
           said += before;
           if (before.trimEnd())
-            out.push({ type: "text", value: before.trimEnd() });
+            out.push({ type: "text", value: readableSourceMarks(before.trimEnd()) });
           const claim = splitSentences(said.trimEnd()).at(-1) ?? "";
           for (const number of new Set(cited)) {
             out.push({
@@ -79,7 +87,7 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
         }
         const rest = node.value.slice(at);
         said += rest;
-        if (rest) out.push({ type: "text", value: rest });
+        if (rest) out.push({ type: "text", value: readableSourceMarks(rest) });
         return out;
       };
       const walk = (node: Root | Element): void => {
@@ -106,42 +114,12 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
     };
   };
 
-const citedReplies = new Map<string, readonly number[]>();
-const MAX_CITED_REPLIES = 200;
-
-export function rememberCitedReply(
-  text: string,
-  numbers: readonly number[],
-): void {
-  citedReplies.delete(text);
-  citedReplies.set(text, numbers);
-  if (citedReplies.size > MAX_CITED_REPLIES)
-    citedReplies.delete(citedReplies.keys().next().value as string);
-}
-
-export function withoutCitationMarkers(
-  text: string,
-  numbers?: readonly number[],
-): string {
-  const known = new Set(
-    numbers ??
-      [...citedReplies].flatMap(([reply, cited]) =>
-        text.includes(reply.trim()) ? [...cited] : [],
-      ),
-  );
-  if (known.size === 0) return text;
-  return text.replace(
-    new RegExp(String.raw`[ \t]*(?:${MARKER.source})`, "gi"),
-    (...match) =>
-      citedNumbers(match).every((number) => known.has(number)) ? "" : match[0],
-  );
-}
-
 export function hasCitationMarker(
   text: string,
   numbers: ReadonlySet<number>,
+  bracketed = false,
 ): boolean {
-  for (const match of text.matchAll(MARKER)) {
+  for (const match of text.matchAll(bracketed ? BRACKETED : SOURCE_REF)) {
     if (citedNumbers(match).every((number) => numbers.has(number))) return true;
   }
   return false;
@@ -168,13 +146,18 @@ function terms(text: string): string[] {
   return out;
 }
 
-type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
+type IndexedSentence = {
+  sentence: string;
+  found: ReadonlySet<string>;
+  amounts: () => Amounts;
+};
 
 const indexSentences = (passage: string): IndexedSentence[] =>
-  splitSentences(passage).map((sentence) => ({
-    sentence,
-    found: new Set(terms(sentence)),
-  }));
+  splitSentences(passage).map((sentence) => {
+    const found = new Set(terms(sentence));
+    let amounts: Amounts | undefined;
+    return { sentence, found, amounts: () => (amounts ??= indexAmounts(sentence, found)) };
+  });
 
 export const supportingSentence = (
   claim: string,
@@ -228,6 +211,189 @@ function contradicts(
 
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
+const QUANTITY = /^\p{N}/u;
+const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same|former|latter)(?!\p{L})/iu;
+/** "Each plan" and "renewal" name no rival of "Basic plan". */
+const NO_NAME = new Set(
+  terms("each every all any both either above said aforementioned renewal renewing later subsequent following additional extra ongoing continued billing"),
+);
+// REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
+const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
+/** "$25" supports "less than $45" and "used to cost $45". */
+const BOUND =
+  /\b(?:than|under|below|over|above|beyond|up to|at (?:least|most)|within|exceed(?:s|ed|ing)?|used to|or (?:so|up|\p{L}+er)|more|less|min(?:imum)?|max(?:imum)?|start(?:s|ing)?|as \p{L}+ as|from \p{Sc}?\p{N}+|capped|close to|can|could|might|about|around|circa|approx(?:imately)?|roughly|nearly|almost)\b/iu;
+const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}|\p{Sc}\s?[\p{N}.,]+\s?[kmb]n?\b/iu;
+const COST = /\b(?:cost|price)s?\b/i;
+/** Any other word can change an amount: "$45 more", "if", "will", "Cost Plus". */
+const HARMLESS = new Set("A An The a an the is are of at cost costs price prices".split(" "));
+const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
+
+const SIGN = /\p{Sc}/u;
+
+/** $540 per year does not contradict $45 per month. */
+const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i, /\bminute/i, /\bper.second/i, /\bquarter/i];
+function otherPeriod(claim: string, sentence: string): boolean {
+  const [ours, theirs] = [claim, sentence].map((text) => PERIODS.filter((period) => period.test(text)));
+  return ours!.length > 0 && theirs!.length > 0 && !ours!.some((period) => theirs!.includes(period));
+}
+
+const singular = (term: string): string => term.replace(/s$/, "");
+
+const WRITTEN_UNITS: [RegExp, string][] = [
+  [/^(?:usd|dollars?)$/i, "$"],
+  [/^(?:eur|euros?)$/i, "€"],
+  [/^gbp$/i, "£"],
+  [/^percent$/i, "%"],
+];
+
+/** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
+const units = (text: string): string[] =>
+  [...text.matchAll(AMOUNT)].map(
+    ([, sign, unit = ""]) =>
+      sign ?? WRITTEN_UNITS.find(([name]) => name.test(unit))?.[1] ?? terms(unit)[0] ?? unit,
+  );
+
+/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100. */
+function plainNumber(term: string): number | string {
+  const digits = term.replace(/(?<=\p{N})\p{L}+$/u, "");
+  const value = Number(digits.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", "."));
+  return Number.isNaN(value) ? term : value;
+}
+
+/** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
+function phrases(text: string): string[][] {
+  const out: string[][] = [[]];
+  for (const [word] of text.matchAll(/[\p{L}\p{M}]+|[,;:]/gu)) {
+    const found = COMMON.has(word) ? [] : terms(word);
+    if (found.length) out.at(-1)!.push(...found);
+    else out.push([]);
+  }
+  return out.filter((phrase) => phrase.length);
+}
+
+/** The words as written, with "#" for the amount. */
+const wording = (text: string): string =>
+  text
+    .normalize("NFKC")
+    .replace(/\p{N}+(?:[.,]\p{N}+)*/gu, "#")
+    .split(/\s+/)
+    .map((word) => word.replace(/[.,;:!…]+$/, "").replace(/['’]s$/, ""))
+    .filter((word) => word && !HARMLESS.has(word))
+    .join(" ");
+
+type Amounts = {
+  wording: () => string;
+  units: readonly string[];
+  subject: readonly string[];
+  /** The words before the amount, or undefined when the sentence does not give it. */
+  before: (amount: number | string) => string[][] | undefined;
+};
+
+function indexAmounts(sentence: string, found: ReadonlySet<string>): Amounts {
+  const plain = sentence.normalize("NFKC").toLowerCase();
+  const written = new Map<number | string, string>();
+  for (const term of found)
+    if (HAS_NUMBER.test(term) && !written.has(plainNumber(term))) written.set(plainNumber(term), term);
+  const seen = new Map<string, string[][]>();
+  let words: string | undefined;
+  return {
+    wording: () => (words ??= wording(sentence)),
+    units: units(sentence),
+    subject: subject(sentence),
+    before: (amount) => {
+      const term = written.get(amount);
+      if (term === undefined) return undefined;
+      const before = seen.get(term) ?? phrases(plain.slice(0, plain.indexOf(term)));
+      seen.set(term, before);
+      return before;
+    },
+  };
+}
+
+/** "Basic plan" in "The cost of the Basic plan is $45" and in "The Basic plan has a cost of $45". */
+function subject(text: string): string[] {
+  let found: string[] = [];
+  let earlier: string[] = [];
+  for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{M}]+|[,;:\p{N}]/gu)) {
+    const amount = HAS_NUMBER.test(word);
+    const said = amount || COMMON.has(word) ? [] : terms(word);
+    if (said.length) found.push(...said);
+    else if (word === "of" || (word === "for" && !earlier.length)) [earlier, found] = [found, []];
+    else if (found.length || (amount && earlier.length)) break;
+  }
+  return found.length ? found : earlier;
+}
+
+/** Whether a sentence gives the amount of the claim, and not to something else. */
+function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
+  const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
+  const name = subject(claim);
+  const owner = name.map(singular);
+  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
+  return ({ sentence, found, amounts }) => {
+    const before = amounts().before(amount);
+    if (!before) return false;
+    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
+    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
+    // "Family plan" stands where the claim has "Basic plan".
+    return !before.some((phrase) =>
+      phrase
+        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
+        .some((term) => !known.has(singular(term))),
+    );
+  };
+}
+
+/** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
+function givesAnotherNumber(
+  claim: string,
+  wanted: readonly string[],
+  passage: IndexedPassage,
+): boolean {
+  const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
+  const [number] = numbers;
+  if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
+    return false;
+  if (!ENGLISH.test(claim) || [BOUND, INEXACT, NEGATION].some((other) => other.test(claim))) return false;
+  const [unit, another] = units(claim);
+  if (another !== undefined) return false;
+  // A year places a claim in time, as a heading does.
+  if (/^(?:19|20)\d\d$/.test(number!) && !SIGN.test(unit!)) return false;
+  const words = wanted.filter((term) => term !== number);
+  const sentences = passage.sentences();
+  const amount = plainNumber(number!);
+  const other = sentences.find(
+    ({ sentence, found, amounts }) =>
+      words.filter((term) => found.has(term)).length * 2 >= words.length &&
+      amounts().units.includes(unit!) &&
+      !amounts().before(amount) &&
+      ENGLISH.test(sentence) &&
+      !otherPeriod(claim, sentence),
+  );
+  const lead = wanted.slice(0, wanted.indexOf(number!));
+  if (!other || !lead.some((term) => other.found.has(term))) return false;
+  return !sentences.some(givesTo(claim, wanted));
+}
+
+/** A passage takes the place of a rejected one only for a price, and a sentence with the words of the claim in the same
+ *  order: "Family", "per year", "additional" or a second amount could each change what the amount is for. */
+function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
+  const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
+  const [unit] = units(claim);
+  if (!SIGN.test(unit!) || !COST.test(claim)) return false;
+  const ours = wording(claim);
+  return passage.sentences().some(({ sentence, amounts }) => {
+    if (sentence.length > 2 * claim.length) return false;
+    const given = amounts();
+    return (
+      given.units.length === 1 &&
+      given.units[0] === unit &&
+      given.before(amount) !== undefined &&
+      COST.test(sentence) &&
+      given.wording() === ours
+    );
+  });
+}
 
 function passageMatcher(
   passages: readonly NumberedPassage[],
@@ -245,15 +411,18 @@ function passageMatcher(
     if (wanted.length < MIN_TERMS) return null;
     const weights = wanted.map(weight);
     const total = weights.reduce((sum, w) => sum + w, 0);
-    let best: IndexedPassage | undefined;
-    let most = MIN_SHARE;
-    for (const passage of indexed) {
-      const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
-      const share = held.reduce((sum, w) => sum + w, 0) / total;
-      const wins =
-        share === most ? !(best && best.number < passage.number) : share > most;
-      if (wins) [best, most] = [passage, share];
-    }
+    const share = (passage: IndexedPassage) =>
+      weights.reduce((sum, w, i) => (passage.terms.has(wanted[i]!) ? sum + w : sum), 0) / total;
+    const close = indexed
+      .map((passage) => ({ passage, share: share(passage) }))
+      .filter((candidate) => candidate.share >= MIN_SHARE)
+      .sort((a, b) => b.share - a.share || a.passage.number - b.passage.number)
+      .map(({ passage }) => passage);
+    const [closest] = close;
+    const best =
+      closest && givesAnotherNumber(sentence, wanted, closest)
+        ? close.find((passage) => canReplace(sentence, wanted, passage))
+        : closest;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
@@ -262,6 +431,7 @@ const PLAIN_LINE =
   /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
 
 const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
+const HIDDEN_IN_HTML = /<\/?[a-z][^<>]*$|<(a|code|pre|script|style)\b(?:(?!<\/\1)[^])*$/i;
 const UNBROKEN_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])/i;
 
 function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
@@ -303,95 +473,15 @@ function untouchable(markdown: string) {
   return { codeLines, spans };
 }
 
-const BETWEEN = String.raw`[ \t,;،、，]*`;
-const LEADING_GAP = new RegExp("^" + BETWEEN);
-const FILE_REF = new RegExp(
-  String.raw`\b([a-zA-Z_]\w*)((?:\[["']?\d+(?:[ \t]*,[ \t]*\d+)*["']?\])+)|` + MARKER.source,
-  "gi",
-);
-const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
-const MARKS_IN_TEXT = new RegExp(String.raw`\(${MARKS}\)|${MARKS}`, "gi");
-const MARK_AND_GAP = new RegExp(`(?:${MARKER.source})${BETWEEN}`, "gi");
-const LAST_GAP = new RegExp(String.raw`${BETWEEN}(?=\)?$)`);
+export const numberedSourceMarks = (markdown: string): string =>
+  rewriteSourceMarks(markdown, true);
 
-function unknownMarks(marks: string, known: ReadonlySet<number>): string {
-  const left = marks
-    .replace(MARK_AND_GAP, (...match) =>
-      citedNumbers(match).every((number) => known.has(number)) ? "" : match[0],
-    )
-    .replace(LAST_GAP, "");
-  return left === "()" ? "" : left;
-}
+export const withoutSourceMarks = (markdown: string): string =>
+  rewriteSourceMarks(markdown, false);
 
-function literalRefs(mark: string): string[] {
-  return /^\[\d[\d\s,;]*\]$/.test(mark)
-    ? mark.slice(1, -1).split(/[,;]/).map((n) => `[${Number(n)}]`)
-    : [mark];
-}
-
-function belongsToText(
-  before: string,
-  after: string,
-  marks: string,
-  inFiles: ReadonlySet<string>,
-  mixed: boolean,
-): boolean {
-  if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
-    return true;
-  if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
-  const subscript = /^\(?\[["']?\d+["']?(?:[ \t]*,|\])/.test(marks);
-  if (subscript) {
-    if (/,[ \t]*$/.test(before) && /^[ \t]*\]/.test(after)) return true;
-    if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
-    if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
-    if (/[\w)\]]\((?:[^()]*,)?[ \t]*[\w.]*$/.test(before)) return true;
-    if (
-      /[\p{L}\p{N}_-]$/u.test(before) &&
-      /^[ \t]*(?:[!?:+\-*/%&|^<>@]{0,3}=|[+\-*/%&|^<>@]{1,3}[ \t]*[\w('"\[+-])/.test(after)
-    )
-      return true;
-    if (/[\w)\]][ \t]*[!+\-*/%&|^<>=@]{1,4}[ \t]*\w+$/.test(before)) return true;
-    const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
-    if (
-      ext &&
-      (/^\.(?:[a-z0-9]|[A-Z]{2})/.test(ext) ||
-        attachmentFileKind("file" + ext, undefined) !== "file")
-    )
-      return true;
-  }
-  const attached = subscript && /[\p{Script=Latin}\p{M}_]$/u.test(before);
-  if (mixed && attached) return true;
-  if (
-    !/^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) ||
-    /[.!?…:;][*_"'”’)]*\s*$/.test(before)
-  )
-    return false;
-  if (attached || !inFiles.size) return attached;
-  for (const [mark] of marks.matchAll(MARKER))
-    if (literalRefs(mark).some((ref) => inFiles.has(ref))) return true;
-  return false;
-}
-
-export function withoutSourceMarks(
-  markdown: string,
-  passages: readonly NumberedPassage[],
-): string {
-  if (!passages.length) return markdown;
-  const known = new Set(passages.map(({ number }) => number));
-  if (!hasCitationMarker(markdown, known)) return markdown;
-  const inFiles = new Set<string>();
-  const indices = new Map<string, Set<string>>();
-  for (const { text } of passages) {
-    for (const [token, name, suffix] of text.matchAll(FILE_REF)) {
-      if (!name) {
-        for (const ref of literalRefs(token)) inFiles.add(ref);
-      } else {
-        const seen = indices.get(name) ?? new Set<string>();
-        seen.add(suffix);
-        indices.set(name, seen);
-      }
-    }
-  }
+/** Code and links keep their text: `values[source:3]` can be a slice. */
+function rewriteSourceMarks(markdown: string, asNumbers: boolean): string {
+  if (markdown.search(SOURCE_REF) < 0) return markdown;
   const escapes: TextEdit[] = [];
   const passes = [escapes];
   const shown = preprocessLaTeX(
@@ -427,27 +517,30 @@ export function withoutSourceMarks(
       }
       node.children.forEach(visit);
     }
-    if (node.type !== "text" || !node.position) return;
+    if ((node.type !== "text" && node.type !== "html") || !node.position) return;
     const text = shown.slice(start, end);
-    const unfinishedCode = text.search(/(?<!\\)`/);
-    for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT)) {
-      if (unfinishedCode >= 0 && index > unfinishedCode) break;
-      let from = start + index;
-      const to = from + marks.length;
-      if (literal.some(([open, close]) => open < from && from < close)) continue;
-      if (indices.size && marks.startsWith("[")) {
-        const name = /\b[a-zA-Z_]\w*$/.exec(text.slice(0, index))?.[0];
-        let prefix = 0;
-        for (const suffix of indices.get(name ?? "") ?? []) {
-          if (marks.startsWith(suffix)) prefix = Math.max(prefix, suffix.length);
+    if (node.type === "html")
+      for (const { 0: tag, index } of text.matchAll(/<\/?[a-z][^<>]*>/gi)) {
+        const [from, to] = [start + index, start + index + tag.length];
+        if (tag.startsWith("</")) {
+          labelEnds.set(to, from);
+          closing.set(from, to);
         }
-        if (prefix) {
-          from += prefix;
-          if (from < to) from += marks.slice(prefix).match(LEADING_GAP)![0].length;
-        }
+        else opening.set(from, to);
       }
-      if (from < to) found.push([from, to]);
+    const spans: [number, number][] = [];
+    let last: [number, number] | undefined;
+    for (const match of text.matchAll(SOURCE_REF)) {
+      if (node.type === "html" && HIDDEN_IN_HTML.test(text.slice(0, match.index))) continue;
+      const from = start + match.index;
+      if (literal.some(([open, close]) => open < from && from < close))
+        continue;
+      const to = from + match[0].length;
+      if (last && /^[ \t,;،、，]*$/.test(shown.slice(last[1], from))) last[1] = to;
+      else spans.push((last = [from, to]));
     }
+    for (const [from, to] of spans)
+      found.push(shown[from - 1] === "(" && shown[to] === ")" ? [from - 1, to + 1] : [from, to]);
   };
   visit(
     fromMarkdown(shown, {
@@ -468,29 +561,40 @@ export function withoutSourceMarks(
   for (const [index, [from, to]] of spans.entries()) {
     const marks = markdown.slice(from, to);
     if (marks !== shown.slice(...found[index])) continue;
+    if (asNumbers) {
+      kept += markdown.slice(at, from) + readableSourceMarks(marks);
+      at = to;
+      continue;
+    }
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
     const after = markdown.slice(to);
-    const left = unknownMarks(marks, known);
-    if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
-      const end = found[index][1];
-      let boundary = end;
-      while (closing.has(boundary)) boundary = closing.get(boundary)!;
-      const close = after.slice(0, boundary - end);
-      let right = boundary;
-      while (opening.has(right)) right = opening.get(right)!;
-      const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(shown.slice(right))?.[1];
-      const trim = !left && (close || !next);
-      kept += markdown.slice(at, trim ? line + before.trimEnd().length : from) + left + close;
-      if (!left && next) {
-        const prefix = (close ? before.trimEnd() : before).replace(/[*_~`]+$/, "");
-        let leftEdge = found[index][0] - (before.length - prefix.length);
-        while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
-        const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(shown.slice(0, leftEdge))?.[1];
-        if (prev && !UNSPACED.test(prev + next)) kept += " ";
-      }
-      at = to + close.length;
+    const end = found[index][1];
+    let boundary = end;
+    while (closing.has(boundary)) boundary = closing.get(boundary)!;
+    const close = after.slice(0, boundary - end);
+    let right = boundary;
+    while (opening.has(right)) right = opening.get(right)!;
+    const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(
+      shown.slice(right),
+    )?.[1];
+    const trim = close || !next;
+    kept +=
+      markdown.slice(at, trim ? line + before.trimEnd().length : from) +
+      close;
+    if (next) {
+      const prefix = (close ? before.trimEnd() : before).replace(
+        /[*_~`]+$/,
+        "",
+      );
+      let leftEdge = found[index][0] - (before.length - prefix.length);
+      while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
+      const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(
+        shown.slice(0, leftEdge),
+      )?.[1];
+      if (prev && !UNSPACED.test(prev + next)) kept += " ";
     }
+    at = to + close.length;
   }
   return kept + markdown.slice(at);
 }
@@ -526,7 +630,7 @@ export function addMissingCitations(
           const number = cited[i];
           if (number == null || cited[i + 1] === number) return sentence;
           const body = sentence.trimEnd();
-          return `${body} [${number}]${sentence.slice(body.length)}`;
+          return `${body} ${sourceMark(number)}${sentence.slice(body.length)}`;
         })
         .join("");
     })

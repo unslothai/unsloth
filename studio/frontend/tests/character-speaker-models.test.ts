@@ -431,7 +431,7 @@ test("a chat whose character has its own model leaves the attachment check to th
         "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => state } },
       },
     );
-    return new AudioAttachmentAdapter().add({ file: new File(["clip"], "hi.wav", { type: "audio/wav" }) });
+    return new AudioAttachmentAdapter(() => "main").add({ file: new File(["clip"], "hi.wav", { type: "audio/wav" }) });
   };
   assert.equal((await attach("own")).name, "hi.wav");
   for (const thread of ["chat", "plain", "hint", null]) {

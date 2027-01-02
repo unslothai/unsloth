@@ -133,7 +133,7 @@ def _seed(
             None,
         ),  # the encoder stays on the card: 16 bits fits, though it cannot be page-locked
         (KREA, 64, 8_188, None),
-        (KREA, 16, 8_188, None),
+        (KREA, 16, 8_188, "int8"),
         (HUNYUAN, 32, 24_564, "int8"),
         (HUNYUAN, 64, 12_282, None),
         (EDIT, 32, 24_564, None),
@@ -142,6 +142,39 @@ def _seed(
 def test_auto_takes_int8_where_16_bits_is_larger_than_the_free_ram(pc, repo, ram, card, want):
     pc.update(ram = ram, card = card)
     assert _seed(repo) == want
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize(
+    "free_mib, switch, want",
+    [
+        (9_216, None, "int8"),  # 16 bits is 13.2 GiB, INT8 7.3, page-locked at most 5
+        (9_216, "0", None),
+        (7_000, None, None),
+        (16_000, None, None),
+    ],
+)
+def test_int8_blocks_need_free_ram_not_page_locked_ram(
+    pc, monkeypatch, platform, free_mib, switch, want
+):
+    pc.update(ram = 16, card = 8_188)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free_mib)
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: free_mib + 6_000)
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: False)
+    if switch is not None:
+        monkeypatch.setenv(dm.STAGED_TORCHAO_STREAM_ENV, switch)
+    with monkeypatch.context() as patch:
+        patch.setattr(dm.sys, "platform", platform)
+        assert _seed(QWEN) == want
+
+
+@pytest.mark.parametrize("free_mib, want", [(9_216, None), (12_000, "int8")])
+def test_wsl2_keeps_its_reserve_free(pc, monkeypatch, free_mib, want):
+    pc.update(ram = 16, card = 8_188)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free_mib)
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: True)
+    monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: True)
+    assert _seed(QWEN) == want
 
 
 @pytest.mark.parametrize(

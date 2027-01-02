@@ -65,6 +65,14 @@ def offline_snapshot_source(
     return repo_id
 
 
+def loads_only_by_folder(folder: Any) -> bool:
+    """By Hub id, diffusers also asks for the parts that the download plan leaves out."""
+    from .diffusion_families import _UNLOADED_COMPONENTS, _json_dict
+
+    index = _json_dict(Path(folder) / "model_index.json") or {}
+    return index.get("_class_name") in _UNLOADED_COMPONENTS
+
+
 def offline_base_snapshot(
     repos: Sequence[Optional[str]],
     *,
@@ -73,6 +81,8 @@ def offline_base_snapshot(
     revision: Optional[str] = None,
 ) -> Optional[str]:
     """Offline, the base's cached folder or None. ``denoisers`` come from the user's file: config only."""
+    from hub.utils.hf_cache_state import snapshot_selection_key
+
     from .diffusion import hub_cache_dir
     from .diffusion_families import (
         _cached_revisions,
@@ -117,9 +127,14 @@ def offline_base_snapshot(
                     if any((rev / name).is_file() for name in indexes)
                 ]
                 whole = [rev for rev in found if complete(rev)]
-                if len(whole) == 1:
-                    named = root == active and (revision or (folder / "refs" / "main").is_file())
-                    return None if named else str(whole[0])
+                if whole:
+                    newest = max(whole, key = snapshot_selection_key)
+                    named = (
+                        root == active
+                        and (revision or (folder / "refs" / "main").is_file())
+                        and not loads_only_by_folder(newest)
+                    )
+                    return None if named else str(newest)
                 partial += [(root, rev) for rev in found]
         if partial and partial[0][0] != active:
             return str(partial[0][1])

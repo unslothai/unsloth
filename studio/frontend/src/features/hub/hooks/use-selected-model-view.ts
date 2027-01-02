@@ -4,6 +4,8 @@
 import { useMemo } from "react";
 import { useHubName } from "@/lib/hf-endpoint";
 import { detectCapabilities, detectLicense } from "../lib/model-capabilities";
+import { ownFileRowProblem } from "../lib/missing-parts.ts";
+import { shownTaskTag } from "../lib/own-media-model.ts";
 import {
   buildSummary,
   localSourceLabel,
@@ -31,6 +33,21 @@ const hubStats = (result: HfResult) =>
   result?.statsUnknown
     ? {}
     : { downloads: result?.downloads, likes: result?.likes };
+
+function oneFileBytes(row: LocalInventoryRow | null): number | undefined {
+  return row?.totalBytes ?? (row?.oneFileReady ? (row.bytes ?? undefined) : undefined);
+}
+
+function ownFileFields(row: LocalInventoryRow) {
+  return {
+    task: row.task ?? null,
+    audioType: row.audioType ?? null,
+    audioTools: row.audioTools ?? null,
+    mediaFamily: row.mediaFamily ?? null,
+    problem: ownFileRowProblem(row),
+    cachedBytes: row.bytes ?? undefined,
+  };
+}
 
 function localFormatLabel(row: LocalInventoryRow): string {
   if (row.modelFormat === "gguf") return "local GGUF";
@@ -64,6 +81,7 @@ export function useSelectedModelView({
         return {
           id: selectedLocalRow.loadId,
           loadId: selectedLocalRow.loadId,
+          inventoryId: selectedLocalRow.id,
           kind: "local",
           displayId: selectedDiscoverRow.id,
           hubRepoId: selectedDiscoverRow.result.id,
@@ -101,6 +119,7 @@ export function useSelectedModelView({
           capabilities: selectedDiscoverRow.capabilities,
           license: detectLicense(selectedDiscoverRow.result.tags),
           pipelineTag: selectedDiscoverRow.result.pipelineTag,
+          ...ownFileFields(selectedLocalRow),
           libraryName: selectedDiscoverRow.result.libraryName,
           gated: selectedDiscoverRow.result.gated,
           private: selectedDiscoverRow.result.private,
@@ -173,6 +192,7 @@ export function useSelectedModelView({
           selectedLocalRow?.capabilities.canChat ??
           false,
         isPartial: isResolvedPartial,
+        oneFileReady: !selectedCachedRow && selectedLocalRow?.oneFileReady === true,
         companionPrefetch: selectedCachedRow
           ? selectedCachedRow.companionPrefetch === true
           : selectedLocalRow?.source === "hf_cache" &&
@@ -197,6 +217,7 @@ export function useSelectedModelView({
         totalParams: selectedDiscoverRow.result.totalParams,
         estimatedSizeBytes: selectedDiscoverRow.result.estimatedSizeBytes,
         cachedBytes: selectedCachedRow?.bytes,
+        cachedTotalBytes: selectedCachedRow ? selectedCachedRow.totalBytes : oneFileBytes(selectedLocalRow),
         updatedAt: selectedDiscoverRow.result.updatedAt,
         createdAt: selectedDiscoverRow.result.createdAt,
         tags: selectedDiscoverRow.result.tags,
@@ -271,6 +292,7 @@ export function useSelectedModelView({
         totalParams: selectedHfResult?.totalParams,
         estimatedSizeBytes: selectedHfResult?.estimatedSizeBytes,
         cachedBytes: selectedCachedRow.bytes,
+        cachedTotalBytes: selectedCachedRow.totalBytes,
         updatedAt: selectedHfResult?.updatedAt,
         createdAt: selectedHfResult?.createdAt,
         tags: mergedTags,
@@ -317,9 +339,11 @@ export function useSelectedModelView({
           title: selectedLocalRow.title,
           summary: selectedHfResult
             ? buildSummary(selectedHfResult)
-            : isCompanionPrefetch
-              ? "Holds only the files a GGUF borrowed. Download the full model from the card below."
-              : "Partial download. Finish it from the card below, or delete it to free space.",
+            : selectedLocalRow.oneFileReady
+              ? "Cached model file, ready to use."
+              : isCompanionPrefetch
+                ? "Holds only the files a GGUF borrowed. Download the full model from the card below."
+                : "Partial download. Finish it from the card below, or delete it to free space.",
           sourceLabel: "Hub cache",
           path: selectedLocalRow.path,
           isLocal: false,
@@ -330,6 +354,7 @@ export function useSelectedModelView({
           isDownloaded: false,
           runtimeCanChat: selectedLocalRow.capabilities.canChat,
           isPartial: !isCompanionPrefetch,
+          oneFileReady: selectedLocalRow.oneFileReady === true,
           companionPrefetch: isCompanionPrefetch,
           partialTransport: selectedLocalRow.partialTransport ?? null,
           partialResumable: selectedLocalRow.partialResumable === true,
@@ -353,6 +378,7 @@ export function useSelectedModelView({
           likes: selectedHfResult?.likes,
           totalParams: selectedHfResult?.totalParams,
           estimatedSizeBytes: selectedHfResult?.estimatedSizeBytes,
+          cachedTotalBytes: oneFileBytes(selectedLocalRow),
           updatedAt: selectedHfResult?.updatedAt,
           createdAt: selectedHfResult?.createdAt,
           localUpdatedAt: selectedLocalRow.updatedAt,
@@ -364,6 +390,7 @@ export function useSelectedModelView({
       return {
         id: selectedLocalRow.loadId,
         loadId: selectedLocalRow.loadId,
+        inventoryId: selectedLocalRow.id,
         kind: "local",
         displayId: localDisplayId,
         hubRepoId: localHubRepoId,
@@ -390,7 +417,7 @@ export function useSelectedModelView({
         runtimeCanChat: selectedLocalRow.capabilities.canChat,
         capabilities: detectViewCapabilities(
           mergedTags,
-          mergedPipelineTag,
+          mergedPipelineTag ?? shownTaskTag({ task: selectedLocalRow.task }),
           selectedLocalRow.repoId ?? selectedLocalRow.title,
           selectedLocalRow.baseModel,
           selectedLocalRow.loadId,
@@ -398,8 +425,7 @@ export function useSelectedModelView({
         ),
         license: detectLicense(mergedTags),
         pipelineTag: mergedPipelineTag,
-        task: selectedLocalRow.task ?? null,
-        audioType: selectedLocalRow.audioType ?? null,
+        ...ownFileFields(selectedLocalRow),
         libraryName: mergedLibraryName,
         gated: localHubMetadata?.gated,
         private: localHubMetadata?.private,

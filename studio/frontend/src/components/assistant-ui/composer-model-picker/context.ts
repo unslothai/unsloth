@@ -51,6 +51,31 @@ export interface ComposerModelPickerSource {
   };
 }
 
+const NOT_FOR_ROWS = [
+  "open",
+  "configRequest",
+  "activeModelConfig",
+  "loadedContextLength",
+] as const;
+export type RowSource = Omit<
+  ComposerModelPickerSource,
+  (typeof NOT_FOR_ROWS)[number]
+>;
+
+export function sameSourceForRows(
+  a: ComposerModelPickerSource | null,
+  b: ComposerModelPickerSource | null,
+): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ComposerModelPickerSource>;
+  for (const key of NOT_FOR_ROWS) {
+    keys.delete(key);
+  }
+  return [...keys].every((key) => Object.is(a[key], b[key]));
+}
+
 export const ComposerModelPickerContext =
   createContext<ComposerModelPickerSource | null>(null);
 

@@ -1372,3 +1372,43 @@ def test_an_mlx_replay_is_not_held_to_the_audio_input_paths_limits(monkeypatch, 
     asked = {"role": "user", "content": "where?"}
     assert hears(omni, _request(asked)) and not hears(omni, _request(asked, modalities = ["audio"]))
     assert not any(hears({**omni, key: False}, _request(asked)) for key in ("is_mlx", "chat_audio"))
+
+
+@pytest.mark.parametrize("hears", [False, True])
+def test_only_a_request_that_generates_leaves_the_monitor_rate_unknown(monkeypatch, hears):
+    from types import SimpleNamespace
+
+    from core.inference.api_monitor import ApiMonitor
+
+    monitor, during = ApiMonitor(), []
+
+    def unmeasured():
+        return [
+            row["unmeasured"]
+            for entry in list(monitor._entries)
+            for row in monitor.activity(entry.subject, 60, entry.started_monotonic - 1)["models"]
+        ]
+
+    def generate(**_kwargs):
+        during.extend(unmeasured())
+        return iter(("hi",))
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = generate)
+    backend.models = {"m": {"has_audio_input": hears}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    body = {
+        "model": "m",
+        "stream": False,
+        "messages": [{"role": "user", "content": "hi"}],
+        "audio_base64": AUDIO_B64,
+    }
+    with _route_client() as client:
+        status = client.post("/chat/completions", json = body).status_code
+    if hears:
+        assert (status, during) == (200, [True])
+    else:
+        assert (status, during, unmeasured()) == (400, [], [False])

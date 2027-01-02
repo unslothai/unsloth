@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { Button } from "@/components/ui/button";
 import { usePlatformStore } from "@/config/env";
@@ -8,6 +9,7 @@ import { getAuthToken } from "@/features/auth";
 import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
+import { extraVramCards } from "@/components/monitor-cards";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
@@ -167,8 +169,19 @@ export function AboutTab() {
   const t = useT();
   const deviceType = usePlatformStore((s) => s.deviceType);
   const defaultShell = deviceType === "windows" ? "windows" : "unix";
-  const hw = useHardwareInfo();
+  const hardware = useHardwareInfo();
   const systemInfo = useSystemInfo();
+  // /api/system/hardware lists PyTorch's cards (llama.cpp's only if PyTorch has none).
+  const hw = {
+    ...hardware,
+    gpus: [
+      ...hardware.gpus,
+      ...extraVramCards(systemInfo).map((card) => ({
+        name: card.name ?? null,
+        vramTotalGb: card.memory_total_gb ?? null,
+      })),
+    ],
+  };
   const [llamaStatus, setLlamaStatus] = useState<LlamaUpdateStatus | null>(
     null,
   );
@@ -244,7 +257,7 @@ export function AboutTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex items-start justify-between gap-3">
+      <header className={SETTINGS_PAGE_HEADER}>
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.about.title")}

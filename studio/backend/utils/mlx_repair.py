@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -298,6 +300,30 @@ def _uv_executable() -> str | None:
         except OSError:
             continue
     return None
+
+
+def uv_for_a_users_shell(uv: str | None) -> str | None:
+    """Studio's own copy is on PATH only inside Studio."""
+    from utils.paths import studio_root
+
+    if uv and shutil.which("uv") == uv and Path(uv).parent != studio_root() / "uv":
+        return "uv"
+    return uv
+
+
+def shell_line(parts: list[str]) -> str:
+    """For the user's own terminal: sh, or PowerShell on Windows."""
+    if os.name != "nt":
+        return shlex.join(parts)
+    line = " ".join(f'"{part}"' if re.search(r"[^\w.:/\\=-]", part) else part for part in parts)
+    # PowerShell runs a quoted program only after its call operator.
+    return f"& {line}" if line.startswith('"') else line
+
+
+def uv_install_line(*args: str) -> str:
+    """Installs into Studio's own environment, which uv makes without pip."""
+    uv = uv_for_a_users_shell(_uv_executable()) or "uv"
+    return shell_line([uv, "pip", "install", "--python", sys.executable, *args])
 
 
 def _venv_root() -> str | None:

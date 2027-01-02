@@ -145,6 +145,30 @@ def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
             _load(monkeypatch, tmp_path, weights_gib - 9, 9)
 
 
+@pytest.mark.parametrize(
+    "commit, pagefile, room",
+    [
+        (18, ("custom", 0), False),
+        (18, ("none", 0), False),
+        (40, ("custom", 0), True),
+        (18, ("custom", 0, True), True),  # a page file on a drive that was not read
+        (18, None, True),
+        (None, ("custom", 0), True),
+    ],
+)
+def test_a_small_page_file_counts_however_much_ram_is_free(monkeypatch, commit, pagefile, room):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference import llama_cpp, safetensors_pread
+
+    state = pagefile and llama_cpp._WindowsPagefile(*pagefile)
+    monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda: state)
+    monkeypatch.setattr(hw, "rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: commit and commit * GIB)
+    monkeypatch.setattr(safetensors_pread, "pressure_decision", lambda _n: (False, "RAM is free"))
+    assert fast_load._host_room_for(13 << 30)[0] is room
+
+
 def test_a_video_load_is_not_touched(monkeypatch):
     _windows_pc(monkeypatch)
     plan = types.SimpleNamespace(
@@ -355,33 +379,26 @@ APU, CARD = {"gfx": "gfx1151"}, {"gfx": "gfx1201"}
 
 
 @pytest.mark.parametrize(
-    "platform, version, ram_gib, cards, value",
+    "platform, version, cards, value",
     [
-        ("win32", ROCM, 31.2, {1: APU}, "64"),
-        ("win32", ROCM, 15.7, {1: {**APU, "dedicated_memory_bytes": 16 << 30}}, "64"),
-        ("win32", ROCM, 31.8, {1: {**APU, "dedicated_memory_bytes": 96 << 30}}, None),
-        ("win32", ROCM, 63, {1: APU}, None),
-        ("win32", ROCM, 31.2, {1: CARD}, None),
-        ("win32", ROCM, 31.2, {1: APU, 2: CARD}, None),
-        ("win32", ROCM, 31.2, {}, None),
-        ("win32", lambda: "2.11.0+cu128", 31.2, {1: APU}, None),
-        ("linux", ROCM, 31.2, {1: APU}, None),
+        ("win32", ROCM, {1: APU}, "64"),
+        ("win32", ROCM, {1: {**APU, "dedicated_memory_bytes": 96 << 30}}, "64"),
+        ("win32", ROCM, {1: CARD}, None),
+        ("win32", ROCM, {1: APU, 2: CARD}, None),
+        ("win32", ROCM, {}, None),
+        ("win32", lambda: "2.11.0+cu128", {1: APU}, None),
+        ("linux", ROCM, {1: APU}, None),
     ],
 )
-def test_freed_memory_goes_back_only_on_small_apu_pcs(
-    monkeypatch, platform, version, ram_gib, cards, value
+def test_freed_memory_goes_back_only_where_the_gpu_is_in_the_processor(
+    monkeypatch, platform, version, cards, value
 ):
-    import psutil
-
-    monkeypatch.setattr(
-        psutil, "virtual_memory", lambda: types.SimpleNamespace(total = int(ram_gib * 1024**3))
-    )
     monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *a, **k: cards)
     env: dict = {}
-    rocm_pal_env.apply_windows_rocm_small_ram_default(env, platform = platform, torch_version = version)
+    rocm_pal_env.apply_windows_rocm_apu_cache_default(env, platform = platform, torch_version = version)
     assert env.get(CACHE) == value
     env = {CACHE: "512"}
-    rocm_pal_env.apply_windows_rocm_small_ram_default(env, platform = platform, torch_version = version)
+    rocm_pal_env.apply_windows_rocm_apu_cache_default(env, platform = platform, torch_version = version)
     assert env == {CACHE: "512"}
 
 

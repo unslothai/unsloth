@@ -123,6 +123,9 @@ _EXPECTED_DIT_FILES = {
 }
 
 
+_LISTED_FILES = _EXPECTED_DIT_FILES | {"unsupported_arch_dit.safetensors"}
+
+
 def test_loose_checkpoints_keep_only_offered_whole_files(tmp_path):
     _comfy_diffusion_folder(tmp_path)
     names = {p.name for p in comfy_models.loose_diffusion_checkpoints(tmp_path)}
@@ -154,8 +157,8 @@ def test_hub_scan_lists_each_dit_file_of_a_multi_file_folder(tmp_path):
     _comfy_diffusion_folder(tmp_path)
     rows = _rows_by_name(local_inventory._scan_custom_folder(tmp_path))
     files = {name for name in rows if name.endswith(".safetensors")}
-    assert files == _EXPECTED_DIT_FILES
-    for name in _EXPECTED_DIT_FILES:
+    assert files == _LISTED_FILES
+    for name in _LISTED_FILES:
         row = rows[name]
         assert row.artifact_kind == "single_file_checkpoint"
         assert row.load_id == str(tmp_path / name)
@@ -298,7 +301,7 @@ def test_an_install_in_a_denied_location_keeps_only_its_own_yaml_folders(tmp_pat
     assert layout.vae_dirs == ()
 
 
-_COMFY_FILES = _EXPECTED_DIT_FILES | {
+_COMFY_FILES = _LISTED_FILES | {
     "wan2.2_ti2v_5B_fp16.safetensors",
     "flux1-schnell-fp8.safetensors",
 }

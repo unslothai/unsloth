@@ -230,6 +230,45 @@ def test_the_zoo_suite_runs_beside_core_and_not_inside_it() -> None:
     ), f"expected the parallel zoo run in the `consolidated-zoo` job, found {len(beside)}"
 
 
+def test_a_selection_runs_in_the_core_job_only_when_it_is_short() -> None:
+    (step,) = [s for s in _job("consolidated")["steps"] if "zoo_files.py" in str(s.get("run", ""))]
+    assert "zoo_inside" in step["if"] and "zoo_inside" in step["env"]["ZOO_FILES"]
+
+
+def test_every_zoo_file_is_collected_by_the_zoo_job() -> None:
+    """The Core jobs no longer collect unsloth_zoo's tests only to look for import errors."""
+    assert "--collect-only" not in WORKFLOW.read_text(encoding = "utf-8")
+    assert " tests/ " in _zoo_parallel() and "-k " not in _zoo_parallel()
+
+
+@pytest.mark.parametrize("jid", ["affected-zoo", "recorded-zoo"])
+def test_the_other_zoo_jobs_are_the_zoo_job_with_another_matrix(jid: str) -> None:
+    full, other = _job("consolidated-zoo"), _job(jid)
+    for key in ("steps", "env", "runs-on", "timeout-minutes"):
+        assert full[key] == other[key], key
+
+
+def test_the_nightly_runs_every_combo_and_every_file() -> None:
+    full, recorded = (_job(j)["strategy"]["matrix"] for j in ("consolidated-zoo", "recorded-zoo"))
+    assert recorded["combo"] == full["combo"] and recorded["exclude"] == full["exclude"]
+    shards = recorded["shard"]
+    assert shards == list(range(1, len(shards) + 1)) and recorded["record"] == [True]
+    runs = " ".join(str(s.get("run", "")) for s in _job("recorded-zoo")["steps"])
+    assert 'zoo_files.py" --shard ${{ matrix.shard }}/' + str(len(shards)) in runs
+
+
+def test_a_zoo_job_runs_exactly_one_of_selection_record_and_full_suite() -> None:
+    steps = _job("consolidated-zoo")["steps"]
+    run = {
+        s["if"]: s["run"]
+        for s in steps
+        if re.search("zoo_files.py|" + ZOO_MARKER, s.get("run", ""))
+    }
+    full = "${{ !matrix.files && !matrix.record }}"
+    assert set(run) == {"matrix.files", "matrix.record", full}
+    assert 'zoo_files.py" $ZOO_FILES' in run["matrix.files"] and ZOO_MARKER in run[full]
+
+
 def test_the_zoo_job_runs_every_zoo_step_that_left_the_cell() -> None:
     zoo = " \n".join(_job_commands("consolidated-zoo"))
     assert "_zoo_apply_fused_lm_head_shim.py" in zoo, (

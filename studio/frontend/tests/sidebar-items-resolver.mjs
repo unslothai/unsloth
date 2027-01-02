@@ -5,6 +5,7 @@ import { resolve as resolveBundler } from "./bundler-resolver.mjs";
 
 const DEPS = "./helpers/store-stubs/sidebar-items-deps.ts";
 const STUBS = new Map([
+  ["@/features/auth", DEPS],
   ["../api/chat-api", DEPS],
   ["../artifacts/store", DEPS],
   ["../stores/chat-runtime-store", DEPS],

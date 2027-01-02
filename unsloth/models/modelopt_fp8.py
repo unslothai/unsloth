@@ -453,15 +453,35 @@ def _from_pretrained_own_kwargs() -> frozenset:
         names |= set(re.findall(r"kwargs\.pop\(\s*[\"'](\w+)[\"']", inspect.getsource(fn)))
     except Exception:
         pass
-    return frozenset(names | {"quantization_config", "key_mapping", "attn_implementation"})
+    names |= {"quantization_config", "key_mapping", "attn_implementation", "dtype", "torch_dtype"}
+    return frozenset(names)
 
 
-def move_config_overrides_onto_config(config, kwargs: dict) -> None:
+def move_config_overrides_onto_config(
+    config,
+    kwargs: dict,
+    only = None,
+) -> None:
     """Apply config kwargs (use_cache=False) that a config= load would pass to the strict model init."""
     own = _from_pretrained_own_kwargs()
+    try:
+        text_config = config.get_text_config()
+    except Exception:
+        text_config = getattr(config, "text_config", None)
     for key in list(kwargs):
-        if key not in own and hasattr(config, key):
-            setattr(config, key, kwargs.pop(key))
+        if key in own or (only is not None and key not in only):
+            continue
+        # A composite model's decoder reads text_config, not the outer config.
+        owners = [c for c in (config, text_config) if hasattr(c, key)]
+        if owners:
+            value = kwargs.pop(key)
+            for owner in owners:
+                current = getattr(owner, key)
+                if isinstance(value, dict) and hasattr(current, "to_dict"):
+                    for name, item in value.items():
+                        setattr(current, name, item)
+                else:
+                    setattr(owner, key, value)
 
 
 def _class_checkpoint_mapping(model_class) -> dict:

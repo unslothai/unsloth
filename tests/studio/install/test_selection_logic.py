@@ -1351,8 +1351,14 @@ class TestLinuxCudaChoiceFromRelease:
             ]
         )
 
-        assert linux_cuda_choice_from_release(host, release) is None
-        assert "UNSLOTH_TORCH_INDEX_FAMILY=cu126" in capsys.readouterr().err
+        INSTALL_LLAMA_PREBUILT._LEFT_OUT_CARDS_LOGGED.clear()
+        # Until then the newer card works alone.
+        result = linux_cuda_choice_from_release(host, release)
+        assert result is not None
+        assert result.primary.name == "bundle-cuda13-older.tar.gz"
+        warning = capsys.readouterr().err
+        assert "sm_70 stays unused" in warning
+        assert "UNSLOTH_TORCH_INDEX_FAMILY=cu126" in warning
 
     @pytest.mark.parametrize(
         "case,driver,caps,artifacts",
@@ -1555,7 +1561,11 @@ class TestLinuxCudaChoiceFromRelease:
         art = make_artifact("bundle.tar.gz", supported_sms = ["75", "89"], min_sm = 75, max_sm = 89)
         release = make_release([art])
         result = linux_cuda_choice_from_release(host, release)
-        assert result is None
+        # The newer card gets its build, the GTX 900 stays unused.
+        assert result is not None
+        assert result.primary.name == "bundle.tar.gz"
+        host = make_host(compute_caps = ["50", "120"])
+        assert linux_cuda_choice_from_release(host, release) is None
 
     def test_narrowest_sm_range_wins(self, monkeypatch):
         mock_linux_runtime(monkeypatch, ["cuda12"])

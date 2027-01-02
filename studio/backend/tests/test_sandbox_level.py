@@ -23,6 +23,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from core.inference import mxc_policy, mxc_probe, os_sandbox, tools
+from core.inference.tool_confinement import Confinement
 from models.inference import (
     AnthropicMessagesRequest,
     ChatCompletionRequest,
@@ -231,12 +232,12 @@ def test_full_access_overrides_low(no_probe):
     assert tools._last_tool_execution_record.effective_mode == "full"
 
 
-class _RecordingConfinement:
-    preexec = None
+class _RecordingConfinement(Confinement):
     confines = True
 
     def __init__(self):
-        self.wrapped = []
+        super().__init__(mechanism = "recording")
+        object.__setattr__(self, "wrapped", [])  # Confinement is frozen
 
     def wrap(self, argv):
         self.wrapped.append(list(argv))

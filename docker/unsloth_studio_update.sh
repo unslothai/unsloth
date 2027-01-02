@@ -362,8 +362,11 @@ if [ -n "$REF" ]; then
     _zoo_ref="$ZOO_REF"
     if [ -z "$_zoo_ref" ]; then
         _ls_rc=0
+        # Exact names only: ls-remote matches by suffix, so "v1" also finds refs/heads/release/v1.
+        _ls_names=("refs/tags/$REF" "refs/heads/$REF")
+        case "$REF" in refs/*) _ls_names=("$REF") ;; esac
         git ls-remote --exit-code https://github.com/unslothai/unsloth-zoo.git \
-            "$REF" >/dev/null 2>&1 || _ls_rc=$?
+            "${_ls_names[@]}" >/dev/null 2>&1 || _ls_rc=$?
         if [ "$_ls_rc" = "0" ]; then
             _zoo_ref="$REF"
         elif [ "$_ls_rc" = "2" ]; then

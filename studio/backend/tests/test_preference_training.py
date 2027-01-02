@@ -447,7 +447,8 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
     good = more + [{"role": "assistant", "content": "8"}]
     bad = more + [{"role": "assistant", "content": "10"}]
     pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
-    prompt_turns = [_QUESTION] if isinstance(prompt, str) else prompt
+    held = [_SYSTEM] * (opening[0] == _SYSTEM)
+    prompt_turns = [*held, _QUESTION] if isinstance(prompt, str) else prompt
     for method in ("dpo", "orpo"):
         assert build(pair, method)[0][0] == {
             "prompt": prompt_turns,
@@ -456,7 +457,58 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
         }
     assert list(build(pair, "kto")[0]["completion"]) == [good, bad]
     labelled = _dataset([{"prompt": prompt, "completion": opening + good, "label": True}])
-    assert build(labelled, "kto")[0][0]["completion"] == good
+    row = build(labelled, "kto")[0][0]
+    assert (row["prompt"], row["completion"]) == (prompt_turns, good)
+
+
+_FOUR, _FIVE = ({"role": "assistant", "content": text} for text in ("4", "5"))
+
+
+def _orca_rows(count = 1):
+    return [
+        {
+            "prompt": f"{i}+2?",
+            "chosen": [_SYSTEM, dict(_QUESTION, content = f"{i}+2?"), _FOUR],
+            "rejected": [_SYSTEM, dict(_QUESTION, content = f"{i}+2?"), _FIVE],
+        }
+        for i in range(2, 2 + count)
+    ]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_system_turn_that_only_the_responses_hold_is_trained_on(method):
+    build = _pref().build_preference_dataset
+    (row,) = _orca_rows()
+
+    def prompts(**changed):
+        settings = {"system_prompt": changed.pop("configured", None)}
+        rows, _ = build(_dataset([{**row, **changed}]), method, settings)
+        assert all(turns == [_FOUR] or turns == [_FIVE] for r in rows for turns in _replies(r))
+        return [r["prompt"] for r in rows]
+
+    count = 2 if method == "kto" else 1
+    other = [dict(_SYSTEM, content = "Explain."), _QUESTION, _FIVE]
+    assert prompts() == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(prompt = [_QUESTION]) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = "5") == [[_SYSTEM, _QUESTION]] * count
+    earlier = dict(_QUESTION, content = "Hello")
+    for opening in ([_GREETING, _QUESTION], [earlier, _GREETING, _QUESTION], []):
+        held = {
+            k: [_SYSTEM, *opening, turn] for k, turn in (("chosen", _FOUR), ("rejected", _FIVE))
+        }
+        assert prompts(**held) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [_FIVE]) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [other[0], _FIVE]) == [[_QUESTION]] * count
+    assert prompts(rejected = other) == [[_QUESTION]] * count
+    assert prompts(rejected = other[1:]) == [[_QUESTION]] * count
+    named = [[dict(_SYSTEM, content = "Be polite."), _QUESTION]] * count
+    assert prompts(configured = "Be polite.") == named
+    assert prompts(system = "Be polite.") == named
+    assert prompts(prompt = named[0]) == named
+
+
+def _replies(row):
+    return [row[key] for key in ("chosen", "rejected", "completion") if key in row]
 
 
 @pytest.mark.parametrize("system", [[_SYSTEM], []])
@@ -492,7 +544,7 @@ def test_system_turn_before_an_alpaca_instruction_keeps_multi_turn_completions(a
     chosen = [_SYSTEM, {"role": "user", "content": asked + "\n"}, *more]
     rejected = [_SYSTEM, _GREETING, {"role": "user", "content": asked}, answer]
     pair = build(_dataset([{**row, "chosen": chosen, "rejected": rejected}]), "dpo")[0][0]
-    assert pair["prompt"] == [{"role": "user", "content": "Translate.\n\nGood day"}]
+    assert pair["prompt"] == [_SYSTEM, {"role": "user", "content": "Translate.\n\nGood day"}]
     assert (pair["chosen"], pair["rejected"]) == (more, [answer])
     labelled = _dataset([{**row, "output": chosen, "label": True}])
     assert build(labelled, "kto")[0][0]["completion"] == more
@@ -1649,6 +1701,14 @@ def test_the_run_says_how_many_rows_it_left_out(usable):
         assert ready is None and "empty in every row" in errors[0]
 
 
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_the_run_trains_on_the_system_turn_of_every_orca_pair(method):
+    ready, warnings, errors = _prepare_for_training(_dataset(_orca_rows(5)), {"method": method})
+    rows = ready[0]["dataset"]
+    assert len(rows) == (10 if method == "kto" else 5) and warnings == [] and errors == [None]
+    assert all(row["prompt"][0] == _SYSTEM and len(row["prompt"]) == 2 for row in rows)
+
+
 def test_hh_transcripts_become_chat_pairs():
     pref = _pref()
     start = "\n\nHuman: Hi\n\nAssistant: Hello\n\nHuman: Name a color\n\nAssistant:"
@@ -2061,6 +2121,7 @@ def _preference_trainer_harness(
     *,
     trl_fields = None,
     experimental_orpo = False,
+    dropped_rows = 0,
 ):
     """Runs UnslothTrainer._train_preference with TRL and Unsloth replaced by recorders."""
     from utils.datasets.chat_templates import allow_null_thinking
@@ -2094,6 +2155,7 @@ def _preference_trainer_harness(
     class FakeTrainer:
         def __init__(self, **kwargs):
             recorded["trainer"] = kwargs
+            self.train_dataset = kwargs["train_dataset"][dropped_rows:]
             recorded["rendered"] = kwargs["processing_class"].apply_chat_template(
                 [{"role": "assistant", "tool_calls": [_call("f", '{"x": 1}')], "name": None}]
             )
@@ -2207,6 +2269,22 @@ def _preference_trainer_harness(
         features = {"chosen": [{"tool_calls": []}]}
 
     return host_cls(), Rows([{"chosen": [], "rejected": []}] * 10), recorded, finalized
+
+
+@pytest.mark.parametrize("dropped_rows, total_steps", [(0, 3), (2, 2)])
+def test_total_steps_count_the_rows_the_trainer_kept(
+    monkeypatch, tmp_path, dropped_rows, total_steps
+):
+    host, dataset, _, _ = _preference_trainer_harness(monkeypatch, dropped_rows = dropped_rows)
+    host._train_preference(
+        dataset,
+        preference = {"method": "dpo"},
+        output_dir = str(tmp_path),
+        batch_size = 2,
+        gradient_accumulation_steps = 2,
+        num_epochs = 1,
+    )
+    assert {p["total_steps"] for p in host.progress if p.get("total_steps")} == {total_steps}
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):

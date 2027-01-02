@@ -152,7 +152,8 @@ def test_mixed_local_and_url_rows_keep_row_order(monkeypatch, workers, tmp_path)
     assert len(fetch.seen_context) == 12 - len(local)
 
 
-def test_local_only_dataset_starts_no_threads(monkeypatch, workers, tmp_path):
+def test_local_only_dataset_starts_no_threads_on_one_core(monkeypatch, workers, tmp_path):
+    monkeypatch.setattr(format_conversion, "_decode_threads", lambda: 1)
     monkeypatch.setattr(format_conversion, "_own_image_path", lambda path, account: path)
     # The first tqdm bar starts a TMonitor thread, which would be counted as a fetch worker.
     from tqdm import std as tqdm_std

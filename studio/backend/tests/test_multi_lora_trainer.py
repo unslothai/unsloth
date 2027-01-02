@@ -710,11 +710,12 @@ def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind)
         )
         mine = _member_events(events, "job_b")
         losses = [e["loss"] for e in mine if e["type"] == "progress"]
+        assert losses.pop(0) is None  # before the first step; pytest 9.2 compares no None
         runs.append(
             (losses, load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")))
         )
     (loss_1, adapter_1), (loss_2, adapter_2) = runs
-    assert len(loss_1) == EXPECTED_STEPS["job_b"] + 1
+    assert len(loss_1) == EXPECTED_STEPS["job_b"]
     assert loss_2 == pytest.approx(loss_1, rel = 1e-5)
     assert adapter_1.keys() == adapter_2.keys()
     for key in adapter_1:
@@ -1086,12 +1087,21 @@ def test_a_forward_that_ignores_the_hidden_state_flag_keeps_the_logits_loss(
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     calls = _count_hidden_losses(monkeypatch)
+    base = _base()
+    forward = base.forward
+
+    def ignores_the_flag(*args, **kwargs):  # Unsloth's own Llama forward of older versions reads it
+        with monkeypatch.context() as m:
+            m.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
+            return forward(*args, **kwargs)
+
+    base.forward = ignores_the_flag
     seen = []
     real = mlt._hidden_state_head
     monkeypatch.setattr(
         mlt, "_hidden_state_head", lambda model: seen.append(real(model)) or seen[-1]
     )
-    events, _, _ = _run(monkeypatch, MEMBERS[:1])
+    events, _, _ = _run(monkeypatch, MEMBERS[:1], base = base)
     assert seen and seen[0] is not None and calls == []
     losses = _final(events, "job_a")[0]
     assert len(losses) == EXPECTED_STEPS["job_a"] and all(math.isfinite(x) for x in losses)
@@ -1163,11 +1173,12 @@ def test_a_vision_models_processor_tokenizes_text_as_the_single_job_does(
         mine = _member_events(events, m["run_id"])
         assert mine[-1]["type"] == "complete", mine[-1]
         assert os.path.exists(os.path.join(mine[-1]["output_dir"], "preprocessor_config.json"))
-        losses = [e["loss"] for e in mine if e["type"] == "progress"]
-        assert losses == pytest.approx(
-            [e["loss"] for e in _member_events(plain, m["run_id"]) if e["type"] == "progress"],
-            rel = 1e-5,
+        losses, alone = (
+            [e["loss"] for e in _member_events(run, m["run_id"]) if e["type"] == "progress"]
+            for run in (events, plain)
         )
+        assert losses[0] is None and alone[0] is None  # before the first step
+        assert losses[1:] == pytest.approx(alone[1:], rel = 1e-5)
 
 
 def test_pack_rows_packs_as_the_single_job_does():

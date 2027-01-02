@@ -43,7 +43,12 @@ import { downloadTranscript } from "./transcript-download";
 import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { offerUndoDelete } from "@/lib/undoable-delete";
-import { archiveTranscript, deleteTranscript, listTranscripts } from "./api";
+import {
+  archiveTranscript,
+  deleteTranscript,
+  deleteTranscripts,
+  listTranscripts,
+} from "./api";
 import {
   type ClipSendHandlers,
   ClipSendToMenu,
@@ -179,7 +184,7 @@ export function TranscriptGallery({
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [clearing, setClearing] = useState<readonly string[] | null>(null);
   const [copyLoad, setCopyLoad] = useState<CopyLoad | null>(null);
   const [archivedIds, setArchivedIds] = useState<readonly string[]>([]);
   const [menuOf, setMenuOf] = useState<string | null>(null);
@@ -286,6 +291,22 @@ export function TranscriptGallery({
           : "Could not update transcript history.",
       );
     }
+  };
+  const askClear = async () => {
+    const ids = records.map(({ id }) => id);
+    try {
+      for (let before = cursor; before; ) {
+        const page = await listTranscripts(false, before, "", sort);
+        ids.push(...page.transcripts.map(({ id }) => id));
+        before = page.next_cursor;
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not load transcripts.",
+      );
+      return;
+    }
+    setClearing([...new Set(ids)]);
   };
   const remove = async (record: TranscriptRecord) => {
     const back = async () => {
@@ -394,7 +415,7 @@ export function TranscriptGallery({
       loading={loading}
       archived={archived}
       byDay={sort.by === "updated"}
-      onClear={!archived && !query.trim() && records.length > 0 ? () => setConfirmingClear(true) : null}
+      onClear={!archived && !query.trim() && records.length > 0 ? () => void askClear() : null}
       onMore={cursor ? () => void loadMore() : null}
       onOpen={(record) => {
         if (canSelect()) onSelect(record);
@@ -407,7 +428,7 @@ export function TranscriptGallery({
     <div className="contents">
       {topRow}
       {rows}
-      <AlertDialog open={active && confirmingClear} onOpenChange={setConfirmingClear}>
+      <AlertDialog open={active && clearing !== null} onOpenChange={(open) => !open && setClearing(null)}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete all transcripts?</AlertDialogTitle>
@@ -420,7 +441,7 @@ export function TranscriptGallery({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => void mutate(() => deleteTranscript(), null)}
+              onClick={() => clearing && void mutate(() => deleteTranscripts(clearing), [...clearing])}
             >
               Delete all
             </AlertDialogAction>

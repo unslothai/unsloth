@@ -756,6 +756,131 @@ def test_session_time_ignores_long_idle_gaps(stats_db):
     assert stats["totals"]["chatSeconds"] == 20
 
 
+def test_last_reply_counts_towards_total_and_longest_chat(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        for tid, delay, finish in (("aster", 13, 6815), ("fern", 5, 8688)):
+            details = {"finishedAt": _ms(start) + finish, "folder": "private"}
+            _seed_thread(conn, tid, "m", [(start, {"responseDetails": details})])
+            conn.execute(
+                "UPDATE chat_messages SET created_at = ? WHERE id = ?",
+                (_ms(start) + delay, tid + "-a0"),
+            )
+        conn.commit()
+
+    stats = compute_profile_stats()
+    assert stats["totals"]["chatSeconds"] == 16
+    assert stats["longestChat"]["threadId"] == "fern"
+    assert stats["longestChat"]["seconds"] == 9
+
+    studio_db.delete_chat_threads(["fern"])
+    stats = compute_profile_stats()
+    assert stats["totals"]["chatSeconds"] == 16
+    assert stats["longestChat"]["threadId"] == "aster"
+    with closing(studio_db.get_connection()) as conn:
+        archived = conn.execute(
+            "SELECT usage_json FROM chat_usage_history WHERE usage_id = 'fern-a0'"
+        ).fetchone()[0]
+        assert json.loads(archived)["responseDetails"] == {"finishedAt": _ms(start) + 8688}
+
+
+def test_reply_finishes_extend_only_uncovered_session_time(stats_db):
+    start = datetime.now() - timedelta(hours = 2)
+    later = start + timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(
+            conn,
+            "chat",
+            "m",
+            [
+                (start, {"responseDetails": {"finishedAt": _ms(start) + 35000}}),
+                (
+                    start + timedelta(seconds = 20),
+                    {"responseDetails": {"finishedAt": _ms(start) + 32000}},
+                ),
+                (later, {"responseDetails": {"finishedAt": _ms(later) + 15000}}),
+            ],
+        )
+        conn.commit()
+
+    stats = compute_profile_stats()
+    assert stats["totals"]["chatSeconds"] == 35 + 15
+    assert stats["longestChat"]["seconds"] == 35 + 15
+
+
+def test_a_continued_reply_counts_until_its_own_finish(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    stamp = _ms(start)
+    with closing(studio_db.get_connection()) as conn:
+        first = {"startedAt": stamp + 10000, "finishedAt": stamp + 12000}
+        continued = {"startedAt": stamp + 10000, "finishedAt": stamp + 40000}
+        _seed_thread(
+            conn,
+            "chat",
+            "m",
+            [
+                (start, {"responseDetails": first}),
+                (start + timedelta(seconds = 20), {"responseDetails": continued}),
+            ],
+        )
+        conn.commit()
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 40
+    studio_db.clear_chat_history()
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 40
+
+
+def test_invalid_or_late_reply_finishes_keep_creation_gaps(stats_db):
+    start = datetime.now() - timedelta(days = 1)
+    stamp = _ms(start)
+    late = stamp + 10001 + profile_stats_db.SESSION_GAP_SECONDS * 1000
+    invalid = [
+        {"finishedAt": value}
+        for value in (None, True, str(stamp + 20000), -1, stamp, stamp // 1000, stamp * 1000, late)
+    ]
+    invalid.append({"startedAt": stamp + 20000, "finishedAt": stamp + 15000})
+    with closing(studio_db.get_connection()) as conn:
+        for i, details in enumerate(invalid):
+            _seed_thread(conn, str(i), "m", [(start, {"responseDetails": details})])
+        conn.commit()
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 10 * len(invalid)
+    studio_db.clear_chat_history()
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 10 * len(invalid)
+
+
+def test_fork_does_not_repeat_the_original_finish(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    reply = {"responseDetails": {"finishedAt": _ms(start) + 18000}}
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "root", "m", [(start, reply)])
+        conn.commit()
+    studio_db.fork_chat_thread(
+        "root", "root-a0", "copy", _ms(start) + 20000, iter(("copy-u", "copy-a")).__next__
+    )
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 18
+    studio_db.delete_chat_threads(["root"])
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 18
+
+
+def test_restored_finish_and_token_counts_can_come_from_different_snapshots(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    restored = {"usageSourceId": "a-a0", "responseDetails": {"finishedAt": _ms(start) + 18000}}
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "a", "m", [(start, _metadata(100, 50))])
+        _seed_thread(conn, "b", "m", [(start, restored)])
+        conn.execute(
+            "UPDATE chat_messages SET metadata_json = ? WHERE id = 'b-u0'",
+            (json.dumps({"usageSourceId": "a-u0"}),),
+        )
+        conn.commit()
+
+    for tid in (None, "b", "a"):
+        if tid:
+            studio_db.delete_chat_threads([tid])
+        stats = compute_profile_stats()
+        assert stats["totals"]["totalTokens"] == 150
+        assert stats["totals"]["chatSeconds"] == 18
+
+
 def test_broken_metadata_does_not_break_aggregation(stats_db):
     now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
@@ -1272,6 +1397,8 @@ def test_comparison_panes_count_as_one_chat(stats_db):
     now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
     conn = studio_db.get_connection()
     try:
+        metadata = _metadata(100, 50)
+        metadata["responseDetails"] = {"finishedAt": _ms(now) + 3000}
         for pane in ("left", "right"):
             conn.execute(
                 "INSERT INTO chat_threads (id, title, model_type, model_id, pair_id, "
@@ -1281,7 +1408,7 @@ def test_comparison_panes_count_as_one_chat(stats_db):
             conn.execute(
                 "INSERT INTO chat_messages (id, thread_id, role, content_json, "
                 "metadata_json, created_at) VALUES (?, ?, 'assistant', '[]', ?, ?)",
-                (f"{pane}-a0", pane, json.dumps(_metadata(100, 50)), _ms(now)),
+                (f"{pane}-a0", pane, json.dumps(metadata), _ms(now)),
             )
         conn.commit()
     finally:
@@ -1292,6 +1419,8 @@ def test_comparison_panes_count_as_one_chat(stats_db):
     assert stats["totals"]["threads"] == 1
     assert stats["totals"]["messages"] == 2
     assert stats["totals"]["totalTokens"] == 300
+    assert stats["totals"]["chatSeconds"] == 6
+    assert stats["longestChat"]["seconds"] == 3
 
 
 def test_deleting_a_continuation_restores_its_source(stats_db):
@@ -1898,6 +2027,62 @@ def _usage_view():
     return {k: stats[k] for k in ("totals", "daily", "models", "streak", "speed", "peakDay")}
 
 
+@pytest.mark.parametrize("forked", [False, True])
+@pytest.mark.parametrize("delete_prompt", [False, True])
+def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(
+    stats_db, delete_prompt, forked
+):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(
+            conn,
+            "chat",
+            "m",
+            [(start, _metadata(100, 50)), (start + timedelta(seconds = 30), _metadata(200, 40))],
+        )
+        conn.execute("UPDATE chat_messages SET parent_id = 'chat-u1' WHERE id = 'chat-a1'")
+        conn.commit()
+    if forked:
+        studio_db.fork_chat_thread("chat", None, "fork", _ms(start) + 60000, iter("abcd").__next__)
+
+    messages = studio_db.list_chat_messages("chat")
+    before = _usage_view()
+    csv_before = profile_stats_db.export_usage_csv()
+    assert before["totals"]["totalTokens"] == 390
+    assert before["totals"]["messages"] == 4
+    # A reply this window never saw is also removed when its prompt is deleted.
+    keep = messages[:2] if delete_prompt else messages[:3]
+    deleted = "chat-u1" if delete_prompt else "chat-a1"
+    studio_db.sync_chat_messages("chat", keep, prune_missing = True, deleted_message_ids = [deleted])
+    assert _usage_view() == before
+    assert profile_stats_db.export_usage_csv() == csv_before
+    with closing(studio_db.get_connection()) as conn:
+        archived = {r[0] for r in conn.execute("SELECT usage_id FROM chat_usage_history")}
+        assert archived == {deleted, "chat-a1"}
+
+    studio_db.sync_chat_messages("chat", messages, prune_missing = True)
+    assert studio_db.list_chat_messages("chat") == keep
+    studio_db.delete_chat_threads(["chat"])
+    assert _usage_view() == before
+    assert profile_stats_db.export_usage_csv() == csv_before
+
+
+def test_deleting_an_inherited_reply_from_an_old_fork_counts_it_once(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        turns = [(start, _metadata(100, 50)), (start + timedelta(seconds = 30), _metadata(200, 40))]
+        _seed_thread(conn, "chat", "m", turns)
+        conn.commit()
+    studio_db.fork_chat_thread("chat", None, "fork", _ms(start) + 60000, iter("abcd").__next__)
+    _simulate_legacy_fork()
+    before = _usage_view()
+    csv_before = profile_stats_db.export_usage_csv()
+    keep = [m for m in studio_db.list_chat_messages("fork") if m["id"] != "b"]
+    studio_db.sync_chat_messages("fork", keep, prune_missing = True, deleted_message_ids = ["b"])
+    assert _usage_view() == before
+    assert profile_stats_db.export_usage_csv() == csv_before
+
+
 @pytest.mark.parametrize("operation", ["delete", "project", "clear", "compare", "restore"])
 def test_chat_usage_survives_deletion(stats_db, operation):
     now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
@@ -2137,6 +2322,7 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         before = _usage_view()
         csv_before = profile_stats_db.export_usage_csv()
     if mode.startswith("pruned"):
+        before["totals"]["threads"] = 2  # The emptied original and its fork.
         studio_db.sync_chat_messages(
             "original", [], prune_missing = True, deleted_message_ids = [m["id"] for m in messages]
         )
@@ -2224,7 +2410,18 @@ def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
 
 
 @pytest.mark.parametrize(
-    "mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy", "server", "estimate"]
+    "mode",
+    [
+        "clear_first",
+        "twice",
+        "live",
+        "overlap",
+        "suffix",
+        "legacy",
+        "legacy_prune",
+        "server",
+        "estimate",
+    ],
 )
 def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
@@ -2259,13 +2456,21 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
                         (json.dumps(values), mid),
                     )
             conn.commit()
-        if mode in ("clear_first", "legacy") and tid == "a":
+        if mode in ("clear_first", "legacy", "legacy_prune") and tid == "a":
             studio_db.clear_chat_history()
-    if mode == "legacy":
+    if mode.startswith("legacy"):
         studio_db.fork_chat_thread("b", None, "legacy", _ms(start) + 20000, iter("cd").__next__)
         for m in studio_db.list_chat_messages("legacy"):
             m["metadata"]["usageSourceId"] = "old-" + m["id"]
             studio_db.upsert_chat_message(m)
+    if mode == "legacy_prune":
+        # The fork still points at the stale archive. Keep the finalized counters there.
+        studio_db.sync_chat_messages(
+            "b",
+            studio_db.list_chat_messages("b")[:1],
+            prune_missing = True,
+            deleted_message_ids = ["b-a0"],
+        )
     expected = 2 if mode in ("overlap", "suffix") else 1
     for tid in (None, "b" if mode == "live" else "a", "a" if mode == "live" else "b"):
         if tid:
@@ -2274,7 +2479,7 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
         assert totals["totalTokens"] == 150 * expected
         assert totals["chatSeconds"] == (30 if expected == 2 else 10)
         assert len(profile_stats_db.export_usage_csv().splitlines()) == expected + 1
-    if mode == "legacy":
+    if mode.startswith("legacy"):
         _, _, messages = studio_db.build_chat_history_export()
         assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
 
@@ -2413,3 +2618,20 @@ def test_delete_keeps_usage_outside_sqlite_integer_range(stats_db):
     before = _usage_view()
     studio_db.clear_chat_history()
     assert _usage_view() == before
+
+
+def test_a_store_without_forks_is_not_walked_for_them(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        for chat in ("one", "two"):
+            _seed_thread(conn, chat, "m", [(start, _metadata(100, 50))])
+        conn.commit()
+        walks = []
+        conn.set_trace_callback(lambda sql: walks.append(sql) if "FROM ancestry" in sql else None)
+        assert profile_stats_db._fork_clones(conn) == ({}, {})
+        assert profile_stats_db._fork_clones(conn, {"one"}) == ({}, {})
+        assert walks == []
+    studio_db.fork_chat_thread("one", None, "fork", _ms(start) + 20000, iter("ab").__next__)
+    with closing(studio_db.get_connection()) as conn:
+        assert set(profile_stats_db._fork_clones(conn)[0]) == {"a", "b"}
+    assert _usage_view()["totals"]["totalTokens"] == 300

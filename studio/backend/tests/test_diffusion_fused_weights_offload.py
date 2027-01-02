@@ -54,6 +54,7 @@ def _offload(model):
             True,
             True,
         )
+        g.keep_cpu_copies = True  # diffusers 0.44 sets it when the group is built with a stream
         g.cpu_param_dict = g._init_cpu_param_dict()
     assert dm._keep_groups_resident(model, 10_000, "cpu") >= 0
     assert groups and all(g._unsloth_resident for g in groups)

@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import functools
+import sys
 import threading
 import time
 import weakref
@@ -203,6 +204,9 @@ _ROOM = {}
 def _free_above_limit(device):
     free, total = torch.cuda.mem_get_info(device)
     free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    graphs = sys.modules.get("unsloth.models._block_compile")
+    if graphs is not None:
+        free -= graphs.graph_pool_bytes(device)
     return free - int(total * _MIN_FREE)
 
 
@@ -415,7 +419,6 @@ def _decode_rows(A, B, quant_state, bias):
         not A.is_cuda
         or A.dtype not in (torch.float16, torch.bfloat16)
         or B.device != A.device
-        or getattr(quant_state, "dtype", None) is not A.dtype
         or getattr(quant_state, "quant_type", None) != "nf4"
         or len(quant_state.shape) != 2
     ):
@@ -435,7 +438,8 @@ def _decode_rows(A, B, quant_state, bias):
     )
     if result is not None:
         return result.reshape(*A.shape[:-1], N)
-    if rows > 16:
+    # Unlike the one launch, these answer in the dtype the weight had before it was quantized.
+    if rows > 16 or quant_state.dtype is not A.dtype:
         return None
     if rows == 1:
         compiling = torch.compiler.is_compiling()

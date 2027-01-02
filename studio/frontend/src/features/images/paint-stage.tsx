@@ -57,6 +57,11 @@ export interface PaintMemory {
   history: PaintHistory<HTMLCanvasElement>;
 }
 
+export interface PaintedLayer {
+  preview: string;
+  png: () => string;
+}
+
 const MASK_COLOR = `rgb(${MASK_OVERLAY_RGBA.mask.slice(0, 3).join(" ")})`;
 const TOOLS: ReadonlyArray<{ id: Tool; label: string; icon: IconSvgElement }> = [
   { id: "brush", label: "Brush", icon: PaintbrushIcon },
@@ -143,6 +148,37 @@ function drawStroke(
   ctx.restore();
 }
 
+/** Segment by segment, as painted: one path would differ along soft edges. */
+function drawSegments(ctx: CanvasRenderingContext2D, op: Extract<Op, { kind: "stroke" }>): void {
+  drawStroke(ctx, op, op.points.slice(0, 1));
+  for (let i = 1; i < op.points.length; i++) drawStroke(ctx, op, op.points.slice(i - 1, i + 1));
+}
+
+function drawLayer(width: number, height: number, done: readonly Op[], whole: number): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("No 2D canvas");
+  for (const op of visibleOps(done.slice(0, whole))) drawOp(ctx, op);
+  for (const op of done.slice(whole)) if (op.kind === "stroke") drawSegments(ctx, op);
+  return canvas;
+}
+
+const PREVIEW_SIDE = 512;
+
+function shrunk(paint: HTMLCanvasElement): HTMLCanvasElement {
+  const scale = Math.min(1, PREVIEW_SIDE / Math.max(paint.width, paint.height));
+  const small = document.createElement("canvas");
+  small.width = Math.max(1, Math.round(paint.width * scale));
+  small.height = Math.max(1, Math.round(paint.height * scale));
+  const ctx = small.getContext("2d");
+  if (!ctx) throw new Error("No 2D canvas");
+  ctx.imageSmoothingQuality = "medium";
+  ctx.drawImage(paint, 0, 0, small.width, small.height);
+  return small;
+}
+
 function isBlankCanvas(canvas: HTMLCanvasElement): boolean {
   const data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
   if (!data) return true;
@@ -216,7 +252,7 @@ export function PaintStage({
   memoryRef: RefObject<PaintMemory | null>;
   applyMask: AppliedMask | null;
   onMaskApplied: () => void;
-  onLayerChange: (dataUrl: string | null) => void;
+  onLayerChange: (layer: PaintedLayer | null) => void;
   onColorsChange?: (names: string[]) => void;
 }) {
   const annotate = mode === "annotate";
@@ -238,9 +274,11 @@ export function PaintStage({
   const touches = useRef(new Map<number, PaintPoint>());
   const pinch = useRef<{ zoom: number; apart: number; at: PaintPoint } | null>(null);
   const ink = annotate ? color : mode === "paint" ? "#ffffff" : MASK_COLOR;
-  const loadedKey = `${mode}|${image}`;
-  const [loaded, setLoaded] = useState<string | null>(null);
-  const ready = loaded === loadedKey && size !== null;
+  const [loaded, setLoaded] = useState<{ mode: LocalizedEditMode; image: string } | null>(null);
+  const ready = loaded?.mode === mode && loaded.image === image && size !== null;
+  const shown = useRef<object | null>(null);
+  /** Steps covered by the last full redraw; later ones were painted segment by segment. */
+  const whole = useRef(0);
 
   const publish = useCallback(() => {
     const canvas = canvasRef.current;
@@ -249,8 +287,23 @@ export function PaintStage({
     const { done, undone } = kept.history;
     setSteps({ undo: done.length, redo: undone.length });
     const state = paintState(done);
-    const blank = state === "blank" || (state === "check" && isBlankCanvas(canvas));
-    onLayerChange(blank ? null : exportLayer(canvas, mode));
+    const small = state === "blank" ? null : shrunk(canvas);
+    const blank = !small || (state === "check" && isBlankCanvas(small) && isBlankCanvas(canvas));
+    const version = {};
+    shown.current = version;
+    const { width, height } = canvas;
+    const redrawn = whole.current;
+    let png: string | undefined;
+    const encode = () => {
+      const now = canvasRef.current;
+      // The canvas may hold a stroke being painted or a later layer.
+      const same = now && shown.current === version && !live.current;
+      const url = exportLayer(same ? now : drawLayer(width, height, done, redrawn), mode);
+      // toDataURL returns "data:," (not an error) when the browser cannot encode.
+      if (url === "data:,") throw new Error("Could not encode the layer");
+      return url;
+    };
+    onLayerChange(blank ? null : { preview: exportLayer(small, mode), png: () => (png ??= encode()) });
     onColorsChange?.(
       blank || !annotate
         ? []
@@ -267,6 +320,7 @@ export function PaintStage({
       if (redraw) {
         ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         for (const op of visibleOps(history.done)) drawOp(ctx, op);
+        whole.current = history.done.length;
       }
       publish();
     },
@@ -286,7 +340,7 @@ export function PaintStage({
       .then((img) => {
         if (!current) return;
         setSize({ width: img.naturalWidth, height: img.naturalHeight });
-        setLoaded(`${mode}|${image}`);
+        setLoaded({ mode, image });
       })
       .catch(() => undefined);
     return () => {

@@ -67,6 +67,15 @@ function makeWorld() {
     }),
     "../stores/chat-runtime-store": { useChatRuntimeStore: chat },
     "../utils/draft-project-pick": draftPick,
+    "../hooks/use-device-settings-sync": {
+      refreshGlobalPrompt: async () => {},
+      saveGlobalPrompt: async (value: Props) => {
+        writes.push(value);
+        await server.writing;
+        Object.assign(global, value);
+        return null;
+      },
+    },
     "./learned-memory-section": {},
     "./schedule": schedule,
     "@/hooks/use-scroll-fades": { useScrollFades: () => ({ attach: nothing, onScroll: nothing }) },
@@ -159,10 +168,7 @@ function makeWorld() {
     getPromptVariablesError: (raw: string) => load("features/chat/utils/prompt-variables.ts").getPromptVariablesError(raw),
     refreshContextUsage: async () => {},
     useChatRuntimeStore: chat,
-    useGlobalSystemPromptStore: (select: any) => select({
-      ...global,
-      setGlobalSystemPrompt: (value: Props) => { writes.push(value); Object.assign(global, value); },
-    }),
+    useGlobalSystemPromptStore: (select: any) => select(global),
     listMcpServers: async () => [],
     useSkillsCatalog: () => ({ skills: [], initialized: true, error: null }),
     useChatProjects: () => ({ projects: [] }),
@@ -195,7 +201,7 @@ function makeWorld() {
     ];
   }
   return {
-    chat, failures, personas, picked, prompts, sampling, server, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
+    chat, failures, global, personas, picked, prompts, sampling, server, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
     TaskDialog: load("features/scheduled-tasks/task-dialog.tsx").TaskDialog,
     PersonaDialog: load("features/characters/components/persona-dialog.tsx").PersonaDialog,
     ModelGenerationDefaults: load("features/model-picker/components/model-generation-defaults.tsx").ModelGenerationDefaults,
@@ -851,6 +857,56 @@ test("a persona whose portrait failed is not created a second time", async () =>
   await view.save();
   await view.esc();
   assert.equal((await show("new")).find("Input", { id: "persona-name" })[0].props.value, "");
+});
+
+test("resetting a typed prompt to blank still submits the field after a remote edit", async () => {
+  world.global.systemPrompt = "";
+  const view = await CASES["global system prompt"].show("");
+  await view.type("draft");
+  world.global.systemPrompt = "Elsewhere";
+  await view.settle();
+  await view.click("Reset");
+  await view.save();
+  assert.deepEqual(writes.at(-1), { systemPrompt: "" });
+});
+
+test("a reopened prompt editor waits for the first save before submitting a revert", async () => {
+  const { show } = CASES["global system prompt"];
+  const first = await show("");
+  let finish!: () => void;
+  world.server.writing = new Promise((done) => { finish = done; });
+  await first.type("submitted");
+  await first.save();
+  first.close();
+  const next = await show("");
+  await next.type("saved");
+  next.find("Button").find((e) => "aria-expanded" in e.props)!.props.onClick();
+  await next.settle();
+  const variables = next.find("Textarea", { "aria-label": "Prompt variables JSON" })[0];
+  variables.props.onChange({ target: { value: "{}" } });
+  await next.settle();
+  assert.equal(next.enabled("Save"), false);
+  finish();
+  await next.settle();
+  assert.equal(next.enabled("Save"), true);
+  await next.save();
+  assert.deepEqual(writes.at(-1), { systemPrompt: "saved", systemVariables: "{}" });
+});
+
+test("finishing a prompt save keeps a newer draft in reopened Settings", async () => {
+  const { show } = CASES["global system prompt"];
+  const first = await show("");
+  let finish!: () => void;
+  world.server.writing = new Promise((done) => { finish = done; });
+  await first.type("submitted");
+  await first.save();
+  first.close();
+  const reopened = await show("");
+  await reopened.type("new edit");
+  finish();
+  await reopened.settle();
+  await reopened.esc();
+  assert.equal(reopened.text(), "new edit");
 });
 
 test("the global prompt's box and window show the same text and save the same variables", async () => {

@@ -14,6 +14,7 @@ export interface PromptEntry {
   updatedAt: number;
   kind?: PromptKind | null;
   itemId?: string | null;
+  promptKey?: string;
 }
 
 export interface PromptListEntry {

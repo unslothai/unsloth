@@ -123,6 +123,8 @@ SCRIPT = textwrap.dedent(
     print("RATIO", ratio, "UNTRUNCATED", untruncated["on"])
     assert untruncated["on"] == (mode == "colocate" and not grammar)
     assert ratio and all(abs(value - 1.0) < 1e-3 for value in ratio.values()), ratio
+    # Without a reference (beta 0) no KL is measured, so none is logged.
+    assert ("kl" in logs) == (trainer.beta != 0)
     assert abs(logs.get("kl", 0.0)) < 1e-6, logs["kl"]
     """
 )

@@ -59,6 +59,7 @@ function harness(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "../../../components/assistant-ui/citation-refs.ts": {},
       "./branch-head": {
         readBranchHead: (threadId: string) => savedHeads.get(threadId) ?? null,
         writeBranchHead: (threadId: string, messageId: string) =>
@@ -758,6 +759,7 @@ test("a settings snapshot this build rejects costs the settings, not the chat", 
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "../../../components/assistant-ui/citation-refs.ts": {},
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => {},
         listChatProjects: async () => [],
@@ -872,6 +874,7 @@ test("a backend that is merely down keeps the settings instead of quietly droppi
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "../../../components/assistant-ui/citation-refs.ts": {},
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => {},
         listChatProjects: async () => [],

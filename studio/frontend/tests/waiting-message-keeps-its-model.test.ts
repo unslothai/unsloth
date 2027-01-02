@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import * as typedSites from "../src/features/chat/utils/typed-sites.ts";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { beforeEach } from "node:test";
@@ -57,6 +58,7 @@ return async function send(send = {}) {
   const { activeThreadEpoch = useChatRuntimeStore.getState().activeThreadEpoch } = send;
   let runtime = useChatRuntimeStore.getState();
   let queuedEmptyModelRuntime = null, speakerChatModel;
+  const reloading = null;
   const runModelIntentAtStart = persistChatModelSelection.intent();
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
 ${cut("          store.clearPendingImageEditReference();\n        }\n      };\n", "      if (\n        options.pairId &&\n        (options.modelType").replace(/^.*\n.*\n.*\n/, "")}
@@ -386,6 +388,7 @@ test("a first send admitted after a draft switch leaves the new draft's picker a
     ...reservations, preStreamThreadIds: ["draft-a"], parseExternalModelId, useChatRuntimeStore: store,
     preStreamRunReservationRef: {}, cancelAudioUpload() {}, captureUnsent() {}, claimThreadCreation() {},
     projectScope: null, formRef: {}, submittedChoice: {}, armJustSent() {},
+    ...typedSites, siteChoice: { current: { key: "chat", text: "", sites: [] } }, threadListItemId: "chat",
   });
   reserve();
   const token = reservations.findPreStreamRunReservation(["draft-a"]);
@@ -521,6 +524,7 @@ test("a model picked in New chat is for the chat started with it, and that chat 
       projectScope: null,
       formRef: {},
       submittedChoice: {},
+      ...typedSites, siteChoice: { current: { key: "chat", text: "", sites: [] } }, threadListItemId: "chat",
       armJustSent() {},
     })();
     return modelId;

@@ -71,7 +71,7 @@ def test_a_start_picture_is_refused_where_it_would_become_a_subject(
     if queued:
         backend.loading = (H3,)
     outcome, text = _ask(monkeypatch, client, backend, first_frame = _picture(), **extra)
-    assert outcome == "refused" and "to generate from a first or last frame" in text
+    assert outcome == "refused" and "it cannot start or end on a picture" in text
     assert not backend.last_generate_kwargs and not video_routes._VIDEO_QUEUE
 
 

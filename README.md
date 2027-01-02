@@ -15,7 +15,7 @@ Unsloth is the first desktop app to run and train models.
 
 <p align="center">
   <a href="https://unsloth.ai/docs/desktop">
-    <img height="400" alt="unsloth desktop" src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth-desktop-qwen4.png" />
+    <img height="400" alt="unsloth desktop" src="https://unsloth.ai/cgi/asset/unsloth_promo_rounded_DLzDCbBtPDWoZ1K2U7WZx.webp" />
   </a>
 </p>
 

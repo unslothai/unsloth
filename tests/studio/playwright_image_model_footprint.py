@@ -23,7 +23,7 @@ REQUIRED_BYTES = CHECKPOINT_BYTES + COMPANION_BYTES
 REPO_ID = "unsloth/FLUX.2-klein-4B-GGUF"
 FILENAME = "FLUX.2-klein-4B-Q4_K_M.gguf"
 # The row shows the catalogue displayName, not the repo id.
-KLEIN_ROW = re.compile(r"FLUX\.2[\s\-]klein[\s\-]4B")
+KLEIN_ROW = re.compile(r"FLUX\.2[\s\-]klein[\s\-]4B[\s\-]GGUF")
 
 
 def _json(route: Route, payload: object) -> None:
@@ -151,9 +151,9 @@ def _api_payload(path: str, query: dict[str, list[str]], *, full_footprint: bool
             "is_export_active": False,
         }
     if path in {"/api/hub/gguf-variants", "/api/models/gguf-variants"}:
-        assert query.get("repo_id") == [REPO_ID], query
+        # Every row in view asks, not only the picked one.
         return {
-            "repo_id": REPO_ID,
+            "repo_id": query["repo_id"][0],
             "variants": [
                 {
                     "filename": FILENAME,

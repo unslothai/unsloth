@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 import torch
 from .triton_launch import launch_eager
-from .utils import calculate_settings, torch_gpu_device
+from .utils import calculate_settings, rounded_product, torch_gpu_device
 
 NUM_INT32_ELEMENTS = 2**31
 SAFE_INT32_BUFFER_MULTIPLIER = 4
@@ -36,7 +36,7 @@ def _fg_kernel(
     # f = e * sigmoid(e), h = f * g.
     f_row = e_row * tl.sigmoid(e_row)
     f_row = f_row.to(g_row.dtype)  # Exact copy from HF
-    h_row = f_row * g_row
+    h_row = rounded_product(f_row, g_row)
 
     tl.store(h + offsets, h_row, mask = mask)
 
@@ -89,13 +89,13 @@ def _DWf_DW_dfg_kernel(
     se_row = tl.sigmoid(e_row)
     f_row = se_row * e_row
     f_row = f_row.to(DW_row.dtype)
-    h_row = f_row * g_row
-    df_row = DW_row * f_row
+    h_row = rounded_product(f_row, g_row)
+    df_row = rounded_product(DW_row, f_row)
     if DW.dtype.element_ty == tl.float16:
         # fp16: DW * g overflows where de is finite; keep dg in fp32.
         dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
     else:
-        dg_row = DW_row * g_row
+        dg_row = rounded_product(DW_row, g_row)
     de_row = dg_row.to(tl.float32) * se_row * (1.0 + e_row * (1.0 - se_row))
     de_row = de_row.to(DW_row.dtype)
 

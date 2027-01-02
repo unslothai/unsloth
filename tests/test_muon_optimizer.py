@@ -3,7 +3,9 @@
 
 import copy
 import importlib.util
+import multiprocessing
 import os
+import sys
 import types
 
 import pytest
@@ -11,6 +13,14 @@ import torch
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
+
+
+if multiprocessing.current_process().name != "MainProcess":
+    # A worker has no conftest: `import unsloth` would look for a GPU.
+    for _name in ("unsloth", "unsloth.optimizers"):
+        sys.modules.setdefault(_name, types.ModuleType(_name)).__path__ = [
+            os.path.join(_ROOT, *_name.split("."))
+        ]
 
 
 def _load(name, filename):
@@ -301,8 +311,9 @@ def test_state_offload_steps_in_chunks(chunk_bytes):
         _set_grads(head_params, step)
         base.step()
         head.step()
+    # Not torch.equal: a batched product of fewer matrices rounds differently on some processors.
     for a, b in zip(base_params, head_params):
-        assert torch.equal(a, b)
+        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
 
 
 def _args(**kwargs):

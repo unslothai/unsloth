@@ -97,7 +97,7 @@ def start_checks(
             return None
         import torch
 
-        from . import diffusion_int8_gemm
+        from . import diffusion_bg_compile, diffusion_int8_gemm
         from .diffusion_attention import rocm_sdpa_answer_ahead
         from .diffusion_native_w8a8_rdna import first_start, load_card_libraries
 
@@ -105,6 +105,7 @@ def start_checks(
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         started = time.perf_counter()
         load_card_libraries()  # must not run beside the checks
+        diffusion_bg_compile.start_triton_key(logger)
         attention = threading.Thread(
             target = rocm_sdpa_answer_ahead,
             args = (f"cuda:{index}", getattr(target, "dtype", None) or torch.bfloat16),

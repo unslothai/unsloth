@@ -4,15 +4,12 @@
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-import { SegmentedControl } from "@/components/segmented-control";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { StopIcon } from "@/lib/media-control-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 import { recordingSupported } from "../hooks/use-audio-source";
-import type { SimpleTool } from "./jobs";
 import { ICON } from "./look";
-import { pairOf, pairOnTop } from "./tools";
 
 export function AddButton({
   label,
@@ -30,46 +27,6 @@ export function AddButton({
     >
       <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} />
     </button>
-  );
-}
-
-export function SideSwitch({
-  tool,
-  over = false,
-  onPick,
-}: {
-  tool: SimpleTool;
-  over?: boolean;
-  onPick: (tool: SimpleTool) => void;
-}) {
-  const pair = pairOf(tool);
-  const onTop = pairOnTop(tool);
-  if (!pair || (onTop && !over)) return null;
-  const side = ({ id, label, icon }: (typeof pair)[number]) => ({
-    value: id,
-    label: (
-      <span title={label} className="flex items-center gap-1.5 whitespace-nowrap text-ui-13">
-        <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4 shrink-0" />
-        <span className={over ? undefined : "@max-[37rem]/composer:sr-only"}>
-          {label}
-        </span>
-      </span>
-    ),
-  });
-  return (
-    <SegmentedControl
-      ariaLabel="What to do"
-      value={tool}
-      options={[side(pair[0]), side(pair[1])]}
-      onValueChange={onPick}
-      className={
-        over
-          ? onTop
-            ? "@min-[30rem]/composer:w-64"
-            : "@min-[30rem]/composer:hidden!"
-          : "h-9 w-auto shrink-0 @max-[30rem]/composer:hidden! [&_label>span:last-child]:px-2.5"
-      }
-    />
   );
 }
 

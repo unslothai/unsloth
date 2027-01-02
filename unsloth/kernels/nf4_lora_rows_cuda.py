@@ -13,6 +13,7 @@ import torch
 
 from ..rocm_build import is_rocm_torch
 from . import cuda_runtime as C
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["nf4_lora_rows", "nf4_lora_linear", "nf4_base_linear", "takes", "MAX_ROWS", "STATS"]
 
@@ -724,7 +725,7 @@ def nf4_lora_linear(
     if plan is None or plan[0] != key or any(a is not b for a, b in zip(plan[1], tensors)):
         try:
             launch = _checked(X, config, W, quant_state, A, B, scale, bias)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as error:
             _failed(error)

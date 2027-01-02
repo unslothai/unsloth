@@ -53,9 +53,14 @@ class BulkListsRequest(BaseModel):
     lists: list[PromptList]
 
 
+def _listed_entry(entry: dict) -> dict:
+    from core.library import prompt_key
+    return {**entry, **prompt_key(" ".join(entry["text"].split()))}
+
+
 @router.get("/entries")
 def get_entries(current_subject: str = Depends(get_current_subject)):
-    return {"entries": list_prompt_entries()}
+    return {"entries": [_listed_entry(entry) for entry in list_prompt_entries()]}
 
 
 @router.put("/entries/{entry_id}")
@@ -66,7 +71,7 @@ def put_entry(
 ):
     if entry.id != entry_id:
         raise HTTPException(status_code = 400, detail = "ID mismatch")
-    return upsert_prompt_entry(entry.model_dump())
+    return _listed_entry(upsert_prompt_entry(entry.model_dump()))
 
 
 @router.delete("/entries/{entry_id}", status_code = 204)

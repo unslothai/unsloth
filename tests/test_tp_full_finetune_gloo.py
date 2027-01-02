@@ -203,14 +203,19 @@ def _case_qat(
 
     from unsloth.models import tp_native as tpn
 
+    hidden = 32
+    if kind == "int4":
+        probe = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False))
+        quantize_(probe, QATConfig(_qat_config(kind), step = "prepare"))
+        hidden = 256 if probe[0].weight_fake_quantizer.config.group_size == 128 else 32
     repo, overrides = ARCHS["llama"]
     overrides = {
         **overrides,
-        "hidden_size": 32,
-        "intermediate_size": 64,
+        "hidden_size": hidden,
+        "intermediate_size": 2 * hidden,
         "num_attention_heads": 4,
         "num_key_value_heads": kv_heads,
-        "head_dim": 8,
+        "head_dim": hidden // 4,
     }
 
     def make():

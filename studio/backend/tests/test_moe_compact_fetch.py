@@ -229,7 +229,11 @@ def test_golden_cells_carry_pins():
         for r in GOLDEN.read_text(encoding = "utf-8").splitlines()
         if r.startswith(("cuda-", "rocm-"))
     ]
-    engaged = [r for r in rows if r.startswith("cuda-") and " moe=auto " in r]
+    engaged = [
+        r
+        for r in rows
+        if r.startswith("cuda-") and (" moe=auto " in r or " moe=16384 " in r and "KV_LEND=" in r)
+    ]
     assert any("|qwen4_" in r for r in engaged) and any("|qwen36_" in r for r in engaged)
     for row in rows:
         on = row in engaged

@@ -22,6 +22,7 @@ def _clean():
 
     diffusion_sdpa_align.uninstall_sdpa_align_without_guard()
     saved = cc.cache_key_tag
+    cc.cache_key_tag = ""
     fp8.uninstall()
     compile_config._reset_for_tests()
     yield
@@ -35,6 +36,8 @@ def _in_thread(fn):
 
     def run():
         try:
+            # Once imported, unsloth_zoo gives every new thread the tags of its own torch patches.
+            cc.cache_key_tag = ""
             out["value"] = fn()
         except BaseException as exc:
             out["error"] = exc

@@ -66,6 +66,24 @@ def test_merged_groups_with_equal_hyperparameters_load():
     assert len(dst.state) == 2
 
 
+def test_both_loaders_take_their_arguments_by_name():
+    pr = _portable()
+    for load, names in (
+        (pr.portable_load_optimizer, ("optimizer", "state_dict")),
+        (pr._load_named, ("inner", "named")),
+    ):
+        m, named = _named([(1e-3, 0.1), (1e-3, 0.1)])
+        for given in ({"model": m}, {}):
+            opt = torch.optim.AdamW(m.parameters(), lr = 5e-4)
+            if given:
+                load(**given, **dict(zip(names, (opt, named))))
+            else:
+                load(m, opt, **{names[1]: named})
+            assert opt.param_groups[0]["lr"] == 1e-3
+            for name, p in m.named_parameters():
+                assert torch.equal(opt.state[p]["exp_avg"], named["state"][name]["exp_avg"])
+
+
 def _split_optimizer(a, b, c):
     opt = torch.optim.SGD(
         [{"params": [a], "lr": 1.0}, {"params": [c], "lr": 1.0}, {"params": [b], "lr": 0.01}]

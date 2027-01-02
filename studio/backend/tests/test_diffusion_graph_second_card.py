@@ -231,8 +231,21 @@ def test_int8_gemm_latency_probe_records_on_each_card(fake_torch):
     }
     first = g8._graph_latency(0, fns)
     second = g8._graph_latency(1, fns)
-    assert set(first) == set(second) == {"fused", "stock"}
+    assert set(first) == set(second) == {"fused", "stock", "fused_mid", "stock_mid"}
     _assert_each_card_recorded(state, (0, 1))
+
+
+def test_one_lucky_round_on_a_shared_card_is_no_settled_result(fake_torch, monkeypatch):
+    from core.inference import diffusion_int8_gemm as g8
+
+    times = [ms for _ in range(g8._LATENCY_ROUNDS) for ms in (9.43, 9.95)]
+    times[5] = 8.01
+    events = iter(times)
+    monkeypatch.setattr(fake_torch.cuda.Event, "elapsed_time", lambda self, other: next(events))
+    launch = lambda a, w, xs, ws: fake_torch._state.launch(a)
+    timing = g8._graph_latency(0, {"fused": launch, "stock": launch})
+    assert timing["fused"] > timing["stock"] and timing["fused_mid"] < timing["stock_mid"]
+    assert not g8._latency_settled(timing) and not g8._latency_won(timing)
 
 
 def test_convrot_latency_probe_records_on_each_card(fake_torch, monkeypatch):

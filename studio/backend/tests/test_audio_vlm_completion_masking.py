@@ -35,6 +35,7 @@ def _collator_block():
         for i in range(start, len(lines))
         if lines[i].strip() == "data_collator = audio_vlm_collate_fn"
     )
+    end = next(i for i in range(end, len(lines)) if lines[i].strip().startswith("logger.info("))
     return textwrap.dedent("\n".join(lines[start:end]))
 
 
@@ -102,6 +103,7 @@ def fake_unsloth(monkeypatch):
 def _collate(
     processor,
     model_name = "unmapped/audio-model",
+    examples = None,
     **training_args,
 ):
     namespace = {
@@ -114,7 +116,7 @@ def _collate(
         "audio_response_masker": None,
     }
     exec(_collator_block(), namespace)
-    examples = [
+    examples = examples or [
         {
             "messages": [
                 {"role": "system", "content": "transcribe accurately"},
@@ -125,7 +127,7 @@ def _collate(
         }
         for answer in ("hello world", "a longer answer here")
     ]
-    return namespace["audio_vlm_collate_fn"](examples)
+    return namespace["data_collator"](examples)
 
 
 def _targets(batch):

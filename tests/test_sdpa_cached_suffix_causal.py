@@ -185,6 +185,55 @@ def test_checkpoint_replay_takes_the_first_pass_route(cpu_kernels, monkeypatch, 
         assert calls[0] == calls[1]
 
 
+@pytest.mark.parametrize("rows", ["dense", "packed", "window"])
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
+def test_layers_on_xformers_with_and_without_dropout(cpu_kernels, monkeypatch, arch, rows):
+    from torch.utils.checkpoint import checkpoint
+
+    if rows == "window" and arch != "mistral":
+        pytest.skip("only Mistral has a window")
+    module = {"llama": llama_module, "mistral": mistral_module, "qwen3": qwen3_module}[arch]
+    monkeypatch.setattr(module, "SDPA", ad.XFORMERS)
+    monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None)
+    monkeypatch.setattr(ad, "move_xformers_attention_bias", lambda bias, device: bias)
+    kernel_calls = []
+
+    def kernel(Q, K, V, **kwargs):
+        kernel_calls.append(kwargs)
+        return Q + V
+
+    monkeypatch.setattr(ad, "xformers_attention", kernel)
+    x = torch.randn(1, 12, 32, dtype = torch.float64)
+    packed = rows == "packed"
+    pos = torch.cat([torch.arange(5), torch.arange(7)]) if packed else torch.arange(12)
+    extra = {"packed_seq_lengths": torch.tensor([5, 7], dtype = torch.int32)} if packed else {}
+
+    def grads(dropout, checkpointed):
+        attn, forward = _attention_module(arch, 2, dropout = dropout)
+        attn.train()
+        attn.config.sliding_window = 4 if rows == "window" else None
+        tables = _rope_tables(attn.head_dim)
+
+        def layer(h):
+            return h + forward(attn, h, position_ids = pos[None], position_embeddings = tables, **extra)[0]  # fmt: skip
+
+        kernel_calls.clear()
+        torch.manual_seed(1)
+        hidden = x.clone().requires_grad_()
+        out = hidden
+        for _ in range(3):
+            out = checkpoint(layer, out, use_reentrant = True) if checkpointed else layer(out)
+        out.square().sum().backward()
+        return len(kernel_calls), [out.detach(), hidden.grad, *(p.grad for p in attn.parameters())]
+
+    assert grads(0.0, False)[0] == 3
+    assert grads(0.0, True)[0] == 6
+    calls, plain = grads(0.25, False)
+    replayed_calls, replayed = grads(0.25, True)
+    assert calls == replayed_calls == 0
+    torch.testing.assert_close(replayed, plain)
+
+
 @pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
 def test_config_dropout_is_ignored_and_named_once(monkeypatch, capsys, arch):
     attn, forward = _attention_module(arch, 2, dropout = 0.25)

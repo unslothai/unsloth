@@ -267,15 +267,30 @@ def test_load_checkpoint_omits_fixed_offload_on_balanced_map(monkeypatch, tmp_pa
     assert _RecordingLoader.calls[0]["device_map"] == "balanced"
 
 
-@pytest.mark.parametrize("end, language", [(50256, None), (50257, "english")])
+@pytest.mark.parametrize("end, language", [(50256, None), (50257, "English")])
 def test_whisper_checkpoint_loads_with_its_processor_like_training(
     monkeypatch, tmp_path, end, language
 ):
     mod = _export_mod(monkeypatch)
     _RecordingLoader.calls = []
-    tokenizer = types.SimpleNamespace(
-        eos_token_id = end, language = "english", task = "transcribe", set_prefix_tokens = lambda: None
-    )
+    start_id, prefix_resets = end + 1, []
+
+    class _Tokenizer:
+        eos_token_id, language, task = end, None, None
+
+        def __call__(self, text):
+            return types.SimpleNamespace(input_ids = [start_id, end])
+
+        def convert_tokens_to_ids(self, token):
+            return start_id if token == "<|startoftranscript|>" else None
+
+        def convert_ids_to_tokens(self, ids):
+            return ["<|startoftranscript|>", *["<|endoftext|>"] * (len(ids) - 1)]
+
+        def set_prefix_tokens(self):
+            prefix_resets.append((self.language, self.task))
+
+    tokenizer = _Tokenizer()
     processor = types.SimpleNamespace(tokenizer = tokenizer)
 
     class _WhisperLoader(_RecordingLoader):
@@ -300,10 +315,11 @@ def test_whisper_checkpoint_loads_with_its_processor_like_training(
 
     assert ok, message
     assert len(_RecordingLoader.calls) == 1
-    assert _RecordingLoader.calls[0]["whisper_language"] == "English"
-    assert _RecordingLoader.calls[0]["whisper_task"] == "transcribe"
+    # They would replace the language and task that the run was saved with.
+    assert not {"whisper_language", "whisper_task"} & set(_RecordingLoader.calls[0])
     assert backend.current_tokenizer is processor
     assert tokenizer.language == language
+    assert prefix_resets == [(language, language and "transcribe")]
 
 
 @pytest.mark.parametrize(

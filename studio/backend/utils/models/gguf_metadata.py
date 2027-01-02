@@ -16,6 +16,7 @@ from typing import Any, BinaryIO, Callable, Dict, Iterator, Optional, Tuple
 
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
+from utils.paths.path_utils import left_unread_in_a_list
 from utils.scan_listing import scan_stat
 
 logger = get_logger(__name__)
@@ -74,6 +75,8 @@ def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
     with _CACHE_LOCK:
         if key in _CACHE:
             return _CACHE[key]
+    if left_unread_in_a_list(path):
+        return None
     result = parse(path, *args)
     with _CACHE_LOCK:
         while len(_CACHE) >= _CACHE_MAX_ENTRIES:
@@ -497,7 +500,9 @@ def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
             raise ValueError(f"cannot skip GGUF value type {vtype}")
 
 
-def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+def iter_gguf_tensor_offsets(
+    f, tensor_count: int
+) -> Iterator[Tuple[bytes, Tuple[int, ...], int, int]]:
     if tensor_count > _MAX_COUNT:
         raise ValueError(f"GGUF with {tensor_count} tensors")
     for _ in range(tensor_count):
@@ -505,8 +510,13 @@ def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, 
         (n_dims,) = _unpack(f, "<I")
         if n_dims > 16:
             raise ValueError(f"GGUF tensor with {n_dims} dimensions")
-        *dims, ggml_type, _offset = _unpack(f, f"<{n_dims}QIQ")
-        yield name, tuple(dims), ggml_type
+        *dims, ggml_type, offset = _unpack(f, f"<{n_dims}QIQ")
+        yield name, tuple(dims), ggml_type, offset
+
+
+def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+    for name, dims, ggml_type, _offset in iter_gguf_tensor_offsets(f, tensor_count):
+        yield name, dims, ggml_type
 
 
 def _parse_gguf_has_tensor(path: str, matches: Callable[[bytes], bool]) -> Optional[bool]:
@@ -776,7 +786,16 @@ def read_gguf_chat_template(path: str) -> Optional[str]:
 
 
 def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
-    wanted = set(wanted_keys)
+    try:
+        found = _cached(_parse_gguf_ints, path, frozenset(wanted_keys))
+    except OSError as e:
+        logger.debug(f"read_gguf_ints: cannot read {path}: {e}")
+        return {}
+    return {k: list(v) if isinstance(v, list) else v for k, v in (found or {}).items()}
+
+
+def _parse_gguf_ints(path: str, wanted: frozenset[str]) -> Dict[str, Any]:
+    """An OSError is raised, so _cached does not keep it."""
     found: Dict[str, Any] = {}
     try:
         with open(path, "rb") as f:
@@ -791,7 +810,7 @@ def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
                     found[key] = list(_unpack(f, f"<{alen}{_INT_FORMATS[atype]}"))
                 if len(found) == len(wanted):
                     break
-    except (OSError, ValueError) as e:
+    except ValueError as e:
         logger.debug(f"read_gguf_ints: cannot read {path}: {e}")
         return {}
     return found

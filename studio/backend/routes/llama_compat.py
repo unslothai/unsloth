@@ -341,8 +341,8 @@ def _catalog_match(catalog: list[dict], model_id: str) -> Optional[tuple[str, di
     return (wanted, row, True) if row is not None else None
 
 
-async def _chat_catalog() -> list[dict]:
-    rows = await _inference()._openai_catalog_objects(quant_pins = True)
+async def _chat_catalog(stale_ok: bool = False) -> list[dict]:
+    rows = await _inference()._openai_catalog_objects(quant_pins = True, stale_ok = stale_ok)
     return [e for e in rows if e.get("task") is None]
 
 
@@ -442,6 +442,12 @@ async def _resolve_load_target(model_id: str):
             raise HTTPException(status_code = 404, detail = "Model not found")
         # An NPU "lemonade:..." id is not a quant pin.
         return LoadRequest(model_path = public_id), public_id
+    if resolved[1] and not pinned:
+        from core.inference.llama_keepwarm import get_last_unloaded_model, loaded_identity
+        current = get_last_unloaded_model() or loaded_identity()
+        resolved = await asyncio.to_thread(
+            _inference()._resolve_unnamed_quant, public_id, resolved, current
+        )
     model_path, variant, loader_id = resolved[:3]
     request = LoadRequest(model_path = model_path, gguf_variant = variant)
     request._override_alias_id = request._advertised_id = loader_id or split_model_ref(public_id)[0]
@@ -466,7 +472,7 @@ async def _lifecycle_answer(work, model_id: str, *, label: str):
 @router.get("/models", include_in_schema = False)
 @router.get("/models/", include_in_schema = False)
 async def manage_list_models(current_subject: str = Depends(get_current_subject)):
-    return {"object": "list", "data": await _chat_catalog()}
+    return {"object": "list", "data": await _chat_catalog(stale_ok = True)}
 
 
 @router.post("/models/load", include_in_schema = False)

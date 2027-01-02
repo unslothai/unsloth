@@ -86,6 +86,20 @@ test("a recording belongs to the unsent chat it was given to, and to a chat once
   assert.equal(owner(side), owner({ ...side, draftEpoch: 2 }), "New chat beside a side chat");
 });
 
+test("a refused recording can still be transcribed once its chat is sent, but not in the next unsent chat", () => {
+  const drain = readSrc("components/assistant-ui/use-native-attachment-drain.ts");
+  const source = between(drain, "const sentOwners =", "export function useNativeAttachmentDrain").replace("export function", "function");
+  const nativeAttachmentOwner = run(source + "return nativeAttachmentOwner;", {}) as (id: string, epoch: number, sent: boolean) => string;
+  const target = inBox("const recordingOwner = ", ";\n");
+  const owner = (epoch: number, sent = false, inSideChat = false) =>
+    target({ composerIdentity: "local", inSideChat, nativeDrop: { owner: nativeAttachmentOwner("local", epoch, sent) } });
+  const unsent = owner(1);
+  assert.notEqual(unsent, owner(2));
+  assert.equal(owner(1, false, true), owner(2, false, true), "New chat beside a side chat");
+  assert.equal(owner(1, true), unsent);
+  assert.equal(owner(2, true), unsent);
+});
+
 test("unsent files are not put into the saved chat that is about to show", () => {
   const key = inBox("useDraftFiles(", ", draftScope");
   const box = { requestedThread: "local", composerIdentity: "local", composerDraftClosed: () => false, draftThreadId: "__new__", shownDraftKey: "slot" };

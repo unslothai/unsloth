@@ -4,10 +4,12 @@
 import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
+import { type MediaOffers, mediaAnswerOfPc, normalizeMediaOffers } from "@/lib/media-offers";
 import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
 } from "@/lib/offload-fit-tiers";
+import { extraVramCards } from "../components/monitor-cards";
 import {
   type GpuIndexKind,
   type PinnableGpuContext,
@@ -52,6 +54,7 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaOffers?: MediaOffers | null;
   mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
   imageGgufVulkan?: boolean;
@@ -74,6 +77,8 @@ export interface GpuInfo {
   loadDeviceSharedMemory: boolean;
   loadDeviceSharesHostMemory: boolean;
   deviceCount: number;
+  ggufOnlyCount?: number;
+  ggufOnlyVramGb?: number;
   cpuCore: number;
   cpuThread: number;
   systemRamAvailableGb: number;
@@ -217,6 +222,7 @@ function mediaCardsOf(
         denseQuantSupported: runs.dense_quant_supported === true,
         denseQuantSchemes: normalizeDenseQuantSchemes(runs.dense_quant_schemes),
         slowMediaRows: runs.slow_media_rows,
+        mediaOffers: normalizeMediaOffers(runs.media_offers),
       },
     };
   });
@@ -230,16 +236,26 @@ function mediaInventory(data: SystemInfoResponse | null) {
   return inventory && cards.length > 0 ? { ...inventory, devices: cards } : data.gpu;
 }
 
+function mediaPcOf(data: SystemInfoResponse): string {
+  const cards = data.gpu?.devices?.length ? data.gpu.devices : (data.inference_gpu?.devices ?? []);
+  return JSON.stringify([data.platform, ...cards.map((card) => card.name)]);
+}
+
 function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
 ): GpuInfo {
+  const media = data && mediaAnswerOfPc(data.media_offers, data.slow_media_rows, mediaPcOf(data));
+  const ggufOnly = extraVramCards(data);
   const base = {
+    ggufOnlyCount: ggufOnly.length,
+    ggufOnlyVramGb: gpuMemoryTotalsGb(ggufOnly).total,
     backend: data?.device_backend ?? "",
     imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
-    slowMediaRows: data?.slow_media_rows,
+    slowMediaRows: media?.slowRows,
+    mediaOffers: media?.offers,
     mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
@@ -531,6 +547,8 @@ export function takesVramBudget(device: SystemGpuDevice): boolean {
 
 export const NATIVE_GPU_HINT =
   "Which card this model loads on. Auto takes the first card. Picking a card keeps the model on that card.";
+export const NATIVE_IMAGE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card, and for several pictures at once may also use a second equal NVIDIA card. Picking a card keeps the model on that card.";
 
 export function defaultEngineGpuIds(): number[] {
   const first = toGpuDevices(getCachedSystemInfo(), true).find(

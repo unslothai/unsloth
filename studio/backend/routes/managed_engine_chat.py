@@ -767,7 +767,10 @@ async def managed_engine_completions(request, current_subject, backend, body):
         prompt = api._flatten_monitor_prompt(body.get("prompt", "")),
         context_length = engine.context,
         subject = current_subject,
+        server_model = api._monitor_serving_model(),
     )
+    if not stream:
+        api.api_monitor.expect_terminal_usage(monitor_id)
     cancel = threading.Event()
     tracker = api._TrackedCancel(cancel, model = public, kind = "completions")
     tracker.__enter__()

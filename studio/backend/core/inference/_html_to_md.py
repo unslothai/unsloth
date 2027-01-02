@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import json
 import operator
 import re
 import secrets
@@ -15,7 +17,13 @@ from contextvars import ContextVar
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
-__all__ = ["SiteLinks", "footer_contact", "html_to_markdown"]
+__all__ = [
+    "METADATA_RECORD",
+    "SiteLinks",
+    "business_details",
+    "footer_contact",
+    "html_to_markdown",
+]
 
 _SKIP_TAGS = frozenset(
     {
@@ -3567,6 +3575,306 @@ def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bo
             yield heading, False
             heading = ""
         yield text, contact
+
+
+_MAX_MICRODATA_CHARS = 512_000
+_JSON_LD_TAG = re.compile(
+    r"<!--|</?(?P<template>template)(?=[\s/>])"
+    r"|<(?P<raw>script|style|textarea)(?=[\s/>])[^>]{0,2000}>"
+    r"""|<[a-z][^<]*=\s*(?:"[^"<]*<|'[^'<]*<)""",
+    re.IGNORECASE,
+)
+_TAG_END = re.compile(r"""=\s*(?:"[^"]*"|'[^']*')|(>)""")
+_JSON_LD_TYPE = re.compile(r"""\stype\s*=\s*["']?\s*application/ld\+json\b""", re.IGNORECASE)
+_RAW_END = {
+    tag: re.compile(rf"</{tag}(?=[\s/>])", re.IGNORECASE) for tag in ("script", "style", "textarea")
+}
+METADATA_RECORD = re.compile(r'\{"source": "(?:JSON-LD|microdata)", ')
+_PARTS = frozenset({"Offer", "AggregateOffer", "PostalAddress", "OpeningHoursSpecification"})
+# Markup in a textarea is text, but older Python versions parse it.
+_INERT_TAGS = frozenset({"template", "textarea"})
+_STRUCK_TAGS = frozenset({"del", "s", "strike"})
+
+
+def _json_ld(source_html: str) -> list:
+    """Never follows linked contexts or URLs."""
+    records: list = []
+    pos = templates = 0
+    while len(records) < 32 and (tag := _JSON_LD_TAG.search(source_html, pos)):
+        pos = tag.end()
+        if tag[0] == "<!--":
+            pos = source_html.find("-->", pos - 2) + 3
+            if pos < 3:
+                break
+        elif tag["template"]:
+            templates = max(0, templates + (-1 if tag[0][1] == "/" else 1))
+        elif not tag["raw"]:
+            ends = (end.end() for end in _TAG_END.finditer(source_html, tag.start()) if end[1])
+            pos = next(ends, len(source_html))
+        else:
+            end = _RAW_END[tag["raw"].lower()].search(source_html, pos)
+            if end is None:
+                break
+            start, pos = pos, end.end()
+            if templates or not _JSON_LD_TYPE.search(tag[0]):
+                continue
+            try:
+                root = json.loads(source_html[start : end.start()])
+            except (ValueError, RecursionError):
+                continue
+            for item in _items(root):
+                if isinstance(item, dict):
+                    records += _items(item.get("@graph", item))
+    return records[:32]
+
+
+class _Microdata(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+        self.stack = []
+        self.fields = 0
+        self.scopes = 0
+
+    @staticmethod
+    def _put(record, key, value):
+        if not record or not key or not value:
+            return
+        if key not in record:
+            record[key] = value
+        elif isinstance(value, dict) or value != record[key]:
+            record[key] = (_items(record[key]) + [value])[:16]
+
+    def _pop_to(self, i):
+        for _, record, key, pieces in self.stack[i:]:
+            if pieces:
+                # Digits split by markup stay apart: 89<sup>99</sup> must not read as 8999.
+                text = re.sub(r"(?<=\d)\0(?=\d)", " ", "\0".join(pieces))
+                self._put(record, key, _field(text.replace("\0", "")))
+        del self.stack[i:]
+
+    def _close_implicit(self, tag):
+        barriers = _IMPLICIT_CLOSE_BARRIERS.get(tag, frozenset())
+        for i in range(len(self.stack) - 1, -1, -1):
+            name = self.stack[i][0]
+            if tag in _IMPLICIT_CLOSERS.get(name, ()):
+                self._pop_to(i)
+            elif name in _INERT_TAGS or name in barriers:
+                break
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _ANY_IMPLICIT_CLOSER:
+            self._close_implicit(tag)
+        if len(self.stack) >= 96 or self.fields >= 512 or self.scopes >= 256:
+            raise ValueError("metadata budget")
+        if tag in _INERT_TAGS or any(row[0] in _INERT_TAGS for row in self.stack):
+            if tag not in _VOID_TAGS:
+                self.stack.append((tag, None, "", []))
+            return
+        attr = dict(attrs)
+        parent = self.stack[-1][1] if self.stack else None
+        record = parent
+        key = (attr.get("itemprop") or "").split(" ")[0]
+        if "itemscope" in attr:
+            kind = (attr.get("itemtype") or "").rstrip("/").rsplit("/", 1)[-1]
+            record = {"@type": kind}
+            self.scopes += 1
+            if parent and key:
+                self._put(parent, key, record)
+            if len(self.records) < 64 and kind not in _PARTS:
+                self.records.append(record)
+            key = ""
+        if record:
+            link = attr.get("href") or ""
+            scheme = link.partition(":")[0].strip().lower()
+            if scheme in ("mailto", "tel"):
+                key = key or ("email" if scheme == "mailto" else "telephone")
+                attr["content"] = unquote(link.partition(":")[2].partition("?")[0])
+            if key == "price" and (
+                tag in _STRUCK_TAGS or any(row[0] in _STRUCK_TAGS for row in self.stack)
+            ):
+                key = "previousPrice"
+            if key:
+                self.fields += 1
+                value = attr.get("value") if tag in ("data", "meter") else None
+                value = value or attr.get("content")
+                if not value and tag == "time":
+                    value = attr.get("datetime")
+                value = value or attr.get("aria-label")
+                if not value and tag == "link":
+                    value = link
+                if value:
+                    self._put(record, key, _field(value))
+                    key = ""
+        if tag not in _VOID_TAGS:
+            self.stack.append((tag, record, key, []))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                self._pop_to(i)
+                break
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1][1] and self.stack[-1][0] not in ("style", "script"):
+            inner = False
+            for _, _, key, pieces in reversed(self.stack):
+                if key and len(pieces) < 16 and not (inner and "price" in key.lower()):
+                    pieces.append(data[:160])
+                    inner = True
+
+
+_VALID_KEYS = ("validFrom", "validThrough")
+_OFFER_KEYS = (
+    "sku",
+    "size",
+    "color",
+    "itemCondition",
+    "availability",
+    "priceValidUntil",
+    *_VALID_KEYS,
+)
+_PLAIN_PRICE_KEYS = frozenset(
+    {
+        "@type",
+        "@id",
+        "price",
+        "priceCurrency",
+        "priceType",
+        "valueAddedTaxIncluded",
+        *_VALID_KEYS,
+    }
+)
+_PRICE_CONDITIONS = frozenset(
+    {
+        "eligibleCustomerType",
+        "eligibleDuration",
+        "eligibleQuantity",
+        "eligibleTransactionVolume",
+        "validForMemberTier",
+    }
+)
+
+
+def _items(value):
+    return value[:32] if isinstance(value, list) else [value]
+
+
+def _field(value):
+    if type(value) in (str, int, float):
+        text = str(value).encode("utf-8", "replace").decode("utf-8")
+        return " ".join(text.split())[:120]
+    return ""
+
+
+def _term(value):
+    return re.sub(r"^(?:https?://(?:www\.)?)?schema\.org/", "", _field(value))
+
+
+def _offers(product, name):
+    for variant in [product, *_items(product.get("hasVariant"))]:
+        if not isinstance(variant, dict):
+            continue
+        for offer in _items(variant.get("offers", variant)):
+            if not isinstance(offer, dict) or offer.keys() & _PRICE_CONDITIONS:
+                continue
+            context = {"product": _field(variant.get("name")) or name}
+            for key in _OFFER_KEYS:
+                if value := _field(offer.get(key)) or _field(variant.get(key)):
+                    context[key] = _term(value)
+            seller = offer.get("seller")
+            if isinstance(seller, dict) and (value := _field(seller.get("name"))):
+                context["seller"] = value
+            yield from _prices(offer, context)
+            for spec in _items(offer.get("priceSpecification")):
+                if isinstance(spec, dict) and spec.keys() <= _PLAIN_PRICE_KEYS:
+                    spec = {"priceCurrency": offer.get("priceCurrency"), **spec}
+                    yield from _prices(spec, context)
+
+
+def _prices(spec, context):
+    currency = _field(spec.get("priceCurrency"))
+    if not re.fullmatch("[A-Z]{3}", currency):
+        return
+    context = {**context, **{key: day for key in _VALID_KEYS if (day := _field(spec.get(key)))}}
+    if (tax := spec.get("valueAddedTaxIncluded")) is not None:
+        context = {**context, "valueAddedTaxIncluded": _field(str(tax)).lower()}
+    if kind := _term(spec.get("priceType")):
+        context = {**context, "priceType": kind}
+    listed = kind in ("ListPrice", "StrikethroughPrice")
+    for key in ("price", "previousPrice", "lowPrice", "highPrice"):
+        role = "previousPrice" if listed and key == "price" else key
+        for raw in _items(spec.get(key)):
+            price = _field(raw)
+            if re.fullmatch(r"[0-9]{1,14}(?:[.,][0-9]{1,6})?", price):
+                yield {**context, "role": role, "offer": f"{price} {currency}"}
+
+
+def _details(record):
+    if not isinstance(record, dict) or not (name := _field(record.get("name"))):
+        return
+    if any(_term(t) in ("Product", "ProductGroup") for t in _items(record.get("@type"))):
+        yield from _offers(record, name)
+    address = record.get("address")
+    place = {"name": name}
+    if isinstance(address, dict):
+        for key in ("streetAddress", "addressLocality", "addressRegion"):
+            if value := _field(address.get(key)):
+                place[key] = value
+    elif street := _field(address):
+        place["address"] = street
+    located = len(place) > 1
+    if zone := _field(record.get("timeZone")):
+        place["timeZone"] = zone
+    yield from list(_contacts(record, place)) or [place] * located
+
+
+def _contacts(record, place):
+    for key in ("telephone", "email"):
+        for contact in _items(record.get(key)):
+            if value := _field(contact):
+                yield {**place, key: value}
+    for hours in _items(record.get("openingHours")):
+        if value := _field(hours):
+            yield {**place, "hours": value}
+    for key in ("openingHoursSpecification", "specialOpeningHoursSpecification"):
+        for spec in _items(record.get(key)):
+            if not isinstance(spec, dict):
+                continue
+            times = {
+                k: _field(spec.get(k)) for k in ("opens", "closes", "validFrom", "validThrough")
+            }
+            days = [_term(day) for day in _items(spec.get("dayOfWeek"))]
+            if (any(days) or times["validFrom"]) and times["opens"] and times["closes"]:
+                yield {**place, key: days, **{k: v for k, v in times.items() if v}}
+
+
+def business_details(source_html: str) -> str:
+    lowered = source_html.lower()
+    records = []
+    if "application/ld+json" in lowered:
+        records += [("JSON-LD", record) for record in _json_ld(source_html)]
+    if "itemscope" in lowered:
+        reader = _Microdata()
+        with contextlib.suppress(AssertionError, ValueError):
+            reader.feed(source_html[:_MAX_MICRODATA_CHARS])
+            if len(source_html) <= _MAX_MICRODATA_CHARS:
+                reader._pop_to(0)
+        records += [("microdata", record) for record in reader.records]
+    lines = []
+    remaining = 2_000
+    for origin, record in records:
+        for detail in itertools.islice(_details(record), 32):
+            line = json.dumps({"source": origin, **detail}, ensure_ascii = False)
+            if line not in lines and len(line) <= remaining:
+                lines.append(line)
+                remaining -= len(line) + 1
+    if not lines:
+        return ""
+    return (
+        "\n\nPage metadata (compare with visible text, report conflicting offers separately):\n"
+        + "\n".join(lines)
+    )
 
 
 def footer_contact(source_html: str, page_url: str) -> str:

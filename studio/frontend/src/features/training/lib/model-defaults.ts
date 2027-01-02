@@ -82,6 +82,17 @@ function toGradientCheckpointing(
   return resolved;
 }
 
+/** Steps win over a ratio, as in a run; a config that names neither changes nothing. */
+export function warmupRatioPatch(
+  training: BackendModelConfig["training"],
+): Partial<Pick<TrainingConfigState, "warmupRatio">> {
+  if (toNumber(training?.warmup_steps) !== undefined) {
+    return { warmupRatio: null };
+  }
+  const warmupRatio = toNumber(training?.warmup_ratio);
+  return warmupRatio === undefined ? {} : { warmupRatio };
+}
+
 export function mapBackendModelConfigToTrainingPatch(
   config?: BackendModelConfig | null,
 ): ModelDefaultsPatch {
@@ -305,6 +316,14 @@ export function mapBackendModelConfigToTrainingPatch(
   const finetuneMLPModules = toBoolean(lora?.finetune_mlp_modules);
   if (finetuneMLPModules !== undefined) {
     patch.finetuneMLPModules = finetuneMLPModules;
+  }
+
+  const finetuneAudioLayers = toBoolean(lora?.finetune_audio_layers);
+  if (finetuneAudioLayers !== undefined) {
+    patch.finetuneAudioLayers = finetuneAudioLayers;
+  } else if (finetuneLanguageLayers !== undefined) {
+    // Presets and recipes from before this switch trained the audio tower.
+    patch.finetuneAudioLayers = true;
   }
 
   const enableWandb = toBoolean(logging?.enable_wandb);

@@ -170,6 +170,45 @@ def test_one_launch_takes_many_rows_and_matches_the_reference():
     assert "one" not in took and err < 2**-7, out["failed"]
 
 
+def test_a_weight_quantized_from_another_dtype_takes_the_one_launch():
+    """Its layer still computes in bf16 (fp16 on cards without it), as the kernel does."""
+    out = run(
+        """
+        other = torch.float16 if dtype is torch.bfloat16 else torch.bfloat16
+        res = {"applies": U.shim_most_rows(torch.empty(1, device = "cuda")) >= 256, "cases": []}
+        for before in (torch.float32, other, dtype):
+            for bias in (False, True):
+                torch.manual_seed(1)
+                layer = bnb.nn.Linear4bit(1024, 1024, bias = bias, compute_dtype = dtype, quant_type = "nf4")
+                layer.weight = bnb.nn.Params4bit((torch.randn(1024, 1024) / 32).to(before), requires_grad = False, quant_type = "nf4")
+                if bias:
+                    layer.bias = torch.nn.Parameter(torch.randn(1024).to(dtype), requires_grad = False)
+                layer = layer.cuda(); qs = layer.weight.quant_state
+                for M in (1, 8, 64):
+                    X = torch.randn(M, 1, 1024, dtype = dtype, device = "cuda")
+                    W = F.dequantize_4bit(layer.weight, qs).float()
+                    want = X.float() @ W.t() + (layer.bias.float() if bias else 0)
+                    count = U.SHIM_ROWS_STATS["one"]
+                    with torch.no_grad():
+                        got = [layer(X) for _ in range(2)]
+                    res["cases"].append([str(before), str(qs.dtype), bias, M, U.SHIM_ROWS_STATS["one"] - count,
+                        got[0].dtype is dtype and torch.equal(*got), float((got[0].float() - want).abs().max() / want.abs().max())])
+        print("OUT " + json.dumps(res))
+        """
+    )
+    assert out["applies"] and len(out["cases"]) == 18
+    for before, kept, bias, M, launches, same, err in out["cases"]:
+        assert before == kept and launches == 2 and same and err < 2**-7, (
+            before,
+            kept,
+            bias,
+            M,
+            launches,
+            same,
+            err,
+        )
+
+
 def test_fp16_bias_cancelling_a_large_sum_stays_finite():
     out = run(
         """
@@ -231,17 +270,47 @@ def test_fast_linear_forward_stand_in_stops_at_the_rule_rows():
         assert err < 2**-7, (M, err)
 
 
+def test_two_to_four_answers_keep_one_launch_with_the_helper_in_python():
+    # Without a C compiler Triton was off, and these rows took the one launch.
+    out = run(
+        """
+        import types
+        major, minor = torch.cuda.get_device_capability()
+        assert 10 * major + minor in U._SHIM_ONE_LAUNCH
+        lin = bnb.nn.Linear4bit(1152, 1024, bias = False, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
+        U.shim_most_rows(lin.weight); U._SHIM_CARD[0] = 0  # a card that otherwise asks _gemv_rows first
+        res = {}
+        for helper in (None, types.SimpleNamespace(IN_USE = False), types.SimpleNamespace(IN_USE = True)):
+            U._DRIVER["helper"] = helper
+            for M in (1, 2, 3, 4):
+                X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
+                before = U.SHIM_ROWS_STATS["one"]
+                with torch.inference_mode():
+                    y = U.fast_linear_forward(lin, X)
+                ref = reference(X, lin.weight.data, lin.weight.quant_state)
+                err = float((y.reshape(M, -1).float() - ref).abs().max() / ref.abs().max())
+                res[f"{getattr(helper, 'IN_USE', None)} {M}"] = [U.SHIM_ROWS_STATS["one"] - before, err, U._gemv_rows_cap(X.device)]
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for case, (took, err, cap) in out.items():
+        in_use, rows = case.split()
+        assert took == int(rows != "1" and (in_use == "True" or int(rows) > cap)), (case, took, cap)
+        assert err < 2**-6, (case, err)
+
+
 def test_fast_linear_forward_answers_several_prompts_in_one_launch():
-    # Unsloth's own decode loop does not call the layer: 5 and more prompts were dequantized here.
+    # Unsloth's own decode loop does not call the layer.
     out = run(
         """
         major, minor = torch.cuda.get_device_capability()
         U._SHIM_ONE_LAUNCH = (10 * major + minor,)
         U._gemv_rows_cap = lambda device: 4
+        U._one_launch_first = lambda X, state: X.shape[0] != 2  # by card and size, see the next test
         res = {}
         for biased in (False, True):
             lin = bnb.nn.Linear4bit(1152, 1024, bias = biased, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
-            for M in (4, 5, 8, 33, 256, 257):
+            for M in (1, 2, 3, 4, 5, 8, 33, 256, 257):
                 X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
                 buffer = torch.empty(M, 1, 1024, dtype = dtype, device = "cuda")
                 before = U.SHIM_ROWS_STATS["one"]
@@ -250,7 +319,7 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
                 ref = reference(X, lin.weight.data, lin.weight.quant_state) + (lin.bias.float() if biased else 0)
                 err = max(float((t.reshape(M, -1).float() - ref).abs().max() / ref.abs().max()) for t in (y, z))
                 res[f"{M} {biased}"] = [U.SHIM_ROWS_STATS["one"] - before, z.data_ptr() == buffer.data_ptr(), err]
-                if 5 <= M <= 256:  # the next token takes the short way, into the buffer only where that is safe
+                if 3 <= M <= 256:  # the next token takes the short way, into the buffer only where that is safe
                     with torch.inference_mode():
                         state, W = lin.weight.quant_state, lin.weight
                         again = lambda o: U.shim_one_launch_again(X, W, state, lin.bias, o)
@@ -265,8 +334,61 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
         """
     )
     for case, (took, same_buffer, err) in out.items():
-        assert took == (2 if 5 <= int(case.split()[0]) <= 256 else 0), (case, took)
+        assert took == (2 if 3 <= int(case.split()[0]) <= 256 else 0), (case, took)
         assert same_buffer and err < 2**-6, (case, err)
+
+
+def test_two_to_four_answers_take_the_faster_kernel_of_the_card():
+    out = run(
+        """
+        import types
+        X = lambda rows: torch.empty(rows, 1, 1, device = "cuda")
+        asked = lambda rows, *shape: U._one_launch_first(X(rows), types.SimpleNamespace(shape = shape))
+        U.shim_most_rows(X(2)); sizes = ((2560, 2560), (9728, 2560), (4096, 4096), (14336, 4096), (4096, 14336), (1024, 4096))
+        U._DRIVER["helper"] = None
+        res = {}
+        for card in (75, 80, 86, 89, 120):
+            U._SHIM_CARD[0] = card; U._SHIM_MOST_ROWS[0] = 256
+            res[card] = ["".join("x" if asked(rows, *size) else "." for size in sizes) for rows in (2, 3, 4)]
+        U._DRIVER["helper"] = types.SimpleNamespace(IN_USE = True); res["python helper"] = asked(2, 4096, 4096)
+        U._SHIM_ROWS = False; res["bitsandbytes"] = asked(2, 2560, 2560)
+        print("OUT " + json.dumps(res))
+        """
+    )
+    today, all_new = ["......"] * 3, ["xxxxxx"] * 3
+    assert out == {
+        "75": ["xx...x", "xxxxxx", "xxxxxx"],
+        "80": today,
+        "86": all_new,
+        "89": today,
+        "120": ["xx....", "xxx.xx", "xxxxxx"],
+        "python helper": True,
+        "bitsandbytes": False,
+    }
+
+
+def test_two_to_four_answers_of_an_fp4_layer_keep_the_rows_gemv():
+    # The one launch reads nf4 only: what it declines goes on to _gemv_rows, not to an unpacked weight.
+    out = run(
+        """
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
+        U._gemv_rows_cap = lambda device: 4
+        U._one_launch_first = lambda X, state: True
+        inner, took = U._gemv_rows, []
+        U._gemv_rows = lambda *a, **k: (lambda rows: (took.append(rows is not None), rows)[1])(inner(*a, **k))
+        lin = bnb.nn.Linear4bit(1152, 1024, bias = False, compute_dtype = dtype, quant_type = "fp4").to(dtype).cuda()
+        errs = []
+        for M in (2, 3, 4):
+            X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
+            with torch.inference_mode():
+                y = U.fast_linear_forward(lin, X)
+            ref = reference(X, lin.weight.data, lin.weight.quant_state)
+            errs.append(float((y.reshape(M, -1).float() - ref).abs().max() / ref.abs().max()))
+        print("OUT " + json.dumps([lin.weight.quant_state.quant_type, U.SHIM_ROWS_STATS["one"], took, max(errs)]))
+        """
+    )
+    assert out[:3] == ["fp4", 0, [True] * 3] and out[3] < 2**-6, out
 
 
 def test_plain_and_recorded_steps_take_the_one_launch():

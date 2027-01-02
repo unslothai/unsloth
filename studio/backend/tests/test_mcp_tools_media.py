@@ -149,6 +149,21 @@ def test_an_optional_input_with_a_source_is_still_checked(kind, blank):
             adapter.validate_python(wrong)
 
 
+@pytest.mark.parametrize(
+    "kind,blank,detail",
+    [
+        (OptionalImageInput, BLANK_IMAGE, {"frame": "last"}),
+        (OptionalImageInput, BLANK_IMAGE, {"frame": 3}),
+        (OptionalAudioInput, BLANK_AUDIO, {"start_s": 4, "end_s": 8}),
+    ],
+)
+def test_a_chosen_frame_or_cut_without_its_clip_is_refused(kind, blank, detail):
+    """Dropped, the request to continue a clip would draw an unrelated one."""
+    for value in ({**blank, **detail}, detail):
+        with pytest.raises(ValidationError):
+            TypeAdapter(kind).validate_python(value)
+
+
 def test_a_filled_in_default_detail_goes_with_any_source():
     image = ImageInput(**{**BLANK_IMAGE, "gallery_id": "abc", "frame": "first"})
     assert image.model_dump(exclude_none = True) == {"gallery_id": "abc"}

@@ -7,7 +7,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
 
 import { ViewerPill } from "@/components/media-viewer";
-import { ViewerEditPrompt } from "@/components/media-viewer-place";
+import { ViewerDraft } from "@/components/media-viewer-place";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,6 +33,7 @@ import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
 import { ViewerPlace } from "./viewer-place";
 import { archiveFromWall, deleteFromWall } from "./wall-actions";
+import { WallDownload } from "./wall-download";
 import { type WallMedia, beside, leaving, wallMedia } from "./wall-items";
 
 function ToolsMenu({
@@ -40,7 +41,7 @@ function ToolsMenu({
   children,
 }: { item: LibraryItem; children?: ReactNode }) {
   const navigate = useNavigate();
-  const editPrompt = useContext(ViewerEditPrompt);
+  const editDraft = useContext(ViewerDraft);
   const picture = wallMedia(item.id) === "image";
   return (
     <DropdownMenu>
@@ -70,8 +71,9 @@ function ToolsMenu({
                       item,
                       id === "edit" ? undefined : id,
                       id === "edit" || id === "transform" || id === "reference"
-                        ? (editPrompt?.current ?? undefined)
+                        ? editDraft?.current?.prompt
                         : undefined,
+                      id === "edit" || id === "reference" ? editDraft?.current?.references : undefined,
                     )
                   }
                 >
@@ -119,6 +121,7 @@ export function WallViewer({
   more?: (item: LibraryItem) => ReactNode;
 }) {
   const t = useT();
+  const download = useContext(WallDownload);
   const viewing = useCreateView((s) =>
     active && !isExampleKey(s.viewing) ? s.viewing : null,
   );
@@ -176,8 +179,9 @@ export function WallViewer({
   const media = item && wallMedia(item.id);
   const own = media === kind;
   return (
-    <ViewerPlace open={viewing !== null}>
+    <ViewerPlace>
       <LibraryItemViewer
+        onDownload={download && ((shown) => download([shown]))}
         onArchive={(shown) =>
           void archiveFromWall(
             leave(shown),

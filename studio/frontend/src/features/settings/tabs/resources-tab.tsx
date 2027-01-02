@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import {
   MONITOR_DETAIL_METRICS,
   formatPower,
   formatTemperature,
-  gpuTelemetryRows,
+  gpuTelemetryByDevice,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
@@ -67,6 +68,7 @@ import {
   MonitorRefreshSetting,
   MonitorWindowSetting,
 } from "../components/monitor-window-setting";
+import { MonitorHistorySetting } from "../components/monitor-history-setting";
 import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -87,6 +89,8 @@ import { MemoryShareBar } from "@/components/monitor-memory";
 import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
+  allCardsGpu,
+  extraVramCards,
   holdsModelsInVram,
   npuActive,
   npuCard,
@@ -359,9 +363,8 @@ export function ResourcesTab() {
   const [hfCacheLoaded, setHfCacheLoaded] = useState(false);
   const [cacheBrowserOpen, setCacheBrowserOpen] = useState(false);
   const [cacheSaving, setCacheSaving] = useState(false);
-  const displayedGpu = systemInfo.gpu?.available
-    ? systemInfo.gpu
-    : (systemInfo.inference_gpu ?? systemInfo.gpu);
+  const displayedGpu = useMemo(() => allCardsGpu(systemInfo), [systemInfo]);
+  const extraCards = extraVramCards(systemInfo);
   const separateInferenceGpu =
     systemInfo.gpu?.available &&
     systemInfo.inference_gpu &&
@@ -373,13 +376,9 @@ export function ResourcesTab() {
   const inferenceVramTotal = separateInferenceGpu
     ? aggregateGpuMemoryTotalGb(inferenceDisplay.usageDevices)
     : 0;
-  const telemetryByOrdinal = new Map(
-    displayedGpu?.available
-      ? gpuTelemetryRows(
-          displayedGpu.devices,
-          new Set(MONITOR_DETAIL_METRICS),
-        ).map((row) => [row.key, row])
-      : [],
+  const telemetryByDevice = gpuTelemetryByDevice(
+    displayedGpu?.available ? displayedGpu.devices : [],
+    new Set(MONITOR_DETAIL_METRICS),
   );
 
   useEffect(() => {
@@ -689,7 +688,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu, extraCards),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -731,7 +730,7 @@ export function ResourcesTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
+      <header className={cn(SETTINGS_PAGE_HEADER, "flex-wrap")}>
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.resources.title")}
@@ -740,8 +739,7 @@ export function ResourcesTab() {
             {t("settings.resources.description")}
           </p>
         </div>
-        {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
-        <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -1139,7 +1137,7 @@ export function ResourcesTab() {
             const percentText = isFiniteNumber(percent)
               ? formatPercent(safePercent)
               : unknownLabel;
-            const telemetry = telemetryByOrdinal.get(`${ordinal ?? index}`);
+            const telemetry = telemetryByDevice.get(device);
             // Shared pool: used is every app's GPU allocation (AGX), free an available-RAM floor.
             const shared = device.shared_memory === true && !carveOut;
             const usedBySystem =
@@ -1180,12 +1178,20 @@ export function ResourcesTab() {
                 color: STORAGE_COLORS.free,
               },
             ];
+            const extra = extraCards.includes(device);
+            // Vulkan numbers its cards on its own, so the backend tells two "GPU 0" apart.
+            const cardBackend = extra
+              ? (device.index_kind === "vulkan"
+                  ? "vulkan"
+                  : (systemInfo.inference_gpu?.backend?.split("+")[0] ?? "")
+                ).toUpperCase()
+              : backendLabel;
             const deviceLabel =
               ordinal === undefined
-                ? backendLabel
+                ? cardBackend
                 : `${t("settings.resources.gpu.deviceWithIndex", {
                     index: ordinal,
-                  })}, ${backendLabel}`;
+                  })}, ${cardBackend}`;
             const telemetryParts = [
               telemetry?.loadPct != null
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
@@ -1199,7 +1205,7 @@ export function ResourcesTab() {
             ].filter((part): part is string => Boolean(part));
             return (
               <div
-                key={`${device.index ?? index}-${device.name ?? "gpu"}`}
+                key={`${extra ? "gguf-" : ""}${device.index ?? index}-${device.name ?? "gpu"}`}
                 data-settings-label={device.name ?? undefined}
                 className={cn(
                   "flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3 py-6 max-[992px]:flex-col max-[992px]:items-stretch",
@@ -1258,6 +1264,11 @@ export function ResourcesTab() {
                       total: totalText,
                     })}
                   </span>
+                  {displayedGpu?.backend === "cuda" && device.no_llama_kernels ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t("settings.resources.gpu.noGgufKernels")}
+                    </span>
+                  ) : null}
                 </div>
                 {/* 392px: the Model downloads control's width, so both start on one edge. */}
                 <div className="flex w-[min(calc(392px*var(--ui-space-scale,1)),100%)] shrink-0 flex-col gap-2.5 pt-0.5 max-[992px]:w-full">
@@ -1484,6 +1495,7 @@ export function ResourcesTab() {
       <SettingsSection title={t("settings.resources.monitorPage")}>
         <MonitorRefreshSetting />
         <MonitorWindowSetting />
+        <MonitorHistorySetting />
       </SettingsSection>
 
       {isOwner ? <DeveloperModeSection /> : null}

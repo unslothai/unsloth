@@ -14,6 +14,7 @@ import torch
 import unsloth  # noqa: F401  (must precede transformers)
 
 from real_accelerator import has_real_cuda
+from tests._card_errors import driver_error, full_card_errors
 import unsloth.models._decode_graphs as G
 import unsloth.models._generic_decode_graphs as GG
 from unsloth.models import vision
@@ -564,22 +565,7 @@ def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatc
     assert _both(llama, ids, mask)["captures"] == 1
 
 
-def _driver_oom():
-    message = "CUDA error: out of memory"
-    try:
-        return getattr(torch, "AcceleratorError", RuntimeError)(message)
-    except TypeError:  # it wants an error code in some versions
-        return RuntimeError(message)
-
-
-OOMS = pytest.mark.parametrize(
-    "oom",
-    [
-        torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB"),
-        _driver_oom(),
-    ],
-    ids = ["allocator", "driver"],
-)
+OOMS = pytest.mark.parametrize("oom", full_card_errors().values(), ids = full_card_errors())
 
 
 @OOMS
@@ -698,7 +684,7 @@ def test_a_call_that_records_nothing_does_not_end_the_wait(host, llama, monkeypa
 
     def full(*args):
         tries.append(call[0])
-        raise _driver_oom()
+        raise driver_error("out of memory")
 
     monkeypatch.setattr(host, "record", full)
     ids, mask = _ids(llama)

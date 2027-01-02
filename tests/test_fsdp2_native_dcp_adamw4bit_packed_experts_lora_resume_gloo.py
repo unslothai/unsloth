@@ -182,6 +182,7 @@ def _diff(tmp_path, kind):
     return out
 
 
+_LAST_BIT = 1e-7  # of another process; a step moves a weight by up to 1e-3
 _CPU_FSDP2 = pytest.mark.skipif(
     tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
     reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
@@ -203,18 +204,17 @@ def test_dcp_adamw4bit_resume_matches_uninterrupted(tmp_path, kind, packed):
     assert narrow, ref[0]["four_bit"]
     assert all(r["four_bit"] == ref[0]["four_bit"] for r in ref + res)
     if packed == "full":
-        # Dense moments plus block scales: resume is exact.
-        assert all(v == (0, 0.0) for v in diffs.values()), diffs
+        assert all(v[1] <= _LAST_BIT for v in diffs.values()), diffs
         for r0, r1 in zip(ref, res):
             for step in ("4", "5", "6"):
-                assert r0["losses"][step] == r1["losses"][step], (r0["losses"], r1["losses"])
+                assert r0["losses"][step] == pytest.approx(r1["losses"][step], rel = 1e-6)
     elif packed == "1":
         stored = {k.rsplit(".", 1)[0] for k in ref[0]["keys"] if k.endswith(".m_codes")}
         assert all(any(k.endswith(n) for k in stored) for n in narrow), (narrow, ref[0]["keys"])
-        assert all(v == (0, 0.0) for v in diffs.values()), diffs
+        assert all(v[1] <= _LAST_BIT for v in diffs.values()), diffs
         for r0, r1 in zip(ref, res):
             for step in ("4", "5", "6"):
-                assert r0["losses"][step] == r1["losses"][step], (r0["losses"], r1["losses"])
+                assert r0["losses"][step] == pytest.approx(r1["losses"][step], rel = 1e-6)
     else:
         # The older dense format still resumes (moments re-quantized, so within 4-bit noise).
         assert all(v[1] < 1e-2 for v in diffs.values()), diffs

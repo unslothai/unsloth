@@ -3,15 +3,20 @@
 
 """Automatic int8 LoRA base on two CPU gloo pipeline stages; int8 codes multiply in float32."""
 
+import functools
 import os
 import sys
 
 import pytest
+from warm_script import WarmScripts
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pp_gloo_train as script  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
+pytestmark = [
+    pytest.mark.xdist_group("test_int8_lora_stage_gloo"),
+    pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost"),
+]
 
 BEFORE_LOAD = """
 from unsloth.kernels import fp8_lora, int8_lora
@@ -54,8 +59,15 @@ ENV = dict(
 LAYERS, BASES = 8, 8 * 5  # k_proj and v_proj are too narrow for the int8 kernels
 
 
+@pytest.fixture(scope = "module")
+def warm(tmp_path_factory):
+    scripts = WarmScripts(tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"))
+    yield scripts
+    scripts.close()
+
+
 @pytest.fixture
-def model(tmp_path, monkeypatch):
+def model(tmp_path, monkeypatch, warm):
     pytest.importorskip("trl")
     run = script.RUN
     for mark, code in (
@@ -66,6 +78,7 @@ def model(tmp_path, monkeypatch):
         assert run.count(mark) == 1
         run = run.replace(mark, code + mark)
     monkeypatch.setattr(script, "RUN", run)
+    monkeypatch.setattr(script, "train", functools.partial(script.train, start = warm.start))
     path = str(tmp_path / "model")
     script.checkpoint("llama", path, layers = LAYERS, hidden_size = 128, intermediate_size = 256)
     from safetensors.torch import load_file, save_file

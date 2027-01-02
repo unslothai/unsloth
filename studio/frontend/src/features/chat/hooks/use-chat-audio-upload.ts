@@ -11,6 +11,7 @@ import {
   recordRecentDictation,
   requestSttDownload,
   resolveModelDictationLanguage,
+  type SttDevice,
   sttModelVariant,
   useSettingsDialogStore,
   useVoiceSettingsStore,
@@ -76,7 +77,7 @@ interface ChatAudioUploadSnapshot extends ChatAudioUploadFence {
   /** quant of a package folder model, pinned with it */
   ggufVariant: string | null;
   language: string;
-  device: "auto" | "cpu";
+  device: SttDevice;
   chatId: string | undefined;
 }
 
