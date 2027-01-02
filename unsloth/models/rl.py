@@ -4293,9 +4293,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     # MoE CausalLMs cache router_aux_loss_coef at init; TRL >= 1.18 does not update it, so set the trainer's value.
     if trainer_file == "sft_trainer":
         RLTrainer_post += (
-            "if _plain_collator is not None:\n"
-            "    from unsloth.models._own_collator import keep_plain_rows_collator\n"
-            "    keep_plain_rows_collator(self, _plain_collator)\n"
             "if hasattr(self, 'aux_loss_enabled') and hasattr(getattr(self, 'model', None), 'modules'):\n"
             "    _trainer_coef = getattr(self, 'router_aux_loss_coef', None)\n"
             "    for _module in self.model.modules():\n"
@@ -4304,6 +4301,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            _coef = _trainer_coef if _trainer_coef is not None else getattr(_config.get_text_config(), 'router_aux_loss_coef', None)\n"
             "            if _coef is not None:\n"
             "                _module.router_aux_loss_coef = _coef\n"
+            "if _plain_collator is not None:\n"
+            "    from unsloth.models._own_collator import keep_plain_rows_collator\n"
+            "    keep_plain_rows_collator(self, _plain_collator)\n"
             "pass\n"
         )
 

@@ -350,17 +350,21 @@ def _lm(tokenizer):
         (_lm, "plain", ["labels"], {"packing": True}),
         (_lm, "plain", ["labels"], {"dataset_kwargs": {"skip_prepare_dataset": True}}),
         (_lm, "completion_mask", ["plain"], {"completion_only_loss": True}),
+        (_lm, "completion_mask", ["labels"], {}),
+        (_lm, "completion_mask", ["labels"], {"completion_only_loss": False}),
         (_lm, "labels", ["labels", "plain"], {}),
         (DataCollatorForSeq2Seq, "labels", ["plain"], {}),
         (DataCollatorForSeq2Seq, "plain", ["labels", "plain"], {}),
         (KeepsLabels, "plain", ["labels", "plain"], {}),
     ],
 )
-def test_stored_padding_is_never_a_target(tmp_path, used, train, evals, config):
-    from unsloth.models import llama
+@pytest.mark.parametrize("graphs", [False, True])
+def test_stored_padding_is_never_a_target(tmp_path, used, train, evals, config, graphs):
+    from unsloth.models import _block_compile, llama
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llama, "get_current_device", lambda: "cpu")
         trainer = _padded_trainer(tmp_path, used, train, evals, **config)
+        patch.setattr(_block_compile, "_CUDAGRAPH_MODE", "on" if graphs else "off")
         tokenizer = trainer.processing_class
         answers = {
             tuple(row["input_ids"]): row["labels"] for row in _tokenized(tokenizer, labels = True)
@@ -380,11 +384,43 @@ def test_stored_padding_is_never_a_target(tmp_path, used, train, evals, config):
                     real = ids != tokenizer.pad_token_id
                     assert not real.all() and (labels[~real] == -100).all()
                     tokens = tuple(ids[real].tolist())
-                    wanted = list(tokens) if kind == "plain" else answers[tokens]
+                    every = (
+                        kind == "plain"
+                        or kind == "completion_mask"
+                        and not config.get("completion_only_loss")
+                    )
+                    wanted = list(tokens) if every else answers[tokens]
                     # TRL drops the first label of a packed or padding-free row, which is no target.
                     assert labels[real].tolist()[1:] == wanted[1:]
                     seen.add(tokens)
             assert seen == answers.keys()
+        assert trainer.__dict__.get("_unsloth_batches_bucketed", False) is graphs
+
+
+@pytest.mark.parametrize("flat", [False, True])
+def test_the_collator_of_a_run_keeps_padding_out(tmp_path, flat):
+    import pickle
+    from unsloth.models import llama
+    from unsloth.utils.packing import enable_padding_free_metadata
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        trainer = _padded_trainer(tmp_path, _lm, "plain", ["labels"])
+        pad = trainer.processing_class.pad_token_id
+        if flat:
+            trainer.data_collator.padding_free = True
+            enable_padding_free_metadata(trainer.model, trainer)
+        else:
+            trainer.data_collator = pickle.loads(pickle.dumps(trainer.data_collator))
+        ids = [5, 6, pad, pad]
+        for row, wanted in (
+            ({"input_ids": ids}, [5, 6, -100, -100]),
+            ({"input_ids": ids, "labels": [-100, 6, pad, -100]}, [-100, 6, pad, -100]),
+        ):
+            batch = trainer.data_collator([row, row])
+            assert batch["labels"].numel() == 8 and ("position_ids" in batch) is flat
+            for labels in batch["labels"].view(2, 4).tolist():
+                assert labels[1:] == wanted[1:]
 
 
 def test_other_collators_stay_in_place(tmp_path):
@@ -398,13 +434,11 @@ def test_other_collators_stay_in_place(tmp_path):
         assert "position_ids" in next(iter(trainer.get_train_dataloader()))
 
         trainer = _padded_trainer(tmp_path, _lm, "labels", ["plain"])
+        assert isinstance(trainer.data_collator, DataCollatorForSeq2Seq)
+        trainer = _padded_trainer(tmp_path, _lm, "labels", ["labels"])
         assert type(trainer.data_collator) is DataCollatorForSeq2Seq
 
         trainer = _padded_trainer(tmp_path, _lm, "plain", ["labels"])
-        before = trainer.data_collator
-        for loader in (trainer.get_train_dataloader, trainer.get_eval_dataloader):
-            assert "labels" in next(iter(loader()))
-            assert trainer.data_collator is before
         trainer.data_collator = lambda rows: {"later": torch.ones(len(rows))}
         for loader in (trainer.get_train_dataloader, trainer.get_eval_dataloader):
             assert "later" in next(iter(loader()))
