@@ -160,7 +160,10 @@ class TestPagingTheRest:
 
     def test_a_long_result_shows_its_start_and_its_last_lines(self, tmp_path, monkeypatch):
         monkeypatch.setattr(tools, "_posix_tools_available", lambda: True)
-        text = "\n".join(f"step {i}: loss {6 / (1 + i):.4f}" for i in range(900)) + "\neval_loss = 0.42"
+        text = (
+            "\n".join(f"step {i}: loss {6 / (1 + i):.4f}" for i in range(900))
+            + "\neval_loss = 0.42"
+        )
         out = tools._truncate(text, 2048, workdir = str(tmp_path), show_end = True)
         preview = out.split("\n\n... (truncated")[0]
         start, end = preview.split("\n... [output omitted] ...\n")
