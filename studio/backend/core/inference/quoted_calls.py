@@ -10,7 +10,7 @@ import re
 from itertools import chain
 from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
-from core.inference.context_window import _DID_NOT_RUN_MARKERS, is_loop_notice
+from core.inference.context_window import _DID_NOT_RUN_MARKERS, _is_edit_receipt, is_loop_notice
 
 _LOOK_UP = "search_conversation"
 # A number in these is only a time limit; for other tools it counts.
@@ -277,7 +277,11 @@ def ran_before(
         if message.get("role") != "tool" or not made or made.get("name") not in names:
             continue
         content = message.get("content")
-        if isinstance(content, str) and any(sign in content[:200].lower() for sign in _REFUSED):
+        if (
+            isinstance(content, str)
+            and not (made.get("name") == "edit_file" and _is_edit_receipt(content))
+            and any(sign in content[:200].lower() for sign in _REFUSED)
+        ):
             continue
         try:
             given = json.loads(made.get("arguments") or "{}")
