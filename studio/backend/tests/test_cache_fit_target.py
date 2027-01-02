@@ -151,17 +151,20 @@ def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
 def test_one_nemochonk_chat_on_16gb_keeps_its_context_where_the_card_lends(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(L, "_is_wsl", lambda: False)
-    base = ("nemochonk", [(0, 15700)], 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
+    total = {0: 16303}
+    base = ("nemochonk", [(0, 15700)], total, 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
     assert L._nemochonk_card16_lends(*base)
     for at, other in (
         (0, "qwen4exp"),
         (1, [(0, 12000)]),
         (1, [(0, 24000)]),
         (1, [(0, 15700), (1, 15700)]),
-        (2, 32768),
-        (3, "Nemo-UD-Q4_K_XL.gguf"),
-        (4, "mtp-Nemo-BF16.gguf"),
-        (4, None),
+        (2, {0: 24564}),
+        (2, {0: 32607}),
+        (3, 32768),
+        (4, "Nemo-UD-Q4_K_XL.gguf"),
+        (5, "mtp-Nemo-BF16.gguf"),
+        (5, None),
     ):
         assert not L._nemochonk_card16_lends(*base[:at], other, *base[at + 1 :]), other
 
@@ -974,14 +977,21 @@ def test_qwen4_mtp_short_draft_head(tmp_path):
     cards = {
         "ti": ti,
         "ti_typed": {**ti, "extra_args": ["--fit-target", "608"]},
+        "ti_one": {**ti, "n_parallel": 1},
+        "ada": {**ti, "cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"), "total_mib": 49140},
         "ti_env": {**ti, "env": {names[0]: "off"}},
         "ti_env_q2": {**ti, "env": {names[0]: "q2_K"}},
         "x80": {**ti, "cuda_card": ("NVIDIA GeForce RTX 5080", "12.0")},
         "x90": x90,
+        "ada24": {
+            **x90,
+            "cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+            "total_mib": 49140,
+        },
     }
     profiles = {**H.PROFILES, **cards}
     profiles.update({f"{k}_lib": {**v, "lib_names": names} for k, v in cards.items()})
-    vram = {"x90": "v24"}
+    vram = {"x90": "v24", "ada": "v48", "ada24": "v48"}
     ids = {
         k + lib: f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|{vram.get(k, 'v16')}|g4|r64|{k}{lib}"
         for k in cards
@@ -996,19 +1006,23 @@ def test_qwen4_mtp_short_draft_head(tmp_path):
     head = {names[0]: "q2_K", names[1]: "64"}
     for k in cards:
         assert k.startswith("ti_env") or not head.keys() & got[k][1].keys()
-    assert got["x80_lib"] == got["x80"]
+    for k in (
+        "x80",
+        "ti_one",
+        "ada",
+        "ada24",
+    ):  # never timed: one chat, a 48 GB card that other programs share
+        assert got[f"{k}_lib"] == got[k]
     assert got["x90_lib"] == (got["x90"][0], {**got["x90"][1], **head})
     argv, env = got["ti"]
-    assert got["ti_lib"][1] == {**env, **head}
-    assert H.flag(argv, "--fit-target") == "608"
-    assert H.flag(argv, "--spec-draft-n-ubatch") is None
+    assert H.flag(argv, "--fit-target") == "608" and "LLAMA_MOE_PROMPT_CHAIN" in env
     want = ["624" if f == "--fit-target" else x for f, x in zip(["", *argv], argv)]
-    assert got["ti_lib"][0] == [*want, "--spec-draft-n-ubatch", "256"]
-    # typed like Studio's own number: the launch of today, which has the room for long prompts
-    argv, env = got["ti_typed"]
+    assert got["ti_lib"] == (want, {**env, **head})
+    argv, env = got["ti_typed"]  # the number the user typed stays
     assert H.flag(argv, "--fit-target") == "608" and "LLAMA_MOE_PROMPT_CHAIN" in env
     assert got["ti_typed_lib"] == (argv, {**env, **head})
-    for k in ("ti_env", "ti_env_lib", "ti_env_q2"):  # set by the user: Studio adds no room for it
+    # a drafter ubatch of 256 slowed long prompts
+    for k in ("ti", "ti_typed", "ti_env", "ti_env_lib", "ti_env_q2"):
         assert H.flag(got[k][0], "--spec-draft-n-ubatch") is None
 
 
