@@ -323,6 +323,7 @@ import {
 import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
   formatPrefillDetails,
+  formatPrefillRate,
   formatPrefillTimeLeft,
   prefillPercent,
   runningReplyTail,
@@ -8656,6 +8657,7 @@ const GeneratingStatus: FC = () => {
     );
   }
   const timeLeft = formatPrefillTimeLeft(prefill, t);
+  const prefillRate = showDetails ? null : formatPrefillRate(prefill, locale);
   return (
     <span
       data-slot="prefill-progress"
@@ -8663,6 +8665,7 @@ const GeneratingStatus: FC = () => {
     >
       {t("generationStats.processingPrompt", { percent })}
       {timeLeft ? ` · ${timeLeft}` : null}
+      {prefillRate ? ` · ${prefillRate}` : null}
       {showDetails ? ` · ${formatPrefillDetails(prefill, t, locale)}` : null}
     </span>
   );

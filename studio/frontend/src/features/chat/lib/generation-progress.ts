@@ -111,6 +111,15 @@ export function readGenerationProgress(
   return null;
 }
 
+export function formatPrefillRate(
+  prefill: LivePrefillProgress,
+  locale?: string,
+): string | null {
+  if (prefill.tokPerS === null) return null;
+  return `${Math.round(prefill.tokPerS).toLocaleString(locale)} tok/s`;
+}
+
+/** Counted past the cached prefix, like the percent. */
 export function formatPrefillDetails(
   prefill: LivePrefillProgress,
   t: Translate,
@@ -126,8 +135,10 @@ export function formatPrefillDetails(
         })
       : tokenCount(done, t, locale),
   ];
-  if (prefill.tokPerS !== null) {
-    parts.push(`${Math.round(prefill.tokPerS).toLocaleString(locale)} tok/s`);
+  // The label shows only once prefillLabelShown has a rate it trusts, so the rate is past the first sample.
+  const rate = formatPrefillRate(prefill, locale);
+  if (rate !== null) {
+    parts.push(rate);
   }
   return parts.join(" · ");
 }
