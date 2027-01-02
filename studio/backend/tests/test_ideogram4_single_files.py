@@ -145,6 +145,16 @@ def test_the_download_counts_both_models_and_names_the_second(
 torch = pytest.importorskip("torch")
 
 
+def _leftover_marks(state: dict) -> dict:
+    """16-bit weights that still carry the marks of an fp8 file, as one published pair does."""
+    out = dict(state)
+    for key, value in state.items():
+        if shared._in_block(key, value):
+            out[key + "_scale"] = torch.ones(())
+            out[key.removesuffix("weight") + "comfy_quant"] = shared._mark(format = "float8_e4m3fn")
+    return out
+
+
 @pytest.fixture(scope = "module")
 def tiny(tmp_path_factory):
     """(base without DiT weights, one-file models, whole model); the two models have different weights."""
@@ -193,6 +203,7 @@ def tiny(tmp_path_factory):
         for kind, parts, pack in (
             ("bf16", shared.FUSED, dict),
             ("split", shared.SPLIT, dict),
+            ("marked", shared.FUSED, _leftover_marks),
             ("int8", shared.FUSED, shared._int8_convrot),
             ("fp8_scaled", shared.FUSED, shared._fp8_scaled),
         ):
@@ -232,7 +243,15 @@ def reference(tiny):
 
 @pytest.mark.parametrize(
     "kind, most",
-    [("bf16", 0), ("split", 0), ("int8", 4), ("fp8_scaled", 8), ("Q8_0", 4), ("Q4_0", 16)],
+    [
+        ("bf16", 0),
+        ("split", 0),
+        ("marked", 0),
+        ("int8", 4),
+        ("fp8_scaled", 8),
+        ("Q8_0", 4),
+        ("Q4_0", 16),
+    ],
 )
 def test_two_files_draw_like_the_whole_model(tiny, reference, kind, most):
     import numpy as np
