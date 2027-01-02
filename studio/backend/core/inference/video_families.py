@@ -1080,7 +1080,9 @@ def unsupported_video_checkpoint_reason(
                 return message
     if any(is_minimax_h3_image_folder(str(identifier)) for identifier in identifiers if identifier):
         return _H3_IMAGE_NOT_VIDEO
-    return None
+    from .diffusion_families import excluded_model_reason
+
+    return next((r for i in identifiers if i and (r := excluded_model_reason(str(i)))), None)
 
 
 def _token_in_needle(token: str, needle: str) -> bool:

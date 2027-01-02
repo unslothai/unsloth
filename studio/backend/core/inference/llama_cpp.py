@@ -52825,8 +52825,14 @@ class LlamaCppBackend:
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> Optional[str]:
         try:
+            from core.inference.diffusion_content import inspect_checkpoint
             from hub.services.models.catalog_classification import _foreign_arch_image_task
-            return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
+
+            # The header also tells a renamed file.
+            by_header = inspect_checkpoint(gguf_path).family if gguf_path else None
+            return _foreign_arch_image_task(
+                (by_header, model_identifier, os.path.basename(gguf_path or ""))
+            )
         except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
             logger.debug("Family probe failed for unrunnable media arch: %s", e)
             return None
@@ -52929,7 +52935,7 @@ class LlamaCppBackend:
                 )
             named_task = (
                 self._foreign_arch_image_task(gguf_path, self._model_identifier)
-                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES | self._VIDEO_ARCHES
                 else None
             )
             if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
@@ -52939,7 +52945,7 @@ class LlamaCppBackend:
                     "architecture at all: neither the Images page nor the Video page "
                     "accepts it."
                 )
-            if arch in self._VIDEO_ARCHES:
+            if arch in self._VIDEO_ARCHES and named_task is None:
                 # wan alone is not enough: the GGUF loader cannot assemble every MoE.
                 if self._video_arch_is_pickable(arch, gguf_path, self._model_identifier):
                     return (
@@ -53722,7 +53728,7 @@ class LlamaCppBackend:
                 )
             named_task = (
                 LlamaCppBackend._foreign_arch_image_task(gguf_path, model_identifier)
-                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES
+                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES | LlamaCppBackend._VIDEO_ARCHES
                 else None
             )
             if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
@@ -53732,7 +53738,7 @@ class LlamaCppBackend:
                     "this architecture at all: neither the Images page nor the Video "
                     "page accepts it."
                 )
-            if arch in LlamaCppBackend._VIDEO_ARCHES:
+            if arch in LlamaCppBackend._VIDEO_ARCHES and named_task is None:
                 if LlamaCppBackend._video_arch_is_pickable(arch, gguf_path, model_identifier):
                     return (
                         f"'{arch}' is a text-to-video GGUF, which llama-server "

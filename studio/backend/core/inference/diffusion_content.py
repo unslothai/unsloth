@@ -339,6 +339,8 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
             "a MiniMax-H3 audio-video diffusion transformer",
             "comfy" if "video_patch_proj" in tops else "diffusers",
         )
+    if {"token_refiner", "video_patch_proj", "condition_proj"} <= tops:
+        return _dit("minimax-h3-image", "a MiniMax-H3-Image diffusion transformer", "comfy")
 
     if "transformer_blocks" in tops and (
         "audio_adaln_single" in tops

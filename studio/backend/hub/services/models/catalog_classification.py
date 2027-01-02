@@ -278,9 +278,16 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
         if ideogram is not None:
             return ideogram
     task = _arch_to_task(arch, name_hints = name_hints)
-    if task in (None, _UNSUPPORTED_DIFFUSION_TASK):
+    if task in (None, _UNSUPPORTED_DIFFUSION_TASK, _VIDEO_GEN_TASK):
         from core.inference.diffusion_content import inspect_checkpoint
-        if inspect_checkpoint(str(path)).family == "minimax-h3":
+        from core.inference.video_families import unsupported_video_checkpoint_reason
+
+        family = inspect_checkpoint(str(path)).family
+        if family == "minimax-h3-image":
+            return _foreign_arch_image_task((family,)) or task
+        if family == "minimax-h3":
+            if unsupported_video_checkpoint_reason(*name_hints, Path(path).name):
+                return _UNSUPPORTED_DIFFUSION_TASK
             return _h3_video_task() or task
     return task
 
@@ -759,6 +766,11 @@ def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:
 
 
 def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> str:
+    from core.inference.diffusion_families import excluded_model_reason
+
+    excluded = excluded_model_reason(str(file)) if file is not None else None
+    if excluded:
+        return excluded
     if family:
         return "Unsloth knows this model, but cannot run this kind of file of it here."
     if file is not None:

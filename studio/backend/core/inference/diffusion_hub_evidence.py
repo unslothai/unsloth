@@ -43,9 +43,9 @@ def _key(repo_id: str, filename: str) -> tuple[str, str]:
 def _dit_family(info: Any) -> Optional[str]:
     """A denoiser-only file is not evidence: SDXL loads its single file through the whole pipeline."""
     from .diffusion_content import ROLE_DIT
-    from .diffusion_families import IDEOGRAM_VERSIONS, detect_family
+    from .diffusion_families import IDEOGRAM_VERSIONS, MINIMAX_H3_IMAGE_FAMILY_NAME, detect_family
 
-    if info.role == ROLE_DIT and info.family in IDEOGRAM_VERSIONS:
+    if info.role == ROLE_DIT and info.family in (*IDEOGRAM_VERSIONS, MINIMAX_H3_IMAGE_FAMILY_NAME):
         return info.family
     if info.role != ROLE_DIT or not info.whole_pipeline or not info.family:
         return None
@@ -120,9 +120,13 @@ def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional
 
     from hub.utils.hf_tokens import normalize_token
 
-    tensors = _gguf_header_tensors(
-        _read_gguf_header(repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES)
+    header = _read_gguf_header(
+        repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
     )
+    facts = _remember_gguf_header(repo_id, filename, header)
+    if facts is not None and facts.family == "minimax-h3-image":
+        return facts.family
+    tensors = _gguf_header_tensors(header)
     if tensors is None:
         raise ValueError("no complete GGUF tensor table in the header read")
     shapes = {str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors}
@@ -157,7 +161,9 @@ def prefetch_for_pick(
             else detect_family_for_pick(repo_id, filename, None)
         )
         if is_gguf and fam is not None and fam.name == "minimax-h3-image":
-            if not _local_gguf_path(repo_id, filename):
+            # Our own files have every tensor in its true shape.
+            own = repo_id.lower().startswith("unsloth/")
+            if not own and not _local_gguf_path(repo_id, filename):
                 _prefetch_gguf_header(repo_id, filename, hf_token)
             return
         # An uncached whole-pipeline-family GGUF loads only if its header is whole, even under an override.
@@ -237,27 +243,32 @@ def cached_gguf_header(repo_id: Optional[str], filename: Optional[str]) -> Any:
     return hit[1] if hit is not None else None
 
 
-def _prefetch_gguf_header(repo_id: str, filename: str, hf_token: Any) -> None:
+def _remember_gguf_header(repo_id: str, filename: str, header: Optional[bytes]) -> Any:
     import io
 
+    from .gguf_header_facts import read_facts
+
+    facts = read_facts(io.BytesIO(header)) if header else None
+    if facts is not None:
+        with _LOCK:
+            if len(_GGUF_HEADERS) >= _MAX_VERDICTS:
+                _GGUF_HEADERS.clear()
+            _GGUF_HEADERS[_key(repo_id, filename)] = (time.monotonic(), facts)
+    return facts
+
+
+def _prefetch_gguf_header(repo_id: str, filename: str, hf_token: Any) -> None:
     from hub.utils.gguf import is_h3_bundle_repo
     from hub.utils.hf_tokens import normalize_token
 
     from .diffusion_compat import _read_gguf_header
-    from .gguf_header_facts import read_facts
 
     if is_h3_bundle_repo(repo_id) or cached_gguf_header(repo_id, filename) is not None:
         return
     header = _read_gguf_header(
         repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
     )
-    facts = read_facts(io.BytesIO(header)) if header else None
-    if facts is None:
-        return
-    with _LOCK:
-        if len(_GGUF_HEADERS) >= _MAX_VERDICTS:
-            _GGUF_HEADERS.clear()
-        _GGUF_HEADERS[_key(repo_id, filename)] = (time.monotonic(), facts)
+    _remember_gguf_header(repo_id, filename, header)
 
 
 def cached_video_family(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:

@@ -9488,10 +9488,12 @@ class DiffusionBackend:
     ) -> DiffusionFamily:
         """Network-free, before the GPU handoff, so an unloadable pick fails before eviction."""
         kind = resolve_model_kind(gguf_filename, model_kind)
+        excluded = excluded_model_reason(f"{repo_id}/{gguf_filename}" if gguf_filename else repo_id)
+        if excluded and not family_override:
+            raise ValueError(f"'{repo_id}' cannot be loaded: {excluded}")
         assert_local_pick_is_dit(repo_id, gguf_filename, "image")
         fam = detect_family_for_pick(repo_id, gguf_filename, family_override)
         if fam is None:
-            excluded = excluded_model_reason(repo_id)
             if excluded:
                 raise ValueError(f"'{repo_id}' cannot be loaded: {excluded}")
             raise ValueError(

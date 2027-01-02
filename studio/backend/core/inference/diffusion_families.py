@@ -1520,12 +1520,22 @@ IDEOGRAM_VERSIONS = frozenset({IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME})
 LUMINA2_FAMILY_NAME = "lumina-2"
 
 
+# Empty this once the family is there: nothing else names the model.
+P_H3_IMAGE_NAMES: tuple[str, ...] = ("p-h3-image", "p-image-oss")
 _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
     (
         # Scoped to "-3" so a HunyuanImage 2.x is not excluded.
         "hunyuanimage-3",
         "HunyuanImage-3.0 has no diffusers pipeline (it is an 80B autoregressive MoE "
         "that requires trust_remote_code), so Unsloth does not support it.",
+    ),
+    *(
+        (
+            token,
+            "P-H3-Image (also P-Image-OSS) is an image model built on MiniMax-H3 with a text encoder and an image "
+            "decoder of its own, which Unsloth does not support yet.",
+        )
+        for token in P_H3_IMAGE_NAMES
     ),
 )
 
@@ -1544,6 +1554,7 @@ _EDIT_KEYWORDS = ("edit", "kontext", "inpaint", "layered")
 _NON_IMAGE_SIBLING_KEYWORDS: dict[str, tuple[str, ...]] = {
     "flux.3-klein": ("pup",),
     "flux.3-klein-base": ("pup",),
+    MINIMAX_H3_IMAGE_FAMILY_NAME: P_H3_IMAGE_NAMES,
 }
 
 
