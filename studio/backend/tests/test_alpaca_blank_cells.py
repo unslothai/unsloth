@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import pytest
 from datasets import Dataset, load_dataset
 
-from utils.datasets import convert_alpaca_to_chatml, format_and_template_dataset
+from utils.datasets import (
+    convert_alpaca_to_chatml,
+    format_and_template_dataset,
+    format_dataset,
+)
 from utils.datasets.cells import cell_text
 
 from utils.datasets.chat_templates import STUDIO_ALPACA_CHAT_TEMPLATE
@@ -256,3 +261,41 @@ def test_explicit_alpaca_and_older_runs_keep_legacy_headings():
         assert result["dataset"][0]["text"].endswith(
             "### Instruction:\nQuestion\n\n### Input:\n  context\n\n### Response:\nAnswer<end>"
         )
+
+
+@pytest.mark.parametrize("name", ["context", "passage", "article", "paragraph", "document"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_text_of_an_instruction_is_its_input_whatever_the_column_is_called(name, stream):
+    rows = {
+        "instruction": ["Who won?", "Say hi", "A beat B. Who won?", "Who won?"],
+        name: ["A beat B.", None, "A beat B.", "A beat B."],
+        "output": ["A", "hi", "A", "A"],
+        "system": [None, None, None, "Read: A beat B."],
+    }
+    dataset = Dataset.from_dict(rows)
+    if stream:
+        dataset = dataset.to_iterable_dataset()
+    texts = _format(dataset)
+    shown = [text.split("### Input:\n")[1].split("\n\n### Response")[0] for text in texts]
+    assert shown == ["A beat B.", "", "", ""]
+    assert all(text.count("A beat B.") == (i != 1) for i, text in enumerate(texts))
+    chats = format_dataset(dataset, format_type = "chatml")["dataset"]
+    assert next(iter(chats))["conversations"][0]["content"] == "Who won?\n\nA beat B."
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"input": ["Own text."] * 4, "context": ["Other text."] * 4},
+        {"input": [""] * 4, "context": ["Other text."] * 4},
+        {"context": ["family", "school"] * 2},
+        {"passage": ["One text."] * 4, "article": ["Other text."] * 4},
+        {"category": ["A long name of a category."] * 4},
+    ],
+)
+def test_other_alpaca_columns_do_not_become_the_input(more):
+    rows = {"instruction": ["Say hi"] * 4, "output": ["hi"] * 4}
+    plain = {k: v for k, v in more.items() if k == "input"}
+    assert _format(Dataset.from_dict({**rows, **more})) == _format(
+        Dataset.from_dict({**rows, **plain})
+    )

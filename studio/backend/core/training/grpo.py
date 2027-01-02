@@ -1803,13 +1803,56 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 
 _ALPACA_PROMPT = ("instruction", "input")
-_CONTEXT_QA = ("context", "question")
 _READING_COLUMNS = ("passage", "article", "paragraph")
-_READING_PAIRS = tuple((name, "question") for name in _READING_COLUMNS)
+# The prompts that can be about a text in a column of its own; a `prompt` column is already whole.
+READING_PROMPTS = ("question", "query", "instruction")
+_READING_PAIRS = tuple(
+    (name, prompt)
+    for prompt in READING_PROMPTS
+    for name in ("context", *_READING_COLUMNS, "document")
+)
 _OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", *_READING_COLUMNS)
 _OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
-_PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS, *_OPTION_PAIRS)
+_PROMPT_PAIRS = (_ALPACA_PROMPT, *_READING_PAIRS, *_OPTION_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
+
+
+def _holds_texts(dataset, column: str) -> bool:
+    """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
+    topics, rows = set(), 0
+    # A limit, as the dataset can be a stream.
+    for batch in islice(dataset.select_columns([column]).iter(100), 100):
+        for cell in batch[column]:
+            if cell is not None and not isinstance(cell, str):
+                return False
+            cell = (cell or "").strip()
+            words = cell.split()
+            if len(words) < 2 and cell.isascii() and not cell.endswith((".", "!", "?")):
+                if not cell.isalpha():
+                    continue
+            elif (
+                len(words) > 3 or len(cell) > 40 or _re.search(r"[.!?:;,\u3002\uff01\uff1f]", cell)
+            ):
+                return True
+            topics.add(cell)
+            rows += 1
+    return 2 * len(topics) > rows
+
+
+def reading_column(dataset, used: Iterable[Optional[str]]) -> Optional[str]:
+    """The text that the prompt of a row is about, or None if no column or more than one may be it."""
+    by_name = {c.lower(): c for c in dataset.column_names}
+    context = by_name.get("context")
+    if context is not None and context in used:
+        return None
+    if context is not None and _holds_texts(dataset, context):
+        return context
+    names = {name for name in by_name if by_name[name] not in used and name != "context"}
+    found = [by_name[name] for name in ("passage", "article") if name in names]
+    if not any(c in by_name for c in _OPTION_CONTEXTS if c not in ("context", "paragraph")):
+        # These count only when no other name for the text is there.
+        found = [by_name[name] for name in ("paragraph", "document") if name in names][:1]
+    return found[0] if len(found) == 1 and _holds_texts(dataset, found[0]) else None
 
 
 class _ChoicePrompt(tuple):
@@ -2096,16 +2139,11 @@ def build_prompt_dataset(
     if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
         answer_col = None
     if not prompt_column:
-        if prompt_col == "input" and answer_col == "output":
+        if prompt_col == "input" and answer_col != "instruction":
             pair = _ALPACA_PROMPT
-        elif prompt_col == "question" and answer_col not in (None, "context"):
-            pair = _CONTEXT_QA
-            if "context" not in columns:
-                # `paragraph` counts only when no other name for the text is there.
-                older = any(c in columns for c in _OPTION_CONTEXTS if c != "paragraph")
-                sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
-                sources = [p for p in sources if not (older and p[0] == "paragraph")]
-                pair = sources[0] if len(sources) == 1 else None
+        elif prompt_col in READING_PROMPTS:
+            text = reading_column(dataset, (prompt_col, answer_col))
+            pair = (text, prompt_col) if (text, prompt_col) in _READING_PAIRS else None
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
     ):
@@ -2164,18 +2202,18 @@ def build_prompt_dataset(
         if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
             prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
-        elif pair == _CONTEXT_QA:
+        elif pair and pair[0] == "context":
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             prompt = _with_choices(
                 prompt, _options_cell(example, choice[-choice.width :]), choice.labels
             )
+        system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
-            if prefix and (pair == _CONTEXT_QA or prefix not in example[prompt_col]):
+            if prefix and prefix not in example[prompt_col] and prefix not in (system or ""):
                 prompt = f"{prefix}\n\n{prompt.strip()}"
-        system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
             # The keyword invalidates cached maps that dropped answers from null-padded structs.

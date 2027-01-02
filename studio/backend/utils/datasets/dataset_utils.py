@@ -51,7 +51,7 @@ from .cells import (
     system_column,
     unwrap_message_column,
 )
-from .raw_text import prepare_raw_text_dataset
+from .raw_text import prepare_raw_text_dataset, resolve_column_names
 from .pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 from .vlm_processing import generate_smart_vlm_instruction
 from .data_collators import DeepSeekOCRDataCollator
@@ -147,6 +147,29 @@ def _apply_user_mapping(
         batch_size = batch_size,
         remove_columns = dataset.column_names,
     )
+
+
+def _alpaca_text_as_input(dataset):
+    """Alpaca rows can name the text of an instruction `context` or `passage` instead of `input`."""
+    columns = resolve_column_names(dataset)
+    if not columns or "input" in columns:
+        return dataset
+    from core.training.grpo import reading_column
+
+    name = reading_column(dataset, ("instruction", "output"))
+    if name is None:
+        return dataset
+
+    def _input(examples):
+        shown = zip(examples["instruction"], examples.get("system", examples["instruction"]))
+        return {
+            "input": [
+                "" if not text or any(text.strip() in cell_text(cell) for cell in cells) else text
+                for text, cells in zip(examples[name], shown)
+            ]
+        }
+
+    return dataset.map(_input, batched = True)
 
 
 def _extract_column_value(val, col: str, label_mapping: dict) -> str:
@@ -442,6 +465,8 @@ def _format_dataset(
     detected = detect_dataset_format(dataset)
     dataset = unwrap_message_column(dataset, detected["chat_column"], batch_size)
     warnings = []
+    if detected["format"] == "alpaca":
+        dataset = _alpaca_text_as_input(dataset)
 
     if multimodal_info["is_image"]:
         warnings.append(
