@@ -5,15 +5,27 @@ import {
   BookOpen02Icon,
   Cancel01Icon,
   CleanIcon,
+  Delete02Icon,
   Download01Icon,
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type CSSProperties, Fragment, type ReactNode, memo, useEffect, useMemo, useState } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { WallTileMenu } from "@/features/create";
 import { useCreateView } from "@/features/create/create-store";
+import { deleteFromWall } from "@/features/create/wall-actions";
 import { downloadLibraryItems } from "@/features/library/actions";
 import type { LibraryItem } from "@/features/library/api";
 import { runSiblings } from "@/features/library/audio-items";
@@ -218,6 +230,8 @@ export function ClipList({
   const query = useCreateView((state) => state.query);
   const byDay = useCreateView((state) => state.sorts.audio.by === "updated");
   const [shown, setShown] = useState(PAGE);
+  const [clearing, setClearing] = useState<LibraryItem[] | null>(null);
+  const library = useLibraryStore((state) => state.items);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another search starts at the top
   useEffect(() => setShown(PAGE), [query]);
   const picked = useCreateView((state) => state.picked);
@@ -252,6 +266,38 @@ export function ClipList({
   const away = openId !== null && !visible.some(({ id }) => id === openId);
   return (
     <div className="grid min-w-0 content-start gap-1">
+      {!picked.on && found.length > 0 && (
+        <button
+          type="button"
+          aria-label="Delete all clips in this list"
+          className={cn(SOFT, "justify-self-end text-muted-foreground hover:text-destructive")}
+          onClick={() => setClearing(found.flatMap((item) => members(item, library)))}
+        >
+          <HugeiconsIcon icon={Delete02Icon} />
+          Delete all
+        </button>
+      )}
+      {clearing && (
+        <AlertDialog open onOpenChange={(open) => !open && setClearing(null)}>
+          <AlertDialogContent size="sm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {clearing.length === 1 ? "Delete this clip?" : `Delete all ${clearing.length} clips?`}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                This deletes the audio files for the clips in this list, including all
+                parts of grouped clips. Archived clips are kept.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" onClick={() => void deleteFromWall(clearing)}>
+                Delete all
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       <ul className="grid min-w-0 gap-0.5" aria-label={name} style={{ "--time": `${widest}ch` } as CSSProperties}>
         {!words && waiting.map((one) => <WaitingRow key={one.id} one={one} />)}
         {away && <li className="my-2">{details}</li>}

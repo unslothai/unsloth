@@ -36,8 +36,9 @@ const items = (count: number, age: (at: number) => number) =>
   Array.from({ length: count }, (_, at) => ({ id: `audio:${at}`, name: `clip ${at}`, createdAt: Date.now() - age(at) })) as LibraryItem[];
 
 /** The list with a page around it that hands over new functions every time, as typing does. */
-function list(found: LibraryItem[]) {
+function list(found: LibraryItem[], library = found) {
   const drawn: string[] = [];
+  const deleted: string[][] = [];
   const memo = (component: (props: Props) => unknown) => {
     const before = new Map<string, { props: Props; out: unknown }>();
     return function Memoized(props: Props) {
@@ -60,14 +61,20 @@ function list(found: LibraryItem[]) {
   const { ClipList } = load("features/audio/simple/clip-list.tsx", {
     react: { ...react, memo, Fragment: "Fragment" },
     "@/features/create/create-store": { useCreateView: store(() => ({ ...view, picked })) },
-    "@/features/library/audio-items": { runSiblings: () => [] },
+    "@/features/create/wall-actions": {
+      deleteFromWall: (clips: LibraryItem[]) => deleted.push(clips.map(({ id }) => id)),
+    },
+    "@/features/library/audio-items": {
+      runSiblings: (all: LibraryItem[], item: LibraryItem) =>
+        item.audio?.groupId ? all.filter((other) => other.audio?.groupId === item.audio?.groupId) : [],
+    },
     "@/features/library/audio-playback": named({ usePlaybackOf: () => "off" }),
     "@/features/library/favorites-store": { useLibraryFavoritesStore: store(() => ({ ids: new Set() })) },
     "@/features/library/format": {
       formatActivityTime: (ts: number) =>
         `${Math.floor((Date.now() - ts) / 60_000)} minutes, ${settings.clock}, ${settings.zone}`,
     },
-    "@/features/library/store": { useLibraryStore: store(() => ({ items: found })) },
+    "@/features/library/store": { useLibraryStore: store(() => ({ items: library })) },
     "@/hooks/use-minute-clock": { useMinuteClock: () => Math.floor(Date.now() / 30_000) },
     "@/hooks/use-steady-actions": load("hooks/use-steady-actions.ts", {}),
     "@/i18n": { useLocale: () => "en", useT: () => String },
@@ -109,8 +116,41 @@ function list(found: LibraryItem[]) {
     await page.settle();
     return [...drawn];
   };
-  return { ...page, draws, row, opened, letters: () => letter, picked: () => [...picked.ids], pick: view.setPicked };
+  return { ...page, deleted, draws, row, opened, letters: () => letter, picked: () => [...picked.ids], pick: view.setPicked };
 }
+
+test("Delete all confirms the full filtered list and excludes clips added after confirmation opens", async () => {
+  const library = items(46, () => 0);
+  const found = library.slice(0, 41);
+  const page = list(found, library);
+  await page.settle();
+  const ask = () => page.find("button", { "aria-label": "Delete all clips in this list" })[0].props.onClick();
+  ask();
+  await page.settle();
+  assert.equal(page.find("AlertDialogTitle")[0].props.children, "Delete all 41 clips?");
+  page.find("AlertDialog")[0].props.onOpenChange(false);
+  await page.settle();
+  assert.equal(page.has("Delete all"), false);
+  assert.deepEqual(page.deleted, []);
+  ask();
+  await page.settle();
+  found.push(library[41]);
+  await page.settle();
+  await page.click("Delete all");
+  assert.deepEqual(page.deleted, [library.slice(0, 41).map(({ id }) => id)]);
+});
+
+test("Delete all includes the other parts of a run and keeps archived parts", async () => {
+  const library = items(3, () => 0);
+  for (const item of library) Object.assign(item, { audio: { groupId: "song" } });
+  library[2].archived = true;
+  const page = list([library[0]], library);
+  await page.settle();
+  page.find("button", { "aria-label": "Delete all clips in this list" })[0].props.onClick();
+  await page.settle();
+  await page.click("Delete all");
+  assert.deepEqual(page.deleted, [["audio:0", "audio:1"]]);
+});
 
 const lineOf = (element: { props: Props }) => JSON.stringify(element.props.children ?? "");
 const headings = (page: ReturnType<typeof list>) =>
