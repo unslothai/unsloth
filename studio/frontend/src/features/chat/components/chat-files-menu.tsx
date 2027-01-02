@@ -25,8 +25,8 @@ import {
 } from "@/components/ui/popover";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import { looksLikeText } from "@/components/file-viewer";
-import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { engineFindsSkippedContent } from "@/components/assistant-ui/math-block-containment";
+import { loadSandboxFile } from "@/components/assistant-ui/sandbox-file-load";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
@@ -44,11 +44,13 @@ import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
   canShowFile,
+  type FileViewMode,
+  borrowedNewerFile,
   filesOpenInPanel,
   openFileInBrowser,
-  rereadFileWith,
   openHtmlInBrowser,
   panelViewsAvailable,
+  rereadFileWith,
   useBrowserStore,
 } from "@/features/browser";
 import { isImeComposing, useShortcut } from "@/features/settings";
@@ -333,6 +335,7 @@ export async function openChatFile(
     load?: () => Promise<Blob | null>;
     current?: () => ChatFile;
     wanted?: () => boolean;
+    deleted?: boolean;
   } = {},
 ): Promise<boolean> {
   if (!filesOpenInPanel()) return false;
@@ -344,11 +347,35 @@ export async function openChatFile(
   // null: the edits come to nothing; undefined: leave the tab's diff alone.
   let diff = file.edits && (file.edits.join("\n") || null);
   const place = file.sandbox;
+  // options.load may give null (a missing file reads as deleted); the browser's
+  // refetch never does, so a null read resolves deleted and stores no refetch.
   const read = options.load ?? (place && (() => loadSandboxFile(place.sessionId, place.name)));
+  let refetch: (() => Promise<Blob>) | undefined;
+  let view: FileViewMode | undefined = diff ? (options.view ?? "changes") : undefined;
   let found: Blob | null;
-  if (read) {
+  if (options.deleted) {
+    found = null;
+  } else if (read) {
     try {
-      found = await read();
+      const request = read() as Promise<Blob | null>;
+      const bytes = await request;
+      found = bytes;
+      if (bytes !== null && diff && borrowedNewerFile(request as Promise<Blob>, bytes)) {
+        diff = undefined;
+        // A Changes click should reveal the new source without executing HTML.
+        if (view === "changes") view = "source";
+      }
+      if (bytes !== null) {
+        // Reload re-runs the same reader: the caller's load when it gave one,
+        // else a fresh sandbox read of this file.
+        const callerLoad = options.load as (() => Promise<Blob>) | undefined;
+        refetch =
+          callerLoad && read === callerLoad
+            ? callerLoad
+            : place
+              ? () => loadSandboxFile(place.sessionId, place.name)
+              : undefined;
+      }
     } catch (error) {
       if (!file.edits?.length || !isMissing(error)) throw error;
       diff ||= `@@ @@\n\\ ${translate("chatExtras.edits.noLines")}`;
@@ -364,8 +391,9 @@ export async function openChatFile(
   if (options.wanted?.() === false) return false;
   const deleted = found === null;
   const blob = found ?? new Blob([""], { type: "text/plain" });
-  const view = deleted ? "changes" : options.view;
-  if (read) {
+  // A file that could not be read shows its diff, even when preview was asked for.
+  if (deleted) view = "changes";
+  if (refetch) {
     rereadFileWith(html ? `html:${key}` : key, (wanted) => {
       const listed = useChatFiles.getState().files.find(({ id }) => id === file.id);
       return openChatFile(options.current?.() ?? listed ?? file, { ...options, wanted });
@@ -374,23 +402,24 @@ export async function openChatFile(
   if (html) {
     openHtmlInBrowser({
       deleted,
-      sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
+      sandbox: place && { sessionId: place.sessionId, file: place.name },
       key,
       name: file.name,
       code: decodeHtmlAttachmentBytes(new Uint8Array(await blob.arrayBuffer())),
       diff,
-      view: diff ? (view ?? "changes") : "preview",
+      refetch,
+      view: view ?? (diff ? "changes" : "preview"),
     });
     return true;
   }
   const opaque = !blob.type || blob.type === "application/octet-stream";
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
-  const sandbox = file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name };
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox, deleted });
+  const sandbox = place && { sessionId: place.sessionId, file: place.name };
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox, deleted, refetch });
   const tabId = useBrowserStore.getState().activeTabId;
-  if (diff && tabId) {
-    useBrowserStore.getState().setFileView(tabId, { mode: view ?? "changes", ...(view === "preview" ? {} : { wrap: true }) });
+  if ((diff || view) && tabId) {
+    useBrowserStore.getState().setFileView(tabId, { mode: view ?? "changes", ...(view === "changes" ? { wrap: true } : {}) });
   }
   return true;
 }

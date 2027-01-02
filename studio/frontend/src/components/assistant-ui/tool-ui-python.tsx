@@ -34,7 +34,7 @@ import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { type RefObject, memo, useEffect, useMemo, useRef, useState } from "react";
-import { loadSandboxFile } from "./link-context-menu";
+import { loadSandboxFile } from "./sandbox-file-load";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { temporaryChatOf } from "./session-images";
 import {

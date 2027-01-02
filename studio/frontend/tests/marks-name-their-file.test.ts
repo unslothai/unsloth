@@ -109,7 +109,8 @@ test("a text file opened from its card in the chat carries its place", async () 
     react, "react/jsx-runtime": jsxRuntime,
     "@/lib/api-base": { isTauri: false },
     "@/features/browser": { filesOpenInBrowser: () => true, openFileInBrowser: (file: Props) => void opened.push(file) },
-    "./link-context-menu": { FileContextMenu: ({ children }: Props) => children, loadSandboxFile: async () => new Blob(["x"], { type: "text/markdown" }) },
+    "./link-context-menu": { FileContextMenu: ({ children }: Props) => children },
+    "./sandbox-file-load": { loadSandboxFile: async () => new Blob(["x"], { type: "text/markdown" }) },
   });
   const files = open(view.SandboxFiles, () => ({ sessionId: place.sessionId, files: [{ name: place.file, size: 9 }] }));
   await files.settle();

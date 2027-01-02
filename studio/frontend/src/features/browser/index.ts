@@ -27,6 +27,7 @@ export { BookmarksFileError, exportBookmarksFile, importBookmarksFile } from "./
 export { MAX_BOOKMARKS } from "./bookmarks-store";
 export { canScreenshot } from "./screenshot-support";
 export { browserTabType, canShowFile, fileBarKind, textFileKind } from "./file-kind";
+export { borrowedNewerFile } from "./file-read-order";
 export { SEARCH_ENGINES, type SearchEngineId } from "./address";
 export { HistoryFileError, importHistoryFile } from "./history-import";
 export { useBrowserHistoryStore } from "./history-store";
@@ -111,19 +112,31 @@ export function openHtmlInBrowser({
   view = "preview",
   diff,
   deleted,
+  refetch,
 }: {
   key: string;
   name: string;
-  code: string;
+  code: string | Blob;
   view?: FileViewMode;
   sandbox?: SandboxHtmlTarget;
   diff?: string | null;
   deleted?: boolean;
+  /** Re-reads the file from the chat folder; the tab's Reload uses it. */
+  refetch?: () => Promise<Blob>;
 }): void {
   const store = useBrowserStore.getState();
-  const blob = new Blob([code], { type: "text/html" });
+  // Open sandbox files immediately. The viewer decodes them after the tab can receive refreshes.
+  const blob = typeof code === "string" ? new Blob([code], { type: "text/html" }) : code;
   if (sandbox) sandboxHtmlOrigins.set(blob, sandbox);
-  store.openFile({ blob, name, contentType: "text/html", diff, deleted, key: `html:${key}` });
+  store.openFile({
+    blob,
+    name,
+    contentType: "text/html",
+    diff,
+    deleted,
+    key: `html:${key}`,
+    refetch,
+  });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }

@@ -605,6 +605,7 @@ async function recoverRun(
     ...pacing,
     createGenerationToolRecovery,
     unmarkedFolder: () => undefined,
+    refreshSandboxFileTabs: () => {},
     contextUsageMarkers,
     readGenerationProgress,
     withClaudeStep,
@@ -2150,4 +2151,25 @@ test("approval cards after the research marker still reach the user without the 
   assert.deepEqual(result.approvals, ["approve-next"]);
   assert.deepEqual(result.content.map((part) => part.type), ["tool-call"]);
   assert.equal(result.content[0].toolName, "edit_file");
+});
+
+test("a recovered tool completion refreshes changed files once in the saved session", async () => {
+  const reads: string[][] = [];
+  const { content } = await recoverRun(
+    [],
+    [
+      { _toolEvent: start() },
+      { _toolEvent: { ...end(), result: "Edited ./site/scene.glsl (1 replacement)" } },
+      { ...start("call_1"), tool_name: "terminal" },
+      { ...end("call_1"), result: 'ok\n__FILES__:[{"name":"notes.md","size":5}]' },
+      { ...start("call_2"), tool_name: "other" },
+      { ...end("call_2"), result: 'ok\n__FILES__:[{"name":"ignored.md","size":7}]' },
+    ],
+    { context: { refreshSandboxFileTabs: (...args: string[]) => reads.push(args) } },
+  );
+  assert.ok(content.some((part) => part.toolName === "edit_file" && part.result));
+  assert.deepEqual(reads, [
+    ["saved-session", "site/scene.glsl"],
+    ["saved-session", "notes.md"],
+  ]);
 });

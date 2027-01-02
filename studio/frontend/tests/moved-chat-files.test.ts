@@ -246,10 +246,11 @@ test("the row of a changed file says so", async () => {
     const view = open(ToolFallback, () => ({ toolCallId: "a", toolName: "edit_file", argsText: "", result, status: { type: "complete" } }));
     await view.settle();
     view.close();
-    return view.find("span").map(({ props }) => props.children).filter((text) => ["chatFiles.edited", "file created"].includes(text));
+    return view.find("span").map(({ props }) => props.children).filter((text) => ["chatFiles.edited", "file changed"].includes(text));
   };
   assert.deepEqual(await label("Edited ./budget.md (1 replacement)"), ["chatFiles.edited"]);
-  assert.deepEqual(await label("Created budget.md (4 lines)"), ["file created"]);
+  // The chip says "changed" because an overwrite shows it too, not only a creation.
+  assert.deepEqual(await label("Created budget.md (4 lines)"), ["file changed"]);
 });
 
 test("the Files panel lists a file and its unchanged copy once", () => {

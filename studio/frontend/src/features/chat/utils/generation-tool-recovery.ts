@@ -4,6 +4,7 @@
 import {
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  changedSandboxFiles,
   editedSandboxReceiptPath,
   extractCreatedFiles,
   withRowAfterMove,
@@ -64,12 +65,16 @@ function mcpImages(
   }
 }
 
+type RefreshFile = (sessionId: string, file: string) => void;
+
 function recoveredToolResult(
   event: Record<string, unknown>,
   toolName: unknown,
   sessionId: string,
   messages: readonly { content: readonly unknown[] }[],
+  args: unknown,
   unmarkedFolder?: (sessionId: string) => number | undefined,
+  refreshFile?: RefreshFile,
 ): unknown {
   if (toolName === "image_generation" && typeof event.image_b64 === "string") {
     return {
@@ -93,6 +98,11 @@ function recoveredToolResult(
     withUi,
     typeof toolName === "string" ? toolName : "",
   );
+  if (refreshFile && sandbox) {
+    for (const file of changedSandboxFiles(toolName, args, text, files)) {
+      refreshFile(sessionId || "_default", file);
+    }
+  }
   if (ui) {
     const images = mcpImages(text);
     return images
@@ -156,6 +166,7 @@ export function createGenerationToolRecovery(
   toolConfirmations?: RecoveredToolConfirmations,
   history: readonly { content: readonly unknown[] }[] = [],
   unmarkedFolder?: (sessionId: string) => number | undefined,
+  refreshFile?: RefreshFile,
 ) {
   const pending = new Map<string, CarriedPart>();
   /** The store is shared: only resolve cards armed here. */
@@ -559,7 +570,9 @@ export function createGenerationToolRecovery(
         sessionId,
         // A card replayed after being saved already has its row.
         [...history, { content: carried.filter((card) => card !== entry).map((card) => card.part) }],
+        args,
         unmarkedFolder,
+        refreshFile,
       ),
       ...(record(event.provenance)
         ? {

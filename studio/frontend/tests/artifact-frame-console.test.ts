@@ -255,10 +255,7 @@ const readBrowserSource = (name: string): string =>
 
 test("the Console and Run again buttons switch views through the store too", () => {
   const panel = readBrowserSource("browser-panel.tsx");
-  assert.match(
-    panel,
-    /const runAgain = \(\) => \{\s*if \(kind === "html"\) setView\(\{ mode: "preview" \}\);/,
-  );
+  assert.match(panel, /kind === "html" \? store\.runFilePreview\(tab\.id\) : store\.reload\(tab\.id\)/);
   assert.match(panel, /: setView\(\{ mode: "preview", consoleOpen: true \}\);/);
 });
 
