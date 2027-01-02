@@ -3,6 +3,7 @@
 
 from collections.abc import Mapping
 from functools import partial
+from inspect import signature
 
 
 def is_own_collator(collator, base):
@@ -143,7 +144,12 @@ def _completion_only(args, train_columns):
 
 def padding_settings(collator, args, train_dataset):
     """What `drop_padding` has to know, so that the shorter rows still fit this collator."""
+    from unsloth_zoo.padded_rows import drop_padding
+
     from ._utils import _unsloth_dataset_column_names
+
+    if "collator" not in signature(drop_padding).parameters:
+        return {}
     return {
         "collator": collator,
         "completion_only": bool(
@@ -167,7 +173,7 @@ def _label_masked(batch, masks):
 
 def label_masked_evals(collator, args, train_dataset, eval_dataset):
     """Masks of tokenized evaluation rows that TRL would drop, or leave to a collator that cannot pad them, become labels."""
-    from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
+    from transformers import DataCollatorForSeq2Seq
     from trl import SFTTrainer
 
     from ._utils import _unsloth_dataset_column_names
@@ -179,8 +185,11 @@ def label_masked_evals(collator, args, train_dataset, eval_dataset):
     if (
         eval_dataset is None
         or (prepared and not _skips_preparation(args))
-        or not isinstance(collator, (DataCollatorForLanguageModeling, DataCollatorForSeq2Seq))
-        or getattr(collator, "mlm", False)
+        # A user's own collator may not pad labels, unless it gets them in training too.
+        or not (
+            _is_stock(collator)
+            or ("labels" in train_columns and isinstance(collator, DataCollatorForSeq2Seq))
+        )
     ):
         return eval_dataset
     names = _mask_names(_completion_only(args, train_columns))

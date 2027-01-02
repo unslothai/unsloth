@@ -226,5 +226,47 @@ def test_the_mask_of_tokenized_evaluation_rows_is_used(tiny, tmp_path, trains, m
     )
     assert _targets(trainer.get_train_dataloader()) == sorted(sum(rows["input_ids"][:], []))
     found = _targets(trainer.get_eval_dataloader(trainer.eval_dataset["some"]))
-    wanted = [token for row in rows["input_ids"] for token in row[2:]]
+    # Newer TRL drops the mask before an own collator sees it.
+    whole = own and trains == "plain" and hasattr(trainer, "_reject_skip_prepare_without_labels")
+    wanted = [token for row in rows["input_ids"] for token in row[0 if whole else 2 :]]
     assert found == sorted(wanted)
+
+
+@pytest.mark.parametrize("base", [DataCollatorForSeq2Seq, DataCollatorForLanguageModeling])
+def test_an_own_collator_that_pads_no_labels_still_evaluates(tiny, tmp_path, base):
+    from trl import SFTTrainer
+
+    if not hasattr(SFTTrainer, "_reject_skip_prepare_without_labels"):
+        pytest.skip("this TRL gives the masks to the collator")
+
+    def pads(
+        self,
+        rows,
+        return_tensors = None,
+    ):
+        batch = self.tokenizer.pad(rows, return_tensors = "pt")
+        batch["labels"] = batch["input_ids"].masked_fill(batch["attention_mask"] == 0, -100)
+        return batch
+
+    _, tokenizer = tiny
+    tokenizer.padding_side, tokenizer.pad_token = "right", OWN_PAD
+    rows = _rows(tokenizer, None, False)
+    collator = type("Own", (base,), {"__call__": pads})(
+        tokenizer, **({} if base is DataCollatorForSeq2Seq else {"mlm": False})
+    )
+    evals = rows.add_column("completion_mask", rows["attention_mask"][:])
+    config = {"completion_only_loss": True, "dataset_kwargs": {"skip_prepare_dataset": True}}
+    trainer = _trainer(tiny, tmp_path, rows, collator, evals, **config)
+    assert _targets(trainer.get_eval_dataloader()) == sorted(sum(rows["input_ids"][:], []))
+
+
+def test_a_drop_padding_without_settings_still_works(tiny, tmp_path, monkeypatch):
+    from unsloth_zoo import padded_rows
+
+    new = padded_rows.drop_padding
+    monkeypatch.setattr(padded_rows, "drop_padding", lambda rows, tokenizer: new(rows, tokenizer))
+    _, tokenizer = tiny
+    tokenizer.padding_side, tokenizer.pad_token = "right", OWN_PAD
+    rows = _rows(tokenizer, 30, False)
+    trainer = _trainer(tiny, tmp_path, rows, None, rows)
+    assert {len(row) for row in trainer.train_dataset["input_ids"]} != {30}
