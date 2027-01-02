@@ -15,6 +15,9 @@ const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-r
 const { applyPresetLoadConfig, capturePresetLoadConfig, EMPTY_PRESET_LOAD_CONFIG } = await import(
   "../src/features/chat/presets/preset-load-config.ts"
 );
+const { applyActiveModelStatusToStore, loadedModelState } = await import(
+  "../src/features/chat/lib/apply-inference-status-to-store.ts"
+);
 const { loadSettingsAwaitReload } = await import(
   "../src/features/model-picker/model-config/apply-per-model-config.ts"
 );
@@ -65,4 +68,50 @@ test("a picked preset leaves the running model with settings that wait for a rel
   assert.equal(loadSettingsAwaitReload(useChatRuntimeStore.getState()), true);
   loaded({ ...settled, customContextLength: 65536, loadedCustomContextLength: 65536 });
   assert.equal(loadSettingsAwaitReload(useChatRuntimeStore.getState()), false);
+});
+
+test("values the server filled in do not ask for a reload", () => {
+  const fresh = useChatRuntimeStore.getInitialState();
+  const waits = () => loadSettingsAwaitReload(useChatRuntimeStore.getState());
+  const auto = {
+    active_model: "unsloth/Qwen4-35B-A3B-GGUF",
+    is_gguf: true,
+    gguf_variant: "UD-Q4_K_XL",
+    context_length: 168192,
+    requested_context_length: 0,
+    cache_type_kv: null,
+    speculative_type: "auto",
+    spec_draft_n_max: null,
+    tensor_parallel: false,
+    disable_vision: false,
+    requested_parallel_slots: 4,
+  };
+  const pinned = {
+    ...auto,
+    requested_context_length: 32768,
+    cache_type_kv: "q8_0",
+    speculative_type: "mtp",
+    spec_draft_n_max: 3,
+    requested_parallel_slots: 2,
+    requested_n_batch: 1024,
+    requested_cache_ram: 1024,
+  };
+  const poll = (status: object) => applyActiveModelStatusToStore(status as never);
+
+  useChatRuntimeStore.setState(fresh, true);
+  loaded({ ...loadedModelState(auto as never), nParallel: null, loadedNParallel: null });
+  poll(auto);
+  assert.equal(useChatRuntimeStore.getState().loadedNParallel, 4);
+  assert.equal(waits(), false, "after a load");
+  poll(pinned);
+  assert.equal(waits(), false, "another program reloaded the model");
+
+  for (const status of [auto, pinned]) {
+    useChatRuntimeStore.setState(fresh, true);
+    poll(status);
+    assert.equal(waits(), false, "after a page refresh");
+  }
+
+  applyPresetLoadConfig({ ...EMPTY_PRESET_LOAD_CONFIG, speculativeType: "mtp", specDraftNMax: 3, kvCacheDtype: "q8_0", nBatch: 1024, cacheRam: 1024, nParallel: 8 });
+  assert.equal(waits(), true, "a preset with another slot count");
 });

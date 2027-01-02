@@ -146,7 +146,8 @@ export function loadSettingsAwaitReload(s: ChatRuntime): boolean {
     [normalizeSpeculativeType(s.speculativeType), normalizeSpeculativeType(s.loadedSpeculativeType)],
     [s.specDraftNMax, s.loadedSpecDraftNMax],
     [s.specDraftCacheDtype, s.loadedSpecDraftCacheDtype],
-    [s.nParallel, s.loadedNParallel],
+    // The server reports its default count for a blank control.
+    [s.nParallel ?? s.loadedNParallel, s.loadedNParallel],
     [s.nBatch, s.loadedNBatch],
     [s.nUbatch, s.loadedNUbatch],
     [s.loadMode, s.loadedLoadMode],
