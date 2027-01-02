@@ -69,6 +69,7 @@ from hub.utils.gguf import (
     hub_model_info_from_token,
     iter_hf_cache_snapshots,
     is_big_endian_gguf_path,
+    is_ideogram4_unconditional_gguf,
     list_empty_gguf_variant_dirs,
     list_gguf_variants,
     list_local_gguf_variants,
@@ -577,6 +578,9 @@ def _variant_dependency_key(repo_id: str, filename: str) -> Optional[str]:
         fam = detect_family_for_pick(repo_id, filename)
         if fam is None:
             return None
+        if fam.name == "ideogram-4":
+            pick = hashlib.sha256(filename.lower().encode("utf-8")).hexdigest()[:16]
+            return f"{fam.name}:{pick}"
         inner_dim = None
         if fam.name == "flux.2-klein":
             from core.inference.diffusion_compat import flux2_inner_dim_for_pick
@@ -2914,6 +2918,7 @@ async def _scanned_variants_answer(
                         _is_mmproj_filename(f.name)
                         or _is_mtp_drafter_path(rel)
                         or _is_imatrix_filename(f.name)
+                        or is_ideogram4_unconditional_gguf(repo_id, rel, local_path = f)
                     ):
                         continue
                     q = gguf_variant_key(rel)

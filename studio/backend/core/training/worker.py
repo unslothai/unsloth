@@ -3943,6 +3943,7 @@ def _run_mlx_training(
             from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
             if from_recipe:
                 custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
+            train_dataset = dataset
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -3982,6 +3983,7 @@ def _run_mlx_training(
                     split_name = "eval",
                     raw_text_column = info.get("raw_text_column"),
                     prefer_native_alpaca = prefer_native_alpaca,
+                    train_dataset = train_dataset,
                 )
                 if ev.get("success", True):
                     eval_dataset = ev.get("dataset", eval_dataset)
@@ -6698,7 +6700,24 @@ def _embedding_scores(dataset, eval_dataset):
     if eval_dataset is not None:
         eval_column, _ = _embedding_score_column(eval_dataset)
         # Few rows can look different: all scores equal, or class numbers without the third class.
-        if column not in eval_dataset.column_names if column else eval_column and not warning:
+        if column and column in eval_dataset.column_names:
+            eval_column = column
+        if column and eval_column and column != eval_column:
+            highest, eval_highest = (
+                # unique() copies all columns of filtered rows, so select only this one.
+                max(abs(score) for score in rows.select_columns([name]).unique(name))
+                for rows, name in ((dataset, column), (eval_dataset, eval_column))
+            )
+            low, high = sorted((max(1, highest), max(1, eval_highest)))
+            if high >= 2 * low:
+                eval_dataset = None
+                warnings.append(
+                    f"The training scores in '{column}' go up to {highest:g}, but the evaluation scores in "
+                    f"'{eval_column}' go up to {eval_highest:g}, which looks like another scale. Training "
+                    "will continue without evaluation. If both files use the same scale, give the two "
+                    "columns the same name."
+                )
+        elif not warning and bool(column) != bool(eval_column):
             eval_dataset = None
             warnings.append(
                 f"Only the {'training' if column else 'evaluation'} data has scores in a "

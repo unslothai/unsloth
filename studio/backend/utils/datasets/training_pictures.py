@@ -5,12 +5,13 @@
 
 from typing import Any
 
+from utils.image_files import has_transparency
 from utils.upright import open_upright
 
 
 def keep_transparency(image: Any) -> Any:
     """See-through pictures keep their transparency so the image processor can pick the background."""
-    clear = image.info.get("transparency") is not None
+    clear = has_transparency(image)
     if "A" in image.getbands():
         clear = image.getchannel("A").getextrema()[0] < 255
     return image if clear else image.convert("RGB")

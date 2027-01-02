@@ -749,6 +749,10 @@ def test_every_lend_row_keeps_the_shared_conditions():
     ):
         assert getattr(linux, name) == getattr(inkling, name), name
     assert linux.single_gpu
+    # RTX 40: only the launch that a nearly empty card is planned with.
+    rtx40 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_16gb_linux_lends))
+    assert rtx40.cuda_sms == {89} and rtx40.free_mib == (14699, 15360)
+    assert rtx40 == dataclasses.replace(linux, cuda_sms = rtx40.cuda_sms, free_mib = rtx40.free_mib)
     ink12 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_12gb_lends))
     assert ink12.archs == lc._INKLING2_ARCHS and ink12.cuda_sms == {89, 120} and ink12.single_gpu
     assert (ink12.free_mib, ink12.value, ink12.switch) == ((11264, 12288), "20480", SWITCH)

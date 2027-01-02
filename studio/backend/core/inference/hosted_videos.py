@@ -521,6 +521,7 @@ def _frame_jpeg(source: str) -> bytes:
     from PIL import Image
 
     from core.inference.image_orientation import exif_upright
+    from utils.image_files import has_transparency
 
     raw = source.strip()
     if raw.startswith("data:"):
@@ -531,7 +532,7 @@ def _frame_jpeg(source: str) -> bytes:
             raise ValueError("too large")
         image.load()
         image = exif_upright(image)
-        if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+        if has_transparency(image):
             image = image.convert("RGBA")
             image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
         image = image.convert("RGB")

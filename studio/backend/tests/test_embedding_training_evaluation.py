@@ -557,6 +557,41 @@ def test_evaluation_needs_scores_exactly_when_the_training_has_them(
     assert any(only in e.get("message", "") for e in events) is not evaluated
 
 
+@pytest.mark.parametrize(
+    "train, evaluation, evaluated",
+    [
+        ({"label": [0.0, 2.5, 5.0]}, {"score": [1.0, 4.8, 0.0]}, True),
+        ({"score": [0.1, 0.9, 0.5]}, {"label": [0.2, 0.7, 1.0]}, True),
+        ({"scores": [0.1, 0.9, 0.5]}, {"labels": [0, 1, 1]}, True),
+        ({"label": [0.0, 2.5, 5.0]}, {"score": [0.2, 0.96, 0.0]}, False),
+        ({"score": [0.1, 0.9, 0.5]}, {"label": [0.0, 2.5, 5.0]}, False),
+        ({"label": [0.0, 2.5, 5.0]}, {"score": [0.0, 48.0, 100.0]}, False),
+        ({"label": [0.0, 48.5, 100.0]}, {"score": [0.0, 2.5, 5.0]}, False),
+        ({"label": [-1.0, 0.3, 1.0]}, {"score": [0.0, 2.5, 5.0]}, False),
+        ({"label": [-1.0, 0.3, 1.0]}, {"score": [0.2, 0.7, 0.9]}, True),
+        ({"label": [0.1, 1.0000001192092896, 0.5]}, {"score": [0.2, 0.7, 0.9]}, True),
+        ({"score": [0.1, 0.9, 0.5]}, {"label": [0, 1, 2]}, False),
+    ],
+)
+def test_the_evaluation_file_can_name_its_scores_differently(
+    run_embedding, tmp_path, train, evaluation, evaluated
+):
+    trainer, args, events = run_embedding(
+        local_datasets = [_save(tmp_path, "train", **train)],
+        local_eval_datasets = [_save(tmp_path, "eval", **evaluation)],
+        eval_steps = 0.5,
+    )
+    warnings = [e["message"] for e in events if e["type"] == "warning"]
+    assert ("eval_strategy" in args) is evaluated
+    assert len(warnings) == (not evaluated)
+    if evaluated:
+        ((name, scores),) = evaluation.items()
+        assert list(trainer["eval_dataset"][name]) == scores
+    else:
+        assert trainer["eval_dataset"] is None
+        assert "without evaluation" in warnings[0]
+
+
 def test_other_columns_of_a_scored_file_are_not_read_as_texts(run_embedding, tmp_path):
     rows = [
         {"split": "x", "sid": i, "score": i / 40, "sentence1": f"q{i}", "sentence2": f"a{i}"}

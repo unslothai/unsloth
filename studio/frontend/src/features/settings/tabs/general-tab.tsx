@@ -29,6 +29,8 @@ import {
 } from "@/features/loaded-models";
 
 import { useHfTokenStore } from "@/features/hub";
+// eslint-disable-next-line no-restricted-imports
+import { UNSENT_PERSONALIZATION_KEY } from "@/features/profile/unsent-personalization";
 import {
   emitTrainingRunsChanged,
   TRAINING_UI_PREFERENCE_KEYS,
@@ -208,6 +210,7 @@ const PREFS_KEYS: string[] = [
   ...TRAINING_UI_PREFERENCE_KEYS,
   TEMPERATURE_UNIT_STORAGE_KEY,
   "unsloth_user_profile",
+  UNSENT_PERSONALIZATION_KEY,
   "unsloth_profile_activity_chart",
   "tour:studio:v1",
   ...NOTIFICATION_PREF_KEYS,

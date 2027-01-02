@@ -1640,6 +1640,15 @@ if _IS_MLX:
         ("completion_only_loss", "formatting_func", "max_seq_length")
     )
     _MLX_VISION_COLLATOR_IMAGE_KWARGS = frozenset(("image_size", "resize"))
+    # Only with train_on_responses_only = True, which passes them on.
+    _MLX_VISION_COLLATOR_RESPONSE_KWARGS = (
+        "instruction_part",
+        "response_part",
+        "force_match",
+        "num_proc",
+        "last_response_only",
+        "mask_out_tokens",
+    )
     _MLX_VISION_COLLATOR_POSITIONAL_KWARGS = (
         "max_seq_length",
         "formatting_func",
@@ -1655,6 +1664,8 @@ if _IS_MLX:
         "resize_dimension",
         "snap_to_patch_size",
         "last_response_only",
+        "chat_template_kwargs",
+        "mask_out_tokens",
     )
     _MLX_VISION_COLLATOR_UNSUPPORTED_DEFAULTS = {
         "ignore_index": -100,
@@ -1823,6 +1834,7 @@ if _IS_MLX:
             kwargs.setdefault("tokenizer", None)
 
             data_collator = kwargs.pop("data_collator", None)
+            response_options = None
             if data_collator is not None:
                 if isinstance(data_collator, UnslothVisionDataCollator):
                     collator_processor = getattr(data_collator, "processor", None)
@@ -1875,6 +1887,16 @@ if _IS_MLX:
                             and collator_kwargs[collator_key] is not None
                         ):
                             kwargs[collator_key] = collator_kwargs[collator_key]
+                    if collator_kwargs.get("train_on_responses_only") and not getattr(
+                        self, "preference_kind", None
+                    ):
+                        collator_kwargs = dict(collator_kwargs)
+                        del collator_kwargs["train_on_responses_only"]
+                        response_options = {
+                            key: collator_kwargs.pop(key)
+                            for key in _MLX_VISION_COLLATOR_RESPONSE_KWARGS
+                            if key in collator_kwargs
+                        }
                     _raise_unsupported_mlx_vision_collator_kwargs(collator_kwargs)
                 elif _is_mlx_native_text_collator(data_collator):
                     pass
@@ -1925,6 +1947,10 @@ if _IS_MLX:
                     self.args.max_seq_length,
                 )
             self._unsloth_mlx_ignored_trainer_kwargs = ignored_kwargs
+            if response_options is not None:
+                _mlx_zoo_trainer.train_on_responses_only(
+                    self, tokenizer = self.processor or self.tokenizer, **response_options
+                )
 
     class UnslothVisionDataCollator:
         def __init__(

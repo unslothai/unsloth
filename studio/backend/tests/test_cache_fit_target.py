@@ -975,7 +975,7 @@ def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path)
     def card(free, *extra, **env):
         return dict(pin_oi_lib = True, free_mib = free, total_mib = 12178, extra_args = extra, env = env)
 
-    on, off = ("896", "all", "288"), ("896", None, None)
+    on, off = ("896", "all", "288"), ("896", None, "304")
     want = {
         "ub1536": (card(11278), on),
         "ub1120": (card(10778), on),

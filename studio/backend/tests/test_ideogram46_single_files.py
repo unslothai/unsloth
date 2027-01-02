@@ -93,24 +93,13 @@ def test_the_header_names_the_version_for_the_load_and_the_folder_list(
     path = _header_file(tmp_path / "Ideogram4" / f"{name}{suffix}", version)
     family = fams.detect_family_for_pick(str(path.parent), path.name)
     assert family.name == f"ideogram-{version}"
-    runs = version == "4.6"
     if suffix == ".safetensors":
-        assert _offer_loose_checkpoint(path) is runs
+        assert _offer_loose_checkpoint(path)
     else:
         rows = [m for m in local_inventory._scan_custom_folder(path.parent)]
-        tasks = {cc._local_model_task(row) for row in rows}
-        assert tasks == {"text-to-image" if runs else cc._UNSUPPORTED_DIFFUSION_TASK}
-    validate = lambda: d.DiffusionBackend().validate_load_request(  # noqa: E731
-        str(path.parent), gguf_filename = path.name
-    )
-    if runs:
-        assert validate().name == "ideogram-4.6"
-    else:
-        with pytest.raises(
-            ValueError,
-            match = "Pick the full repository instead, for example ideogram-ai/ideogram-4-fp8",
-        ):
-            validate()
+        assert {cc._local_model_task(row) for row in rows} == {"text-to-image"}
+    found = d.DiffusionBackend().validate_load_request(str(path.parent), gguf_filename = path.name)
+    assert found.name == f"ideogram-{version}"
 
 
 @pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
@@ -120,25 +109,29 @@ def test_the_header_outranks_a_requested_version(tmp_path, suffix, requested):
         str(path.parent), gguf_filename = path.name, family_override = requested
     )
     assert pick(_header_file(tmp_path / f"new{suffix}", "4.6")).name == "ideogram-4.6"
-    with pytest.raises(ValueError, match = "Pick the full repository instead"):
-        pick(_header_file(tmp_path / f"old{suffix}", "4"))
+    assert pick(_header_file(tmp_path / f"old{suffix}", "4")).name == "ideogram-4"
 
 
-def test_a_base_of_ideogram_4_is_refused_for_a_4_6_file(tmp_path):
-    path = _header_file(tmp_path / "files" / "model.safetensors", "4.6")
+def test_a_base_of_the_other_version_is_refused(tmp_path):
     folders = {}
-    for cls in ("Ideogram4Pipeline", "Ideogram46Pipeline"):
-        folders[cls] = tmp_path / "ideogram-4" / cls
-        folders[cls].mkdir(parents = True)
-        (folders[cls] / "model_index.json").write_text(json.dumps({"_class_name": cls}))
-    fam = fams.detect_family("", override = "ideogram-4.6")
-    assert not d._names_another_ideogram(fam, str(folders["Ideogram46Pipeline"]))
-    assert not d._names_another_ideogram(fam, "ideogram-ai/Ideogram-4.6-dev-nf4")
-    for base in ("ideogram-ai/ideogram-4-fp8", str(folders["Ideogram4Pipeline"])):
-        with pytest.raises(ValueError, match = "is Ideogram 4, and this file is Ideogram 4.6"):
-            d.DiffusionBackend().validate_load_request(
-                str(path.parent), gguf_filename = path.name, base_repo = base
-            )
+    for version, cls in (("4", "Ideogram4Pipeline"), ("4.6", "Ideogram46Pipeline")):
+        folders[version] = tmp_path / "ideogram-4" / cls
+        folders[version].mkdir(parents = True)
+        (folders[version] / "model_index.json").write_text(json.dumps({"_class_name": cls}))
+    repos = {"4": "ideogram-ai/ideogram-4-fp8", "4.6": "ideogram-ai/Ideogram-4.6-dev-nf4"}
+    for version, other in (("4", "4.6"), ("4.6", "4")):
+        path = _header_file(tmp_path / "files" / f"{version}.safetensors", version)
+        fam = fams.detect_family("", override = f"ideogram-{version}")
+        for base in (repos[version], str(folders[version])):
+            assert not d._names_another_ideogram(fam, base)
+        for base in (repos[other], str(folders[other])):
+            with pytest.raises(
+                ValueError,
+                match = f"is Ideogram {other}, and this file is Ideogram {version}\\. ",
+            ):
+                d.DiffusionBackend().validate_load_request(
+                    str(path.parent), gguf_filename = path.name, base_repo = base
+                )
 
 
 @pytest.mark.parametrize("dims", ["[1e999, 4608]", '["x", 4608]', "[[1], 2]", "7"])
@@ -151,14 +144,14 @@ def test_a_header_with_impossible_shapes_never_raises(tmp_path, dims):
 
 
 @pytest.mark.parametrize("version", ["4", "4.6"])
-def test_chat_names_the_images_page_only_for_a_gguf_it_can_load(tmp_path, monkeypatch, version):
+def test_chat_names_the_images_page_for_a_gguf_of_both_versions(tmp_path, monkeypatch, version):
     from core.inference.llama_cpp import LlamaCppBackend
     from hub.services.models import catalog_classification as cc
 
     monkeypatch.setattr(cc, "_family_buildable_for_listing", lambda *a, **k: True)
     path = _header_file(tmp_path / "Ideogram4" / "model.gguf", version)
     pickable = LlamaCppBackend._ambiguous_image_arch_is_pickable(str(path), "someone/Ideogram4")
-    assert pickable is (version == "4.6")
+    assert pickable
 
 
 def test_diffusers_layout_and_split_projections_are_known_too():
@@ -209,7 +202,7 @@ def test_the_search_result_and_a_requested_version_follow_the_header(
     repo, name = "someone/Ideogram-4.6-files", "model.safetensors"
     evidence.prefetch_for_pick(repo, name, "ideogram-4.6", None)
     assert fams.detect_family_for_pick(repo, name, "ideogram-4.6").name == f"ideogram-{version}"
-    assert evidence.hub_checkpoint_loads_as_sdxl(repo, name, None) is (version == "4.6")
+    assert evidence.hub_checkpoint_loads_as_sdxl(repo, name, None)
 
 
 def test_without_a_header_the_file_name_outranks_the_repository(no_verdicts):
