@@ -223,12 +223,15 @@ def keep_right_answers(
             "rows from the dataset if the model must not learn their answers."
         )
 
+    def trains(rows, column):
+        return _trains_answers(rows, column, mapping, sources, format_type)
+
     def graded(rows):
         column, sure, key = graded_answer_column(rows)
         if not column:
             return None, False, None
         if grpo is None:
-            reads = _trains_answers(rows, column, mapping, sources, format_type)
+            reads = trains(rows, column)
         else:
             reads = _prompt_of(rows, grpo) == "question" and (
                 grpo.get("answer_column") in (None, "", "answer") and _rewards_answers(grpo)
@@ -260,6 +263,8 @@ def keep_right_answers(
         if {"question", "answer", found[0]} <= set(names):
             keys = (found[2], *_KEYS) if found[2] else ()
             found = (*found[:2], next((k for k in keys if k in names), None))
+            if grpo is None and not trains(eval_dataset, found[0]):
+                found = (None, False, None)
         else:
             found = graded(eval_dataset)
         eval_dataset, eval_key = right(eval_dataset, "evaluation", found)

@@ -413,6 +413,8 @@ def test_training_that_does_not_read_the_answers_keeps_every_row(load):
     chat = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
     chats = [{**row, "messages": chat} for row in _multirc()]
     assert len(load(chats)[0]) == 8
+    train, held, warnings = load(_multirc(), chats)
+    assert (len(train), len(held), len(warnings)) == (4, 8, 1)
     train, _, _ = load(_multirc(), preference = {"method": "kto"})
     assert list(train["label"]) == [False, True] * 4
 
