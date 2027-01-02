@@ -40,6 +40,15 @@ def test_json_chat_cells_keep_turn_boundaries(mapping, streaming):
     )
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_json_message_role_overrides_completion_column_role(streaming):
+    target = [{"role": "user", "content": "example"}]
+    assert _conversation("Copy this", json.dumps(target), _MAPPING, streaming) == [
+        {"role": "user", "content": "Copy this"},
+        *target,
+    ]
+
+
 def test_json_sharegpt_with_plain_completion():
     prompt = '[{"from":"human","value":"Hi"}]'
     assert _conversation(prompt, "Hello", _MAPPING) == [

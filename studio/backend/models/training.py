@@ -818,6 +818,9 @@ class TrainingStartRequest(BaseModel):
         description = (
             "User-provided column-to-role mapping, e.g. {'image': 'image', 'caption': 'text'} "
             "for VLM or {'instruction': 'user', 'output': 'assistant'} for LLM. "
+            "In plain user/assistant mappings, a JSON string containing a valid chat "
+            "message array expands into turns. Each message's role overrides the column "
+            "role, so an assistant target containing a user message becomes a user turn. "
             "Enhanced format includes __system_prompt, __user_template, "
             "__assistant_template, __label_mapping metadata keys."
         ),
