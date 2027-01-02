@@ -267,7 +267,10 @@ def _build_schemas() -> None:
 
 
 def _load_yaml_config(text: str, path: Path):
+    import io
+
     import yaml
+
     class _ConfigLoader(yaml.SafeLoader):
         def compose_mapping_node(self, anchor):
             mapping = super().compose_mapping_node(anchor)
@@ -287,7 +290,8 @@ def _load_yaml_config(text: str, path: Path):
             return mapping
 
     try:
-        loader = _ConfigLoader(text)
+        # A stream, not a string: PyYAML quotes source lines (tokens too) in errors for strings.
+        loader = _ConfigLoader(io.StringIO(text))
         try:
             return loader.get_single_data()
         finally:

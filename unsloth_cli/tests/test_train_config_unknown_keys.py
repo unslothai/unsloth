@@ -178,6 +178,21 @@ def test_train_rejects_duplicate_config_keys(tmp_path, suffix, body, key):
     assert f"duplicate key {key!r}" in result.output
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "logging:\n  hf_token: secret-a\n  hf_token: secret-b\n",
+        "logging:\n  hf_token: secret-a: b\n",
+    ],
+)
+def test_yaml_errors_give_the_line_without_quoting_a_token(tmp_path, body):
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, body))
+
+    assert "line 2" in str(excinfo.value)
+    assert "secret-" not in str(excinfo.value)
+
+
 def test_yaml_merge_can_still_override_an_inherited_value(tmp_path):
     path = _write(
         tmp_path,
