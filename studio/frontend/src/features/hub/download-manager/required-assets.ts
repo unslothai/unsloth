@@ -97,6 +97,15 @@ export interface ImageCheckpointFile {
 }
 
 const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
+const UNOFFICIAL_FOLDER = /(?:^|\/)(?:non[-_ ]?|un)official\//i;
+const nameWords = (name: string) => name.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
+
+/** Shared name words, minus one for an unofficial folder, so it never outranks an official file sharing as many. */
+function nameMatch(repoId: string, filename: string): number {
+  const words = nameWords(filename.replace(/^.*\/|\.safetensors$/gi, ""));
+  const shared = new Set(nameWords(repoId.replace(/^.*\//, "")).filter((word) => words.includes(word)));
+  return shared.size - (UNOFFICIAL_FOLDER.test(filename) ? 1 : 0);
+}
 
 export function imageCheckpointSelection(
   repoId: string,
@@ -111,7 +120,8 @@ export function imageCheckpointSelection(
   const selected = active ??
     files?.find((file) => file.filename === picked) ??
     files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
-    files?.find((file) => !ONE_STEP_FILE.test(file.filename)) ??
+    files?.filter((file) => !ONE_STEP_FILE.test(file.filename))
+      .sort((a, b) => nameMatch(repoId, b.filename) - nameMatch(repoId, a.filename))[0] ??
     files?.[0];
   return { active, selected };
 }
