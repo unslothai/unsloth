@@ -6399,6 +6399,16 @@ def patch_functions(
     )
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
+    if (
+        trainer_file == "grpo_trainer"
+        and "self.rollout_func" in RLTrainer_source
+        and "_unsloth_call_rollout_func(" not in RLTrainer_source
+    ):
+        logger.warning(
+            "Unsloth: this TRL calls rollout_func in a way Unsloth does not know. With fast_inference, a "
+            "rollout_func that calls vLLM itself must pass lora_request = model.load_lora(...), or it "
+            "samples from the base model."
+        )
     return RLTrainer_source
 
 

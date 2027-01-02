@@ -74,9 +74,19 @@ def test_wan_ti2v_5b_pins_the_filter_on_nvidia(monkeypatch, cap):
     assert _filter_reaching_compile(monkeypatch, fam) is True
 
 
+@pytest.mark.parametrize(
+    "arch, pinned", [("gfx1151", True), ("gfx1201", False), ("gfx1100", False)]
+)
+@pytest.mark.parametrize("name", ("flux.1", "qwen-image"))
+def test_image_families_pin_the_filter_on_gfx1151_only(monkeypatch, name, arch, pinned):
+    """Fresh compiles drew different images for one seed on gfx1151; other Radeons were not measured."""
+    _on_rocm(monkeypatch, arch)
+    assert _filter_reaching_compile(monkeypatch, _family(name)) is pinned
+
+
 def test_cuda_arch_lists_never_match_a_rocm_device(monkeypatch):
     _on_rocm(monkeypatch, "gfx1151")
-    for name in ("flux.1", "qwen-image"):
+    for name in ("flux.1-kontext", "qwen-image-edit"):
         assert cc.family_filters_reductions(_family(name)) is False
     for arch, pinned in (
         ("gfx1151", True),

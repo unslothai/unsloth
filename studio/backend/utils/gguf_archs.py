@@ -64,7 +64,7 @@ UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
 )
 AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
-VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
+VIDEO_GGUF_ARCHS = frozenset({"ltxv", "minimax_h3", "wan"})
 
 # llama.cpp never builds a drafter head without its target model (#20647).
 DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3", "gemma4-assistant"})
