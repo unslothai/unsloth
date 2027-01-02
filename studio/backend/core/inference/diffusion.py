@@ -7609,7 +7609,7 @@ class DiffusionBackend:
     ) -> None:
         import torch
 
-        from . import diffusion_vae_prebuild, gpu_arbiter
+        from . import diffusion_driver_cache, diffusion_vae_prebuild, gpu_arbiter
         from .diffusion_int8_attention import prebuild_beside_download, prebuild_running
         from .diffusion_int8_attention_dispatch import enabled
         from .diffusion_int8_gemm import early_builds_running
@@ -7617,8 +7617,6 @@ class DiffusionBackend:
         from utils.torch_warmup import _early_media_imports_fit
 
         if getattr(target, "device", None) != "cuda" or not _early_media_imports_fit():
-            return
-        if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
             return
 
         def alone() -> Optional[bool]:
@@ -7628,6 +7626,15 @@ class DiffusionBackend:
 
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
+
+        # ends the children of an earlier download, so it comes first
+        diffusion_vae_prebuild.end_beside_download()
+        torch_code = diffusion_driver_cache.build_beside_download(index, alone, logger)
+        if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+            return
+
+        def torch_builds() -> bool:
+            return torch_code is not None and torch_code()
 
         def after_the_tests() -> Optional[bool]:
             now = alone()
@@ -7644,7 +7651,7 @@ class DiffusionBackend:
             getattr(target, "dtype", None),
             index,
             alone,
-            lambda: prebuild_running(index) or early_builds_running(index),
+            lambda: prebuild_running(index) or early_builds_running(index) or torch_builds(),
             logger,
         )
 

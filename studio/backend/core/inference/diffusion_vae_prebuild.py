@@ -293,6 +293,7 @@ def build_beside_download(
     others_build: Callable[[], bool],
     logger: Any = None,
 ) -> bool:
+    """The caller ends the children of an earlier download first."""
     if not enabled() or (os.environ.get(_DOWNLOAD_ENV) or "").strip().lower() in _FALSE:
         return False
     import torch
@@ -302,7 +303,6 @@ def build_beside_download(
     from .diffusion import hub_cache_dir
 
     hub = hub_cache_dir()  # the chosen model folder is known to this thread only
-    end_beside_download()
     stop = threading.Event()
 
     def run() -> None:
