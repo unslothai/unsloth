@@ -4761,7 +4761,8 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="code-block-body"] {
 		padding-bottom: calc(0.75rem * var(--ui-space-scale, 1)) !important;
-		max-height: var(--unsloth-code-block-max-height, min(36rem, 64vh));
+		--fold-cap: var(--unsloth-code-block-max-height, min(36rem, 64vh));
+		max-height: var(--fold-cap);
 		overflow-y: auto;
 		padding-left: var(--spacing) !important;
 		margin-inline-end: calc(-0.75rem * var(--ui-space-scale, 1));
@@ -4811,7 +4812,7 @@ html[data-chat-font] .aui-root {
 
 		.aui-thread-root [data-streamdown="code-block-header"] {
 			position: sticky;
-			top: calc(0.25rem * var(--ui-space-scale, 1));
+			top: calc(-0.25rem * var(--ui-space-scale, 1));
 			z-index: 1;
 			flex-shrink: 0;
 			margin-inline: calc(-1rem * var(--ui-space-scale, 1));
@@ -4822,7 +4823,7 @@ html[data-chat-font] .aui-root {
 		.aui-thread-root [data-streamdown="code-block-header"]::before {
 			content: "";
 			position: absolute;
-			inset: auto 0 100%;
+			inset: auto 0 calc(100% - 1px);
 			height: calc(5rem * var(--ui-space-scale, 1));
 			background: inherit;
 		}
@@ -4834,7 +4835,50 @@ html[data-chat-font] .aui-root {
 
 		.aui-thread-root [data-code-block-actions="pinned"] > div {
 			position: sticky;
-			top: calc(0.25rem * var(--ui-space-scale, 1));
+			top: calc(-0.25rem * var(--ui-space-scale, 1));
+		}
+	}
+
+	@media screen {
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] {
+			--trace-bar: calc(1.5rem * var(--ui-space-scale, 1));
+			overflow-y: clip;
+		}
+
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"] {
+			position: sticky;
+			top: calc(0.125rem * var(--ui-space-scale, 1));
+			z-index: 2;
+			min-height: var(--trace-bar);
+			padding-bottom: calc(0.25rem * var(--ui-space-scale, 1));
+			margin-bottom: calc(-0.25rem * var(--ui-space-scale, 1));
+			margin-inline: calc(-1.25rem * var(--ui-space-scale, 1)) calc(-0.5rem * var(--ui-space-scale, 1));
+			padding-inline: calc(1.25rem * var(--ui-space-scale, 1)) calc(0.5rem * var(--ui-space-scale, 1));
+			background: var(--background);
+		}
+
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"]::before {
+			content: "";
+			position: absolute;
+			inset: auto 0 calc(100% - 1px);
+			height: calc(5rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-slot="reasoning-tail"]:not([data-capped]) :is([data-streamdown="code-block-header"], [data-code-block-actions="pinned"] > div) {
+			top: calc(0.125rem * var(--ui-space-scale, 1) + var(--trace-bar));
+		}
+
+		/* 1px of overlap, or code shows at the seam. */
+		.aui-thread-root [data-pinned] > [data-streamdown="code-block"] > [data-streamdown="code-block-header"]::after,
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"]:not([data-code-held]) > [data-slot="reasoning-header"][data-pinned]::after {
+			content: "";
+			position: absolute;
+			inset: calc(100% - 1px) 0 auto;
+			height: calc(1.5rem * var(--ui-space-scale, 1));
+			background: inherit;
+			mask-image: linear-gradient(to bottom, #000 calc(0.25rem * var(--ui-space-scale, 1)), transparent);
+			pointer-events: none;
 		}
 	}
 
@@ -6565,6 +6609,18 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	padding-right: var(--overlay-scrollbar-gutter, 0px);
 }
 
+/* Not inherited: it is written on every scroll. */
+@property --bar-cut {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* Registered so script reads it in px. */
+@property --fold-cap {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @property --thread-scrollbar-gutter {
 	syntax: "<length>";
 	inherits: false;
@@ -6955,7 +7011,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	height: round(var(--icon-size), 2px);
 }
 
-.aui-root.aui-thread-root [data-code-block-actions] .aui-chat-icon-btn svg {
+.aui-root.aui-thread-root :is([data-code-block-actions], [data-slot="reasoning-header"]) .aui-chat-icon-btn svg {
 	width: round(var(--icon-size) - 2px, 2px);
 	height: round(var(--icon-size) - 2px, 2px);
 }
@@ -8091,8 +8147,22 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
 }
-html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block-header"] {
-  background: var(--glass-composer-fill);
+:is(html[data-glass="macos"], :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready]) .aui-thread-root :is([data-streamdown="code-block"] > [data-streamdown="code-block-header"], [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"]) {
+  background: transparent;
+}
+:is(html[data-glass="macos"], :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready]) .aui-thread-root :is([data-streamdown="code-block"] > [data-streamdown="code-block-header"], [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"]):is([data-slot], [data-streamdown])::before,
+:is(html[data-glass="macos"], :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready]) .aui-thread-root :is([data-streamdown="code-block"] > [data-streamdown="code-block-header"], [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"]):is([data-slot], [data-streamdown])::after {
+  content: none;
+}
+@media screen {
+  :is(html[data-glass="macos"], :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready]) .aui-thread-root [data-under-bar][data-under-bar] {
+    mask: linear-gradient(to bottom, transparent calc(var(--bar-cut) + .25 * var(--bar-fade)), #000 calc(var(--bar-cut) + 1.5 * var(--bar-fade)), #000 calc(100% - var(--trace-fade-bottom, 0px)), transparent) repeat-x;
+    mask-clip: no-clip;
+    --bar-fade: calc(1rem * var(--ui-space-scale, 1));
+  }
+  :is(html[data-glass="macos"], :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready]) .aui-thread-root [data-code-held] [data-slot="reasoning-tail"][data-under-bar][data-under-bar] {
+    --bar-fade: 0px;
+  }
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,

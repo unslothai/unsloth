@@ -71,6 +71,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { IconActionButton } from "./icon-action-button";
+import { ACTION_BUTTON_CLASS, exceedsFoldCap, foldInPlace, markPinned, unpinBar, watchPinned } from "./code-block-expand";
 import {
   type CSSProperties,
   type ComponentProps,
@@ -84,6 +85,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { shallow } from "zustand/shallow";
 import { partsHaveRenderableRenderHtmlTool } from "@/components/assistant-ui/message-derived";
 import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
@@ -151,6 +153,9 @@ function ReasoningRoot({
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
+      const root = collapsibleRef.current;
+      const header = root?.querySelector("[data-slot=reasoning-header]");
+      if (!open && root && header) unpinBar(root, header);
       // Stops scroll anchoring moving the header as a long transcript opens.
       lockScroll();
       if (!isControlled) {
@@ -369,12 +374,13 @@ function ReasoningCopyButton({
   return (
     <IconActionButton
       label={copied ? "Copied" : "Copy reasoning"}
+      className={ACTION_BUTTON_CLASS}
       onClick={handleCopy}
     >
       {copied ? (
-        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3" />
+        <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.75} className="size-icon" />
       ) : (
-        <HugeiconsIcon icon={Copy01Icon} className="size-3" />
+        <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
       )}
     </IconActionButton>
   );
@@ -521,22 +527,39 @@ function ReasoningTail({
   useLayoutEffect(() => {
     const box = boxRef.current;
     const content = box?.firstElementChild;
-    if (!(capped && box && content)) {
-      box?.removeAttribute("data-more-below");
-      box?.removeAttribute("data-more-above");
-      return;
+    if (!(box && content)) return;
+    const markOverflow = () => {
+      const now = exceedsFoldCap(box);
+      if (now !== overflowing.current) {
+        overflowing.current = now;
+        onOverflowRef.current(now);
+      }
+    };
+    // Kept free when open too, so folding never rewraps.
+    const keepGutter = () => box.style.setProperty("--trace-gutter", `${box.offsetWidth - box.clientWidth}px`);
+    if (!capped) {
+      box.removeAttribute("data-more-below");
+      box.removeAttribute("data-more-above");
+      if (!expanded) return;
+      if (!box.style.getPropertyValue("--trace-gutter")) {
+        box.style.overflowY = "scroll";
+        box.style.scrollbarGutter = "stable";
+        keepGutter();
+        box.style.overflowY = box.style.scrollbarGutter = "";
+      }
+      const observer = new ResizeObserver(markOverflow);
+      observer.observe(content);
+      markOverflow();
+      return () => observer.disconnect();
     }
+    keepGutter();
     if (streaming) following.current = true;
     const below = () => box.scrollHeight - box.scrollTop - box.clientHeight;
     // Attributes, not state: a scroll must not re-render the trace.
     const markEdges = () => {
       box.toggleAttribute("data-more-below", below() > 1);
       box.toggleAttribute("data-more-above", box.scrollTop > 0);
-      const now = box.scrollHeight > box.clientHeight + 1;
-      if (now !== overflowing.current) {
-        overflowing.current = now;
-        onOverflowRef.current(now);
-      }
+      markOverflow();
     };
     const onResize = () => {
       if (streaming && following.current) box.scrollTop = box.scrollHeight;
@@ -571,17 +594,20 @@ function ReasoningTail({
       for (const type of READER_SCROLL_EVENTS) box.removeEventListener(type, onReader);
       box.removeEventListener("pointerdown", onPress);
     };
-  }, [capped, streaming]);
+  }, [capped, expanded, streaming]);
   return (
     <div
       ref={boxRef}
       data-slot="reasoning-tail"
       data-capped={capped ? "" : undefined}
       className={cn(
-        // Mask bleeds into side padding for list markers; expanded keeps the box so nothing rewraps.
+        // Mask bleeds into side padding for list markers.
         (capped || expanded) &&
-          "-ml-[calc(1.25rem*var(--ui-space-scale,1))] -mr-[calc(0.5rem*var(--ui-space-scale,1))] mt-2 min-w-0 overflow-x-hidden overflow-y-auto pl-[calc(1.25rem*var(--ui-space-scale,1))] pr-[calc(0.5rem*var(--ui-space-scale,1))] pb-3 [scrollbar-gutter:stable] [&>[data-slot=reasoning-text]]:pt-1",
-        capped && "max-h-[min(22rem,48vh)]",
+          "-ml-[calc(1.25rem*var(--ui-space-scale,1))] -mr-[calc(0.5rem*var(--ui-space-scale,1))] mt-2 min-w-0 [--fold-cap:min(22rem,48vh)] pl-[calc(1.25rem*var(--ui-space-scale,1))] pb-3 [&>[data-slot=reasoning-text]]:pt-1",
+        capped &&
+          "max-h-(--fold-cap) overflow-x-hidden overflow-y-auto pr-[calc(0.5rem*var(--ui-space-scale,1))] [scrollbar-gutter:stable]",
+        // No scroller: code bars inside stick to the chat.
+        expanded && "pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--trace-gutter,0px))]",
       )}
     >
       {children}
@@ -819,7 +845,7 @@ const ReasoningGroupBlock = ({
     setClosingCapped(cappedNow);
   }
   const capped = isOpen ? cappedNow : closingCapped;
-  const showExpand = isOpen && capped && (tailOverflowing || tailExpanded);
+  const showExpand = isOpen && capped && tailOverflowing;
 
   // Layout effect, so folded parts settle before the frame the user sees.
   const roundKey = reasoningRoundKey(messageId, endIndex);
@@ -857,6 +883,18 @@ const ReasoningGroupBlock = ({
   }, [foldLead, isOpen, roundKey]);
   useLayoutEffect(() => () => clearReasoningRound(roundKey), [roundKey]);
 
+  const headerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const header = headerRef.current;
+    const block = header?.parentElement;
+    if (!isOpen || !header || !block) return;
+    return watchPinned(
+      header,
+      () => block.querySelectorAll<HTMLElement>('[data-slot="reasoning-tail"], [data-slot="reasoning-end-rule"]'),
+      (pinned) => markPinned(header, pinned),
+    );
+  }, [isOpen]);
+
   const detachFromBottom = useDetachThreadFromBottom();
   const messageRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
@@ -866,7 +904,10 @@ const ReasoningGroupBlock = ({
   }, [detachFromBottom, messageRunning]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      if (open) detachIfComplete();
+      if (open) {
+        detachIfComplete();
+        setTailExpanded(true);
+      }
       setOverride(open);
     },
     [detachIfComplete],
@@ -877,6 +918,7 @@ const ReasoningGroupBlock = ({
       <div
         data-slot="reasoning-header"
         className="flex min-w-0 items-center gap-2"
+        ref={headerRef}
       >
         <ReasoningTrigger
           className="min-w-0"
@@ -887,19 +929,27 @@ const ReasoningGroupBlock = ({
           foldedToolCount={isOpen ? 0 : foldedToolCount}
         />
         {isOpen && (showExpand || !isReasoningStreaming) && (
-          <span className="ml-auto flex items-center gap-1 leading-none">
+          <span className="-my-1.5 mr-3 ml-auto flex items-center gap-1 leading-none">
             {showExpand && (
               <IconActionButton
                 label={tailExpanded ? "Collapse thinking" : "Expand thinking"}
+                className={ACTION_BUTTON_CLASS}
                 aria-expanded={tailExpanded}
-                onClick={() => {
-                  if (!tailExpanded) detachIfComplete();
-                  setTailExpanded(!tailExpanded);
+                onClick={(event) => {
+                  const next = !tailExpanded;
+                  detachIfComplete();
+                  const block = event.currentTarget.closest<HTMLElement>('[data-slot="reasoning-root"]');
+                  const bar = block?.querySelector("[data-slot=reasoning-header]");
+                  const body = block?.querySelector<HTMLElement>('[data-slot="reasoning-tail"]');
+                  const toggle = () => flushSync(() => setTailExpanded(next));
+                  if (block && bar && body) foldInPlace({ block, bar, body }, next, toggle);
+                  else toggle();
                 }}
               >
                 <HugeiconsIcon
                   icon={tailExpanded ? ArrowShrink01Icon : ArrowExpand01Icon}
-                  className="size-3"
+                  strokeWidth={1.75}
+                  className="size-icon"
                 />
               </IconActionButton>
             )}

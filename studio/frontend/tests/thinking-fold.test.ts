@@ -259,8 +259,8 @@ test("opening reasoning or tools detaches only after the reply stops running", (
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
   assert.match(reasoning, /messageRunning = useAuiState\(\s*\(\{ message \}\) => message\.status\?\.type === "running"/);
   assert.match(reasoning, /detachIfComplete = useCallback\(\(\) => \{\s*if \(!messageRunning\) detachFromBottom\(\);/);
-  assert.match(reasoning, /if \(open\) detachIfComplete\(\);/);
-  assert.match(reasoning, /if \(!tailExpanded\) detachIfComplete\(\);/);
+  assert.match(reasoning, /if \(open\) \{\s*detachIfComplete\(\);/);
+  assert.match(reasoning, /const next = !tailExpanded;\s*detachIfComplete\(\);/);
   for (const file of ["tool-group.tsx", "tool-fallback.tsx"]) {
     const source = readSrc(`components/assistant-ui/${file}`);
     assert.match(
@@ -283,7 +283,7 @@ test("the header row keeps its height when Copy appears", () => {
   // A bare span would take the paragraph line-height and push the label down when opened.
   assert.match(
     reasoning,
-    /<span className="ml-auto flex items-center gap-1 leading-none">/,
+    /<span className="-my-1\.5 mr-3 ml-auto flex items-center gap-1 leading-none">/,
   );
 });
 

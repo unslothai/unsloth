@@ -68,10 +68,10 @@ const tail = reasoning.slice(
 test("the box scrolls on its own with no border, its scrollbar always showing, close to the text", () => {
   assert.match(
     tail,
-    /\(capped \|\| expanded\) &&\s*"-ml-\[[^\]]+\] -mr-\[[^\]]+\] mt-2 min-w-0 overflow-x-hidden overflow-y-auto pl-\[[^\]]+\] pr-\[[^\]]+\] pb-3 \[scrollbar-gutter:stable\] \[&>\[data-slot=reasoning-text\]\]:pt-1"/,
+    /\(capped \|\| expanded\) &&\s*"-ml-\[[^\]]+\] -mr-\[[^\]]+\] mt-2 min-w-0 \[--fold-cap:min\(22rem,48vh\)\] pl-\[[^\]]+\] pb-3 \[&>\[data-slot=reasoning-text\]\]:pt-1"/,
   );
-  // Only the cap drops on expand: the box keeps its gutter, so the width holds.
-  assert.match(tail, /capped && "max-h-\[min\(22rem,48vh\)\]"/);
+  assert.match(tail, /capped &&\s*"max-h-\(--fold-cap\) overflow-x-hidden overflow-y-auto pr-\[[^\]]+\] \[scrollbar-gutter:stable\]"/);
+  assert.match(tail, /expanded && "pr-\[calc\([^\]]*var\(--trace-gutter,0px\)\)\]"/);
   assert.doesNotMatch(tail, /hover-scrollbar/);
   assert.doesNotMatch(tail, /\bborder\b|Expand thinking|overflow-y-clip/);
   assert.doesNotMatch(reasoning, /reasoning-show-full/);
@@ -79,7 +79,7 @@ test("the box scrolls on its own with no border, its scrollbar always showing, c
 });
 
 test("the header's expand button lifts the cap for the round and appears only when the box overflows", () => {
-  assert.match(reasoning, /const showExpand = isOpen && capped && \(tailOverflowing \|\| tailExpanded\);/);
+  assert.match(reasoning, /const showExpand = isOpen && capped && tailOverflowing;/);
   assert.match(reasoning, /label=\{tailExpanded \? "Collapse thinking" : "Expand thinking"\}/);
   assert.match(reasoning, /icon=\{tailExpanded \? ArrowShrink01Icon : ArrowExpand01Icon\}/);
   assert.match(reasoning, /capped=\{capped && !tailExpanded\}/);
@@ -116,4 +116,9 @@ test("each edge fades only while more is past it, set without a re-render", () =
   assert.match(css, /linear-gradient\(#000, #000\);\s*mask-size: 100% 100%, calc\(1rem \* var\(--ui-space-scale, 1\)\) 100%;\s*mask-position: 0 0, right;/);
   assert.match(reasoning, /capped \? "mt-2" : "mt-6", "mb-2 border-border border-t"/);
   assert.doesNotMatch(tail, /setState|useState/);
+});
+
+test("opening a trace by hand shows all of it", () => {
+  assert.match(tail, /if \(!box\.style\.getPropertyValue\("--trace-gutter"\)\) \{\s*box\.style\.overflowY = "scroll";\s*box\.style\.scrollbarGutter = "stable";\s*keepGutter\(\);/);
+  assert.match(reasoning, /if \(open\) \{\s*detachIfComplete\(\);\s*setTailExpanded\(true\);\s*\}\s*setOverride\(open\);/);
 });

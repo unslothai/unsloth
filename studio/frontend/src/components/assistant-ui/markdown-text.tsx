@@ -121,7 +121,7 @@ import {
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 import { createCodePlugin } from "./code-plugin";
-import { setCodeBlockExpanded } from "./code-block-expand";
+import { ACTION_BUTTON_CLASS, exceedsFoldCap, markCodePinned, setCodeBlockExpanded, watchPinned } from "./code-block-expand";
 import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
@@ -639,8 +639,6 @@ const STREAMDOWN_ALLOWED_TAGS = {
 const COPY_RESET_MS = 2000;
 const ACTION_PANEL_CLASS =
   "pointer-events-auto flex shrink-0 items-center gap-1";
-const ACTION_BUTTON_CLASS =
-  "aui-chat-icon-btn flex size-8 cursor-pointer items-center justify-center rounded-full text-chat-icon-fg transition-all hover:bg-chat-icon-bg-hover hover:text-chat-icon-fg-hover disabled:cursor-not-allowed disabled:opacity-50";
 
 type MermaidFence =
   | { open: true }
@@ -776,13 +774,13 @@ export function CodeBlockActions({
       (typeof document !== "undefined" && document.documentElement.hasAttribute("data-code-wrap")),
   );
   const wrapLabel = wrapped ? "Disable word wrap" : "Enable word wrap";
-  const [expanded, setExpanded] = useState(() => remembered?.expanded ?? false);
+  const [expanded, setExpanded] = useState(() => remembered?.expanded ?? true);
   // biome-ignore lint/correctness/useExhaustiveDependencies: restores a remembered view once, on mount
   useLayoutEffect(() => {
     const wrapper = actionsRef.current?.parentElement;
-    if (!wrapper || !remembered) return;
-    if (remembered.wrapped !== undefined) wrapper.setAttribute("data-wrap", remembered.wrapped ? "on" : "off");
-    if (remembered.expanded) wrapper.toggleAttribute("data-code-expanded", true);
+    if (!wrapper || !wrappable) return;
+    if (remembered?.wrapped !== undefined) wrapper.setAttribute("data-wrap", remembered.wrapped ? "on" : "off");
+    wrapper.toggleAttribute("data-code-expanded", expanded);
   }, []);
   const [overflowing, setOverflowing] = useState(false);
   useEffect(() => {
@@ -791,8 +789,7 @@ export function CodeBlockActions({
     const check = () => {
       const body = wrapper.querySelector<HTMLElement>('[data-streamdown="code-block-body"]');
       wrapper.toggleAttribute("data-scrolls-x", body !== null && body.scrollWidth > body.clientWidth + 1);
-      if (wrapper.hasAttribute("data-code-expanded")) return;
-      setOverflowing(body !== null && body.scrollHeight > body.clientHeight + 1);
+      setOverflowing(body !== null && exceedsFoldCap(body));
     };
     // A capped body's code can change without the wrapper resizing, so recheck on hover.
     const observer = new ResizeObserver(check);
@@ -803,6 +800,16 @@ export function CodeBlockActions({
       observer.disconnect();
       wrapper.removeEventListener("pointerenter", check);
     };
+  }, [wrappable]);
+  useEffect(() => {
+    const block = actionsRef.current?.parentElement;
+    const bar = actionsRef.current?.firstElementChild;
+    if (!wrappable || !block || !(bar instanceof HTMLElement)) return;
+    return watchPinned(
+      bar,
+      () => block.querySelectorAll<HTMLElement>('[data-streamdown="code-block-body"]'),
+      (pinned) => markCodePinned(block, pinned),
+    );
   }, [wrappable]);
   const detachFromBottom = useDetachThreadFromBottom();
   const expandLabel = expanded ? "Collapse code" : "Expand code";
@@ -830,7 +837,7 @@ export function CodeBlockActions({
         >
           <HugeiconsIcon icon={wrapped ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-icon" />
         </button>}
-        {wrappable && (overflowing || expanded) && <button
+        {wrappable && overflowing && <button
           type="button"
           className={ACTION_BUTTON_CLASS}
           title={expandLabel}

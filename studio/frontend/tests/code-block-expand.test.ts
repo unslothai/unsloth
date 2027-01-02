@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { setCodeBlockExpanded } from "../src/components/assistant-ui/code-block-expand.ts";
+import { exceedsFoldCap, setCodeBlockExpanded, unpinBar, watchPinned } from "../src/components/assistant-ui/code-block-expand.ts";
 import { part } from "./helpers/chat-host.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -87,4 +87,80 @@ test("the bar of a code block follows the chat's scroll on screen", () => {
   assert.match(css, /@media screen \{\s*\.aui-thread-root \[data-streamdown="code-block"\] \{\s*overflow: clip;/);
   assert.match(css, /\[data-streamdown="code-block-header"\] \{\s*position: sticky;/);
   assert.match(css, /\[data-code-block-actions="pinned"\] > div \{\s*position: sticky;/);
+});
+
+test("code blocks start open, and only one taller than the folded box can be collapsed", () => {
+  assert.match(readSrc("components/assistant-ui/markdown-text.tsx"), /useState\(\(\) => remembered\?\.expanded \?\? true\);/);
+  Object.assign(globalThis, { getComputedStyle: () => ({ getPropertyValue: () => "512px" }) });
+  const exceeds = (scrollHeight: number) => exceedsFoldCap({ scrollHeight, clientHeight: scrollHeight } as HTMLElement);
+  assert.deepEqual([exceeds(2600), exceeds(60)], [true, false]);
+});
+
+test("closing under a pinned bar leaves the bar in place, and an unpinned one does not scroll", () => {
+  const moves: number[] = [];
+  const at = (top: number) => ({ getBoundingClientRect: () => ({ top }) });
+  const viewport = { overflowY: "auto", scrollBy: ({ top }: { top: number }) => moves.push(top) };
+  Object.assign(globalThis, { getComputedStyle: (node: { overflowY: string }) => node });
+  const block = (top: number) => ({ ...at(top), parentElement: viewport }) as unknown as HTMLElement;
+  unpinBar(block(-890), at(86) as unknown as Element);
+  unpinBar(block(210), at(210) as unknown as Element);
+  assert.deepEqual(moves, [-976]);
+});
+
+test("over a wallpaper the text under a stuck bar is masked, a step ahead while scrolling, until a jump below", async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const saved = [globals.IntersectionObserver, globals.getComputedStyle, globals.document];
+  let see!: (entries: unknown[]) => void;
+  globals.IntersectionObserver = class {
+    constructor(callback: typeof see) {
+      see = callback;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  globals.getComputedStyle = (node: unknown) => node;
+  globals.document = { documentElement: { dataset: {} } };
+  let onScroll: (() => void) | undefined;
+  const scroller = {
+    overflowY: "auto",
+    scrollTop: 100,
+    addEventListener: (_type: string, listener: () => void) => void (onScroll = listener),
+    removeEventListener: () => void (onScroll = undefined),
+  };
+  let wallpaper: object | null = {};
+  const bar = {
+    parentElement: scroller,
+    getBoundingClientRect: () => ({ top: 44, bottom: 68 }),
+    closest: (selector: string) => (selector.includes("wallpaper") ? wallpaper : null),
+  };
+  let covered = false;
+  let cut = "";
+  const box = {
+    getBoundingClientRect: () => ({ top: 168 - scroller.scrollTop }),
+    toggleAttribute: (_name: string, on: boolean) => void (covered = on),
+    style: { setProperty: (_name: string, value: string) => void (cut = value) },
+  };
+  const at = (top: number, intersectionRatio: number) => ({ intersectionRatio, boundingClientRect: { top }, rootBounds: { top: 45 } });
+  const seen: unknown[] = [];
+  try {
+    const stop = watchPinned(bar as unknown as HTMLElement, () => [box as unknown as HTMLElement], (pinned) => seen.push(pinned));
+    scroller.scrollTop = 300;
+    see([at(44, 0.96)]);
+    assert.deepEqual([covered, cut], [true, "200px"]);
+    scroller.scrollTop = 340;
+    onScroll?.();
+    assert.equal(cut, "280px");
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    assert.equal(cut, "240px");
+    wallpaper = null;
+    onScroll?.();
+    assert.equal(covered, false);
+    see([at(20, 0.4)]);
+    see([at(-900, 0), at(5000, 1)]);
+    assert.deepEqual(seen, ["held", "passing", null]);
+    assert.equal(onScroll, undefined);
+    stop();
+  } finally {
+    [globals.IntersectionObserver, globals.getComputedStyle, globals.document] = saved;
+  }
 });
