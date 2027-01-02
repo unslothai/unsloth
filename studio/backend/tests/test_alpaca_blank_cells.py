@@ -344,3 +344,19 @@ def test_an_eval_set_follows_its_training_set():
     assert shows(topics) and not shows(topics, rows(topics * 3))
     assert not shows(topics * 3) and shows(topics * 3, rows(texts))
     assert shows(texts, rows(texts, input = "")) and not shows(topics * 3, rows(texts, input = ""))
+
+
+@pytest.mark.parametrize("name", ["passage", "Article", "paragraph", "document", "context"])
+def test_an_eval_set_can_name_its_text_differently(name):
+    def rows(**more):
+        return Dataset.from_list([{"instruction": "Who won?", "output": "A", **more}])
+
+    train = rows(context = "A beat B.")
+    shown = format_dataset(rows(**{name: "C beat D."}), train_dataset = train)["dataset"]
+    assert shown["input"][0] == "C beat D."
+    numbers = format_dataset(rows(**{name: 123}), train_dataset = train)["dataset"]
+    assert numbers["input"][0] == "123"
+    # Two texts do not say which one is meant, and a training set without a text gives none.
+    both = rows(passage = "C beat D.", article = "E beat F.")
+    for evals, trained in ((both, train), (rows(**{name: "C beat D."}), rows())):
+        assert "input" not in format_dataset(evals, train_dataset = trained)["dataset"].column_names

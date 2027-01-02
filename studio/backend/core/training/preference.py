@@ -674,7 +674,9 @@ def build_preference_dataset(
         if context not in cols.values() and text_pair:
             cols["context"] = context
     elif asked in READING_PROMPTS and len(dataset):
-        text = reading_column(dataset, cols.values())
+        # Two pairs can share the chosen reply and differ in the rejected one.
+        used = [name for role, name in cols.items() if role != "rejected"]
+        text = reading_column(dataset, used)
         question = dataset.select_columns([cols["prompt"]])[0][cols["prompt"]]
         if text is not None and isinstance(question, (str, type(None))):
             cols["context"] = text

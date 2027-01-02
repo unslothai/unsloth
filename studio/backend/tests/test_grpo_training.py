@@ -4084,6 +4084,39 @@ def test_grpo_leaves_ids_links_and_topics_out_of_the_prompt(cells):
     assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
 
 
+def _task(text, number, answer):
+    return {"context": text, "question": f"Compute {number}", "answer": str(answer)}
+
+
+def test_grpo_keeps_a_short_text_that_changes_the_answer():
+    tasks = [_task(t, n, k * n) for n in (7, 8) for t, k in (("Double", 2), ("Triple", 3))]
+    train, selector, _ = _grpo_module().build_prompt_dataset(_dataset(tasks * 3))
+    assert selector == ("context", "question")
+    prompts = [p[-1]["content"] for p in train["prompt"][:2]]
+    assert prompts == ["Double\n\nCompute 7", "Triple\n\nCompute 7"]
+    # A yes or no comes back beside other texts.
+    facts = [("Alice won", "yes"), ("Betty won", "no"), ("Carl won", "no")]
+    rows = [{"context": c, "question": "Did Alice win?", "answer": a} for c, a in facts * 3]
+    assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # The same answers under both topics, few questions that come back, answers that vary by themselves.
+        [_task(t, n, n) for n in range(4) for t in ("family", "travel")],
+        [_task(t, n, n) for n, t in enumerate(["family", "travel"] * 6)]
+        + [_task("family", 50, 1), _task("travel", 50, 2)],
+        [_task(t, 1, a) for t in ("family", "travel") for a in (1, 2, 3)],
+        # Ids are never read.
+        [_task(f"id_{i}", 1, i) for i in range(6)],
+    ],
+    ids = ["same answers", "few questions", "varied answers", "ids"],
+)
+def test_grpo_still_leaves_topics_out_when_questions_come_back(rows):
+    assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == "question"
+
+
 @pytest.mark.parametrize("head, shown", [(None, True), ("", True), ("family", False)])
 def test_grpo_finds_a_text_after_many_empty_rows(head, shown):
     cells = [head] * 10_100 + ["A beat B."]

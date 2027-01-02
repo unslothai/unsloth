@@ -1810,7 +1810,30 @@ _PROMPT_PREFIXES = ("instruction", *_OPTION_CONTEXTS, "document")
 _CHOICE_COLUMNS = ("choices", "options")
 
 
-def _holds_texts(dataset, column: str) -> bool:
+def _changes_answers(dataset, column: str, asked: str, answers: list[str]) -> bool:
+    """Whether most rows ask a question that has other answers beside other texts, as "Double" and "Triple"
+    beside "Compute 7": without the text their prompts would be equal and contradict each other."""
+    questions: dict = {}
+    seen = 0
+    for batch in dataset.select_columns(list({column, asked, *answers})).iter(100):
+        given = zip(*(batch[name] for name in answers))
+        for text, question, answer in zip(batch[column], batch[asked], given):
+            texts = questions.setdefault(str(question).strip(), {})
+            texts.setdefault(str(text or "").strip(), []).append(str(answer))
+            seen += 1
+        if seen >= 10_000:
+            break
+    changed = 0
+    for texts in questions.values():
+        found = [set(given) for given in texts.values()]
+        kinds, each = len(set().union(*found)), sum(map(len, found))
+        # Either no answer comes back beside another text, or every text has just one.
+        if len(found) > 1 and kinds > 1 and each in (kinds, len(found)):
+            changed += sum(map(len, texts.values()))
+    return 2 * changed > seen
+
+
+def _holds_texts(dataset, column: str, asked: str, answers: list[str]) -> bool:
     """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
     topics, rows, seen = set(), 0, 0
     streams = not hasattr(dataset, "__len__")
@@ -1833,7 +1856,9 @@ def _holds_texts(dataset, column: str) -> bool:
             rows += 1
         if seen >= 10_000:
             break
-    return 2 * len(topics) > rows
+    if 2 * len(topics) > rows:
+        return True
+    return bool(topics and answers) and _changes_answers(dataset, column, asked, answers)
 
 
 def reading_column(
@@ -1841,17 +1866,22 @@ def reading_column(
     used: Iterable[Optional[str]],
     columns: Optional[Iterable[str]] = None,
 ) -> Optional[str]:
+    """`used` is the prompt column and then the columns with the answers."""
+    asked, *answers = used = list(used)
+    answers = [name for name in answers if name]
     by_name = {c.lower(): c for c in columns or dataset.column_names}
     context = by_name.get("context")
     if context is not None and context in used:
         return None
-    if context is not None and _holds_texts(dataset, context):
+    if context is not None and _holds_texts(dataset, context, asked, answers):
         return context
     names = {name for name in by_name if by_name[name] not in used and name != "context"}
     found = [by_name[name] for name in ("passage", "article") if name in names]
     if not any(c in by_name for c in _OPTION_CONTEXTS if c not in ("context", "paragraph")):
         found = [by_name[name] for name in ("paragraph", "document") if name in names][:1]
-    return found[0] if len(found) == 1 and _holds_texts(dataset, found[0]) else None
+    if len(found) == 1 and _holds_texts(dataset, found[0], asked, answers):
+        return found[0]
+    return None
 
 
 class _ChoicePrompt(tuple):

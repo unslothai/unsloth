@@ -571,6 +571,10 @@ def test_evaluation_needs_scores_exactly_when_the_training_has_them(
         ({"label": [-1.0, 0.3, 1.0]}, {"score": [0.2, 0.7, 0.9]}, True),
         ({"label": [0.1, 1.0000001192092896, 0.5]}, {"score": [0.2, 0.7, 0.9]}, True),
         ({"score": [0.1, 0.9, 0.5]}, {"label": [0, 1, 2]}, False),
+        # A small file can hold one score only.
+        ({"score": [0.1, 0.9, 0.5]}, {"label": [1.0, 1.0]}, True),
+        ({"label": [0.1, 0.9, 0.5]}, {"scores": [0.0]}, True),
+        ({"score": [0.1, 0.9, 0.5]}, {"label": [4, 4]}, False),
     ],
 )
 def test_the_evaluation_file_can_name_its_scores_differently(
