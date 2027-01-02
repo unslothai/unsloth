@@ -8,7 +8,7 @@ import type { ToolSource } from "@/features/images/lib/tool-source";
 export type ImageEditTool = "transform" | "inpaint" | "extend" | "upscale" | "reference";
 
 // The Images page may mount later or sit off-route, so the source waits here until taken.
-interface ImageEditSource {
+export interface ImageEditSource {
   dataUrl: string;
   galleryId?: string;
   tool?: ImageEditTool;

@@ -7,7 +7,7 @@ import test from "node:test";
 import type { ViewerEditDraft } from "../src/components/media-viewer-place.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-async function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video = false, viewer = "", draft = undefined as ViewerEditDraft | undefined } = {}) {
+async function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video = false, viewer = "", draft = undefined as ViewerEditDraft | undefined, onFit = undefined as (() => void) | undefined } = {}) {
   const drafts: unknown[] = [];
   let closed = false;
   const started: unknown[] = [];
@@ -31,7 +31,10 @@ async function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "",
     "@/lib/image-fit": {
       MAX_UPLOAD_IMAGE_SIDE: 4096,
       blobToDataUrl: async () => "data:image/png;base64,AAAA",
-      fitImageDataUrl: async (dataUrl: string) => `${dataUrl}#fit`,
+      fitImageDataUrl: async (dataUrl: string) => {
+        onFit?.();
+        return `${dataUrl}#fit`;
+      },
     },
     "@/lib/native-files": {},
     "@/lib/toast": { toast: { error: (title: unknown) => errors.push(title) } },
@@ -116,6 +119,22 @@ test("a failed or stale marked copy leaves the viewer open and starts no edit", 
     assert.equal(result.closed, false);
     assert.deepEqual(result.errors, fail ? ["library.toast.editImageFailed"] : []);
   }
+  let current = true;
+  let prepared = false;
+  const result = await editLibraryImageWith({
+    viewer: "chat",
+    onFit: () => { current = false; },
+    draft: {
+      prompt: "Here", current: () => current,
+      prepare: async () => {
+        prepared = true;
+        return { marked: "late", instruction: "Here", title: "Here" };
+      },
+    },
+  });
+  assert.equal(prepared, false);
+  assert.deepEqual(result.offered, []);
+  assert.equal(result.closed, false);
 });
 
 test("Edit image hands the fitted image to the Images page and opens it", async () => {

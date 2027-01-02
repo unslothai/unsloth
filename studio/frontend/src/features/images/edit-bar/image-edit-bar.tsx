@@ -502,23 +502,27 @@ export default function ImageEditBar({
 
   const written = useMemo(() => pins.filter((pin) => pin.text.trim()), [pins]);
   const ready = text.trim() !== "" || written.length > 0;
+  const editTitle = useMemo(
+    () => [text.trim(), ...written.map((pin) => pin.text.trim())].filter(Boolean).join(", "),
+    [text, written],
+  );
   const prepareMarks = useMemo(() => {
     if (!ready || (!marks.length && !written.length)) return;
     return async (picture: HTMLCanvasElement) => ({
       marked: await toDataUrl(withMarks(picture, marks, written)),
       instruction: describePrompt(text, { drawn: marks.length > 0, pins: written }),
-      title: [text.trim(), ...written.map((pin) => pin.text.trim())].filter(Boolean).join(", "),
+      title: editTitle,
     });
-  }, [ready, marks, written, text]);
+  }, [ready, marks, written, text, editTitle]);
   useImperativeHandle(draftRef, () => {
     const draft: ViewerEditDraft = {
-      prompt: text,
+      prompt: written.length ? editTitle : text,
       references: urls,
       current: () => draftRef.current === draft,
       prepare: prepareMarks && (async (blob) => prepareMarks(onWhite(await openPicture(blob)))),
     };
     return draft;
-  }, [itemKey, draftRef, text, urls, prepareMarks]);
+  }, [itemKey, draftRef, text, editTitle, written.length, urls, prepareMarks]);
   const describe = () => {
     if (busy) return;
     if (!ready) {

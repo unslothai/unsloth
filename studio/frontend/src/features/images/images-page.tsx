@@ -4950,7 +4950,7 @@ export function ImagesPage({
       if (target) setWorkflow(target);
       const next = target ?? "edit";
       const marked = next === "edit" || next === "reference" ? notes : undefined;
-      const instruction = marked?.instruction ?? text;
+      const instruction = marked?.instruction ?? notes?.title ?? text;
       const before = latestPrompts.current[next];
       const hasText = instruction.trim() !== "";
       const replaceText = hasText && before !== instruction;
@@ -9552,7 +9552,7 @@ export function ImagesPage({
                     <PanelField
                       label="Localize"
                       hint={viewerEdit
-                        ? "The restored notes already mark where to edit. Replace the text to use this instead."
+                        ? "The notes on the picture already mark where to edit. Replace the text to use this instead."
                         : "Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."}
                     >
                       <Select

@@ -288,7 +288,7 @@ test("the full editor keeps the annotated input and its instructions together on
         source = { image, galleryId, picked, viewerEdit };
       },
     });
-    apply("clean", "abc", undefined, notes.title, [], notes);
+    apply("clean", "abc", undefined, "", [], notes);
     assert.equal(words, tool === "transform" ? notes.title : notes.instruction);
     assert.deepEqual(source, { image: "clean", galleryId: "abc", picked: true, viewerEdit: tool === "transform" ? undefined : notes });
     if (tool === "transform") continue;
@@ -316,6 +316,10 @@ test("marks sent to a model that cannot edit are there once an edit model is loa
   const notes = { marked: "circled left", instruction: "At pin 1: Red\n\nThe marks show where.", title: "Red" };
   const words: Words = { create: "", edit: "" };
   const sources = new ToolSources();
+  const style = { image: "style", galleryId: "s" };
+  sources.put("reference", style, true);
+  sources.put("edit", { image: "older", galleryId: "old" }, true);
+  sources.open("create");
   handler<Run>("features/images/images-page.tsx", "applyEditSource", {
     isWorkflowEnabled: (id: string) => id === "create",
     PICTURE_TOOLS,
@@ -326,8 +330,9 @@ test("marks sent to a model that cannot edit are there once an edit model is loa
       sources.put("create", { image, galleryId, viewerEdit }, picked);
     },
   })("clean", "abc", undefined, "", [], notes);
-  sources.open("edit");
+  assert.equal(sources.open("edit"), null);
   assert.deepEqual(sources.own("edit"), { image: "clean", galleryId: "abc", viewerEdit: notes });
+  assert.deepEqual(sources.own("reference"), style);
   assert.equal(words.edit, notes.instruction);
 });
 
@@ -337,8 +342,9 @@ test("the viewer prepares only marks with an instruction and skips empty pins", 
     const pins = labels.map((text, i) => ({ id: i + 1, text }));
     const written = handler<Run>(bar, "written", { pins })();
     const ready = handler<boolean>(bar, "ready", { text, written });
+    const editTitle = handler<Run>(bar, "editTitle", { text, written })();
     return handler<Run>(bar, "prepareMarks", {
-      text, marks, written, ready, describePrompt,
+      text, marks, written, ready, editTitle, describePrompt,
       withMarks: (source: string, strokes: string[], notes: typeof pins) =>
         [source, ...strokes, ...notes.map((pin) => pin.id)].join(" "),
       toDataUrl: (image: string) => image,

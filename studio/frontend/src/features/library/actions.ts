@@ -4,7 +4,6 @@
 import type { useNavigate } from "@tanstack/react-router";
 import { zipSync } from "fflate";
 import type { ViewerEditDraft } from "@/components/media-viewer-place";
-import type { ToolSource } from "@/features/images/lib/tool-source";
 import { usePlatformStore } from "@/config/env";
 import {
   isTtsAudioType,
@@ -20,7 +19,7 @@ import {
   requestModelConfigHandoff,
 } from "@/features/model-picker";
 import { translate } from "@/i18n";
-import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
+import { type ImageEditSource, type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { MAX_AUDIO_SIZE } from "@/lib/audio-utils";
 import { isTauri } from "@/lib/api-base";
@@ -252,7 +251,7 @@ function newestEdit(): () => boolean {
 
 async function openImage(
   read: () => Promise<Blob>,
-  use: (dataUrl: string, viewerEdit?: ToolSource["viewerEdit"]) => void,
+  use: (dataUrl: string, viewerEdit?: ImageEditSource["viewerEdit"]) => void,
   current = newestEdit(),
   draft?: ViewerEditDraft,
 ): Promise<void> {
@@ -262,6 +261,7 @@ async function openImage(
     const blob = await read();
     if (!active()) return;
     const dataUrl = await fitImageDataUrl(await blobToDataUrl(blob), MAX_UPLOAD_IMAGE_SIDE);
+    if (!active()) return;
     const viewerEdit = draft?.prepare ? await draft.prepare(blob) : undefined;
     if (active()) use(dataUrl, viewerEdit);
   } catch (error) {
