@@ -827,21 +827,45 @@ def _prepare_encoder_lora(peft_model):
 
 
 def _attach_adapter(st_model, model_name, **hub_kwargs):
-    from peft import PeftModel
+    from peft import PeftModel, load_peft_weights, set_peft_model_state_dict
+    from peft.utils.other import ModulesToSaveWrapper
 
     peft_model = PeftModel.from_pretrained(
         st_model[0].auto_model, model_name, is_trainable = True, **hub_kwargs
     )
+    base = peft_model.get_base_model()
+    wrappers = {n: m for n, m in base.named_modules() if isinstance(m, ModulesToSaveWrapper)}
+    saved = None
+    if any(
+        p.dtype in (torch.float16, torch.bfloat16)
+        for m in wrappers.values()
+        for p in m.original_module.parameters()
+    ):
+        saved = load_peft_weights(model_name, device = "cpu", **hub_kwargs)
+        table = base.get_input_embeddings()
+        for name, module in wrappers.items():
+            weight = saved.get(f"base_model.model.{name}.weight")
+            if module is table and weight is not None and weight.dtype == torch.float32:
+                base._need_to_train_embeddings = True
     _prepare_encoder_lora(peft_model)
+    if saved:
+        # PEFT rounded the trained float32 copies to the base's 16 bits.
+        set_peft_model_state_dict(peft_model, saved)
     _set_encoder(st_model[0], peft_model)
 
 
 def _bare_encoder(transformer_module):
     from peft import PeftModel
+    from peft.utils.other import ModulesToSaveWrapper
 
     encoder = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
     if isinstance(encoder, PeftModel):
+        modules = encoder.get_base_model().named_modules()
+        frozen = {n: m.original_module for n, m in modules if isinstance(m, ModulesToSaveWrapper)}
         encoder = encoder.unload()
+        # PEFT < 0.22 leaves the trained float32 copies in the model, which 16-bit layers refuse.
+        for name, module in frozen.items():
+            encoder.set_submodule(name, module)
         encoder.__dict__.pop("peft_config", None)
         _set_encoder(transformer_module, encoder)
     return encoder
@@ -3914,6 +3938,15 @@ def _patch_sentence_transformer_trainer():
     patch_train_dataloader(SentenceTransformerTrainer)
 
 
+def _takes_state_of(module, fresh):
+    """Has weights, and they are all that can differ from `fresh`."""
+    shapes, settings = (
+        [{k: v.shape for k, v in m.state_dict().items()} for m in (module, fresh)],
+        [getattr(m, "get_config_dict", dict)() for m in (module, fresh)],
+    )
+    return bool(shapes[0]) and shapes[0] == shapes[1] and settings[0] == settings[1]
+
+
 def _patch_st_trainer_load_from_checkpoint():
     try:
         from sentence_transformers import SentenceTransformerTrainer
@@ -4024,6 +4057,11 @@ def _patch_st_trainer_load_from_checkpoint():
             fresh = module_cls.load(module_dir)
             if not isinstance(fresh, module_cls):
                 raise RuntimeError(f"Unsloth: Module {idx} reload returned wrong type.")
+            # A second train() keeps its optimizer, which holds the parameters of the module that is there.
+            if _takes_state_of(module, fresh):
+                module.load_state_dict(fresh.state_dict())
+                restored.add(idx)
+                continue
             # Parameterless modules (Pooling, Normalize) make next(module.parameters()) raise StopIteration.
             try:
                 fresh.to(self.model.device)

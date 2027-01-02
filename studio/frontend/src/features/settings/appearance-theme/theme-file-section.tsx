@@ -21,6 +21,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
+import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -155,7 +156,8 @@ function ExportForm({
       });
       if (!result) return; // Cancelled: keep the dialog and what was typed.
       onClose();
-      toast.success(t(`${K}.exported`, { name: result.fileName }));
+      if (!isTauri)
+        toast.success(t(`${K}.exported`, { name: result.fileName }));
       if (result.backgroundOmitted)
         toast.warning(t(`${K}.exportBackgroundOmitted`));
     } catch {

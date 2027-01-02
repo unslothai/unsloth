@@ -323,6 +323,7 @@ from models import (
 from models.models import (
     AddScanFolderRequest,
     BrowseEntry,
+    BrowseFile,
     BrowseFoldersResponse,
     BrowsePlace,
     ExportSizeResponse,
@@ -1135,6 +1136,14 @@ def browse_folders(
         True,
         description = "Probe each folder for model files. Pickers that do not show the hint turn it off.",
     ),
+    files: Annotated[
+        str,
+        Query(
+            max_length = 200,
+            pattern = r"^(?:\.[a-z0-9]+(?:,\.[a-z0-9]+)*)?$",
+            description = "Also list files with these endings, e.g. `.jsonl,.csv`. Owner's UI only.",
+        ),
+    ] = "",
 ):
     """List immediate subdirectories of *path* for the Custom Folders picker.
 
@@ -1157,7 +1166,14 @@ def browse_folders(
     path, managed, media_roots, drive_roots, allowed_roots = _browse_scope(path)
     target = _resolve_logged_browse_target(path, allowed_roots)
 
+    endings = tuple(files.split(",")) if files else ()
+    if endings:
+        from utils.account_context import via_api_key_context
+        account_access.require_installation_owner()
+        if via_api_key_context():
+            raise HTTPException(status_code = 403, detail = "Files are listed in the Unsloth UI.")
     names: list[str] = []
+    found: list[BrowseFile] = []
     truncated = False
     visited = 0
     try:
@@ -1181,15 +1197,22 @@ def browse_folders(
                 if visited > _BROWSE_VISIT_CAP:
                     truncated = True
                     break
+                name = child.name
                 try:
-                    if not child.is_dir():
+                    is_dir = child.is_dir()
+                    if not is_dir and not (
+                        endings and name.lower().endswith(endings) and child.is_file()
+                    ):
                         continue
+                    size = 0 if is_dir else child.stat().st_size
                 except OSError:
                     continue
-                name = child.name
                 if name.startswith(".") and not show_hidden:
                     continue
                 if contains_sensitive_path_component(name):
+                    continue
+                if not is_dir:
+                    found.append(BrowseFile(name = name, size_bytes = size))
                     continue
                 try:
                     resolved_child = os.path.realpath(child.path)
@@ -1210,9 +1233,10 @@ def browse_folders(
         truncated = True
 
     names.sort(key = str.lower)
-    if len(names) > _BROWSE_ENTRY_CAP:
+    found.sort(key = lambda file: file.name.lower())
+    if max(len(names), len(found)) > _BROWSE_ENTRY_CAP:
         truncated = True
-        del names[_BROWSE_ENTRY_CAP:]
+        del names[_BROWSE_ENTRY_CAP:], found[_BROWSE_ENTRY_CAP:]
     entries = [
         BrowseEntry(
             name = name,
@@ -1291,6 +1315,7 @@ def browse_folders(
         current = str(target),
         parent = parent,
         entries = entries,
+        files = found,
         suggestions = [place.path for place in places],
         places = places,
         truncated = truncated,

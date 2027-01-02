@@ -528,26 +528,83 @@ def test_streaming_rejects_split_instructions(field, value):
     assert "plain split name" in detail
 
 
-def test_streaming_start_rejects_local_datasets():
+_S3 = {"bucket": "b", "access_key_id": "k", "secret_access_key": "s", "region": "us-east-1"}
+
+
+@pytest.mark.parametrize(
+    "overrides, status, detail",
+    [
+        ({"hf_dataset": "org/dataset"}, 400, "either hf_dataset or local_datasets"),
+        ({"local_datasets": []}, 400, "either hf_dataset or local_datasets"),
+        ({"s3_config": _S3}, 400, "S3"),
+        ({"is_dataset_image": True}, 400, "vision"),
+        ({"is_dataset_audio": True}, 400, "audio"),
+        ({"is_embedding": True}, 400, "embedding"),
+        ({"max_steps": 0}, 422, "max_steps"),
+        ({"train_on_completions": True}, 422, "train_on_completions"),
+        ({"eval_steps": 0.1}, 422, "separate local_eval_datasets"),
+        ({"eval_steps": 0.1, "local_eval_datasets": ["train"]}, 422, "separate local_eval"),
+        ({"eval_steps": 0.1, "local_eval_datasets": ["eval"]}, None, None),
+        ({}, None, None),
+    ],
+)
+def test_streaming_start_of_a_local_dataset(tmp_path, overrides, status, detail):
     training_route = _load_route_module(
-        "training_route_module_for_streaming_local_datasets_test",
-        "routes/training.py",
+        "training_route_module_for_streaming_local_datasets_test", "routes/training.py"
     )
+    files = {name: str(tmp_path / f"{name}.jsonl") for name in ("train", "eval")}
+    for path in files.values():
+        Path(path).write_text('{"text": "a"}\n')
     request = TrainingStartRequest(
-        model_name = "unsloth/test",
-        training_type = "LoRA/QLoRA",
-        hf_dataset = "org/dataset",
-        format_type = "chatml",
-        dataset_streaming = True,
-        max_steps = 10,
+        **{
+            "model_name": "unsloth/test",
+            "training_type": "LoRA/QLoRA",
+            "format_type": "chatml",
+            "dataset_streaming": True,
+            "max_steps": 10,
+            "local_datasets": [files["train"]],
+            **overrides,
+            "local_eval_datasets": [
+                files[name] for name in overrides.get("local_eval_datasets", [])
+            ],
+        }
     )
-    # Bypass Pydantic's local-path validation by injecting directly after construction.
-    object.__setattr__(request, "local_datasets", ["/some/local/file.jsonl"])
+    paths = patch.object(training_route, "resolve_dataset_path", new = Path)
+    if status is not None:
+        with paths, patch("core.training.s3_dataset.boto3_available", return_value = True):
+            exc_info = _shared_setup_1(request, training_route)
+        assert exc_info.value.status_code == status
+        assert detail in exc_info.value.detail
+        return
 
-    exc_info = _shared_setup_1(request, training_route)
+    captured = {}
+    backend = SimpleNamespace(
+        current_job_id = "job_test",
+        is_training_active = lambda: False,
+        start_training = lambda **kwargs: captured.update(kwargs) or True,
+    )
+    with (
+        paths,
+        patch.object(training_route, "get_training_backend", return_value = backend),
+        patch.object(training_route, "_remote_untrainable_model_format", return_value = None),
+        patch.object(training_route, "_refuse_unauthorized_cached_local_paths"),
+        patch.object(training_route.asyncio, "to_thread", new = _inline_to_thread),
+        patch.object(training_route, "load_model_defaults", return_value = {}),
+    ):
+        response = asyncio.run(training_route.start_training(request, current_subject = "test-user"))
+    assert response.status == "queued"
+    assert captured["dataset_streaming"] is True
+    assert captured["local_datasets"] == [files["train"]]
 
-    assert exc_info.value.status_code == 400
-    assert "local" in exc_info.value.detail.lower() or "hf-only" in exc_info.value.detail.lower()
+
+def test_a_streamed_local_run_resumes_like_any_local_run():
+    from core.training.provenance import _dataset_reason
+
+    local = {"local_datasets": ["a.jsonl"], "dataset_streaming": True}
+    assert _dataset_reason(local) == "dataset_local_mutable"
+    assert _dataset_reason({"hf_dataset": "o/d", "dataset_streaming": True}) == (
+        "dataset_streaming_unattested"
+    )
 
 
 def test_drop_invalid_text_rows_from_generator_none_column_names():

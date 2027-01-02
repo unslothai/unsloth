@@ -118,9 +118,11 @@ for folder in sys.argv[2:]:
                 max_seq_length = 64, dtype = torch.float32, load_in_4bit = False, gguf_packed = packed,
             )[0].eval()
             with torch.no_grad():
-                loss = model(input_ids = ids, labels = ids).loss.item()
+                result = model(input_ids = ids, labels = ids)
             head, table = model.get_output_embeddings().weight, model.get_input_embeddings().weight
-            out[f"{os.path.basename(folder)} {packed}"] = [loss, head is table]
+            out[f"{os.path.basename(folder)} {packed}"] = [
+                result.loss.item(), head is table, result.logits[0].tolist()
+            ]
         except Exception as error:
             out[f"{os.path.basename(folder)} {packed}"] = [type(error).__name__, str(error)]
 # A dense load too fetches the other parts with its own token, and not at all with local_files_only.
@@ -172,5 +174,10 @@ def test_a_split_gguf_loads_like_one_file(tmp_path):
             one, split = (got[f"{arch}-{parts} {packed}"] for parts in (1, 3))
             assert one[1] is (arch == "lfm2"), one  # only this lfm2 has no head of its own
             assert split == one, (arch, packed)
+            dense = got[f"{arch}-1 False"][2]
+            np.testing.assert_allclose(one[2], dense, atol = 1e-3, err_msg = f"{arch} {packed}")
         kind, message = got[f"missing {packed}"]
-        assert kind == "FileNotFoundError" and "missing m-00002-of-00003.gguf" in message, message
+        # transformers >= 5.28 looks for the parts first and raises an OSError of its own.
+        assert (
+            kind in ("FileNotFoundError", "OSError") and "m-00002-of-00003.gguf" in message
+        ), message

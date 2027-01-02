@@ -769,6 +769,9 @@ def test_apprun_keeps_a_live_policy_whose_mount_path_needed_encoding(tmp_path):
     assert live_policy.is_file(), "a running instance lost its font policy"
 
 
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason = "root may write everywhere"
+)
 def test_apprun_falls_back_to_the_shipped_font_policy_when_it_cannot_write(tmp_path):
     appdir = _apprun_mount(tmp_path)
     apprun = appdir / "AppRun"

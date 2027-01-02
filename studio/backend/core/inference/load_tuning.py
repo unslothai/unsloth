@@ -129,3 +129,15 @@ GEMMA_PAIR = TimedSetup(
 GEMMA_PAIR_UBATCH = 896
 # A 2048 batch would force a third 256-token pass through the host experts.
 GEMMA_PAIR_BATCH = 2 * GEMMA_PAIR_UBATCH
+
+# Timed on an RTX 4060 and 3070 only (2027-01-01, llama.cpp b13749).
+INKLING_8GB = TimedSetup(
+    architecture = "inkling2_loop",
+    quant = "ud-q3_k_xl",
+    switch = "UNSLOTH_INKLING_8GB_UBATCH",
+    backend = "cuda",
+    linux_x86 = True,
+    card = re.compile(r"\brtx (30(60 ti|70|70 ti)|[45]060( ti)?)$"),
+    free_mib = (7424, 8192),
+    min_link_gbps = PCIE_4_X8_GBPS,
+)

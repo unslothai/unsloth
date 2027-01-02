@@ -148,7 +148,7 @@ class _UNet2DConditionModel:
 
 @pytest.mark.parametrize(
     "arch, takes, allowed",
-    [("gfx1151", True, False), ("gfx1151", False, True), ("gfx1201", True, True)],
+    [("gfx1100", True, False), ("gfx1100", False, True), ("gfx1201", True, True)],
 )
 def test_vae_decode_compiles_unless_its_head_would_be_wrong(
     linux_rocm, monkeypatch, arch, takes, allowed

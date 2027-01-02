@@ -59,6 +59,8 @@ args = sys.argv[1:]
 if "--help" in args:
     print("--mode run mode, one of [img_gen, vid_gen]\\n  --high-noise-diffusion-model --embeddings-connectors")
     print("  --audio-vae --moe-boundary --sigmas --hires-sigmas --lossless-video --diffusion-model")
+if "--help" in args and os.environ.get("FAKE_SD_SAMPLERS"):
+    print("  --sampling-method   sampling method, one of [" + os.environ["FAKE_SD_SAMPLERS"] + "],")
 if "--help" in args or "--version" in args:
     print("stable-diffusion.cpp version test"); raise SystemExit(0)
 with open({log!r}, "a") as f:
@@ -146,7 +148,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/sdcpp/v1/capabilities":
             sampling = {{}} if mode == "old" else {{"custom_sigmas": []}}
             on = dict.fromkeys(("init_image", "end_image", "high_noise_sample_params"), True)
-            return self.out({{"features_by_mode": {{"vid_gen": on}}, "output_formats_by_mode": {{"vid_gen": ["avi", "avi_raw"]}},
+            samplers = os.environ.get("FAKE_SERVER_SAMPLERS", "euler").split(",")
+            return self.out({{"samplers": samplers, "features_by_mode": {{"vid_gen": on}}, "output_formats_by_mode": {{"vid_gen": ["avi", "avi_raw"]}},
                 "defaults_by_mode": {{"vid_gen": {{"hires": {{}}, "moe_boundary": 0.875, "strength": 0.75, "sample_params": sampling}}}}}})
         self.out(job if "/jobs/" in self.path else {{"data": []}})
     def do_POST(self):
@@ -614,6 +617,22 @@ def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
         sent = engine.argv()[-1]
         assert _opts(sent, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
         assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
+
+
+def test_only_the_fixed_wan_schedule_omits_the_motion_shift(engine):
+    fast = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    size = dict(prompt = "a dog", width = 64, height = 64, num_frames = 5, seed = 42)
+    assert engine.load(fast)["defaults"]["flow_shift"] is None
+    # A request restored from an older clip may still send the shift.
+    clip = engine.backend.generate(**size, flow_shift = 17.5)
+    assert clip["flow_shift"] is None and clip["applied_flow_shift"] is None
+    sent = engine.argv()[-1]
+    assert "--flow-shift" not in sent and "--sigmas" in sent
+
+    assert engine.load(WAN5B)["defaults"]["flow_shift"] == 8.0
+    clip = engine.backend.generate(**size, flow_shift = 17.5)
+    assert clip["flow_shift"] == clip["applied_flow_shift"] == 17.5
+    assert _opts(engine.argv()[-1], "--flow-shift") == ["17.5"]
 
 
 def test_the_engine_gets_the_models_negative_prompt_unless_a_request_names_one(engine):
@@ -1139,6 +1158,7 @@ def h3_on(served, monkeypatch):
     ):
         monkeypatch.setattr(sd_cpp_backend, name, answer)
     monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    monkeypatch.setattr(sd_cpp_engine, "_llama_server_binary", lambda: None)
     for name, answer in (
         ("_nvidia_adapter_present", lambda: False),
         ("_accessible_render_vendors", lambda vendors: set(vendors)),
@@ -1301,3 +1321,75 @@ def test_a_release_picked_on_device_loads_the_files_next_to_it(
         owner = runtime if role == "hires_upscaler" else runtime.files
         assert getattr(owner, role) == str(path)
     assert not hub if pick is LTX25 else len(hub) == 2
+
+
+def _samplers(monkeypatch, cli, server):
+    monkeypatch.setenv("FAKE_SD_SAMPLERS", cli)
+    monkeypatch.setenv("FAKE_SERVER_SAMPLERS", server)
+
+
+@pytest.mark.parametrize(
+    "asked, used",
+    [
+        ({}, "unipc"),
+        ({"sampler": "euler"}, "euler"),
+        ({"guidance": 1.0}, "euler"),
+        ({"guidance": 1.0, "sampler": "unipc"}, "unipc"),
+    ],
+)
+def test_wan_clips_use_the_makers_sampler_and_record_it(served, monkeypatch, asked, used):
+    _samplers(monkeypatch, "euler,lms,unipc", "euler,unipc")
+    served.load(WAN5B)
+    clip = _clip(served, **asked)
+    (job,) = served.seen("job")
+    assert clip["sampler"] == job[1]["sample_params"]["sample_method"] == used
+    assert job[1]["sample_params"]["scheduler"] == "simple"
+
+
+def test_both_wan_experts_get_the_sampler(served, monkeypatch):
+    _samplers(monkeypatch, "euler,unipc", "euler,unipc")
+    served.load(WAN_MOE)
+    _clip(served)
+    (job,) = served.seen("job")
+    assert job[1]["sample_params"]["sample_method"] == "unipc"
+    assert job[1]["high_noise_sample_params"]["sample_method"] == "unipc"
+
+
+def test_both_wan_experts_get_the_sampler_on_the_command_line(served, monkeypatch, tmp_path):
+    # A server that does not list it hands the clip to sd-cli, where each expert has its own option.
+    _samplers(monkeypatch, "euler,unipc", "euler")
+    served.load(WAN_MOE)
+    _clip(served)
+    (cmd,) = map(json.loads, (tmp_path / "argv.jsonl").read_text().splitlines())
+    names = _opts(cmd, "--sampling-method", "--high-noise-sampling-method")
+    assert names == ["unipc", "unipc"]
+
+
+@pytest.mark.parametrize("pick", [WAN5B, WAN_MOE])
+def test_an_engine_without_unipc_keeps_euler(served, monkeypatch, tmp_path, caplog, pick):
+    _samplers(monkeypatch, "euler,lms", "euler,lms")
+    served.load(pick)
+    # A clip restored on an older engine still renders, and on its server.
+    clips = [_clip(served), _clip(served, sampler = "unipc")]
+    assert [c["sampler"] for c in clips] == ["euler", "euler"]
+    jobs = [job[1] for job in served.seen("job")]
+    assert len(jobs) == 2 and not (tmp_path / "argv.jsonl").exists()
+    for job in jobs:
+        for part in {"sample_params", "high_noise_sample_params"} & set(job):
+            assert job[part]["sample_method"] == "euler"
+    assert "unipc" not in caplog.text and "native_server_unsupported" not in caplog.text
+    assert served.seen("job")[0][1]["sample_params"]["sample_method"] == "euler"
+
+
+def test_a_server_that_does_not_list_unipc_never_gets_it(served, monkeypatch):
+    _samplers(monkeypatch, "euler,unipc", "euler")
+    served.load(WAN5B)
+    assert _clip(served)["sampler"] == "unipc"
+    assert not served.seen("job") and served.cli_runs() == 1
+
+
+def test_other_families_have_no_sampler_to_choose(served, monkeypatch):
+    _samplers(monkeypatch, "euler,unipc", "euler,unipc")
+    served.load(LTX23)
+    assert _clip(served, sampler = "unipc")["sampler"] is None
+    assert served.seen("job")[0][1]["sample_params"]["sample_method"] == "euler"

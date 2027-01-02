@@ -1157,7 +1157,7 @@ def _write_qwen35_gguf(
     keep = None,
     shard = None,
 ):
-    """keep filters names (values are drawn anyway, so shards agree); shard = (index, count) adds split.* keys."""
+    """keep filters names (values are drawn anyway, so shards agree); shard = (index, count, tensors in all)."""
     gguf = pytest.importorskip("gguf")
     c = _Q35
     value_dim, key_dim = c["v_heads"] * c["head_dim"], c["k_heads"] * c["head_dim"]
@@ -1187,6 +1187,7 @@ def _write_qwen35_gguf(
     if shard is not None:
         writer.add_uint16("split.no", shard[0])
         writer.add_uint16("split.count", shard[1])
+        writer.add_int32("split.tensors.count", shard[2])
     writer.add_string("tokenizer.ggml.model", "llama")
     writer.add_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(_VOCAB)])
     rng = np.random.default_rng(0)
@@ -1306,6 +1307,7 @@ def test_fused_qwen35_layout_loads_packed(tmp_path, fused_type):
 
 def test_fused_qwen35_layout_in_a_split_gguf(tmp_path):
     _new_gguf_path()
+    gguf = pytest.importorskip("gguf")
     pytest.importorskip("transformers.models.qwen3_5")
     fused_names = ("attn_qkv_gate.weight", "ssm_beta_alpha.weight")
 
@@ -1313,9 +1315,11 @@ def test_fused_qwen35_layout_in_a_split_gguf(tmp_path):
         return name.endswith(fused_names) or name == "token_embd.weight"
 
     paths = [tmp_path / f"m-{i:05d}-of-00003.gguf" for i in (1, 2, 3)]
-    _write_qwen35_gguf(paths[0], fused = True, keep = lambda name: False, shard = (0, 3))
-    _write_qwen35_gguf(paths[1], fused = True, keep = in_second, shard = (1, 3))
-    _write_qwen35_gguf(paths[2], fused = True, keep = lambda name: not in_second(name), shard = (2, 3))
+    _write_qwen35_gguf(tmp_path / "whole.gguf", fused = True)
+    total = len(gguf.GGUFReader(tmp_path / "whole.gguf").tensors)
+    parts = (lambda name: False, in_second, lambda name: not in_second(name))
+    for i, (path, keep) in enumerate(zip(paths, parts)):
+        _write_qwen35_gguf(path, fused = True, keep = keep, shard = (i, 3, total))
     _write_qwen35_gguf(tmp_path / "unfused.gguf", fused = False)
     loaded, want = _packed_from(paths[0]), _packed_from(tmp_path / "unfused.gguf")
     a, b = loaded.state_dict(), want.state_dict()

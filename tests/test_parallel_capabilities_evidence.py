@@ -421,7 +421,9 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
             if mode == "lora"
             else "test_two_cards_match_one_process"
         )
-        if extra == {"cp": 4} or mode == "full" and extra == {"dp": 2}:
+        if extra == {"cp": 4} and mode == "lora":
+            ran = "test_three_or_four_cards_match_one_process"
+        elif extra == {"cp": 4} or mode == "full" and extra == {"dp": 2}:
             ran = "test_gemma4_cp_matches_fp64_reference"
         elif extra == {"dp": 2}:
             ran = "test_context_parallel_with_replicas_or_expert_parallel"
@@ -438,6 +440,25 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra, match in refused:
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
+
+
+@pytest.mark.parametrize("family", ["gemma4", "qwen3_moe"])
+def test_sft_in_16_bit_over_four_cp_cards_still_runs_uncompiled(family):
+    query = caps.Query(
+        trainer = "sft",
+        family = family,
+        moe = True,
+        mode = "lora",
+        expert_lora = True,
+        cp = 4,
+        cp_backend = "ulysses",
+        torch = (2, 13),
+    )
+    block = dataclasses.replace(query, compile = "block")
+    assert caps.cell_status(query)[0] == "supported"
+    assert caps.cell_status(block)[0] == "unverified"
+    for other in (dict(trainer = "dpo"), dict(mode = "qlora")):
+        assert caps.cell_status(dataclasses.replace(block, **other))[0] == "supported", other
 
 
 def test_gemma4_evidence_ids_are_real_parity_cases():
@@ -649,7 +670,7 @@ def test_block_swap_has_the_status_of_its_layout(clean_env, layout):
     assert status == "unverified" and "offload_layers = 0" in why
 
 
-def test_qwen3_moe_qlora_under_pp_is_supported_over_two_stages_only():
+def test_qwen3_moe_qlora_under_pp_is_supported_over_up_to_four_stages():
     kw = dict(
         trainer = "sft",
         family = "qwen3_moe",
@@ -659,9 +680,10 @@ def test_qwen3_moe_qlora_under_pp_is_supported_over_two_stages_only():
         pp_schedule = "gpipe",
         torch = (2, 13),
     )
-    caps.check(caps.Query(**kw, pp = 2))
-    with pytest.raises(NotImplementedError, match = "proven over two stages only"):
-        caps.check(caps.Query(**kw, pp = 4))
+    for stages in (2, 3, 4):
+        caps.check(caps.Query(**kw, pp = stages))
+    with pytest.raises(NotImplementedError, match = "[(]pp 5[)] does not run on this model yet"):
+        caps.check(caps.Query(**kw, pp = 5))
 
 
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_offload"])
@@ -732,7 +754,7 @@ def test_deepseek_v41_lora_under_pp_follows_its_gloo_evidence(memory, expert_lor
     assert set(ids) <= set(parity.CELLS) and any("gc" in i for i in ids), ids
     assert all(parity.CELLS[i]["mode"] == "pp" for i in ids)
     for extra in (
-        {"mode": "qlora", "pp": 4},
+        {"mode": "qlora", "pp": 5},
         {"mode": "full", "pp": 4},
         {"attention": "sdpa"},
         {"memory": "unsloth_gc"},
@@ -753,8 +775,8 @@ _PP2 = dict(pp = 2, pp_schedule = "1f1b")
         (dict(_PP2, family = "qwen3_moe"), dict(family = "glm4_moe")),
         (dict(_CP2, family = "nemochonk"), dict(mode = "full")),
         (dict(_PP2, family = "nemochonk"), dict(mode = "full")),
-        (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
-        (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
+        (dict(_CP2, family = "qwen3_moe"), dict(cp = 8)),
+        (dict(_PP2, family = "qwen3_moe"), dict(pp = 5)),
         (dict(_PP2, family = "deepseek_v41"), dict(family = "glm4_moe")),
     ],
 )
@@ -766,7 +788,7 @@ def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused)
 
 
 @pytest.mark.parametrize("mode", ["lora", "qlora"])
-def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_on_two_stages_alone(mode):
+def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_without_another_layout(mode):
     query = caps.Query(
         **_PP2,
         family = "deepseek_v41",
@@ -778,12 +800,23 @@ def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_on_two_stages_alone(mode)
     for trainer in ("dpo", "grpo"):
         asked = dataclasses.replace(query, trainer = trainer)
         caps.check(asked)
-        for layout in (dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2), dict(tp = 2), dict(pp = 4)):
+        caps.check(dataclasses.replace(asked, pp = 4))
+        for layout in (dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2), dict(tp = 2), dict(pp = 5)):
             with pytest.raises(NotImplementedError):
                 caps.check(dataclasses.replace(asked, **layout))
     for trainer in ("kto", "orpo", "other_rl"):
         with pytest.raises(NotImplementedError):
             caps.check(dataclasses.replace(query, trainer = trainer))
+
+
+def test_the_table_calls_deepseek_v41_eager_where_its_layers_never_compile():
+    from unsloth.models._block_compile import _SKIP
+
+    assert "DeepseekV41DecoderLayer" in _SKIP
+    block = [c for c in caps.CELLS if c.match.get("compile") == ("block",)]
+    ours = [c for c in block if "deepseek_v41" in c.match.get("family", ())]
+    assert ours and all("deepseek_v41 layers run eager" in c.compile for c in ours)
+    assert not any("run eager" in (c.compile or "") for c in caps.CELLS if c not in ours)
 
 
 @pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
@@ -899,12 +932,12 @@ def test_a_refused_orpo_router_loss_names_a_switch_its_config_has():
     "asked, words",
     [
         (dict(dp = 4), "SFT with context parallel (dp 4 x cp 2) .* runs with the layout dp 2 x cp 2"),
-        (dict(cp = 4), "SFT with context parallel (cp 4) .* runs with the layout cp 2"),
+        (dict(cp = 8), "SFT with context parallel (cp 8) .* runs with the layout cp"),
         (dict(dp = 2, fsdp2 = True), "(dp 2 x cp 2, FSDP2) .* runs with the layout dp 2 x cp 2[.]"),
         (dict(dp = 2, trainer = "other_rl"), "this trainer with .* runs with SFTTrainer[.]"),
         (
             dict(cp = 4, mode = "full"),
-            "runs with .*, or with the layout|run it without context parallel",
+            "runs with LoRA instead of full finetuning|run it without context parallel",
         ),
     ],
 )

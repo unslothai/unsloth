@@ -311,6 +311,8 @@ class TPPlan:
     moe_sharded: list = dataclasses.field(default_factory = list)
     expert_parallel: int = 0
     moe_expert_parallel: list = dataclasses.field(default_factory = list)
+    # MLPs whose row cut would split 4-bit blocks (Gemma 4 26B: 2112 / 2): whole on every rank.
+    whole_mlps: list = dataclasses.field(default_factory = list)
 
     @property
     def replicated_moe(self):
@@ -667,7 +669,7 @@ def derive_tp_plan(
         ):
             raise ValueError(f"Unsloth: unknown tensor parallel style '{style}' for '{key}'.")
     text = _text_config(model)
-    regions, replicated, seen, moe = [], 0, {}, []
+    regions, whole, replicated, seen, moe = [], [], 0, {}, []
     for index, layer in enumerate(layers):
         found = 0
         for child_name, child in layer.named_children():
@@ -703,9 +705,13 @@ def derive_tp_plan(
             if kind == "attention" and _is_nemochonk_attention(child):
                 regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
                 continue
-            regions.append(_region(path, child, kind, compiled, text, tp_size))
+            region = _region(path, child, kind, compiled, text, tp_size)
+            split = kind == "mlp" and _cuts_4bit_blocks(region, tp_size)
+            (whole if split else regions).append(region)
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
         replicated += found == 0 and "_pp_index" not in layer.__dict__
+    if not regions:
+        regions, whole = whole, []  # nothing else to cut: apply_tensor_parallel names the blocks
     if not regions:
         raise ValueError(
             "Unsloth: tensor parallelism found no attention / MLP modules to shard in the decoder layers."
@@ -723,6 +729,7 @@ def derive_tp_plan(
         source = source,
         replicated_layers = replicated,
         moe_blocks = moe,
+        whole_mlps = whole,
     )
 
 
@@ -2092,6 +2099,10 @@ def _frozen_local(t):
     return t._local_tensor if _is_dtensor(t) else t
 
 
+def _version_of(t):
+    return None if t.is_inference() else t._version
+
+
 def _head_rows(
     base,
     name,
@@ -2103,8 +2114,18 @@ def _head_rows(
     if rows is None:
         return t
     held = base.__dict__.setdefault("_unsloth_tp_head_cache", {}).get(name)
-    if held is not None and held[0].data_ptr() == t.data_ptr() and held[0].device == t.device:
-        return held[1]
+    compiling = torch.compiler.is_compiling()
+    if held is not None:
+        if compiling:  # the eager checks break the graph
+            same = not base.__dict__["_unsloth_tp_head_swapped"]
+        else:
+            same = (
+                held[0].data_ptr() == t.data_ptr()
+                and held[0].device == t.device
+                and held[1] == _version_of(t)
+            )
+        if same:
+            return held[2]
     if block > 1:
         rows = (
             tuple(r // block for r in rows)
@@ -2112,7 +2133,9 @@ def _head_rows(
             else rows.view(-1, block)[:, 0] // block
         )
     mine = _kv_rows(t, rows)
-    base.__dict__["_unsloth_tp_head_cache"][name] = (t, mine)
+    if not compiling:
+        # Not `t` itself: offload_layers points its `.data` at another buffer.
+        base.__dict__["_unsloth_tp_head_cache"][name] = (t.detach(), _version_of(t), mine)
     return mine
 
 
@@ -2205,18 +2228,21 @@ def _follow_moves(base):
 
 def _set_head_rows(base, rows):
     base.__dict__["_unsloth_tp_head_rows"] = rows
+    base.__dict__["_unsloth_tp_head_swapped"] = False  # set here so that compiled code guards on it
     _follow_moves(base)
 
 
 def follow_swapped_shards(layer):
     """Call after offload_layers took over `layer`; returns the stand-ins, which read the shard it swaps."""
-    from ..kernels.fp8_lora import detach_fp8_lora_base
-
     out = []
     for base in layer.modules():
+        if isinstance(base.__dict__.get("_unsloth_tp_head_rows"), tuple):  # picked rows are a copy
+            base.__dict__["_unsloth_tp_head_swapped"] = True
         held = base.__dict__.get(_LOCAL_BASE)
         if held is None:
             continue
+        from ..kernels.fp8_lora import detach_fp8_lora_base  # needs Triton
+
         local, _, build = held
         detach_fp8_lora_base(local)
         if "_unsloth_tp_kv_replicated" not in base.__dict__:  # else its own copy of one head's rows
@@ -2618,6 +2644,20 @@ def _set_dtensor(
     if param.requires_grad and placement != "shard":
         param.register_hook(_replicate_grad)
     return param
+
+
+def _cuts_4bit_blocks(region, tp):
+    """Whether an even cut of this MLP leaves a rank part of a 4-bit block (_check_params4bit refuses it)."""
+    for proj in region.projs:
+        weight, base = _weight(proj.module)
+        # By class: the model sharded_loading plans on has no quant_state yet.
+        if not any(c.__name__ == "Linear4bit" for c in type(base).__mro__):
+            continue
+        in_features = int(base.in_features)
+        block = getattr(getattr(weight, "quant_state", None), "blocksize", None) or 64
+        if in_features % block or (proj.style == ROWWISE and (in_features // tp) % block):
+            return True
+    return False
 
 
 def _check_params4bit(path, weight, style, tp):
@@ -6292,6 +6332,7 @@ def apply_tensor_parallel(
         if region.head_params or region.child_params:
             # always_call drops the views on a raising forward too, such as a checkpoint early stop.
             module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
+    dropout_regions += sum(_region_dropout_p(region.module, model) for region in tp_plan.whole_mlps)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks come from each rank's own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
@@ -6340,6 +6381,7 @@ def apply_tensor_parallel(
                 else ""
             )
             + _kv_replicated_note(tp_plan)
+            + _whole_mlp_note(tp_plan)
             + _moe_note(tp_plan)
             + "."
         )
@@ -6403,6 +6445,15 @@ def _kv_replicated_note(tp_plan):
     return (
         f", key / value heads replicated in {len(regions)} attention regions (num_key_value_heads = "
         f"{'/'.join(map(str, kv))}, tp {tp_plan.tp_size})"
+    )
+
+
+def _whole_mlp_note(tp_plan):
+    if not tp_plan.whole_mlps:
+        return ""
+    return (
+        f", {len(tp_plan.whole_mlps)} MLPs whole on every rank ({tp_plan.whole_mlps[0].path}: a cut over "
+        f"{tp_plan.tp_size} ranks would split its 4-bit blocks)"
     )
 
 

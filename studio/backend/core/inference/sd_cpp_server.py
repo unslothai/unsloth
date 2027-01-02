@@ -104,6 +104,7 @@ _TERMINAL_CANCELLED = "cancelled"
 
 # Grace for the best-effort native cancel; uncapped, a lost cancel holds the generate lock.
 _CANCEL_GRACE_S = 5.0
+_CRASH_EXIT_WAIT_S = 3.0
 
 
 _LOG_WAKE_FLOOR_S = 0.02
@@ -208,6 +209,7 @@ class SdCppServer:
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
         self._vid_gen_defaults: dict = {}
+        self._samplers: tuple[str, ...] = ()
         self._stopped = False
         # This client ended a healthy process to stop a job: the backend may start it again.
         self.ended_for_job = False
@@ -245,6 +247,9 @@ class SdCppServer:
     def vid_gen_defaults(self) -> dict:
         return {} if self._vid_gen_capabilities() is None else self._vid_gen_defaults
 
+    def samplers(self) -> tuple[str, ...]:
+        return () if self._vid_gen_capabilities() is None else self._samplers
+
     def _vid_gen_capabilities(self) -> Optional[tuple[dict, tuple[str, ...]]]:
         if self._vid_gen_features is None:
             if self.port is None:
@@ -265,6 +270,10 @@ class SdCppServer:
             defaults = data.get("defaults_by_mode")
             defaults = defaults.get("vid_gen") if isinstance(defaults, dict) else None
             self._vid_gen_defaults = defaults if isinstance(defaults, dict) else {}
+            samplers = data.get("samplers")
+            self._samplers = tuple(
+                s for s in (samplers if isinstance(samplers, list) else ()) if isinstance(s, str)
+            )
             self._vid_gen_features = caps if isinstance(caps, dict) else {}
             self._vid_gen_output_formats = tuple(
                 f for f in (formats if isinstance(formats, list) else ()) if isinstance(f, str)
@@ -898,6 +907,8 @@ class SdCppServer:
                     f"{self.base_url}{path}", json = payload, timeout = submit_timeout
                 )
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
+                if not isinstance(exc, httpx.TimeoutException):
+                    self._await_exit()
                 raise RuntimeError(self._died_message(f"{kind} submit", exc)) from exc
             if resp.status_code not in (200, 202):
                 gpu_stop.end_work(pid)
@@ -1088,6 +1099,12 @@ class SdCppServer:
         if not out:
             raise SdCppLatentFormatError("sd-server completed the job but returned no latents.")
         return out
+
+    def _await_exit(self) -> None:
+        """A crashing engine closes its connection a moment before its process is gone."""
+        end = time.monotonic() + _CRASH_EXIT_WAIT_S
+        while self.is_alive() and not self._stopped and time.monotonic() < end:
+            time.sleep(0.05)
 
     def _died_message(self, where: str, exc: Optional[Exception]) -> str:
         tail = _diagnostic_tail(self._tail)

@@ -103,29 +103,50 @@ def _number_key(arg):
     return (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
 
 
-def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
-    """device_index must be the current device; returns the entry relaunch() takes, or None (always on ROCm)."""
+_MAX_ENTRIES = 8192  # with the short keys, one per row length
+
+
+def launch(
+    kernel,
+    grid,
+    args,
+    n_tensors,
+    constexprs,
+    device_index,
+    same = None,
+    **options,
+):
+    """device_index must be current; returns the entry relaunch() takes, or None (always on ROCm).
+    `same`, if given, must determine constexprs, options and args[n_tensors:]."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
-        known = _KERNELS.get(id(kernel))
-        if known is None:
-            baked = [i for i in getattr(kernel, "constexprs", ()) if i < len(args)]
-            known = _KERNELS[id(kernel)] = (kernel, baked)
-        key = (
-            id(kernel),
-            device_index,
-            tuple(constexprs.values()),
-            tuple(options.values()),
-            tuple([args[i] for i in known[1]]),
-            tuple(map(_tensor_key, args[:n_tensors])),
-            tuple(
-                [
-                    _tensor_key(arg) if isinstance(arg, torch.Tensor) else _number_key(arg)
-                    for arg in args[n_tensors:]
-                ]
-            ),
-        )
-        entry = _CACHE.get(key)
+        tensors = tuple(map(_tensor_key, args[:n_tensors]))
+        short = None if same is None else (id(kernel), device_index, same, tensors)
+        entry = None if short is None else _CACHE.get(short)
+        if entry is None:
+            known = _KERNELS.get(id(kernel))
+            if known is None:
+                baked = [i for i in getattr(kernel, "constexprs", ()) if i < len(args)]
+                known = _KERNELS[id(kernel)] = (kernel, baked)
+            key = (
+                id(kernel),
+                device_index,
+                tuple(constexprs.values()),
+                tuple(options.values()),
+                tuple([args[i] for i in known[1]]),
+                tensors,
+                tuple(
+                    [
+                        _tensor_key(arg) if isinstance(arg, torch.Tensor) else _number_key(arg)
+                        for arg in args[n_tensors:]
+                    ]
+                ),
+            )
+            entry = _CACHE.get(key)
+            if entry is not None and short is not None:
+                if len(_CACHE) >= _MAX_ENTRIES:
+                    _CACHE.clear()
+                _CACHE[short] = entry
         if entry is not None:
             compiled, tail = entry
             try:

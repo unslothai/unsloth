@@ -32,7 +32,7 @@ def _nemotron():
     config = NemotronHConfig(
         vocab_size = 96,
         hidden_size = H,
-        layers_block_type = ["mlp", "moe"],
+        layers_block_type = ["attention", "moe"],
         num_hidden_layers = 2,
         intermediate_size = 64,
         moe_intermediate_size = I,

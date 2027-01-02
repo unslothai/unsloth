@@ -9,9 +9,10 @@ import math
 import re
 import sys
 import time
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 _CARD_12_GB = 12_800
+_CARD_16_GB = 16_400
 
 
 class _Measured(NamedTuple):
@@ -55,6 +56,11 @@ _SMALLER = {
 _WINDOWS_MIB = 3_072
 
 
+# Q4_K_M drew in PyTorch with 1,000 MiB to spare from here, on cards up to 16 GB.
+_PYTORCH_DRAWS_MIB = {"flux.2-klein-4b": 27_500, "z-image-turbo": 29_900}
+_ENGINE_DRAWS_MIB = 8_900
+
+
 def _leaf(repo: Any) -> str:
     from .media_offers import _leaf as leaf
     return leaf(str(repo or ""))
@@ -64,7 +70,7 @@ def asked_about(kind: str, asked: dict) -> bool:
     """A measured model on Windows with the settings of the measurement."""
     if sys.platform != "win32" or _leaf(asked.get("repo_id")) not in _MODELS:
         return False
-    if kind == "gguf" and not re.search(r"q4_k_m\.gguf$", str(asked.get("gguf_filename")), re.I):
+    if kind == "gguf" and not _is_q4_k_m(asked.get("gguf_filename")):
         return False
     from .diffusion_memory import MEMORY_MODE_AUTO, normalize_memory_mode
     from .diffusion_precision import normalize_te_quant
@@ -79,6 +85,30 @@ def asked_about(kind: str, asked: dict) -> bool:
         and normalize_te_quant(asked.get("text_encoder_quant")) is None
         and (kind == "pipeline" or _is_auto(asked.get("transformer_quant")))
     )
+
+
+def _is_q4_k_m(filename: Any) -> bool:
+    return re.search(r"q4_k_m\.gguf$", str(filename), re.I) is not None
+
+
+def _engine_is_there() -> bool:
+    from .mac_native_route import windows_engine_allowed
+    return windows_engine_allowed()
+
+
+def engine_instead(
+    repo_id: str, gguf_filename: str, read_card_mib: Callable[[], Optional[int]]
+) -> bool:
+    draws = _PYTORCH_DRAWS_MIB.get(_leaf(repo_id))
+    if draws is None or not _is_q4_k_m(gguf_filename):
+        return False
+    from .diffusion_memory import _windows_commit_room_for_blocks_mib
+
+    # A page file whose growth was not read counts with its present size.
+    room = _windows_commit_room_for_blocks_mib()
+    if room is None or not _ENGINE_DRAWS_MIB <= room + _own_mib() < draws:
+        return False
+    return 0 < (read_card_mib() or 0) <= _CARD_16_GB
 
 
 def _is_auto(quant: Any) -> bool:
@@ -156,6 +186,8 @@ def answer(
     lacks = row.draws + (others if now else _WINDOWS_MIB) - total
     close = "Close other programs, or enlarge" if now else "Enlarge"
     smaller, needs = _SMALLER.get((leaf, build), ("", 0))
+    if build == "int8" and card_mib <= _CARD_16_GB and _engine_is_there():
+        smaller, needs = "pick the GGUF build Q4_K_M", _ENGINE_DRAWS_MIB
     smaller = f", or {smaller}" if smaller and needs <= room < total else ""
     why = (
         f"it needs about {_gb(row.draws)} of RAM plus page file, which on Windows also back the memory of the graphics "

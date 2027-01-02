@@ -3,6 +3,7 @@
 
 """Builds the next batches on a background thread; accelerate, devices and collectives stay on the main thread."""
 
+import contextlib
 import contextvars
 import functools
 import os
@@ -10,6 +11,7 @@ import random
 import sys
 import threading
 import time
+import weakref
 from collections import deque
 
 import torch
@@ -36,6 +38,32 @@ def _mode():
     return {"0": "off", "false": "off", "off": "off", "1": "on", "true": "on", "on": "on"}.get(
         value, "auto"
     )
+
+
+def _steps_stay_on_the_card(trainer):
+    """False when a step computes in RAM, where a shorter wait has no proven gain: AdamW there, or a weight that is not
+    on the GPU. Asked at the first batch, when the optimizer is made."""
+    from ..optimizers.cpu_offload_step import cpu_optimizer_step_enabled
+
+    if cpu_optimizer_step_enabled() or _on_cpu(trainer):
+        return False
+    if getattr(trainer, "_unsloth_cpu_optimizer_step", None) is not None:
+        return False
+    return all(p.device.type == "cuda" for p in trainer.model.parameters())
+
+
+def _short_openmp_wait(run):
+    """CPU threads that prepared pictures would spin through the next steps on Windows."""
+    if sys.platform != "win32":
+        return contextlib.nullcontext()
+    if run.short_wait is None:
+        trainer = run.trainer and run.trainer()
+        run.short_wait = trainer is not None and _steps_stay_on_the_card(trainer)
+    if not run.short_wait:
+        return contextlib.nullcontext()
+    from .._windows_openmp_wait import short_openmp_wait
+
+    return short_openmp_wait()
 
 
 def _rng_marks(with_torch = True):
@@ -94,7 +122,10 @@ class _Run:
         mode,
         depth,
         on_cpu = False,
+        trainer = None,
     ):
+        self.trainer = trainer and weakref.ref(trainer)
+        self.short_wait = None
         self.mode = mode
         self.most = self.depth = max(1, depth)
         self.on_cpu = on_cpu
@@ -224,7 +255,8 @@ class BatchesAhead:
         marks = _rng_marks() if watch else None
         began = time.perf_counter()
         try:
-            batch = next(self._source)
+            with _short_openmp_wait(run):
+                batch = next(self._source)
         except BaseException:
             self._ended = True
             raise
@@ -277,7 +309,8 @@ class BatchesAhead:
             try:
                 # A CPU step draws from torch's generator itself, so there only the other two tell.
                 marks = _rng_marks(not run.on_cpu)
-                item = next(self._source)
+                with _short_openmp_wait(run):
+                    item = next(self._source)
                 run.note(item, marks != _rng_marks(not run.on_cpu))
             except BaseException as error:
                 item = _Raised(error)
@@ -429,7 +462,7 @@ def _evaluation_with_prefetch(evaluation_loop):
             or hasattr(_torch_loader(dataloader), "_unsloth_prefetch_run")
         ):
             return evaluation_loop(self, dataloader, *args, **kwargs)
-        run = _Run(mode, 1, on_cpu = _on_cpu(self))
+        run = _Run(mode, 1, on_cpu = _on_cpu(self), trainer = self)
         if not attach(dataloader, run):
             return evaluation_loop(self, dataloader, *args, **kwargs)
         callback = _evaluation_callback(run)
@@ -464,6 +497,7 @@ def install(Trainer = None):
             mode,
             int(getattr(self.args, "gradient_accumulation_steps", 1) or 1),
             on_cpu = _on_cpu(self),
+            trainer = self,
         )
         callback = _callback(run)
         callbacks = self.callback_handler.callbacks
