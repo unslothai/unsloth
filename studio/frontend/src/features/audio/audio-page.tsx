@@ -54,10 +54,12 @@ import type {
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { useNpuStatus } from "@/features/npu";
 import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settings";
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
 import {
   sttModelBytes,
+  sttModelName,
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
@@ -172,6 +174,7 @@ import {
   pickLabel,
   rowOnPage,
 } from "./page-models";
+import { npuTtsDownloaded, npuTtsModelFor, npuTtsRows } from "./npu-speech";
 import {
   catalogModelOption,
   catalogMoreRows,
@@ -525,6 +528,7 @@ export function AudioPage({
   useEffect(() => onAudioModelRefused(() => void refreshStatus()), [refreshStatus]);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
+  const [npuStatus] = useNpuStatus(active);
   const trainBlocked = useTrainBlocked("audio");
   const trainNeedsPyTorch = useTrainNeedsPyTorch("audio");
   const trainUnchecked = useTrainUnchecked("audio");
@@ -541,6 +545,7 @@ export function AudioPage({
     sttLoadedModel,
     sttLoadedEngine,
     downloadedSttArtifacts,
+    npuModels,
     selectedSttRepoRef,
     sttStatusRefreshGeneration,
     audioCppRuntime,
@@ -1666,11 +1671,17 @@ export function AudioPage({
     ![keptModel.id, keptModel.as, keptModel.loadId].some(
       (name) => name && name.toLowerCase() === status?.active_model?.toLowerCase(),
     );
-  const starterSizes = useStarterSizes(
+  const ggufStarterSizes = useStarterSizes(
     candidates,
     toolKey,
     active && status !== null && (mode === "transcribe" ? !sttHere : !openFits || keptApart),
   );
+  const starterSizes = (id: string) => {
+    const npu = npuTtsModelFor(id);
+    return npu
+      ? { bytes: npu.bytes, here: npuTtsDownloaded(npuStatus?.tts_models, id) }
+      : ggufStarterSizes(id);
+  };
   const ahead = mode === "transcribe" ? 0 : queued.length;
   const isHere = (id: string) =>
     mode === "transcribe"
@@ -2091,7 +2102,24 @@ export function AudioPage({
     (row: PageModelRow) => rowOnPage(toolKey, row, pagePrefs),
     [toolKey, pagePrefs],
   );
-  const selectorModels = pageModels(toolKey, MODELS, pagePrefs);
+  const catalogModels = pageModels(toolKey, MODELS, pagePrefs);
+  const npuTtsOptions = npuTtsRows(npuStatus?.tts_models, toolKey).map((model) => ({
+    id: model.id,
+    name: model.name,
+    description: "Text-to-speech",
+    deviceSize: sizeText(model.bytes),
+    deviceSizeBytes: model.bytes,
+    deviceLoaded: status?.active_model === model.id,
+  }));
+  const npuOptions =
+    mode === "transcribe"
+      ? npuModels.map((id) => ({
+          id,
+          name: sttModelName(id),
+          description: "Speech-to-text",
+        }))
+      : npuTtsOptions;
+  const selectorModels = [...npuOptions, ...catalogModels];
   const [pickerQuery, setPickerQuery] = useState<string | null>(null);
   const audioSearch = useAudioSearch(active && selectorOpen ? pickerQuery : null);
   const selectorMoreModels = useMemo(() => {
@@ -2123,6 +2151,9 @@ export function AudioPage({
   ]);
   const resolveDownloadFootprint = useCallback<ModelDownloadFootprintResolver>(async (repoId, meta) => {
     if (meta.isGguf) return null;
+    const npu = npuTtsModelFor(repoId);
+    if (npu)
+      return { requiredBytes: npu.bytes, checkpointBytes: npu.bytes, downloadBytes: npu.bytes };
     const plan = await getAudioDownloadPlan(repoId, hfApiToken(getHfToken()));
     if (!plan.required_bytes) return null;
     return {
@@ -2161,10 +2192,13 @@ export function AudioPage({
     return {
       ...(catalogModel ?? {
         id: artifact.repoId,
-        name: artifact.repoId.split("/").pop() || artifact.repoId,
+        name:
+          artifact.engine === "npu"
+            ? sttModelName(artifact.repoId)
+            : artifact.repoId.split("/").pop() || artifact.repoId,
         description: "Speech-to-text",
       }),
-      isGguf: artifact.engine !== "transformers",
+      isGguf: artifact.engine !== "transformers" && artifact.engine !== "npu",
       deviceQuant:
         artifact.engine === "mtmd"
           ? "Q8_0"
@@ -2327,14 +2361,19 @@ export function AudioPage({
       additionalOnDeviceModels={
         mode === "transcribe"
           ? sttOnDeviceModels
-          : // Trained speech checkpoints only speak (or make music); no other page loads them.
-            ttsWorkflow !== "speak" && ttsWorkflow !== "music"
-            ? []
-            : trainedTtsModels.filter(
-              (model) =>
-                isMusicGenerationModel(model.id, model.audioType) ===
-                (ttsWorkflow === "music"),
-            )
+          : [
+              ...npuTtsOptions.filter(({ id }) =>
+                npuTtsDownloaded(npuStatus?.tts_models, id),
+              ),
+              // Trained speech checkpoints only speak (or make music); no other page loads them.
+              ...(ttsWorkflow !== "speak" && ttsWorkflow !== "music"
+                ? []
+                : trainedTtsModels.filter(
+                    (model) =>
+                      isMusicGenerationModel(model.id, model.audioType) ===
+                      (ttsWorkflow === "music"),
+                  )),
+            ]
       }
       externalModels={
         mode === "transcribe"

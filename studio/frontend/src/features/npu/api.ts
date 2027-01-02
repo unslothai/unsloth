@@ -50,6 +50,8 @@ export interface NpuStatus {
   /** Installed runtime versions; absent from older servers. */
   versions?: { lemonade: string | null; fastflowlm: string | null };
   memory_window_gb?: number | null;
+  /** Text-to-speech models it can run now; absent from older servers. */
+  tts_models?: { id: string; downloaded: boolean }[];
 }
 
 export interface NpuModel {

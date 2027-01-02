@@ -34,6 +34,7 @@ const dictation = loadWithStubs<
     "@/lib/format-fastapi-error": formatFastApiError,
     "@/features/hub/lib/hub-token-header": { hubTokenHeader: () => ({}) },
     "@/lib/model-lifecycle-events": {},
+    "../../audio/npu-speech": { isNpuSttModel: () => false },
     "../../audio/audio-cpp-catalog": {},
     "@/features/hub/inventory/api": {},
     "@/features/hub/stores/hf-token-store": {},

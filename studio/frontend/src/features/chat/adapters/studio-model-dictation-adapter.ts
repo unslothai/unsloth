@@ -10,6 +10,7 @@ import {
   type AudioCppRuntimeStatus,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { isNpuSttModel } from "../../audio/npu-speech";
 import { usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
 import { listGgufVariants } from "@/features/hub/inventory/api";
@@ -80,10 +81,11 @@ function pickMimeType(): string | undefined {
   return undefined;
 }
 
-export type SttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp";
+export type SttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp" | "npu";
 
 export function sttEngineFor(model: string): SttEngine {
   const id = model.trim();
+  if (isNpuSttModel(id)) return "npu";
   if (
     AUDIO_CPP_STT_MODELS.has(id) ||
     isAudioCppFolderId(id) ||
@@ -227,7 +229,7 @@ export async function transcribeAudioBlob(
       method: "POST",
       headers: {
         "Content-Type": blob.type || "application/octet-stream",
-        ...(engine === "mtmd" ? sttVocabularyHeader(options.vocabulary) : {}),
+        ...(engine === "mtmd" || engine === "npu" ? sttVocabularyHeader(options.vocabulary) : {}),
       },
       body: blob,
       signal: options.signal,
@@ -284,7 +286,8 @@ export type WhisperCppProblem =
 
 export interface SttEngineStatus {
   available: boolean | null;
-  unavailable_reason?: WhisperCppProblem | null;
+  /** whisper.cpp's code, or the NPU's own sentence. */
+  unavailable_reason?: string | null;
   loaded_model: string | null;
   loaded_variant?: string | null;
   loading: boolean;
@@ -310,6 +313,7 @@ export interface SttStatus {
   gguf?: SttEngineStatus;
   mtmd?: SttEngineStatus;
   audiocpp?: SttEngineStatus;
+  npu?: SttEngineStatus;
   audio_cpp_runtime?: AudioCppRuntimeStatus;
 }
 
@@ -369,6 +373,7 @@ export function sttEngineStatusFor(
   const engine = engineOverride ?? sttEngineFor(model);
   if (engine === "mtmd") return status.mtmd;
   if (engine === "audiocpp") return status.audiocpp;
+  if (engine === "npu") return status.npu;
   if (engine === "gguf" && status.gguf?.available) return status.gguf;
   return status.transformers;
 }
@@ -380,7 +385,7 @@ export function whisperCppFallbackReason(
   if (sttEngineFor(model) !== "gguf" || !status.transformers?.available) {
     return null;
   }
-  return status.gguf?.unavailable_reason ?? null;
+  return (status.gguf?.unavailable_reason as WhisperCppProblem | null) ?? null;
 }
 
 export async function validateSttModel(

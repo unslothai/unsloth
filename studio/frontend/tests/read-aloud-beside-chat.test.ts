@@ -52,7 +52,7 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   );
   assert.match(
     slotHook,
-    /const keepsChat = useChatRuntimeStore\.getState\(\)\.keepModelsLoaded;\s*const stopDecision = keepsChat\s*\? \{\s*proceed: true,\s*forceCancelActive: false,/,
+    /const keepsChat = onNpu \|\| useChatRuntimeStore\.getState\(\)\.keepModelsLoaded;\s*const stopDecision = keepsChat\s*\? \{\s*proceed: true,\s*forceCancelActive: false,/,
   );
   assert.match(
     slotHook,
@@ -74,7 +74,7 @@ test("a speech load from Audio keeps the chat model loaded", () => {
 test("under Off, the speech load says it unloads the chat model and offers to keep both", () => {
   assert.match(
     slotHook,
-    /const replacesChat =\s*!useChatRuntimeStore\.getState\(\)\.keepModelsLoaded &&/,
+    /const replacesChat =\s*!keepsChat &&/,
   );
   assert.match(
     slotHook,

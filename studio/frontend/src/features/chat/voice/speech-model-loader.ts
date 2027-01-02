@@ -8,6 +8,7 @@ import {
   TTS_PROMPT_CONTEXT_RESERVE,
 } from "@/features/audio/audio-workspace-constants";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
+import { npuTtsModelFor } from "@/features/audio/npu-speech";
 import { authFetch } from "@/features/auth";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { toast } from "@/lib/toast";
@@ -98,9 +99,12 @@ async function loadSpeechModel(
   variant: string | undefined,
   label: string,
 ): Promise<string> {
-  const replacesChat = !useChatRuntimeStore.getState().keepModelsLoaded;
+  const onNpu = npuTtsModelFor(modelPath) !== null;
+  const replacesChat = !onNpu && !useChatRuntimeStore.getState().keepModelsLoaded;
   const toastId = toast.loading(`Loading voice model ${label}…`, {
-    description: replacesChat
+    description: onNpu
+      ? "Read aloud starts once it is ready. The chat model stays loaded."
+      : replacesChat
       ? "Read aloud starts once it is ready; a model not on this device downloads first. Keep multiple models loaded is Off, so this unloads the chat model."
       : "Read aloud starts once it is ready; a model not on this device downloads first. It then stays loaded.",
   });

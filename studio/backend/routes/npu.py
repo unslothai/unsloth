@@ -37,6 +37,7 @@ _MANAGED_ACCOUNT_STATUS = {
     "loading_model": None,
     "versions": {"lemonade": None, "fastflowlm": None},
     "memory_window_gb": None,
+    "tts_models": [],
 }
 
 
@@ -154,7 +155,12 @@ async def npu_status(current_subject: str = Depends(get_current_subject)):
     """Whether this machine has a supported NPU, and the runtime's state. Never starts anything."""
     if account_access.managed_account():
         return dict(_MANAGED_ACCOUNT_STATUS)
-    return await asyncio.to_thread(get_npu_backend().status)
+
+    def read() -> dict:
+        from core.inference import npu_tts
+        return {**get_npu_backend().status(), "tts_models": npu_tts.listed_models()}
+
+    return await asyncio.to_thread(read)
 
 
 @router.get("/compat", dependencies = [Depends(_require_installation_owner)])

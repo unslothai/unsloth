@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isAccountOwner } from "@/features/auth/account-session";
+import { npuTtsForDownload } from "@/features/audio/npu-speech";
 import { reportDownloadsActive } from "@/lib/downloads-activity";
 import { toast } from "@/lib/toast";
 import { create } from "zustand";
@@ -17,7 +18,7 @@ import {
   listNpuDownloads,
   listNpuModels,
 } from "./api";
-import { npuDisplayNameOf } from "./display-name";
+import { npuDisplayName } from "./display-name";
 import {
   type NpuDownloadMirror,
   type NpuDownloadOutcome,
@@ -92,8 +93,17 @@ function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   });
 }
 
+/** The catalog lists chat models only, so speech models are named here. */
+function downloadInfo(id: string) {
+  const speech = npuTtsForDownload(id);
+  return speech
+    ? { id, hf_repo: speech.id, size_gb: speech.bytes / 1e9 }
+    : useNpuCatalogStore.getState().models?.find((model) => model.id === id);
+}
+
 function nameOf(id: string): string {
-  return npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
+  const model = downloadInfo(id);
+  return model ? npuDisplayName(model) : id;
 }
 
 async function requestCancel(id: string): Promise<void> {
@@ -155,7 +165,7 @@ export function followNpuDownload(
   }
   const mirror = mirrorNpuDownload(
     id,
-    useNpuCatalogStore.getState().models?.find((model) => model.id === id),
+    downloadInfo(id),
     () => requestCancel(id),
   );
   const setProgress = (next: number | null) => {

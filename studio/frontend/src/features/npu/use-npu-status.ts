@@ -14,6 +14,12 @@ function publish(status: NpuStatus): void {
   for (const listener of listeners) listener(status);
 }
 
+export async function refreshNpuStatus(): Promise<NpuStatus> {
+  const status = await getNpuStatus();
+  publish(status);
+  return status;
+}
+
 function fetchOnce(): Promise<NpuStatus | null> {
   pending ??= getNpuStatus()
     .then((status) => {

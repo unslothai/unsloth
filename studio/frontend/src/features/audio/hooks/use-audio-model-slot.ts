@@ -37,6 +37,7 @@ import type {
   ModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
+import { cancelNpuDownload } from "@/features/npu";
 import { confirmRemoteCodeIfNeeded } from "@/features/security";
 import { updateMultiModelMode } from "../../settings/api/multi-model";
 import {
@@ -93,6 +94,8 @@ import {
 import { useAudioTranscribeStore } from "../stores/audio-transcribe-store";
 import { useAudioWorkspaceStore } from "../stores/audio-workspace-store";
 import { listingForTool } from "../audio-cpp-catalog";
+import { type NpuTtsModel, npuTtsModelFor } from "../npu-speech";
+import { downloadNpuTts } from "../npu-tts-download";
 import { toolForLoaded, toolsOf } from "../model-tools";
 import { isJob, type SimpleTool, workflowOfTool } from "../simple/jobs";
 import { labelOf } from "../simple/tools";
@@ -324,7 +327,9 @@ export function useAudioModelSlot({
       }
       const releaseLifecycle = () =>
         useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
-      const keepsChat = useChatRuntimeStore.getState().keepModelsLoaded;
+      const onNpu = npuTtsModelFor(repoId) !== null;
+      const speaksOnNpu = npuTtsModelFor(statusRef.current?.active_model) !== null;
+      const keepsChat = onNpu || useChatRuntimeStore.getState().keepModelsLoaded;
       const stopDecision = keepsChat
         ? {
             proceed: true,
@@ -389,9 +394,9 @@ export function useAudioModelSlot({
       setTtsNext(null);
       setTtsOpening(repoId);
       const replacesChat =
-        !useChatRuntimeStore.getState().keepModelsLoaded &&
-        !statusRef.current?.is_audio &&
-        (statusRef.current?.serving?.length ?? 0) > 0;
+        !keepsChat &&
+        (speaksOnNpu || !statusRef.current?.is_audio) &&
+        (statusRef.current?.serving ?? []).some((id) => !npuTtsModelFor(id));
       let restore: { label: string; request: LoadModelRequest } | null = null;
       const tellBox = (message: string, action?: GenerateAction) => {
         toast.dismiss(toastId);
@@ -441,7 +446,8 @@ export function useAudioModelSlot({
         const wantsCpu = deviceOverride === "cpu" || audioDevice === "cpu";
         const isGgufLoad = isGgufTtsTarget({ repoId, ggufFilename, loadId, isGguf });
         // Unload only just before /load, so an earlier cancel keeps the old model.
-        const previous = keepsChat
+        // The NPU swaps its own two; a load on the GPU leaves the NPU's in place.
+        const previous = (onNpu ? !speaksOnNpu : keepsChat || speaksOnNpu)
           ? audioModelToReplace(statusRef.current, loadId || repoId, ggufVariant, ggufFilename)
           : null;
         // A refused unload stops the switch, else the old model keeps answering.
@@ -775,52 +781,61 @@ export function useAudioModelSlot({
     onFetchStopped(tool);
     useSimpleMode.getState().setPick(tool, null);
   }, [invalidatePendingStagedTts, onFetchStopped]);
+  const loadStagedTts = () => {
+    const pending = pendingStagedTtsLoad.current;
+    if (
+      !pending ||
+      !stagedTtsLoadIsOwned(
+        pending.generation,
+        stagedTtsGeneration.current,
+        modeRef.current,
+      )
+    ) {
+      pendingStagedTtsLoad.current = null;
+      stagedTtsLoadDeferred.current = false;
+      return;
+    }
+    // Hidden loads would evict visible page's model; also wait out generation.
+    if (
+      !active ||
+      busyRef.current !== null ||
+      useRunQueueStore.getState().waiting.length > 0
+    ) {
+      stagedTtsLoadDeferred.current = true;
+      setTtsNext(pending.repoId);
+      return;
+    }
+    pendingStagedTtsLoad.current = null;
+    void loadTtsModelRef.current(
+      pending.repoId,
+      pending.ggufFilename,
+      pending.loadId,
+      pending.audioType,
+      pending.remoteCodeApproval,
+      pending.isGguf,
+      undefined,
+      pending.tool,
+      pending.ggufVariant,
+    );
+  };
+  const loadStagedTtsRef = useRef(loadStagedTts);
+  loadStagedTtsRef.current = loadStagedTts;
   const {
     stage: stageTtsDownload,
-    cancel: cancelTtsDownload,
+    cancel: cancelStagedTtsDownload,
     remaining: ttsDownloads,
   } = useStagedDownload({
     scopeId: "audio",
-    onReady: () => {
-      const pending = pendingStagedTtsLoad.current;
-      if (
-        !pending ||
-        !stagedTtsLoadIsOwned(
-          pending.generation,
-          stagedTtsGeneration.current,
-          modeRef.current,
-        )
-      ) {
-        pendingStagedTtsLoad.current = null;
-        stagedTtsLoadDeferred.current = false;
-        return;
-      }
-      // Hidden loads would evict visible page's model; also wait out generation.
-      if (
-        !active ||
-        busyRef.current !== null ||
-        useRunQueueStore.getState().waiting.length > 0
-      ) {
-        stagedTtsLoadDeferred.current = true;
-        setTtsNext(pending.repoId);
-        return;
-      }
-      pendingStagedTtsLoad.current = null;
-      void loadTtsModelRef.current(
-        pending.repoId,
-        pending.ggufFilename,
-        pending.loadId,
-        pending.audioType,
-        pending.remoteCodeApproval,
-        pending.isGguf,
-        undefined,
-        pending.tool,
-        pending.ggufVariant,
-      );
-    },
+    onReady: loadStagedTts,
     onCancelled: forgetStagedTts,
     onReset: forgetStagedTts,
   });
+
+  const [npuDownload, setNpuDownload] = useState<NpuTtsModel | null>(null);
+  const cancelTtsDownload = useCallback(() => {
+    if (npuDownload) void cancelNpuDownload(npuDownload.downloadId);
+    else cancelStagedTtsDownload();
+  }, [npuDownload, cancelStagedTtsDownload]);
 
   const clipsWaiting = useRunQueueStore(({ waiting }) => waiting.length > 0);
   useEffect(() => {
@@ -873,6 +888,16 @@ export function useAudioModelSlot({
       });
       stagedTtsTool.current = tool;
       setTtsFor(tool);
+
+      const npu = npuTtsModelFor(repoId);
+      if (npu) {
+        const here = await downloadNpuTts(npu, () => setNpuDownload(npu)).catch(() => false);
+        setNpuDownload((current) => (current === npu ? null : current));
+        if (generation !== stagedTtsGeneration.current) return;
+        if (!here) return forgetStagedTts();
+        pendingStagedTtsLoad.current = { repoId, ggufFilename: null, generation, tool };
+        return loadStagedTtsRef.current();
+      }
 
       let remoteCodeApproval: RemoteCodeApproval | undefined;
       const hfToken = hfApiToken(getHfToken()) ?? null;
@@ -1017,7 +1042,7 @@ export function useAudioModelSlot({
         meta.ggufVariant,
       );
     },
-    [stageTtsDownload],
+    [stageTtsDownload, forgetStagedTts],
   );
 
   const giveUpTtsLoad = useCallback(() => {
@@ -1466,6 +1491,8 @@ export function useAudioModelSlot({
       tool: SimpleTool = toolRef.current,
     ) => {
       if (busyRef.current !== null && busyRef.current !== "generating") return;
+      if (npuTtsModelFor(id))
+        return handleModelSelect(id, { source: "hub", isLora: false, isGguf: false }, tool);
       ttsPickGeneration.current += 1;
       const pick = ++lookup.current;
       try {
@@ -1520,7 +1547,7 @@ export function useAudioModelSlot({
     [pickModelVariant],
   );
 
-  const ttsDownload = ttsDownloads?.[0]?.repoId ?? null;
+  const ttsDownload = ttsDownloads?.[0]?.repoId ?? npuDownload?.id ?? null;
 
   return {
     replayQueuedTtsPick,

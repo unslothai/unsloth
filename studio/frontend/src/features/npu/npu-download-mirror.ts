@@ -26,7 +26,7 @@ export interface NpuDownloadMirror {
 
 export function mirrorNpuDownload(
   id: string,
-  model: NpuModel | undefined,
+  model: Pick<NpuModel, "id" | "hf_repo" | "size_gb"> | undefined,
   cancel: () => Promise<void>,
 ): NpuDownloadMirror {
   const key = `npu:${id}`;

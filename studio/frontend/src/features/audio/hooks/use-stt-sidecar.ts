@@ -31,6 +31,7 @@ import {
   sttRepoIdForSidecarKey,
   sttSidecarKeyFor,
 } from "../catalog";
+import { npuSttModels } from "../npu-speech";
 import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
 import { sttEngineOf } from "./use-audio-catalog";
@@ -56,6 +57,7 @@ export function useSttSidecar({
   const [downloadedSttArtifacts, setDownloadedSttArtifacts] = useState<
     SttDownloadedArtifact[]
   >([]);
+  const [npuModels, setNpuModels] = useState<readonly string[]>([]);
   const [sttFetch, setSttFetch] = useState<{
     repoId: string;
     since: number;
@@ -119,6 +121,10 @@ export function useSttSidecar({
       );
       if (generation !== sttStatusRefreshGeneration.current) return;
       audioCppRuntime.current = stt.audio_cpp_runtime ?? null;
+      setNpuModels((current) => {
+        const next = npuSttModels(stt);
+        return next.join() === current.join() ? current : next;
+      });
       const nextDownloadedArtifacts = sttDownloadedArtifacts(
         stt,
         sttRepoIdForSidecarKey,
@@ -394,6 +400,7 @@ export function useSttSidecar({
     sttLoadedModel,
     sttLoadedEngine,
     downloadedSttArtifacts,
+    npuModels,
     selectedSttRepoRef,
     sttStatusRefreshGeneration,
     audioCppRuntime,

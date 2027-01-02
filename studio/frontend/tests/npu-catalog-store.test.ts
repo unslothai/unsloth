@@ -54,6 +54,7 @@ function harness() {
     new URL("../src/features/npu/npu-catalog-store.ts", import.meta.url),
     {
       zustand,
+      "@/features/audio/npu-speech": { npuTtsForDownload: () => null },
       "@/features/auth/account-session": { isAccountOwner: () => session.owner },
       "./display-name": displayName,
       "@/lib/toast": {
