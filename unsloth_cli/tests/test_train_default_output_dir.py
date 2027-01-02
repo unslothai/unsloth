@@ -237,3 +237,36 @@ def test_env_launch_ranks_share_rank_zeros_folder_and_port(tmp_path, monkeypatch
         assert dist.get_world_size() == 1
     finally:
         dist.destroy_process_group()
+
+
+def test_launch_store_retries_without_libuv(monkeypatch):
+    import torch.distributed as dist
+
+    calls = []
+
+    class _Store:
+        def __init__(self, *args, **kwargs):
+            calls.append(kwargs)
+            # What a PyTorch wheel built without libuv raises on the default backend.
+            if "use_libuv" not in kwargs:
+                raise RuntimeError(
+                    "use_libuv was requested but PyTorch was built without libuv support"
+                )
+            self.values = {}
+
+        def set(self, key, value):
+            self.values[key] = value
+
+        def get(self, key):
+            return self.values[key]
+
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
+    monkeypatch.setenv("MASTER_PORT", "29500")
+    monkeypatch.delenv("TORCHELASTIC_USE_AGENT_STORE", raising = False)
+    monkeypatch.setattr(dist, "TCPStore", _Store)
+
+    store = train_module._torch_launch_store(0)
+
+    assert isinstance(store, _Store)
+    assert len(calls) == 2 and calls[1].get("use_libuv") is False
