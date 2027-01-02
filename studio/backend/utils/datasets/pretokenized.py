@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 PRETOKENIZED_FORMAT = "pretokenized"
 _TOKEN_COLUMNS = (
     "input_ids",
@@ -49,11 +51,15 @@ def _checked_masks(
     )
 
 
-def effective_labels(row: dict, completion_only_loss: bool | None = True) -> list:
+def effective_labels(
+    row: dict,
+    completion_only_loss: bool | None = True,
+    mlx: bool = False,
+) -> list:
     ids = list(row["input_ids"])
     labels = list(row["labels"]) if row.get("labels") is not None else list(ids)
     present = [c for c, v in row.items() if v is not None]
-    for name in _checked_masks(present, completion_only_loss):
+    for name in _checked_masks(present, completion_only_loss, mlx = mlx):
         labels = [t if m else -100 for t, m in zip(labels, row[name])]
     return labels
 
@@ -399,3 +405,64 @@ def prepare_pretokenized_dataset(
         _truncate_arrow, batched = True, desc = "Truncating pre-tokenized rows"
     )
     return _restore_format(out, dataset.format)
+
+
+_STREAMED_ROWS_TO_LOOK_AT = 100
+
+
+def _keeps_own_labels(rows) -> bool:
+    return hasattr(rows, "__len__") and {"input_ids", "labels"} <= set(_column_names(rows))
+
+
+class AnswerMask:
+    def __init__(self, train_on_responses_only, train_dataset, eval_dataset, max_seq_length):
+        self.train_on_responses_only = train_on_responses_only
+        self.splits = {"training": train_dataset, "evaluation": eval_dataset}
+        self.max_seq_length = max_seq_length
+        self.started = False
+
+    def __call__(self, trainer, **kwargs):
+        mask = self.train_on_responses_only(trainer, return_function = True, **kwargs)
+        for name, rows in self.splits.items():
+            if rows is None or _keeps_own_labels(rows):
+                continue
+            streamed = not hasattr(rows, "__len__")
+            limit = _STREAMED_ROWS_TO_LOOK_AT if streamed else None
+            looked_at = itertools.islice(rows, limit)
+            if not any(self._has_answer(row, mask, trainer, streamed) for row in looked_at):
+                which = "no row" if limit is None else f"none of the first {limit} rows"
+                raise ValueError(
+                    f"'Train on completions' was skipped: {which} of the {name} dataset has an answer "
+                    f"to train in its first {self.max_seq_length} tokens. These rows are not chats in "
+                    "this model's format, or end before the answer."
+                )
+        self.started = True
+        if not _keeps_own_labels(self.splits["evaluation"]):
+            return self.train_on_responses_only(trainer, **kwargs)
+        # The zoo would mask over evaluation rows' own labels, so hide them while it runs.
+        rows, trainer.eval_dataset = trainer.eval_dataset, None
+        try:
+            return self.train_on_responses_only(trainer, **kwargs)
+        finally:
+            trainer.eval_dataset = rows
+
+    def _has_answer(self, row, mask, trainer, streamed) -> bool:
+        trained = []
+        if row.get("input_ids") is not None:
+            trained.append((row["input_ids"], effective_labels(row, None, mlx = True)))
+        text = row.get("text")
+        # A row with both trains its ids in a stream, and its text in a loaded dataset.
+        if isinstance(text, str) and text and not (trained and streamed):
+            ids = getattr(trainer.tokenizer, "tokenizer", trainer.tokenizer).encode(text)
+            trained.append((ids, ids))
+        return all(self._trains(list(ids), given, mask) for ids, given in trained)
+
+    def _trains(self, whole, given, mask) -> bool:
+        ids = whole[: self.max_seq_length]
+        if len(ids) < 2:
+            return False
+        kept = [mask({"input_ids": [ids]})["labels"][0], given]
+        if len(whole) > len(ids):
+            # An answer that lost its reasoning shows only in the whole chat.
+            kept.append(mask({"input_ids": [whole]})["labels"][0])
+        return any(-100 not in labels for labels in itertools.islice(zip(*kept), 1, None))

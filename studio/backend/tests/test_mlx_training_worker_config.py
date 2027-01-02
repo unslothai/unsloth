@@ -627,6 +627,7 @@ def _run_masking(
     events = []
     trainer = types.SimpleNamespace(processing_class = types.SimpleNamespace(), tokenizer = None)
     trainer.train_dataset = range(kept)
+    trainer.eval_dataset = overrides.get("eval_dataset")
     zoo = types.ModuleType("unsloth_zoo")
     zoo.__path__ = []
     datasets = types.ModuleType("unsloth_zoo.dataset_utils")
@@ -645,11 +646,15 @@ def _run_masking(
             "dataset_template": overrides.pop("dataset_template", None),
             "model_name": model_name,
             "trainer": trainer,
-            "dataset": range(rows),
+            "dataset": overrides.pop("dataset", range(rows)),
+            "eval_dataset": overrides.pop("eval_dataset", None),
+            "max_seq_length": 8,
+            "has_custom_labels": lambda _dataset, own = overrides.pop("own_labels", False): own,
+            "_mlx_zoo_masks_token_ids": lambda new = overrides.pop("new_zoo", True): new,
             "is_vlm": overrides.pop("is_vlm", False),
             "dataset_streaming": overrides.pop("dataset_streaming", False),
             "_set_schedule": lambda count: events.append(("schedule", {"rows": count})) or (1, 0),
-            "train_on_responses_only": lambda t, **_kw: t,
+            "train_on_responses_only": overrides.pop("mask", lambda t, **_kw: t),
             "_send": lambda event_type, **kw: events.append((event_type, kw)),
         }
     )
@@ -686,14 +691,279 @@ def _detect_fails(_processor):
         {"train_on_completions": False},
         {"raw_text_mode": True},
         {"dataset_final_format": "raw_text"},
+        {"dataset_final_format": "pretokenized", "own_labels": True},
+        {"dataset_final_format": "pretokenized", "new_zoo": False},
     ],
-    ids = ["not-requested", "raw-text-mode", "raw-text-format"],
+    ids = ["not-requested", "raw-text-mode", "raw-text-format", "own-labels", "older-zoo"],
 )
 @needs_masking_helper
 def test_masking_block_is_skipped(overrides):
     events, applied = _run_masking(**overrides)
 
     assert events == [] and applied is None
+
+
+REPLY = 7
+
+
+def _tokenized(*rows):
+    from datasets import Dataset
+    return Dataset.from_dict({"input_ids": [list(row) for row in rows]})
+
+
+def _mask_after_reply(calls):
+    def mask(
+        trainer,
+        return_function = False,
+        **_markers,
+    ):
+        def label(batch):
+            rows = batch["input_ids"]
+            cuts = [ids.index(REPLY) + 1 if REPLY in ids else len(ids) for ids in rows]
+            return {"labels": [[-100] * cut + ids[cut:] for ids, cut in zip(rows, cuts)]}
+
+        if return_function:
+            return label
+        calls.append("masked")
+        trainer.eval_seen = trainer.eval_dataset
+        return trainer
+
+    return mask
+
+
+CHAT, PLAIN, TOO_LATE = (1, 2, REPLY, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4, 5, 6, 8, REPLY, 3)
+
+
+def _mask_tokenized(
+    train,
+    evaluation = None,
+    calls = None,
+    **overrides,
+):
+    return _run_masking(
+        dataset_final_format = "pretokenized",
+        detect = overrides.pop("detect", lambda _p: ("<|user|>", "<|assistant|>")),
+        dataset = train,
+        eval_dataset = evaluation,
+        mask = overrides.pop("mask", _mask_after_reply([] if calls is None else calls)),
+        **overrides,
+    )
+
+
+@needs_masking_helper
+def test_tokenized_chats_are_masked():
+    for train in ((CHAT, CHAT), (PLAIN, PLAIN, CHAT)):
+        for evaluation in (
+            None,
+            _tokenized(CHAT),
+            _tokenized(PLAIN).add_column("labels", [[1, 2, 3, 4]]),
+        ):
+            calls = []
+            events, applied = _mask_tokenized(
+                _tokenized(*train), evaluation, calls, kept = len(train)
+            )
+            assert applied is True and calls == ["masked"] and _warnings(events) == []
+
+
+@pytest.mark.parametrize("rows", [(PLAIN, PLAIN), (TOO_LATE,), ((REPLY,), (1, REPLY))])
+@needs_masking_helper
+def test_tokenized_rows_without_an_answer_train_in_full(rows):
+    for train, evaluation, name in (
+        (_tokenized(*rows), _tokenized(CHAT), "training"),
+        (_tokenized(CHAT), _tokenized(*rows), "evaluation"),
+        (_tokenized(*rows).to_iterable_dataset(), None, "training"),
+    ):
+        calls = []
+        events, applied = _mask_tokenized(train, evaluation, calls, dataset_streaming = True)
+        (message,) = _warnings(events)
+        assert applied is False and calls == []
+        assert f"of the {name} dataset has an answer" in message and "full sequences" in message
+
+
+@needs_masking_helper
+def test_only_the_mask_columns_that_mlx_applies_hide_an_answer():
+    for column, value, masked in (
+        ("assistant_masks", [1, 1, 1, 0, 0], False),
+        ("completion_mask", [1, 1, 1, 0, 0], True),
+        ("completion_mask", 1, True),
+    ):
+        events, applied = _mask_tokenized(_tokenized(CHAT).add_column(column, [value]), kept = 1)
+        assert applied is masked and len(_warnings(events)) == (not masked)
+
+
+@pytest.mark.parametrize("trl_applies_it", [False, True])
+@needs_masking_helper
+def test_a_mask_beside_streamed_labels_counts_whatever_the_trl(monkeypatch, trl_applies_it):
+    import utils.datasets.pretokenized as pretokenized
+
+    monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: trl_applies_it)
+    rows = _tokenized(CHAT).add_column("labels", [list(CHAT)])
+    for mask, masked in (([1, 1, 1, 0, 0], False), ([0, 0, 0, 1, 1], True)):
+        evaluation = rows.add_column("assistant_masks", [mask]).to_iterable_dataset()
+        _, applied = _mask_tokenized(_tokenized(CHAT), evaluation, dataset_streaming = True)
+        assert applied is masked
+
+
+@needs_masking_helper
+def test_evaluation_rows_with_labels_are_kept_from_the_masker():
+    from utils.datasets.pretokenized import AnswerMask
+
+    labelled = _tokenized(PLAIN).add_column("labels", [[1, 2, 3, 4]])
+    chats = _tokenized(CHAT)
+    for evaluation, seen in ((labelled, None), (chats, chats)):
+        trainer = types.SimpleNamespace(eval_dataset = evaluation)
+        AnswerMask(_mask_after_reply([]), _tokenized(CHAT), evaluation, 8)(trainer)
+        assert trainer.eval_seen is seen and trainer.eval_dataset is evaluation
+
+    events, applied = _mask_tokenized(
+        _tokenized(CHAT), labelled.to_iterable_dataset(), dataset_streaming = True
+    )
+    assert applied is False and "evaluation dataset" in _warnings(events)[0]
+
+
+@pytest.mark.parametrize(
+    "ids,text,loaded,streamed",
+    [(CHAT, PLAIN, False, True), (PLAIN, CHAT, False, False), (CHAT, CHAT, True, True)],
+)
+def test_a_row_with_text_and_token_ids_is_judged_by_what_trains(ids, text, loaded, streamed):
+    from utils.datasets.pretokenized import AnswerMask
+
+    encode = lambda value: [int(c) for c in value]  # noqa: E731
+    trainer = types.SimpleNamespace(
+        eval_dataset = None, tokenizer = types.SimpleNamespace(encode = encode)
+    )
+    rows = _tokenized(ids).add_column("text", ["".join(map(str, text))])
+    for dataset, masked in ((rows, loaded), (rows.to_iterable_dataset(), streamed)):
+        mask = AnswerMask(_mask_after_reply([]), dataset, None, 8)
+        if masked:
+            mask(trainer)
+        else:
+            with pytest.raises(ValueError, match = "has an answer"):
+                mask(trainer)
+        assert mask.started is masked
+
+
+@needs_masking_helper
+def test_an_answer_that_only_the_whole_chat_leaves_out_does_not_count():
+    def mask(
+        trainer,
+        return_function = False,
+        **_markers,
+    ):
+        whole = lambda ids: len(ids) > 8  # noqa: E731
+        return lambda batch: {
+            "labels": [[-100] * len(i) if whole(i) else list(i) for i in batch["input_ids"]]
+        }
+
+    events, applied = _mask_tokenized(_tokenized(range(1, 12)), mask = mask)
+    assert applied is False and len(_warnings(events)) == 1
+
+
+@needs_masking_helper
+def test_any_error_before_the_masking_leaves_tokenized_rows_in_full():
+    def mask(trainer, **_kwargs):
+        raise TypeError("broken before")
+
+    events, applied = _mask_tokenized(_tokenized(CHAT), mask = mask)
+    assert applied is False and "broken before" in _warnings(events)[0]
+
+
+@needs_masking_helper
+def test_only_the_first_rows_of_a_stream_are_read():
+    from datasets import IterableDataset
+
+    read = []
+
+    def rows():
+        for index in range(1000):
+            read.append(index)
+            yield {"input_ids": list(PLAIN)}
+
+    events, applied = _mask_tokenized(IterableDataset.from_generator(rows), dataset_streaming = True)
+    assert applied is False and "first 100 rows" in _warnings(events)[0] and len(read) < 300
+
+
+@needs_masking_helper
+def test_refused_markers_leave_tokenized_rows_in_full_but_stop_a_chat(monkeypatch):
+    import utils.datasets.completion_masking as masking
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("no marker pair passed the chat template check.")
+
+    monkeypatch.setattr(masking, "apply_completion_masking", refuse)
+    events, applied = _mask_tokenized(_tokenized(CHAT))
+    assert applied is False and "no marker pair" in _warnings(events)[0]
+    with pytest.raises(ValueError, match = "no marker pair"):
+        _run_masking()
+
+
+@needs_masking_helper
+def test_a_failure_while_masking_tokenized_rows_stops():
+    def mask(
+        trainer,
+        return_function = False,
+        **_markers,
+    ):
+        if return_function:
+            return lambda batch: {"labels": batch["input_ids"]}
+        raise ValueError("broken")
+
+    with pytest.raises(ValueError, match = "broken"):
+        _run_masking(
+            dataset_final_format = "pretokenized",
+            detect = lambda _p: ("<|user|>", "<|assistant|>"),
+            dataset = _tokenized(CHAT),
+            mask = mask,
+        )
+
+
+def _tokenized_chats_warning(**case):
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
+    (block,) = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.If) and "not available for pre-tokenized" in ast.unparse(n)
+    ]
+    events = []
+    namespace = {
+        "config": {"train_on_completions": case.get("wanted", True)},
+        "dataset_final_format": case.get("format", "pretokenized"),
+        "dataset": None,
+        "has_custom_labels": lambda _dataset: case.get("own_labels", False),
+        "_mlx_zoo_masks_token_ids": lambda: case.get("new_zoo", False),
+        "_send": lambda kind, **kw: events.append((kind, kw)),
+    }
+    exec(compile(ast.Module(body = [block], type_ignores = []), "<warning>", "exec"), namespace)
+    return _warnings(events)
+
+
+def test_an_older_zoo_still_warns_about_tokenized_chats():
+    (message,) = _tokenized_chats_warning()
+    assert "full sequences" in message and "Update unsloth-zoo" in message
+    for case in ({"new_zoo": True}, {"own_labels": True}, {"wanted": False}, {"format": "chatml"}):
+        assert _tokenized_chats_warning(**case) == []
+
+
+@pytest.mark.parametrize(
+    "create_batches,masks",
+    [
+        (lambda dataset, mask_fn, keep_labels = False: None, True),
+        (lambda dataset, mask_fn: None, False),
+        (None, False),
+    ],
+    ids = ["newer", "older", "gone"],
+)
+def test_the_zoo_tells_whether_it_masks_token_ids(monkeypatch, create_batches, masks):
+    names = ("unsloth_zoo", "unsloth_zoo.mlx", "unsloth_zoo.mlx.trainer")
+    zoo, mlx, trainer = (types.ModuleType(name) for name in names)
+    zoo.__path__, mlx.__path__ = [], []
+    zoo.mlx, mlx.trainer = mlx, trainer
+    if create_batches is not None:
+        trainer._create_labeled_batches = create_batches
+    for name, module in zip(names, (zoo, mlx, trainer)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    assert _worker._mlx_zoo_masks_token_ids() is masks
 
 
 @needs_masking_helper

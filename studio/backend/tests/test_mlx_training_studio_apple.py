@@ -217,3 +217,49 @@ def test_mlx_trains_a_prompt_completion_pair_as_the_chat_it_shows(tmp_path, mask
         curves[name] = [step[2] for step in _curve(events)]
     assert len(curves["pair"]) == 4
     assert curves["pair"] == pytest.approx(curves["chat"], rel = 1e-4)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_mlx_masks_uploaded_token_ids_as_the_chats_they_show(tmp_path, streaming):
+    from transformers import AutoTokenizer
+
+    import core.training.worker as worker
+
+    if not worker._mlx_zoo_masks_token_ids():
+        pytest.skip("this unsloth-zoo cannot mask token ids")
+    tokenizer = AutoTokenizer.from_pretrained(_TINY)
+    chats = _chats(tmp_path, 0)
+    texts = [
+        tokenizer.apply_chat_template(json.loads(line)["messages"], tokenize = False)
+        for line in chats.read_text(encoding = "utf-8").splitlines()
+    ]
+    encode = lambda text: tokenizer.encode(text, add_special_tokens = False)  # noqa: E731
+    plain = encode("No chat, but its labels say what to train.")
+    files = {
+        "tokens": [{"input_ids": encode(text)} for text in texts],
+        "labelled": [{"input_ids": plain, "labels": plain}] * 2,
+    }
+    for name, rows in files.items():
+        (tmp_path / f"{name}.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding = "utf-8"
+        )
+    curves = {}
+    for name, path in (("messages", chats), ("tokens", tmp_path / "tokens.jsonl")):
+        evaluates = name == "tokens" and not streaming
+        extra = {"local_eval_datasets": [str(tmp_path / "labelled.jsonl")]} if evaluates else {}
+        events, _ = _train(
+            tmp_path,
+            name,
+            local_datasets = [str(path)],
+            format_type = "auto",
+            train_on_completions = True,
+            batch_size = 2,
+            max_steps = 3,
+            eval_steps = 1 if evaluates else 0,
+            dataset_streaming = streaming,
+            **extra,
+        )
+        curves[name] = [step[2] for step in _curve(events)]
+        assert not any("completions" in e.get("message", "") for e in events.of("warning"))
+    assert len(curves["tokens"]) == 3
+    assert curves["tokens"] == pytest.approx(curves["messages"], rel = 1e-4)
