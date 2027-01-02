@@ -681,8 +681,14 @@ def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkey
 
     row = _rows(1)[0]
     reloaded, processor = _load_with_fast_model(monkeypatch, tmp_path / "decision")
-    # The head is saved in bfloat16.
-    model.head.to(torch.bfloat16).float()
+    # Matrices are saved in bfloat16, 0-d scales in float32; match reloaded's CPU device.
+    model.cpu()
+    with torch.no_grad():
+        for p in model.head.parameters():
+            if p.ndim:
+                p.copy_(p.to(torch.bfloat16))
+    saved_head = dict(reloaded.head.named_parameters())
+    assert all(torch.equal(p, saved_head[n]) for n, p in model.head.named_parameters())
     want = FastDecisionModel.predict(model, processor, row["state"], row["questions"])
     got = FastDecisionModel.predict(reloaded, processor, row["state"], row["questions"])
     assert got == want

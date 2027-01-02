@@ -759,6 +759,37 @@ def _uninstall_sdpa_align_wrapper():
         align.uninstall_sdpa_align_without_guard()
 
 
+_DEVICE_MODULE = "core.inference.diffusion_device"
+_modules_seen: dict[str, object] = {}
+
+
+def _give_back_the_real_device_reader():
+    """Modules first imported mid-test would keep that test's replacement reader for good."""
+    real = getattr(sys.modules.get(_DEVICE_MODULE), "resolve_diffusion_device_target", None)
+    if getattr(real, "__module__", None) != _DEVICE_MODULE or hasattr(real, "__wrapped__"):
+        return
+    for name in list(_modules_seen):
+        if sys.modules.get(name) is not _modules_seen[name]:
+            del _modules_seen[name]
+    for name, module in list(sys.modules.items()):
+        if not name.startswith(("core.", "routes.", "utils.")) or name in _modules_seen:
+            continue
+        held = getattr(module, "__dict__", None)
+        if held is None:
+            continue
+        if held.get("resolve_diffusion_device_target", real) is not real:
+            held["resolve_diffusion_device_target"] = real
+        _modules_seen[name] = module
+
+
+@pytest.hookimpl(wrapper = True, tryfirst = True)
+def pytest_runtest_teardown(item, nextitem):
+    try:
+        return (yield)
+    finally:
+        _give_back_the_real_device_reader()
+
+
 @pytest.fixture(autouse = True)
 def _forget_queued_media_requests():
     def _forget():
