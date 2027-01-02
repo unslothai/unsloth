@@ -106,6 +106,7 @@ test("MiniMax H3 files named the way other publishers do are read alike", () => 
     h3TaskOfFile("MiniMax-H3-Prompt-Rewriter-Qwen3.8-27B-FL2VA-Q4_K_M.gguf"),
     undefined,
   );
+  assert.equal(h3TaskOfFile("MiniMax-H3-FL2VA-Ref2VA-merged-Q4_0.gguf"), undefined);
 });
 
 test("MiniMax H3 rows omit shard suffixes from quantization labels", () => {

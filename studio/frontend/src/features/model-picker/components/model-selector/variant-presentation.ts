@@ -20,6 +20,7 @@ export type GgufVariantPresentationGroup<T extends PresentableGgufVariant> = {
 // h3_partition: minimax_h3_fl2va_pruned-Q4_K, MiniMax-H3-FL2VA-Pruned-Q4_K_M, NAME-MiniMax-H3-Ref2VA-Q8_0.
 const H3_FILENAME =
   /(?:^|[-_. ])(?:minimax[-_. ]?)?h3[-_. ]+(fl2va|ref2va)(?![a-z0-9])(?:[-_. ]pruned(?![a-z0-9]))?[-_. ]+(.+?)(?:\.gguf)?$/i;
+const H3_TASKS = [/(?:^|[-_. ])fl2va?(?![a-z0-9])/i, /(?:^|[-_. ])ref2va?(?![a-z0-9])/i];
 const PRUNED = /(?:^|[-_. ])pruned(?![a-z0-9])/i;
 const GGUF_SHARD_SUFFIX = /-\d{5}-of-\d{5}$/i;
 const PATH_SEPARATOR = /[\\/]/;
@@ -39,7 +40,8 @@ type H3Presentation = {
 function h3PresentationFor(name: string): H3Presentation | null {
   const leaf = name.split(PATH_SEPARATOR).at(-1) ?? name;
   const match = H3_FILENAME.exec(leaf);
-  if (!match) {
+  // A file that names both modes is a merge and belongs to neither group.
+  if (!match || H3_TASKS.every((task) => task.test(leaf))) {
     return null;
   }
   return {

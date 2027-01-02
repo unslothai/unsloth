@@ -3217,7 +3217,10 @@ def _cached_checkpoint_file(repo_id: str, filename: str) -> Optional[Path]:
 def _cached_hub_checkpoint_file(repo_id: str, filename: str) -> Optional[Path]:
     from huggingface_hub import try_to_load_from_cache
 
-    cached = try_to_load_from_cache(repo_id, filename)
+    try:
+        cached = try_to_load_from_cache(repo_id, filename)
+    except ValueError:  # a folder on this PC, not a repository id
+        return None
     if not isinstance(cached, str):
         from hub.utils.paths import hf_default_cache_dir, legacy_hf_cache_dir
         for root_fn in (legacy_hf_cache_dir, hf_default_cache_dir):

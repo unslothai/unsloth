@@ -116,6 +116,48 @@ def test_other_files_are_still_refused(tmp_path, name):
         VideoBackend().validate_load_request(str(tmp_path), gguf_filename = name, model_kind = "gguf")
 
 
+def test_a_missing_local_file_or_folder_is_named(tmp_path):
+    name = "minimax_h3_fl2va-Q4_0.gguf"
+    for folder, told in ((tmp_path, "is not a file under"), (tmp_path / "gone", "does not exist")):
+        with pytest.raises(ValueError, match = told):
+            VideoBackend().validate_load_request(str(folder), gguf_filename = name, model_kind = "gguf")
+
+
+def test_the_picker_marks_the_default_of_each_mode(monkeypatch):
+    import asyncio
+
+    from hub.services.models import gguf_variants
+
+    names = [
+        "MiniMax-H3-FL2VA-Q4_K_M.gguf",
+        "MiniMax-H3-FL2VA-Q2_K.gguf",
+        "MiniMax-H3-Ref2VA-Q4_K_M.gguf",
+    ]
+    rows = [
+        types.SimpleNamespace(filename = n, downloaded = False, partial = False, task_default = False)
+        for n in names
+    ]
+
+    async def scanned(*_a):
+        return types.SimpleNamespace(response = types.SimpleNamespace(variants = rows))
+
+    monkeypatch.setattr(gguf_variants, "_scanned_variants_answer", scanned)
+    monkeypatch.setattr("core.inference.video_gguf_default._cached_names", lambda _r: [])
+    asyncio.run(gguf_variants._listed_variants_answer("someone/MiniMax-H3-GGUF"))
+    assert [r.task_default for r in rows] == [True, False, True]
+
+
+def test_a_list_does_not_open_a_file_kept_only_online(tmp_path, monkeypatch):
+    from core.inference.gguf_header_facts import header_facts
+    from utils.paths import path_utils
+
+    path = _h3_gguf(tmp_path / "minimax_h3_fl2va-Q4_0.gguf", None)
+    monkeypatch.setattr(path_utils, "left_unread_in_a_list", lambda _p: True)
+    assert header_facts(path) is None
+    monkeypatch.undo()
+    assert header_facts(path).family == "minimax-h3"
+
+
 def test_an_h3_image_gguf_lists_as_an_image_model(monkeypatch):
     monkeypatch.setattr(
         catalog_classification, "_family_buildable_for_listing", lambda *_a, **_k: True

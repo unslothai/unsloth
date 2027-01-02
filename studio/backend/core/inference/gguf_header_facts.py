@@ -85,8 +85,10 @@ def _file_facts(_real: str, path: str, _size: int, _mtime_ns: int) -> Optional[G
 
 
 def header_facts(path: Any) -> Optional[GgufHeaderFacts]:
+    from utils.paths.path_utils import left_unread_in_a_list
+
     path = str(path or "")
-    if not path.lower().endswith(".gguf"):
+    if not path.lower().endswith(".gguf") or left_unread_in_a_list(path):
         return None
     try:
         st = os.stat(path)
