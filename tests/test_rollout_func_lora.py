@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""fast_inference: a rollout_func that calls vLLM itself (like TRL's openenv helper) samples with the LoRA in training."""
 
 import ast
 import contextlib
@@ -89,9 +88,7 @@ def test_every_direct_call_gets_the_live_lora():
     assert _module().call_rollout_func(trainer, ["p"], trainer) == "rows"
     assert engine.requests == ["lora 1", "lora 2", "lora 3", "mine", "mine"]
     assert all(load_tensors for _, load_tensors in trainer.loads)
-    assert engine.rpc == [
-        "sleep"
-    ]  # reload_weights would put the checkpoint over the shared weights
+    assert engine.rpc == ["sleep"]
 
 
 def test_the_engine_is_as_before_afterwards():
@@ -131,7 +128,7 @@ def test_the_helper_inside_a_rollout_loads_once_per_call():
     )
     trainer = _trainer(lambda prompts, trainer: helper(trainer, prompts))
     module.call_rollout_func(trainer, ["p"], trainer)
-    helper(trainer, ["p"])  # after training, without a rollout_func around it
+    helper(trainer, ["p"])
     assert trainer.vllm_generation.llm.requests == ["lora 1", "lora 2"]
 
 
@@ -174,7 +171,6 @@ def _zoo(monkeypatch, **names):
 
 @pytest.mark.parametrize("zoo", ["new", "old", "switched off"])
 def test_one_load_for_the_whole_rollout(zoo, monkeypatch):
-    """The scope shares one load; a forward of the training model pauses it, as it shares its weights with vLLM."""
     torch = pytest.importorskip("torch")
     log = []
 
@@ -190,7 +186,7 @@ def test_one_load_for_the_whole_rollout(zoo, monkeypatch):
         "vllm_rollout_scope": scope,
         "vllm_rollout_scope_pause": lambda llm: log.append("pause"),
     }
-    if zoo == "old":  # its scope would block calls of other threads
+    if zoo == "old":
         del names["vllm_rollout_scope_pause"]
     if zoo == "switched off":
         monkeypatch.setenv("UNSLOTH_VLLM_ROLLOUT_SCOPE", "0")
@@ -210,7 +206,7 @@ def test_one_load_for_the_whole_rollout(zoo, monkeypatch):
     def rollout(prompts, trainer):
         trainer.vllm_generation.llm.generate(prompts)
         log.append("forward")
-        trainer.model.model(torch.tensor([1]))  # not through the outermost module
+        trainer.model.model(torch.tensor([1]))
         raise RuntimeError("the game stopped")
 
     trainer = _trainer(rollout)
@@ -240,7 +236,6 @@ def test_a_sharded_lora_on_several_ranks_stops(monkeypatch):
 def test_the_trainer_calls_rollout_func_with_the_lora():
     from unsloth.models import rl, rl_replacements
 
-    # Read from the file: after `import unsloth` the class in memory is already the patched one.
     path = Path(pytest.importorskip("trl").__file__).parent / "trainer" / "grpo_trainer.py"
     source = path.read_text(encoding = "utf-8")
     trainer = next(
@@ -303,6 +298,6 @@ def test_trl_openenv_helper_samples_with_the_lora():
     helper = getattr(utils, "_generate_rollout_completions_colocate", None)
     helper = helper or utils.generate_rollout_completions
     assert helper._unsloth_rollout_lora
-    rl_replacements.openenv_vllm_reload_weights()  # a second patch does not wrap twice
+    rl_replacements.openenv_vllm_reload_weights()
     again = getattr(utils, "_generate_rollout_completions_colocate", None)
     assert (again or utils.generate_rollout_completions) is helper

@@ -4409,7 +4409,6 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate)
 
 
 def grpo_trainer_rollout_func_lora(function_name, function):
-    """TRL syncs its engine before rollout_func; a shared engine skips that, so the rollout asks for the LoRA."""
     if function_name == "__init__":
         return function
     return re.sub(r"\bself\.rollout_func\(", "_unsloth_call_rollout_func(self, ", function)
@@ -11223,7 +11222,6 @@ def openenv_vllm_reload_weights():
         from ._rollout_lora import openenv_with_lora
 
         function = openenv_with_lora(function)
-        # The parent module holds its own alias of the dispatcher, so update it too.
         setattr(openenv_utils, patch_target_name, function)
         if patch_target_name == "generate_rollout_completions":
             openenv.generate_rollout_completions = function
@@ -11597,7 +11595,7 @@ def vllm_generation_init_patch():
                 original_sampling_params = None
             add_lora = functools.partial(with_lora, load_lora = load_lora)
             try:
-                # The shared engine holds the base weights and sync_weights is a no-op, so pass the adapter explicitly.
+                # sync_weights is a no-op on a shared engine, so pass the adapter explicitly.
                 with engine_methods(
                     llm,
                     {"generate": add_lora, "chat": add_lora, "collective_rpc": without_reload},

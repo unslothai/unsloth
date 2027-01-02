@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""A shared vLLM engine (fast_inference) holds the base weights: a call without a lora_request samples the base model."""
 
 import contextlib
 import functools
@@ -13,7 +12,6 @@ _ROLLOUT_LOCK = threading.Lock()
 
 
 def vllm_gen_lora_name():
-    """Per device, so two ranks on one node do not race on one adapter directory."""
     name = "vllm_gen_lora"
     if "CUDA_VISIBLE_DEVICES" in os.environ:
         name += "_" + os.environ.get("CUDA_VISIBLE_DEVICES", "0").replace(",", "")
@@ -21,20 +19,17 @@ def vllm_gen_lora_name():
 
 
 def _caller_bound_a_lora(bound, args, kwargs):
-    """A keyword lora_request = None does not count: on a shared engine it means base-model rollouts."""
+    """A None lora_request kwarg does not count: on a shared engine it means base-model rollouts."""
     if kwargs.get("lora_request", None) is not None:
         return True
     try:
         positional = inspect.signature(bound).bind_partial(*args).arguments
     except (TypeError, ValueError):
-        # The callable cannot be introspected, so injecting the adapter is the safe default.
         return False
     return "lora_request" in positional
 
 
 def with_lora(bound, load_lora):
-    """`bound` (the engine's generate or chat), asking for the LoRA in training unless the caller names one."""
-
     @functools.wraps(bound)
     def generate_with_lora(*args, **kwargs):
         if load_lora is not None and not _caller_bound_a_lora(bound, args, kwargs):
@@ -45,7 +40,7 @@ def with_lora(bound, load_lora):
 
 
 def without_reload(bound):
-    """collective_rpc of an engine that shares the live weights: reload_weights would restore the checkpoint."""
+    """Skip reload_weights: it would overwrite the shared live weights with the checkpoint."""
 
     @functools.wraps(bound)
     def collective_rpc(method, *args, **kwargs):
@@ -56,7 +51,6 @@ def without_reload(bound):
 
 @contextlib.contextmanager
 def engine_methods(llm, replacements):
-    """Swaps methods of this engine object, name -> function of the bound method, until the block ends."""
     saved = []
     try:
         for name, replace in replacements.items():
@@ -77,7 +71,7 @@ def engine_methods(llm, replacements):
 
 
 def _runs_before_training_forward(model):
-    """The modules that every forward of the training model goes through. Compiled inner layers ignore late hooks."""
+    """Modules every training forward goes through; compiled inner layers ignore late hooks."""
     found, inner = {}, model
     for _ in range(6):
         if not hasattr(inner, "register_forward_pre_hook"):
@@ -92,10 +86,7 @@ def _runs_before_training_forward(model):
 
 @contextlib.contextmanager
 def _one_load_per_rollout(llm, model):
-    """The LoRA only changes at an optimizer step: every call of this rollout shares one load and one prefix cache.
-
-    vLLM may fold it into the weights it shares with training, so a forward of the training model ends the fold first.
-    """
+    """vLLM may fold the LoRA into shared weights, so a training forward first pauses vLLM."""
     pause = scope = None
     if os.environ.get("UNSLOTH_VLLM_ROLLOUT_SCOPE", "1").strip().lower() not in (
         "0",
@@ -124,7 +115,6 @@ def _one_load_per_rollout(llm, model):
 
 @contextlib.contextmanager
 def _one_rollout_per_engine(llm, parts):
-    """Calls inside an open rollout, also from other threads, join it: the last one out puts the engine back."""
     with _ROLLOUT_LOCK:
         rollout = getattr(llm, "__dict__", {}).get("_unsloth_rollout_lora")
         if rollout is None:
@@ -146,11 +136,7 @@ def _one_rollout_per_engine(llm, parts):
 
 @contextlib.contextmanager
 def rollout_lora(trainer):
-    """While a custom rollout runs, every direct call of a shared engine samples with the LoRA in training.
-
-    TRL merges the LoRA into its own engine before rollout_func. We skip that sync for a shared engine, and
-    rollout_func, like trl.experimental.openenv, calls llm.generate / llm.chat past VLLMGeneration.generate.
-    """
+    """Direct llm.generate/chat calls skip VLLMGeneration.generate, which adds the training LoRA."""
     generation = getattr(trainer, "vllm_generation", None)
     llm = getattr(generation, "llm", None) or getattr(trainer, "llm", None)
     model = getattr(trainer, "model", None)
@@ -165,7 +151,7 @@ def rollout_lora(trainer):
         if several_ranks:
             from unsloth_zoo.vllm_utils import _lora_is_sharded
             if _lora_is_sharded(model):
-                # Loading gathers on every rank, but episodes can end after different numbers of turns.
+                # Loading gathers on all ranks, but episodes end after different numbers of turns.
                 raise NotImplementedError(
                     "Unsloth: a rollout_func that calls vLLM needs the whole LoRA on every GPU. "
                     "Use one GPU or DDP instead of a sharded model."
@@ -185,8 +171,6 @@ def call_rollout_func(trainer, *args, **kwargs):
 
 
 def openenv_with_lora(function):
-    """TRL's openenv helper, also right when it is called outside of rollout_func (an evaluation after training)."""
-
     @functools.wraps(function)
     def rollout_completions(trainer, *args, **kwargs):
         with rollout_lora(trainer):
