@@ -89,12 +89,13 @@ def _turn_text(content):
 def _message(turn):
     if not isinstance(turn, dict):
         return None
+    # Arrow fills role/content with nulls for ShareGPT turns in mixed message lists.
+    if turn.get("role") is None and turn.get("from") is not None and "value" in turn:
+        return {"role": _SHAREGPT_ROLES.get(turn["from"], turn["from"]), "content": turn["value"]}
     if {"role", "content"} <= turn.keys():
         return turn
     if turn.get("role") == "assistant" and "tool_calls" in turn:
         return {**turn, "content": None}
-    if {"from", "value"} <= turn.keys():
-        return {"role": _SHAREGPT_ROLES.get(turn["from"], turn["from"]), "content": turn["value"]}
     return None
 
 

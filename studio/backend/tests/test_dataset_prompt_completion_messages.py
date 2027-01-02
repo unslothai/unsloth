@@ -196,6 +196,35 @@ def test_sharegpt_message_lists_train_as_one_conversation(mapping):
     ]
 
 
+@pytest.mark.parametrize("mapping", [None, _MAPPING], ids = ["auto_mapping", "user_mapping"])
+@pytest.mark.parametrize("sharegpt_first", [False, True])
+def test_mixed_prompt_completion_keeps_sharegpt_turns(mapping, sharegpt_first):
+    rows = [
+        {"prompt": [_user("Sky?")], "completion": [_assistant("Blue")]},
+        {
+            "prompt": [{"from": "human", "value": "Grass?"}],
+            "completion": [{"from": "gpt", "value": "Green"}],
+        },
+    ]
+    expected = [("Sky?", "Blue"), ("Grass?", "Green")]
+    if sharegpt_first:
+        rows.reverse()
+        expected.reverse()
+
+    result = format_dataset(Dataset.from_list(rows), custom_format_mapping = mapping)
+
+    for i, (question, answer) in enumerate(expected):
+        row = result["dataset"][i]
+        turns = row["conversations"]
+        assert [(t["role"], t["content"]) for t in turns] == [
+            ("user", question),
+            ("assistant", answer),
+        ]
+        if mapping is None:
+            assert row["prompt"] == turns[:1]
+            assert row["completion"] == turns[1:]
+
+
 def _parts(text):
     return [{"type": "text", "text": text}]
 
