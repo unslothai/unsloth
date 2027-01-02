@@ -583,3 +583,55 @@ def test_a_temporary_chats_upload_is_not_kept(monkeypatch, tmp_path):
     assert kept == {"init": {"id": "a"}}
     assert not (tmp_path / image_sources.SOURCES_DIR).exists()
     assert routes._record_image_sources(upload)["init"]["key"]
+
+
+@pytest.mark.parametrize("workflow", ["edit", "reference"])
+@pytest.mark.parametrize("gallery_id", [None, "original"])
+def test_viewer_edits_keep_the_model_input_separately_only_outside_temporary_chat(
+    monkeypatch, tmp_path, gallery_id, workflow
+):
+    from core.inference import image_sources
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference as routes
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: tmp_path)
+    request = DiffusionGenerateRequest(
+        prompt = "At pin 1: blue",
+        workflow = workflow,
+        init_image = "iVBORw0KGgpw",
+        source_image = None if gallery_id else "iVBORw0KGgo=",
+        source_image_id = gallery_id,
+        init_has_marks = True,
+    )
+    temporary = in_chat(monkeypatch, lambda: routes._record_image_sources(request))
+    assert temporary == ({"init": {"id": gallery_id}} if gallery_id else None)
+    assert not (tmp_path / image_sources.SOURCES_DIR).exists()
+    kept = routes._record_image_sources(request)
+    assert kept["viewer_marked"]
+    assert (
+        image_sources.path_for(tmp_path, kept["marks"]["key"]).read_bytes() == b"\x89PNG\r\n\x1a\np"
+    )
+    if gallery_id:
+        assert kept["init"] == {"id": gallery_id}
+    else:
+        assert (
+            image_sources.path_for(tmp_path, kept["init"]["key"]).read_bytes()
+            == b"\x89PNG\r\n\x1a\n"
+        )
+    image_sources.release(tmp_path, image_sources.keys_of(kept), [])
+    assert not list((tmp_path / image_sources.SOURCES_DIR).iterdir())
+
+
+def test_lost_original_does_not_turn_pins_into_the_clean_picture(monkeypatch, tmp_path):
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: None)
+    request = inference.DiffusionGenerateRequest(
+        prompt = "blue",
+        workflow = "edit",
+        init_image = "iVBORw0KGgpw",
+        init_has_marks = True,
+        source_image_id = "deleted",
+    )
+    assert inference._record_image_sources(request) is None
+    assert not list(tmp_path.iterdir())

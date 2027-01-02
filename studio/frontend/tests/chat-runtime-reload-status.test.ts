@@ -567,3 +567,11 @@ test("a recovered connection reply names its connection, a local one stays local
   assert.equal(local.providerName, "Local model");
   assert.equal(local.providerType, "local");
 });
+
+test("earlier GGUF prompts are kept separately from active context", () => {
+  assert.deepEqual(
+    usageRateDetails({ prior_tool_prompts: { input: 100, cached: 50 } }),
+    { priorToolInput: 100, priorToolCache: 50 },
+  );
+  assert.deepEqual(usageRateDetails({ context_tokens: 150 }), {});
+});

@@ -60,7 +60,8 @@ class GgufVariantDetail(BaseModel):
     download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
     estimated_resident_gb: Optional[float] = Field(
         None,
-        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant; "
+        "0: it runs on a card PyTorch does not use, so there is no check",
     )
     audio_tools: Optional[List[str]] = Field(
         None, description = "audio.cpp only: the Audio page tools this variant serves"
@@ -88,9 +89,9 @@ class GgufVariantDetail(BaseModel):
     download_remaining_bytes: Optional[int] = Field(
         None,
         description = (
-            "Bytes a resume still has to fetch: the total minus what is already on disk "
-            "and reusable. Set only on a partial variant; null when not partial or when "
-            "the plan cannot be resolved."
+            "Bytes still to fetch: the total minus what is already on disk and reusable. "
+            "Set on a partial variant, and on one that shares files with another model on "
+            "this PC; null otherwise or when the plan cannot be resolved."
         ),
     )
     downloaded: bool = Field(
@@ -670,8 +671,17 @@ class DeleteImpactResponse(BaseModel):
     )
 
 
+class SharedFilesInfo(BaseModel):
+    companions: List[int] = Field(description = "Positions in the list of companions")
+    size_bytes: int = Field(description = "Freed only when all of them are deleted")
+
+
 class OrphanCompanionsResponse(BaseModel):
     companions: List[CachedCopyInfo] = Field(default_factory = list)
+    shared_files: List[SharedFilesInfo] = Field(
+        default_factory = list,
+        description = "Files on the disk once for several companions; not in their size_bytes",
+    )
     total_bytes: int = 0
     unread_folders: List[str] = Field(
         default_factory = list,

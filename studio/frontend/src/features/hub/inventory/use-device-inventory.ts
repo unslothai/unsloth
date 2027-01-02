@@ -76,6 +76,7 @@ type UseDeviceInventoryOptions = {
 type UseDeviceInventoryResult<
   Sources extends readonly DeviceInventorySource[],
 > = Pick<DeviceInventoryState, Sources[number]> & {
+  upToDate: boolean;
   refresh: () => Promise<void>;
   refreshIfOlderThan: (maxAgeMs: number) => Promise<void>;
 };
@@ -485,6 +486,11 @@ export function useDeviceInventorySources<
 
   return {
     ...state,
+    upToDate: sourceList.every(
+      (source) =>
+        state[source as Sources[number]].key ===
+        sourceRequestKey(source, inventoryVersion, tokenFingerprint),
+    ),
     refresh,
     refreshIfOlderThan,
   } as UseDeviceInventoryResult<Sources>;

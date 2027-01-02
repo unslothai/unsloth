@@ -100,6 +100,8 @@ def stub_sizing(monkeypatch):
     monkeypatch.setattr(S, "kaggle_tmp_redirect", fake_redirect)
     # Charge the cache with the export wherever the host keeps it (Windows runner: D: vs C:).
     monkeypatch.setattr(S, "_hub_cache_directory", lambda: None)
+    monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", False)
+    monkeypatch.setattr(S, "IS_COLAB_ENVIRONMENT", False)
     monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
     monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
 
@@ -1495,6 +1497,8 @@ class TestTheGgufSiblingIsMeasuredToo:
             else False,
         )
         monkeypatch.setattr(S, "_shares_filesystem", lambda left, right: False)
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", False)
+        monkeypatch.setattr(S, "IS_COLAB_ENVIRONMENT", False)
         monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
         monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
         return state

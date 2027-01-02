@@ -12,6 +12,7 @@ import hmac
 import importlib
 import json
 import os
+import secrets
 import stat as _stat_module
 import sys
 import threading
@@ -38,6 +39,8 @@ _NATIVE_PATH_LABELS: dict[str, str] = {}
 _NATIVE_PATH_ENV_LOCK = threading.RLock()
 _SECRET_INIT_LOCK = threading.Lock()
 _CACHED_LEASE_SECRET: bytes | None = None
+# Memory only: used nonces do not survive a restart, so the key must not either.
+_GENERATED_LEASE_SECRET: bytes | None = None
 _SCRUB_REFCOUNT = 0
 _SCRUB_SAVED_SECRET: str | None = None
 
@@ -93,6 +96,15 @@ def native_path_leases_supported() -> bool:
     return True
 
 
+def native_path_lease_key() -> str:
+    """The key grants are checked with, made on first use when no Desktop app passed one at start."""
+    global _GENERATED_LEASE_SECRET
+    with _SECRET_INIT_LOCK:
+        if _GENERATED_LEASE_SECRET is None:
+            _GENERATED_LEASE_SECRET = secrets.token_bytes(_MIN_LEASE_SECRET_BYTES)
+    return base64.urlsafe_b64encode(_decode_secret()).rstrip(b"=").decode("ascii")
+
+
 def child_env_without_native_path_secret(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return a child-process env with the native path lease secret removed."""
 
@@ -132,14 +144,20 @@ def run_without_native_path_secret(
     except Exception:
         pass
     try:
+        from utils.security.postscript import install as pictures_without_ghostscript
+        pictures_without_ghostscript()
+    except Exception:
+        pass
+    try:
         from utils.windows_power import full_speed_without_window
         full_speed_without_window()
     except Exception:
         pass
 
-    global _CACHED_LEASE_SECRET, _SCRUB_SAVED_SECRET
+    global _CACHED_LEASE_SECRET, _GENERATED_LEASE_SECRET, _SCRUB_SAVED_SECRET
     os.environ.pop(LEASE_SECRET_ENV, None)
     _CACHED_LEASE_SECRET = None
+    _GENERATED_LEASE_SECRET = None
     _SCRUB_SAVED_SECRET = None
     if isinstance(target, str):
         function_name, environment, *args = args
@@ -212,7 +230,6 @@ def verify_native_path_lease(
     _validate_payload(payload, operation = operation, expected_kind = expected_kind)
 
     path = Path(str(payload["canonical_path"]))
-    # The app signs a share only for a file dropped on its window.
     dropped = payload["path_kind"] == "attachment" and payload["source_kind"] == "drop"
     _reject_network_or_device_path(path, allow_share = dropped)
     try:
@@ -314,6 +331,8 @@ def _decode_secret() -> bytes:
             if encoded is None and _SCRUB_SAVED_SECRET is not None:
                 encoded = _SCRUB_SAVED_SECRET
         if not encoded:
+            if _GENERATED_LEASE_SECRET is not None:
+                return _GENERATED_LEASE_SECRET
             raise NativePathLeaseError("Native path grants require the managed desktop backend.")
         try:
             secret = _b64decode(encoded)

@@ -1,2 +1,3 @@
-# Triton kernels (installed with --no-deps, from source)
-triton_kernels @ git+https://github.com/triton-lang/triton.git@release/3.6.x#subdirectory=python/triton_kernels
+# Triton kernels (installed with --no-deps, from source).
+# A commit, not a branch: release/3.6.x as of 2026-01-20, so a later push to it cannot reach installs.
+triton_kernels @ git+https://github.com/triton-lang/triton.git@7c56a5e40f7fd928dfd5c72902d5def0097db73a#subdirectory=python/triton_kernels

@@ -17,6 +17,7 @@ import { normalizeMediaOffers } from "../src/lib/media-offers.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const planRefusals = await import("../src/lib/plan-refusal.ts");
 
 const REPO = "Lightricks/LTX-2.5";
 const FILE = loadSpecFor(REPO, VIDEO_CATALOG)?.filename as string;
@@ -67,6 +68,7 @@ async function press({ filename, loadedFile, here = false, refused = false, list
     },
     "@/lib/diffusion-pipeline-load-target": { diffusionStagingEntries },
     "@/lib/diffusion-route-pick": { diffusionFileKind },
+    "@/lib/plan-refusal": planRefusals,
     "@/lib/toast": { toast: { success: (text: string) => said.push(text), error: (text: string) => said.push(text) } },
     "../stores/inventory-events": { useInventoryVersion: () => 0 },
     "../stores/hf-token-store": { useHfTokenStore: () => "" },

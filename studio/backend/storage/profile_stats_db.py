@@ -382,6 +382,8 @@ def _fork_clones(
 
 _USAGE_FIELDS = {
     "contextUsage": (
+        "priorToolInput",
+        "priorToolCache",
         "promptTokens",
         "completionTokens",
         "totalTokens",
@@ -531,7 +533,8 @@ def _token_counts(usage, server, timing):
     )
     total = _as_int(usage.get("totalTokens")) or prompt + completion
     cached = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
-    return prompt, completion, total, cached
+    prior = _as_int(usage.get("priorToolInput"))
+    return prompt + prior, completion, total + prior, cached + _as_int(usage.get("priorToolCache"))
 
 
 def _usage_parts(metadata: dict[str, Any]) -> list[tuple[str, tuple[int, ...], list[UsageCall]]]:

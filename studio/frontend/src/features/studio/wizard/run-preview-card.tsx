@@ -23,6 +23,7 @@ import {
 import { useTrainingParallelStore } from "@/features/training/stores/training-parallel-store";
 import { useGpuInfo } from "@/hooks";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { useHfEndpoint } from "@/lib/hf-endpoint";
 import { cn } from "@/lib/utils";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -407,6 +408,7 @@ export function RunPreviewCard({
         }
       : hostGpuInfo;
   const hfToken = useHfTokenStore((s) => s.token);
+  useHfEndpoint(); // hfApiToken depends on it
   const hasToken = hfApiToken(hfToken) !== undefined;
   const { isReady, hasModel, hasDataset } = useTrainingReadiness();
   const resourceNotices = useTrainingResourceNotices();

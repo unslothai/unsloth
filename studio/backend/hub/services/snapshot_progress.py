@@ -13,6 +13,7 @@ from typing import Callable, Generic, Optional, Sequence, TypeVar
 
 from loggers import get_logger
 
+from hub.utils import download_heartbeat
 from hub.utils import download_manifest
 from hub.utils import download_registry
 from hub.utils import inventory_scan as hf_cache_scan
@@ -364,6 +365,14 @@ def _manifest_predates_job(
         return True
 
 
+def _bytes_checked(registry, job_key: str) -> int:
+    get_process = getattr(registry, "get_process", None)
+    pid = getattr(get_process(job_key) if callable(get_process) else None, "pid", None)
+    if not isinstance(pid, int):
+        return 0
+    return download_heartbeat.read(download_heartbeat.checked_path(pid)) or 0
+
+
 def compute_snapshot_progress(
     *,
     repo_type: RepoType,
@@ -592,6 +601,9 @@ def compute_snapshot_progress(
     elif any(verdict is None for verdict in presence):
         target_present = None
     downloaded_bytes = completed_bytes + in_progress_bytes
+    if force_active and expected_total > 0:
+        checked = _bytes_checked(registry, job_key)
+        downloaded_bytes = max(downloaded_bytes, min(downloaded_bytes + checked, expected_total))
     scan_incomplete = bool(scan_errors)
     if scan_incomplete:
         if not target_present:

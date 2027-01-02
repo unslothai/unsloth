@@ -69,14 +69,14 @@ test("the request carries each frame only where it is supported", () => {
   );
 });
 
-test("a start frame the newly loaded model cannot take is held and an end frame goes with a word", () => {
+test("a start frame the newly loaded model cannot take is held and an end frame is set aside", () => {
   assert.match(
     page,
     /if \(!modelKnown \|\| supportsFirstFrame \|\| !firstFrame\) return;\s*setHeldStart\(\(held\) => held \?\? \{ dataUrl: firstFrame \}\);\s*setFirstFrame\(null\);/,
   );
   assert.match(
     page,
-    /if \(!modelKnown \|\| supportsLastFrame \|\| !lastFrame\) return;\s*setLastFrame\(null\);\s*toast\.info\(/,
+    /usable: modelKnown \? supportsLastFrame : null,\s*value: lastFrame,/,
   );
 });
 

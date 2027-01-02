@@ -166,7 +166,7 @@ def test_every_family_the_engine_may_take_over_has_its_encoder_size(monkeypatch)
     small = lambda tag: monkeypatch.setattr(route, "sd_cpp_text_encoder_quant", lambda: tag)  # noqa: E731
     sizes = {}
     for fam in families._FAMILIES:
-        if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
+        if not families.family_sd_cpp_supported(fam):
             continue
         if fam.single_file_is_pipeline:
             continue
@@ -326,6 +326,43 @@ def test_the_page_learns_which_files_load(ryzen):
     assert largest_gguf_gib() == {}
     ryzen(16, integrated = False)
     assert largest_gguf_gib() == {}
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_every_image_gguf_that_is_offered_has_a_limit(ryzen, windows):
+    from core.inference.mac_native_route import largest_gguf_gib
+    from core.inference.media_offers import offered_ggufs
+
+    ryzen(16, windows = windows)
+    limits = largest_gguf_gib()
+    assert {repo.lower() for repo in offered_ggufs(video = False)} == set(limits)
+    for size in ("4b", "9b"):
+        klein, base = (f"unsloth/flux.2-klein-{name}{size}-gguf" for name in ("", "base-"))
+        assert limits[base] == limits[klein] > 0
+
+
+def test_the_refusal_on_a_larger_linux_ryzen_names_the_size_that_loads(ryzen, monkeypatch):
+    from core.inference import mac_native_route as route
+    from core.inference.diffusion import DiffusionBackend
+
+    repo, limit = "unsloth/Qwen-Image-Edit-GGUF", 13.5
+    ryzen(32)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda *_a, **_k: route.resolve_diffusion_device_target(),
+    )
+    fam = detect_family(repo)
+    assert route.largest_gguf_gib() == {}
+    assert route.largest_gguf_gib_of(fam, fam.base_repo) == limit
+    for gib, native in ((13.4, True), (13.6, False)):
+        monkeypatch.setitem(route._GGUF_BYTES, (repo, "a.gguf"), int(gib * 1024) * MIB)
+        assert _outgrows((repo, "a.gguf")) is native
+    files = [("a.gguf", 14 * 1024 * MIB), ("text_encoder/model.safetensors", 8801 * MIB)]
+    message = DiffusionBackend().declared_footprint_shortfall(
+        fam, repo, fam.base_repo, kind = "gguf", declared_files = files, gguf_filename = "a.gguf"
+    )
+    assert "A quant whose own GGUF file has at most 14.4 GB loads on this device" in message
 
 
 def test_a_16_gb_windows_pc_takes_the_small_text_encoder(ryzen, monkeypatch):

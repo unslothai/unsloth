@@ -74,6 +74,7 @@ def decoder(request):
         # Batched grouped-decode gate: no measured rule off CUDA (SDPA).
         "re": re,
         "GROUPED_DECODE": "auto",
+        "SLOW_HALF_CARDS": set(),
         "GROUPED_DECODE_CALLS": [0],
         "_GROUPED_DECODE_MIN_TOKENS": {},
         "_grouped_decode_rules": {},

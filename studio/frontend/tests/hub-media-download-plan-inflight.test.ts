@@ -70,7 +70,7 @@ test("identical concurrent plans share one request and one answer", async () => 
   await tick();
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /\/api\/inference\/images\/download-plan$/);
-  assert.deepEqual(requests[0].body, body());
+  assert.deepEqual(requests[0].body, { ...body(), download_dir: "" });
   requests[0].settle(200, plan());
   const [a, b] = await Promise.all([first, second]);
   assert.deepEqual(a, plan());

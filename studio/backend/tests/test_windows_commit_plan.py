@@ -45,6 +45,7 @@ def _backend(
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._n_experts = 64
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: True))
     backend._sched_commit_fits = True
     monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 0)
@@ -457,6 +458,44 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
     assert int(_flags(on[cells[0]], "-c")[0]) > 131_072
     assert int(_flags(on[cells[1]], "-c")[0]) > 200_000
     assert int(_flags(on[cells[2]], "-c")[0]) == 131_072
+
+
+def test_more_commit_never_starts_a_lesser_launch(tmp_path):
+    """The lookup table is read from its file, so it does not count against the page lock of the experts."""
+    H.needs_fork()
+    pc = {"ram_mib": 64_636, "avail_mib": 41_000, "pagefile_growth": 0}
+    cards = {
+        "rtx4060": ("v08", 8188, 7300, "8.9"),
+        "rtx3060": ("v12", 12288, 11_883, "8.6"),
+        "rtx5080": ("v16", 16_303, 15_000, "12.0"),
+    }
+    # The RTX 3060 once started mapped, with 32,768 tokens, from 49 to 53 GB only.
+    rooms = (41_000, 48_000, 51_000, 54_000)
+    profiles, cells = {}, {}
+    for name, (size, total, free, compute) in cards.items():
+        for room in rooms:
+            card = ("NVIDIA GeForce RTX " + name[3:], compute)
+            key = f"{name}_{room}"
+            profiles[key] = {**pc, "total_mib": total, "free_mib": free, "cuda_card": card}
+            profiles[key]["commit_mib"] = (room, room + 30_000)
+            cells[name, room] = f"cuda-win|qwen4_35b_a3b_q4kxl_v35|{size}|g4|r64|{key}"
+    typed = {**profiles["rtx3060_51000"], "cache_ram": 4000}
+    by_hand = "cuda-win|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|by_hand"
+    ids = [*cells.values(), by_hand]
+    (plans,) = H.plan_variants(tmp_path, [(ids, {}, RELEASE)], {**profiles, "by_hand": typed})
+    names = (*KEPT, "--load-mode")
+    for name in cards:
+        top = _flags(plans[cells[name, 54_000]], *names)
+        assert top[-1] == "none", name
+        for room in (48_000, 51_000):
+            assert _flags(plans[cells[name, room]], *names) == top, (name, room)
+    assert _flags(plans[cells["rtx3060", 51_000]], "-c") == ["131072"]
+    for name in ("rtx3060", "rtx5080"):
+        # Too little for the lock: the same launch, mapped.
+        low = _flags(plans[cells[name, 41_000]], *names)
+        assert low == [*_flags(plans[cells[name, 51_000]], *KEPT), None], name
+    # A setting made by hand keeps the launch that it had.
+    assert _flags(plans[by_hand], "-c", "--load-mode") == ["131072", None]
 
 
 def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):

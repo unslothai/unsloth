@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
 from .diffusion_families import canonical_base
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import _CONTAINER_SEGMENT, _LOCAL_PATH, model_identity
 
 
@@ -165,6 +166,136 @@ def apply_file_recipe(
             "diffusion.file_recipe: the file is %s, its companions come from %s", own.repos[0], base
         )
     return True
+
+
+def _full_noise_scheduler(pipe: Any, **overrides: Any) -> Any:
+    scheduler = getattr(pipe, "scheduler", None)
+    config = getattr(scheduler, "config", None) or {}
+    # LCM and TCD schedulers have a grid of their own.
+    if config.get("timestep_spacing") != "leading" or "original_inference_steps" in config:
+        return None
+    return type(scheduler).from_config(config, timestep_spacing = "trailing", **overrides)
+
+
+def apply_few_step_grid(
+    pipe: Any,
+    fam: Any,
+    steps: Optional[int],
+    filename: Optional[str] = None,
+    logger: Any = None,
+) -> bool:
+    """Distilled SDXL builds start from full noise; SDXL Base's leading grid starts below it."""
+    if getattr(fam, "name", None) != "sdxl" or steps is None:
+        return False
+    leaf = PurePosixPath(str(filename or "").replace("\\", "/")).stem.lower()
+    # sdxl_lightning_1step_x0 predicts the picture instead of the noise.
+    clean = steps == 1 and re.search(r"(?<![a-z0-9])x0(?![a-z0-9])", leaf)
+    scheduler = _full_noise_scheduler(pipe, **({"prediction_type": "sample"} if clean else {}))
+    if scheduler is None:
+        return False
+    pipe.scheduler = scheduler
+    if logger is not None:
+        logger.info("diffusion.file_recipe: a %d-step build, noise steps start at 999", steps)
+    return True
+
+
+_FEW_STEP_LORA_GUIDANCE = 2.0
+
+
+def few_step_lora_scheduler(
+    pipe: Any, fam: Any, steps: int, guidance: Optional[float], loras: Any
+) -> Any:
+    if (
+        getattr(fam, "name", None) != "sdxl"
+        or steps >= FULL_LENGTH_STEPS
+        or (guidance or 0.0) > _FEW_STEP_LORA_GUIDANCE
+    ):
+        return None
+    for _name, path, weight in loras or ():
+        path = str(path).replace("\\", "/")
+        name = path if "models--" in path else PurePosixPath(path).name
+        if weight and fast_name_steps("image", (name,), lambda _segment: False) is not None:
+            return _full_noise_scheduler(pipe)
+    return None
+
+
+class LoadedModel(NamedTuple):
+    """``sure``: the configs outrank a name that states only the family."""
+
+    repo: str
+    sure: bool = False
+
+
+_VERSION_WORDS = frozenset(
+    "base dev distilled fast flash full hd lightning raw schnell sft turbo".split()
+)
+
+
+def loaded_model(
+    pipe: Any,
+    fam: Any,
+    name: Optional[str],
+    is_distilled: Any = None,
+) -> Optional[LoadedModel]:
+    """``is_distilled`` from model_index.json. Absent (None) proves nothing: klein base and some distilled copies omit it."""
+    base = getattr(fam, "base_repo", None)
+    if not base:
+        return None
+    repo, sure = _described_by_configs(pipe, fam, is_distilled) or (base, False)
+    words = _name_words(PurePosixPath(model_identity(name).replace("\\", "/").rstrip("/")).name)
+    if fam.name == "flux.2-klein" and "base" in words:
+        sure = True
+    stated = words & _VERSION_WORDS
+    return LoadedModel(repo, sure and stated <= _name_words(repo.rpartition("/")[2]))
+
+
+def _described_by_configs(pipe: Any, fam: Any, is_distilled: Any) -> Optional[tuple[str, bool]]:
+    def read(part: Any, key: str) -> Any:
+        try:
+            return getattr(part, "config", None).get(key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    transformer = getattr(pipe, "transformer", None)
+    scheduler = getattr(pipe, "scheduler", None)
+    kind = type(scheduler).__name__
+    static = read(scheduler, "use_dynamic_shifting") is False and not read(
+        scheduler, "use_beta_sigmas"
+    )
+    shift = read(scheduler, "shift")
+    if fam.name in ("krea-2", "flux.2-klein"):
+        raw, distilled = _PUBLISHED[fam.name]
+        flag = is_distilled if isinstance(is_distilled, bool) else read(pipe, "is_distilled")
+        if type(pipe).__name__ == "Flux2KleinKVPipeline":
+            flag = True
+        if isinstance(flag, bool):
+            return (distilled if flag else raw).repos[0], is_distilled is False
+    elif fam.name == "flux.1":
+        # OpenFLUX.1 has schnell's config and dev's steps: a name with flux.1 in it stands.
+        guided = read(transformer, "guidance_embeds")
+        if isinstance(guided, bool):
+            return f"black-forest-labs/FLUX.1-{'dev' if guided else 'schnell'}", False
+    elif fam.name == "hunyuanimage-2.1":
+        if read(transformer, "guidance_embeds") or read(transformer, "use_meanflow"):
+            return "hunyuanvideo-community/HunyuanImage-2.1-Distilled-Diffusers", True
+    elif fam.name == "hidream-i1":
+        if kind == "FlowMatchLCMScheduler" and shift in (3.0, 6.0):
+            return f"HiDream-ai/HiDream-I1-{'Fast' if shift == 3.0 else 'Dev'}", True
+    elif fam.name == "z-image":
+        if static and shift in (3.0, 6.0):
+            return f"Tongyi-MAI/Z-Image{'-Turbo' if shift == 3.0 else ''}", True
+    elif fam.name == "chroma":
+        if static and shift == 1.0:
+            return "lodestones/Chroma1-Flash", False
+    elif fam.name == "qwen-image":
+        if static and shift == 3.0:
+            return "nvidia/Qwen-Image-Flash", False
+    elif fam.name == "sdxl":
+        turbo = _PUBLISHED["sdxl"][1]
+        name, config = turbo.scheduler
+        if kind == name and all(read(scheduler, key) == value for key, value in config.items()):
+            return turbo.repos[0], True
+    return None
 
 
 # Our repos and the publisher's hold the released weights only.

@@ -112,6 +112,29 @@ def test_overlapping_packed_loads_keep_the_patches_until_the_last_ends():
     assert _quantizer_state() == original
 
 
+def test_split_reads_outlive_an_overlapping_packed_load():
+    _require_packed_load()
+    import transformers.integrations.gguf as package
+    from transformers.quantizers.quantizer_gguf import GgufHfQuantizer
+
+    def reads_every_part():
+        return (
+            hasattr(package.read_gguf_metadata, "_unsloth_every_part"),
+            GgufHfQuantizer.get_state_dict.__name__ == "get_state_dict"
+            and GgufHfQuantizer.get_state_dict.__module__ == gp.__name__,
+        )
+
+    # Each packed scope opens before the dense load, and closes while that one runs.
+    for scope in (gp._extra_gguf_config_archs, gp.gguf_packed_load):
+        with gp._gguf_metadata_memo():
+            pass
+        packed = scope()
+        packed.__enter__()
+        with gp._gguf_metadata_memo(), gp.reading_whole_gguf():
+            packed.__exit__(None, None, None)
+            assert reads_every_part() == (True, True), scope
+
+
 def test_overlapping_packed_load_failure_restores():
     _require_packed_load()
     original = _quantizer_state()

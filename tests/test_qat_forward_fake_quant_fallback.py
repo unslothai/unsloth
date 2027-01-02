@@ -13,7 +13,7 @@ import unsloth  # noqa: F401
 import unsloth.kernels.fast_lora as fast_lora
 from unsloth.models._utils import TorchAOConfig, _prepare_model_for_qat
 
-DIM = 64
+DIM = 128  # the only INT4 group size torchao before 0.18 reads
 
 
 class _Block(torch.nn.Module):

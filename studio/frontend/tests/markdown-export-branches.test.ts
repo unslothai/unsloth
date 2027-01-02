@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
@@ -132,6 +133,8 @@ function loadExporters(
     messageToMarkdown: (message: StoredMessage) => message.content,
     withoutProjectPassages: (content: unknown) => content,
     filesOutsideProject: async () => new Set(),
+    numberedSourceMarks,
+    withoutSourceMarks,
     messageToText: (message: StoredMessage) => message.content,
     csvEscape: (value: string) => value,
     csvDocument,

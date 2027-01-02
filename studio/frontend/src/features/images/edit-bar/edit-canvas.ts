@@ -17,8 +17,10 @@ import {
   cutKey,
   grownArea,
   hasShape,
+  inkLuma,
   isLoop,
   keepClear,
+  lightInk,
   linesUp,
   patchIn,
   sideNotDrawn,
@@ -99,7 +101,7 @@ export async function originalUrl(blob: Blob, picture: HTMLCanvasElement): Promi
   return kept ? blobToDataUrl(blob) : toDataUrl(picture);
 }
 
-function resized(picture: HTMLCanvasElement, to: { width: number; height: number }): HTMLCanvasElement {
+function resized(picture: HTMLCanvasElement | HTMLImageElement, to: { width: number; height: number }): HTMLCanvasElement {
   const canvas = blankCanvas(to.width, to.height);
   const ctx = context(canvas);
   ctx.imageSmoothingQuality = "high";
@@ -114,10 +116,23 @@ function copyOf(picture: HTMLCanvasElement): [HTMLCanvasElement, CanvasRendering
   return [canvas, ctx];
 }
 
-export function onWhite(picture: HTMLCanvasElement): HTMLCanvasElement {
+/** On black where that shows a light logo. */
+export const flattened = (picture: HTMLCanvasElement): HTMLCanvasElement =>
+  onBackdrop(picture, lightInk(pixelsOf(resized(picture, probeSize(picture)))) ? "#000" : "#fff");
+
+/** A white logo; a light product photo still shows on white. */
+export const vanishesOnWhite = (picture: HTMLCanvasElement | HTMLImageElement): boolean =>
+  inkLuma(pixelsOf(resized(picture, probeSize(picture)))) > 235;
+
+const probeSize = ({ width, height }: { width: number; height: number }) =>
+  fitWithinMaxSide(width, height, 256) ?? { width, height };
+
+export const onWhite = (picture: HTMLCanvasElement): HTMLCanvasElement => onBackdrop(picture, "#fff");
+
+function onBackdrop(picture: HTMLCanvasElement, color: string): HTMLCanvasElement {
   const canvas = blankCanvas(picture.width, picture.height);
   const ctx = context(canvas);
-  ctx.fillStyle = "#fff";
+  ctx.fillStyle = color;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(picture, 0, 0);
   return canvas;
@@ -220,7 +235,7 @@ export async function erasedFrom(
   edited: HTMLCanvasElement,
   strokes: readonly Stroke[],
 ): Promise<Finished> {
-  const canvas = onWhite(picture);
+  const canvas = flattened(picture);
   const own = pixels(canvas);
   await pause();
   const made = pixelsOf(resized(edited, picture));
@@ -256,7 +271,7 @@ export async function extendedFrom(
   edited: HTMLCanvasElement,
   box: Box,
 ): Promise<Finished | null> {
-  const canvas = grown(onWhite(picture), box);
+  const canvas = grown(flattened(picture), box);
   const { width, height } = canvas;
   const scale = grownScale(box);
   const [left, top] = [Math.round(box.left * scale), Math.round(box.top * scale)];

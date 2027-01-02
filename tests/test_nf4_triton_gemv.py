@@ -662,7 +662,8 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
     ],
 )
 def test_eager_gemv_gate_per_platform(monkeypatch, hip, triton_version, env, eager):
-    monkeypatch.setattr(torch.version, "hip", hip)
+    # Patching torch.version.hip alone leaves a ROCm build's version string.
+    monkeypatch.setattr(nf4_gemv, "is_rocm_torch", lambda torch_mod = None: hip is not None)
     monkeypatch.setattr(nf4_gemv, "_TRITON_VERSION", triton_version)
     if env is None:
         monkeypatch.delenv("UNSLOTH_TRITON_GEMV_EAGER", raising = False)

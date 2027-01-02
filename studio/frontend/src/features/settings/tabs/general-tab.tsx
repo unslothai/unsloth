@@ -29,6 +29,8 @@ import {
 } from "@/features/loaded-models";
 
 import { useHfTokenStore } from "@/features/hub";
+// eslint-disable-next-line no-restricted-imports
+import { UNSENT_PERSONALIZATION_KEY } from "@/features/profile/unsent-personalization";
 import {
   emitTrainingRunsChanged,
   TRAINING_UI_PREFERENCE_KEYS,
@@ -107,6 +109,7 @@ import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { accountWatch } from "../hooks/use-device-settings-sync";
 import { useServerSetting } from "../hooks/use-server-setting";
+import { resetVoicePreferences } from "../stores/voice-settings-store";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
 import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
@@ -207,6 +210,7 @@ const PREFS_KEYS: string[] = [
   ...TRAINING_UI_PREFERENCE_KEYS,
   TEMPERATURE_UNIT_STORAGE_KEY,
   "unsloth_user_profile",
+  UNSENT_PERSONALIZATION_KEY,
   "unsloth_profile_activity_chart",
   "tour:studio:v1",
   ...NOTIFICATION_PREF_KEYS,
@@ -218,7 +222,6 @@ const PREFS_KEYS: string[] = [
   LOADED_MODELS_PREFERENCE_KEYS.position,
   LOADED_MODELS_PREFERENCE_KEYS.dismissed,
   ...Object.values(FLOATING_PANEL_POSITION_KEYS),
-  "unsloth_voice_settings",
   // Retired keys: installs that ran the old onboarding wizard still carry its flag.
   "unsloth_onboarding_done",
 ];
@@ -250,6 +253,11 @@ async function resetAllPrefs(cancelled: () => boolean) {
     } catch {
       // ignore
     }
+  }
+  try {
+    resetVoicePreferences();
+  } catch {
+    // Leave the original history intact if storage is unavailable.
   }
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
@@ -469,7 +477,8 @@ export function GeneralTab() {
       return;
     }
     const min = uploadLimit.settings?.minUploadSizeMb ?? 1;
-    const max = uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192;
+    const max =
+      uploadLimit.settings?.maxAllowedUploadSizeMb ?? Number.MAX_SAFE_INTEGER;
     if (parsed < min || parsed > max) {
       uploadLimit.setError(`Enter a value from ${min} to ${max} MB.`);
       return;
@@ -821,7 +830,7 @@ export function GeneralTab() {
                   <Input
                     type="number"
                     min={uploadLimit.settings?.minUploadSizeMb ?? 1}
-                    max={uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192}
+                    max={uploadLimit.settings?.maxAllowedUploadSizeMb}
                     step={1}
                     value={draftUploadLimit}
                     aria-label={t("settings.general.uploads.maxUploadSize")}

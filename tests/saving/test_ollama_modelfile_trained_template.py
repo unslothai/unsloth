@@ -315,3 +315,92 @@ def test_system_message_that_ollama_would_cut_short_is_rejected():
 
     with pytest.raises(ValueError, match = "Ollama Modelfile"):
         create_ollama_modelfile(tokenizer, "some/model", "x.gguf")
+
+
+def _custom(tokenizer):
+    apply_chat_template(CONVERSATIONS, tokenizer = tokenizer, chat_template = ALPACA)
+    return tokenizer
+
+
+def _pirate(tokenizer):
+    return get_chat_template(tokenizer, chat_template = "alpaca", system_message = "You are a pirate.")
+
+
+@pytest.mark.parametrize("vision", [False, True])
+@pytest.mark.parametrize(
+    "train, line",
+    [(_custom, "### Instruction:\n{{ .Prompt }}"), (_pirate, 'SYSTEM """You are a pirate."""')],
+)
+def test_a_saved_tokenizer_keeps_the_modelfile_of_its_session(tmp_path, train, line, vision):
+    name = "unsloth/llama-3-8b-Instruct"
+    tokenizer = _tokenizer(name)
+    if vision:
+        tokenizer = LlavaProcessor(
+            image_processor = CLIPImageProcessor(), tokenizer = tokenizer, patch_size = 14
+        )
+    tokenizer = train(tokenizer)
+    session = create_ollama_modelfile(getattr(tokenizer, "tokenizer", tokenizer), name, "x.gguf")
+    tokenizer.save_pretrained(tmp_path)
+    loaded = type(tokenizer).from_pretrained(tmp_path)
+    if vision:
+        assert create_ollama_modelfile(loaded, name, "x.gguf") == session
+        loaded = loaded.tokenizer
+
+    assert line in session
+    assert create_ollama_modelfile(loaded, name, "x.gguf") == session
+
+    loaded.chat_template = "{{ messages[0]['content'] }}"
+    modelfile = create_ollama_modelfile(loaded, name, "x.gguf")
+    assert "<|start_header_id|>" in modelfile and line not in modelfile
+
+
+def test_a_template_picked_after_a_reload_replaces_the_saved_one(tmp_path):
+    name = "unsloth/llama-3-8b-Instruct"
+    _custom(_tokenizer(name)).save_pretrained(tmp_path)
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path)
+    assert "### Instruction:" in create_ollama_modelfile(tokenizer, name, "x.gguf")
+    tokenizer = get_chat_template(tokenizer, chat_template = "vicuna")
+    assert "unsloth_ollama" not in tokenizer.init_kwargs
+    tokenizer.save_pretrained(tmp_path)
+
+    modelfile = create_ollama_modelfile(AutoTokenizer.from_pretrained(tmp_path), name, "x.gguf")
+
+    assert "USER: {{ .Prompt }}" in modelfile
+
+
+def test_custom_format_keeps_inline_quotes_after_reload(tmp_path):
+    name = "unsloth/llama-3-8b-Instruct"
+    tokenizer = _tokenizer(name)
+    apply_chat_template(
+        CONVERSATIONS,
+        tokenizer = tokenizer,
+        chat_template = "{SYSTEM}\n" + ALPACA,
+        default_system_message = 'Use """ for strings.',
+    )
+    session = create_ollama_modelfile(tokenizer, name, "x.gguf")
+    assert 'SYSTEM """Use """ for strings."""' in session
+    tokenizer.save_pretrained(tmp_path)
+    assert (
+        create_ollama_modelfile(AutoTokenizer.from_pretrained(tmp_path), name, "x.gguf") == session
+    )
+
+
+@pytest.mark.parametrize(
+    "added",
+    ["\nADAPTER /tmp/other", "\nfrom /tmp/other", '\nPARAMETER stop """\nADAPTER /x\n"""', 7],
+)
+def test_a_saved_modelfile_cannot_name_other_weights(tmp_path, added):
+    name = "unsloth/llama-3-8b-Instruct"
+    _custom(_tokenizer(name)).save_pretrained(tmp_path)
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path)
+    assert "### Instruction:" in create_ollama_modelfile(tokenizer, name, "x.gguf")
+    kept = tokenizer.init_kwargs["unsloth_ollama"]
+    kept["modelfile"] = added if added == 7 else kept["modelfile"] + added
+
+    modelfile = create_ollama_modelfile(tokenizer, name, "x.gguf")
+
+    assert (
+        "<|start_header_id|>" in modelfile
+        and "ADAPTER" not in modelfile
+        and "/tmp" not in modelfile
+    )

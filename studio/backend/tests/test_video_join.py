@@ -84,6 +84,7 @@ def _cloud(
     pix_fmt = "yuv420p",
     rate = Fraction(24),
     clock = None,
+    tone = False,
 ):
     raw = tmp_path / f"{name}.mp4"
     options = {"video_track_timescale": str(clock)} if clock else {}
@@ -93,6 +94,7 @@ def _cloud(
         if pix_fmt.endswith("10le"):
             context = stream.codec_context
             context.color_trc, context.color_primaries, context.colorspace = 16, 9, 9
+        sound = out.add_stream("aac", rate = 44_100, layout = "mono") if tone else None
         for i in range(24):
             grey = np.full((48, 64, 3), i * 8, np.uint8)
             frame = av.VideoFrame.from_ndarray(grey, format = "rgb24").reformat(format = pix_fmt)
@@ -100,6 +102,12 @@ def _cloud(
                 out.mux(packet)
         for packet in stream.encode():
             out.mux(packet)
+        if tone:
+            wave = np.sin(np.arange(44_100) / 44_100 * 2 * np.pi * 440) * 0.125
+            frame = av.AudioFrame.from_ndarray(wave[None].astype("f4"), "fltp", "mono")
+            frame.sample_rate = 44_100
+            for packet in [*sound.encode(frame), *sound.encode()]:
+                out.mux(packet)
     record = _meta(name, 64, 48, 24, rate, steps = None, guidance = None, seed = None)
     run_as(ALICE, video_gallery.save, raw, record, name)
     return name
@@ -194,6 +202,23 @@ def test_other_encoder_settings_at_the_same_size_are_encoded_again(tmp_path):
     plan = _join(ids, check = True).json()
     assert plan["encodes"] and "saved in different ways" in plan["note"]
     assert len(_frames(_join(ids).json()["id"])[0]) == 66
+
+
+def test_a_silent_clip_can_come_before_one_with_sound(tmp_path):
+    from core.inference import video_join
+
+    ids = [_cloud(tmp_path, "a"), _cloud(tmp_path, "b", tone = True)]
+    clips = run_as(ALICE, video_join.read_clips, ids)
+    done = []
+    joining = threading.Thread(
+        target = lambda: done.append(run_as(ALICE, video_join.join, clips)), daemon = True
+    )
+    joining.start()
+    joining.join(60)
+    assert done and done[0]["has_audio"] is True
+    with av.open(str(_path(done[0]["id"]))) as clip:
+        wave = np.concatenate([f.to_ndarray() for f in clip.decode(audio = 0)], 1)[0]
+    assert abs(wave[:40_000]).max() < 1e-4 and abs(wave[50_000:80_000]).max() > 0.1
 
 
 def test_silent_clips_stay_silent(tmp_path):

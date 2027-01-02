@@ -28,10 +28,11 @@ import { useLibraryStore } from "@/features/library/store";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
 import { useBlobSound, useItemOutline } from "../records/record-sound";
-import { useClock, useGoneAfterEnd } from "../records/clock";
+import { useClock, useGoneAfterEnd, wholeSeconds } from "../records/clock";
 import { recordTitle } from "../records/use-record";
 import { ClipArt } from "./clip-list";
 import { ANY_WAY, ICON, PlayDot, SmallButton, Voice } from "./look";
+import { useAudioPageShown } from "./source-context";
 import { Wave } from "./wave";
 
 export function Player({ onOpen }: { onOpen: (item: LibraryItem) => void }) {
@@ -89,7 +90,8 @@ function PlayerCard({
   const item =
     items.find(({ id }) => id === track.item?.id) ?? track.item ?? null;
   const sound = useTrackSound(track, item);
-  const now = useClock(playing);
+  const shown = useAudioPageShown();
+  const now = useClock(playing && shown, wholeSeconds);
   const length = sound?.seconds ?? track.seconds ?? duration;
   const title = item ? recordTitle(item) : track.name;
   const jump = (seconds: number) => {

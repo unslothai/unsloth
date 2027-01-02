@@ -8,6 +8,7 @@ __all__ = [
     "is_nemochonk",
     "nemochonk_merge_base",
     "raise_if_merging_nemochonk",
+    "raise_if_vllm_lacks_nemochonk",
     "register_nemochonk",
     "resolve_nemochonk",
 ]
@@ -86,6 +87,35 @@ def nemochonk_merge_base(model, token = None):
     return lambda *args, **kwargs: folder
 
 
+def _may_be_released(name):
+    if os.path.isdir(name):
+        return os.path.isfile(os.path.join(name, "params.json"))
+    return "nemochonk" in name.lower()
+
+
+def raise_if_vllm_lacks_nemochonk(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = None,
+):
+    """Before anything reads the release, which downloads and converts all its weights."""
+    if not _may_be_released(str(model_name)):
+        return
+    from .convert import _released_folder
+
+    hub = dict(
+        token = token,
+        revision = revision,
+        cache_dir = cache_dir,
+        local_files_only = bool(local_files_only),
+    )
+    if _released_folder(str(model_name), ["params.json"], **hub) is not None:
+        from .._vllm_registry import raise_if_vllm_lacks
+        raise_if_vllm_lacks(["NemoChonkForCausalLM"], "NemoChonk")
+
+
 def resolve_nemochonk(
     model_name,
     token = None,
@@ -94,12 +124,10 @@ def resolve_nemochonk(
     local_files_only = None,
     tokenizer = False,
     full_finetuning = False,
+    fast_inference = False,
 ):
     name = str(model_name)
-    if os.path.isdir(name):
-        if not os.path.isfile(os.path.join(name, "params.json")):
-            return model_name
-    elif "nemochonk" not in name.lower():
+    if not _may_be_released(name):
         return model_name
     from .convert import (
         FULL_FINETUNING_REFUSED,
@@ -119,6 +147,8 @@ def resolve_nemochonk(
     # Before the weights are downloaded and converted.
     if full_finetuning and _released_folder(name, ["params.json"], **hub) is not None:
         raise NotImplementedError(FULL_FINETUNING_REFUSED)
+    if fast_inference:
+        raise_if_vllm_lacks_nemochonk(model_name, **hub)
     path = ensure_converted(model_name, **hub)
     if path != model_name:
         register_nemochonk()

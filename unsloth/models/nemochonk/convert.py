@@ -293,6 +293,7 @@ def dense_expert_stacks(name, **hub):
 
     folder, keys = str(name), []
     if os.path.isdir(folder):
+        folder = os.path.join(folder, hub.get("subfolder") or "")
         for file in sorted(os.listdir(folder)):
             if file.startswith("model") and file.endswith(".safetensors"):
                 with safe_open(os.path.join(folder, file), "pt") as f:

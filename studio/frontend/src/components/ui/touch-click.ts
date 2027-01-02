@@ -18,3 +18,27 @@ export function opensPopup(element: Pick<Element, "getAttribute"> | null): boole
   const popup = element?.getAttribute("aria-haspopup");
   return popup != null && popup !== "false";
 }
+
+type Acting = Pick<Element, "tagName" | "getAttribute" | "contains" | "closest"> & {
+  type?: string;
+  form?: unknown;
+  control?: Element | null;
+};
+
+export function actsOnClick(element: Acting | null): boolean {
+  if (element?.closest('button, [role^="menuitem"]')?.matches('[role^="menuitem"]')) return true;
+  switch (element?.tagName.toUpperCase()) {
+    case "A":
+      return element.getAttribute("href") !== null;
+    case "BUTTON":
+      return Boolean(element.form) && element.type !== "button";
+    case "LABEL":
+      // A label beside its control is a help tooltip's trigger, as in auto-compact-control.
+      return Boolean(element.control && element.contains(element.control));
+    case "INPUT":
+    case "SUMMARY":
+      return true;
+    default:
+      return false;
+  }
+}

@@ -700,8 +700,8 @@ test("a lost response keeps the seed the compare cell was sent for Reuse last se
 
 test("compare wiring: busy through composition, gated on preset hydration, no batch offset seed guard", () => {
   const panel = readSrc("features/images/compare/compare-panel.tsx");
-  const body = panel.slice(panel.indexOf("const run = async"), panel.indexOf("const download ="));
-  assert.ok(body.indexOf("composeGrid(") < body.indexOf("setRunning(null)"));
+  const body = panel.slice(panel.indexOf("const run = async"), panel.indexOf("const count ="));
+  assert.ok(body.indexOf("composeGrid(") < body.indexOf("set({ running: null })"));
   assert.match(panel, /disabled=\{busy \|\| running !== null \|\| !preview\.ok\}/);
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /busy=\{busy !== null \|\| compareRun !== null \|\| !imagePresets\.hydrated\}/);
@@ -924,7 +924,7 @@ test("compare wiring: the request's ControlNet predicate gates CFG rescale; a fa
   const sdControls = { clip_skip: null, cfg_rescale: { min: 0, max: 1 }, variation_seed: false } as never;
   assert.ok(availableAxes(sdxl({ sdControls, controlnetEngaged: false })).some((d) => d.id === "cfg_rescale"));
   assert.ok(!availableAxes(sdxl({ sdControls, controlnetEngaged: true })).some((d) => d.id === "cfg_rescale"));
-  const panel = readSrc("features/images/compare/compare-panel.tsx");
+  const panel = readSrc("features/images/compare/compare-grid-dialog.tsx");
   assert.match(panel, /if \(!isDownloadCancelled\(err\)\) \{\n\s+toast\.error\(/);
   assert.doesNotMatch(panel, /\.catch\(\(\) => \{\}\)/);
 });

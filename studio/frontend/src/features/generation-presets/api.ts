@@ -52,13 +52,16 @@ export async function saveMediaGenerationPresetSettings<Params>(
 export async function upsertMediaGenerationPreset<Params>(
   kind: MediaGenerationKind,
   preset: MediaGenerationPreset<Params>,
+  copy = false,
+  createOnly = false,
 ) {
-  return parseResponse<{ saved: boolean }>(
-    await authFetch(`/api/settings/generation-presets/${kind}/custom`, {
+  const query = copy ? "?copy=true" : createOnly ? "?create_only=true" : "";
+  return parseResponse<{ saved: boolean; name?: string }>(
+    await authFetch(`/api/settings/generation-presets/${kind}/custom${query}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(preset),
-    }),
+    }, { retryNetworkErrors: !copy }),
   );
 }
 

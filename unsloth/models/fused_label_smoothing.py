@@ -30,7 +30,11 @@ try:
 except Exception:
     _zoo_head_needs_module_forward = None
 
-__all__ = ["fused_label_smoothing_compute_loss", "shift_missed_label_smoothing"]
+__all__ = [
+    "fused_label_smoothing_compute_loss",
+    "ignore_index_in_force",
+    "shift_missed_label_smoothing",
+]
 
 
 def _off():
@@ -90,6 +94,33 @@ def _router_logits_requested(trainer, model, inputs):
         if any(getattr(c, "output_router_logits", False) for c in configs):
             return True
     return False
+
+
+def ignore_index_in_force(trainer, labels):
+    loss = getattr(trainer, "compute_loss_func", None)
+    if not callable(loss):  # TRL also sets a text here
+        loss = getattr(trainer, "label_smoother", None)
+    if loss is None:
+        return -100
+    index = getattr(loss, "ignore_index", None)
+    if index is None:
+        try:
+            index = inspect.signature(loss).parameters["ignore_index"].default
+        except (KeyError, TypeError, ValueError):
+            pass
+    if type(index) is int:
+        return index
+    module = getattr(loss, "__module__", None) or type(loss).__module__
+    if module.split(".")[0] in ("transformers", "trl", "unsloth", "unsloth_zoo"):
+        return -100
+    collator = getattr(trainer, "data_collator", None)
+    for name in ("label_pad_token_id", "ignore_index"):
+        index = getattr(collator, name, None)
+        if type(index) is int:
+            return index
+    if isinstance(labels, torch.Tensor) and (labels == -100).any():
+        return -100
+    return None
 
 
 def _output_head(model):
@@ -258,6 +289,7 @@ class _StepLabelSmoother:
         model_output,
         labels,
         shift_labels = False,
+        num_items_in_batch = None,
     ):
         loss = self.original(model_output, labels, shift_labels = shift_labels)
         if shift_labels:
@@ -298,7 +330,7 @@ def _over_the_step(trainer, smoother, num_items_in_batch):
         num_items_in_batch is None
         or not isinstance(smoother, _LabelSmoother)
         # Trainer passes the count by version, whatever a subclass accepts.
-        or _TRAINER_PASSES_COUNT
+        or (_TRAINER_PASSES_COUNT and smoother.ignore_index == -100)
         or not getattr(trainer, "model_accepts_loss_kwargs", False)
         or os.environ.get("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "1") == "0"
     ):

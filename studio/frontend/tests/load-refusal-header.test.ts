@@ -104,6 +104,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
       "../src/features/chat/api/padded-response.ts"
     ),
     "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
+    "@/lib/download-folder": { requestPlan: () => assert.fail("no plan here") },
     "@/lib/format-fastapi-error": await import(
       "../src/lib/format-fastapi-error.ts"
     ),

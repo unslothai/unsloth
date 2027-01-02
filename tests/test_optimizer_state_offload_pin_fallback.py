@@ -19,6 +19,12 @@ def _module():
     return module
 
 
+@pytest.fixture(autouse = True)
+def _room_to_pin(monkeypatch):
+    # Else the free RAM of the machine decides: a full CI runner pins nothing.
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
+
+
 class _PinFaults:
     def __init__(
         self,

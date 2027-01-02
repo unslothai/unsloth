@@ -477,7 +477,14 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(ENHANCER_FILE_SIZES.get(name, 0) for name in missing),
         "override": is_overridden,
-        "memory": pup.memory_status(size, download["downloading"]),
+        "memory": pup.memory_status(
+            size,
+            download["downloading"],
+            projector_bytes = pup._edit_projector_bytes(
+                mmproj, 0 if model or is_overridden else ENHANCER_FILE_SIZES[ENHANCER_MMPROJ_FILE]
+            ),
+            edit_context = context_tokens_for("", 1),
+        ),
         "download": download,
     }
 

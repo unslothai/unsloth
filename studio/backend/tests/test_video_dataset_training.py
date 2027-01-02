@@ -562,6 +562,24 @@ def test_a_classlabel_answer_trains_on_the_class_name():
     assert [row["messages"][1]["content"][0]["text"] for row in out] == ["dog", "cat"]
 
 
+def test_rows_without_a_class_or_a_number_are_left_out():
+    from datasets import ClassLabel, Features, Value
+
+    from utils.datasets.format_conversion import convert_video_to_vlm_format
+
+    videos = [*CLIPS, CLIPS[0]]
+    classes = Features({"video": Value("string"), "label": ClassLabel(names = ["cat", "dog"])})
+    for ds, want in (
+        (
+            Dataset.from_dict({"video": videos, "label": [1, -1, 0]}, features = classes),
+            ["dog", "cat"],
+        ),
+        (Dataset.from_dict({"video": videos, "label": [0.5, float("nan"), 2.0]}), ["0.5", "2.0"]),
+    ):
+        out = convert_video_to_vlm_format(ds, "video", "label")
+        assert [row["messages"][1]["content"][0]["text"] for row in out] == want
+
+
 def test_a_manual_video_mapping_uses_the_video_converter():
     ds = Dataset.from_dict({"video": CLIPS, "ask": [QUESTION] * 2, "target": ANSWERS})
     info = format_and_template_dataset(
@@ -791,3 +809,14 @@ def test_network_share_clips_are_refused_before_any_stat(monkeypatch, embedded):
     with pytest.raises(OSError, match = "network share"):
         fc._own_video_part(cell, None, fc._HubClips("someone/clips"))
     assert clip not in stats
+
+
+@pytest.mark.parametrize("answer", ["answer", "caption"])
+def test_an_empty_question_asks_for_a_caption_only_if_the_text_is_one(answer):
+    rows = {"video": CLIPS, "question": [QUESTION, ""], answer: ANSWERS}
+    texts = [
+        next(part["text"] for part in row["messages"][0]["content"] if part["type"] == "text")
+        for row in _format(Dataset.from_dict(rows))
+    ]
+    picked = "Answer the question in this video." if answer == "answer" else "Describe this video."
+    assert texts == [QUESTION, picked]
