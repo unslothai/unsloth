@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+# In the LTX-2.5 file, and counted in both the denoiser and the other parts of bf16_components_gb.
+_LTX25_CONNECTORS_IN_FILE_GB = 4.04
+_PACKED_NAME = re.compile(
+    r"(?<![a-z0-9])(fp8|fp4|int8|int4|nf4|nvfp4|mxfp8|float8|e4m3(fn)?|e5m2|convrot|w\da8)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_PLAIN_DTYPES = frozenset({"F64", "F32", "F16", "BF16", "I64", "I32", "BOOL"})
+_PACKED_SHARE = 0.8
+
+
+def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> float:
+    from .diffusion_comfy_quant import _read_header
+    from .video import _is_trusted_video_repo
+    from .video_cpu_host import _checkpoint_size
+
+    if _PACKED_NAME.search(Path(str(filename or "")).name):
+        return 0.0
+    size, local = _checkpoint_size(repo, filename)
+    if local is not None:
+        header, _base = _read_header(local)
+        width = {"F64": 0.5, "F16": 2.0, "BF16": 2.0}
+        total = 0.0
+        for key, entry in header.items():
+            if key == "__metadata__":
+                continue
+            if entry["dtype"] not in _PLAIN_DTYPES or key.endswith(".comfy_quant"):
+                return 0.0
+            first, last = entry["data_offsets"]
+            total += (last - first) * width.get(entry["dtype"], 0.0)
+        return total / 1e9
+    denoiser = float(fam.bf16_components_gb[0])
+    if not size:
+        # A private or unreachable file may be packed; the released repositories name theirs.
+        return denoiser * 2.0 if not repo or _is_trusted_video_repo(repo) else 0.0
+    sixteen_bit = denoiser * _PACKED_SHARE <= size / 1e9 < denoiser * 2.0 * _PACKED_SHARE
+    return size * 2.0 / 1e9 if sixteen_bit else 0.0
+
+
+def _float32_need(
+    fam: Any,
+    target: Any,
+    *,
+    model_kind: str,
+    checkpoint_repo: Optional[str],
+    checkpoint_filename: Optional[str],
+    base: Optional[str],
+    text_encoder_quant: Optional[str],
+    speed_mode: Optional[str],
+) -> Optional[tuple[float, float]]:
+    """(GB in all, GB of the text encoder) converted to float32 in RAM; weights staying in their file are not counted."""
+    from . import video
+
+    denoiser, encoder, other = (float(gb) for gb in fam.bf16_components_gb)
+    if model_kind == "single_file":
+        dense = _dense_file_gb(fam, checkpoint_repo, checkpoint_filename)
+    elif video._te_base_is_official(fam, str(base)):
+        dense = denoiser * 2.0
+    else:
+        return None  # another repository may hold a smaller denoiser
+    # LTX-2: the released float32 encoder and the hosted fp8 one both stay in their files.
+    te_gb = 0.0
+    if fam.name == "ltx-2.5":
+        from .video_ltx25_lowram import te_mapped_and_anon_gb
+
+        scheme = video.settle_video_te_quant(
+            fam, text_encoder_quant, base = base, speed_mode = speed_mode, target = target
+        )[0]
+        other -= _LTX25_CONNECTORS_IN_FILE_GB
+        te_gb = te_mapped_and_anon_gb(scheme, base, bf16_gb = encoder)[1]
+    elif model_kind == "single_file":
+        other = 0.0
+    return dense + other * 2.0 + te_gb, te_gb
+
+
+def _instead(fam: Any, target: Any, model_kind: str) -> str:
+    gguf = getattr(fam, "gguf_repo", None)
+    options = [f"the GGUF from {gguf}"] if gguf else []
+    if fam.name == "ltx-2.5" and model_kind == "single_file":
+        from .video_ltx25_lowram import decide_lowram
+        route = decide_lowram(fam, target, model_kind = "pipeline", base = fam.base_repo)
+        if route.engaged:
+            options.insert(0, f"{fam.base_repo} (about {route.need_mib / 1024:.0f} GB)")
+    return f"Load {' or '.join(options)} instead, use" if options else "Use"
+
+
+def fp16_video_host_shortfall(
+    fam: Any,
+    target: Any,
+    *,
+    model_kind: str,
+    checkpoint_repo: Optional[str] = None,
+    checkpoint_filename: Optional[str] = None,
+    base: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
+    speed_mode: Optional[str] = None,
+) -> Optional[str]:
+    try:
+        import torch
+
+        from .diffusion_fp16_guard import fp16_promotes_to_fp32
+        from .diffusion_small_host import (
+            HOST_RAM_CHECK_ENV,
+            host_ram_check_disabled,
+            host_ram_mib,
+            small_host_disabled,
+        )
+
+        if (
+            getattr(target, "device", None) != "cuda"
+            or getattr(target, "dtype", None) is not torch.float16
+            or getattr(fam, "modular_workflow", None)
+            or not fp16_promotes_to_fp32(fam)
+            or model_kind not in ("pipeline", "single_file")
+            or (fam.name == "ltx-2.5" and model_kind == "pipeline")
+            or host_ram_check_disabled()
+            or small_host_disabled()
+        ):
+            return None
+        need = _float32_need(
+            fam,
+            target,
+            model_kind = model_kind,
+            checkpoint_repo = checkpoint_repo,
+            checkpoint_filename = checkpoint_filename,
+            base = base or fam.base_repo,
+            text_encoder_quant = text_encoder_quant,
+            speed_mode = speed_mode,
+        )
+        total_mib = host_ram_mib()[0]
+        if need is None or not total_mib:
+            return None
+        need_mib, encoder_mib = (gb * 1e9 / 1048576 for gb in need)
+        if need_mib <= total_mib:
+            return None
+        encoder = f" (text encoder {encoder_mib / 1024:.1f})" if encoder_mib else ""
+        return (
+            f"Not enough system RAM to load this model: {getattr(fam, 'label', None) or fam.name} on this GPU (no "
+            f"native bfloat16) loads in float32, which needs about {need_mib / 1024:.1f} GB of host memory{encoder} "
+            f"and {total_mib / 1024:.1f} GB is available. {_instead(fam, target, model_kind)} a bfloat16 "
+            f"GPU (NVIDIA Ampere or newer), or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
+        )
+    except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
+        return None

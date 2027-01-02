@@ -105,6 +105,11 @@ def fresh(monkeypatch):
 def reads(request, monkeypatch):
     monkeypatch.setattr(P, "_ENV", "1")
     monkeypatch.setattr(P, "WIDE_CARDS", {C.arch(0) if GPU else 120} if request.param else set())
+    if request.param:  # larger cards keep the other kernel by default
+        processors = C.processors
+        monkeypatch.setattr(
+            C, "processors", lambda index: min(processors(index), P.WIDE_PROCESSORS)
+        )
 
 
 @pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")

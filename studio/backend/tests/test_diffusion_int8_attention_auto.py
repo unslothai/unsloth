@@ -219,11 +219,11 @@ _R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTran
         (dit, arch, platform, races)
         for dit in _R9700_AUTO
         for arch, platform, races in (
-            ("gfx1201", "win32", False),
+            ("gfx1201", "win32", True),
             ("gfx1151", "linux", dit == "Krea2Transformer2DModel"),
             ("gfx1151", "win32", False),
             ("gfx1100", "linux", dit == "Flux3Transformer2DModel"),
-            ("gfx1200", "linux", dit == "Flux3Transformer2DModel"),
+            ("gfx1200", "linux", dit != "Krea2Transformer2DModel"),
         )
     ],
 )

@@ -114,6 +114,7 @@ from .diffusion_families import (
     generation_params_with_grid,
     names_another_family,
     detect_family,
+    detect_family_by_pipeline_index,
     detect_family_for_pick,
     excluded_model_reason,
     pinned_copy_of,
@@ -231,6 +232,7 @@ from .diffusion_ideogram4_6 import (
     edit_kwargs as ideogram46_edit_kwargs,
     enlarge_small_reference as ideogram46_enlarge_small_reference,
     load_ideogram46_pipeline,
+    register_transformer_class as register_ideogram46_transformer,
     reference_budget_error as ideogram46_reference_budget_error,
     reference_snap_size as ideogram46_reference_snap_size,
 )
@@ -336,6 +338,7 @@ from .diffusion_memory import (
     plan_fits_total_capacity,
     denoisers_pinned_resident,
     denoiser_offload,
+    DENOISER_RESIDENT,
     agreed_placement,
     install_encode_release,
     dense_denoiser_exceeds_host_ram,
@@ -718,9 +721,12 @@ from .diffusion_single_file_converters import (
 )
 from .diffusion_text_length import (
     IDEOGRAM4_COMFY_GUIDANCE,
+    KLEIN_FAMILY,
     ideogram4_comfy_guidance_schedule,
     ideogram4_comfy_mu_std,
     flux_t5_kwarg,
+    klein_kwarg,
+    klein_length_runs,
     zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
@@ -2642,6 +2648,9 @@ def _modular_companions(fam: Any) -> Optional[tuple[str, ...]]:
         return FLUX3_COMPONENTS
     if is_anima_family(fam):
         return ANIMA_COMPONENTS
+    if getattr(fam, "name", None) == IDEOGRAM46_FAMILY_NAME:
+        # Its repository also holds magic_prompt_lora/ (2.9 GB), which no picture needs.
+        return _explicit_pipeline_components(fam)
     return None
 
 
@@ -3161,8 +3170,8 @@ def _family_default_ids(
         return ((ANIMA_TURBO_KEY,) if anima_turbo_named(filename, repo_id) else ()) + (
             fam.base_repo,
         )
-    if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
-        # Its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
+    if getattr(fam, "name", None) in (MINIMAX_H3_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
+        # Family id only, not file or folder names: H3's steps are fixed by its checkpoint, and "ideogram" alone reads as 4.
         return (fam.name,)
     if getattr(fam, "name", None) == "flux.2-klein" and named_base(filename):
         return ("flux.2-klein-base",)
@@ -3503,6 +3512,8 @@ def _no_recast_pipeline_class(pipe_cls: Any) -> Any:
 
 _NO_WEIGHT = object()
 _DESKTOP_MAX_MIB = 1024
+_IDEOGRAM46_LAYERS_ABSENT = "This Ideogram 4.6 file is not complete: some layers of the model are not in it. Pick another file."
+
 _IDEOGRAM_FP8_RELEASES = frozenset(
     {"ideogram-ai/ideogram-4-fp8", "ideogram-ai/ideogram-4.6-dev-fp8"}
 )
@@ -6526,13 +6537,23 @@ def _image_cast_candidates(
 
 
 def _after_load_mode(
-    target: Any, engaged: Optional[str], *, compiled: bool, resident: bool, background: bool
+    target: Any,
+    engaged: Optional[str],
+    *,
+    compiled: bool,
+    resident: bool,
+    background: bool,
+    denoiser_resident: bool = False,
 ) -> Optional[str]:
     # with the background compile switched off nothing compiles outside an image
     if not compiled or background or not bg_compile.enabled():
         return None
-    early = bg_compile.nvidia_traces_after_load(target, engaged) or (
-        resident and rdna_compiles_after_load(target, engaged)
+    early = (
+        bg_compile.nvidia_traces_after_load(target, engaged)
+        or (resident and rdna_compiles_after_load(target, engaged))
+        or (
+            (resident or denoiser_resident) and bg_compile.radeon_traces_after_load(target, engaged)
+        )
     )
     return "compile" if early else None
 
@@ -6680,9 +6701,7 @@ def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
         cls = getattr(fam, "transformer_class", None)
         if not dispatch.enabled() or mode() == "off":
             return None
-        if cls not in dispatch.ROCM_AUTO_DITS.get(
-            (_device_gfx_arch(torch, index), sys.platform), ()
-        ):
+        if cls not in dispatch.rocm_arch_auto_dits(_device_gfx_arch(torch, index)):
             return None
         return dispatch.FIRST_START_ATTENTION.get(cls)
     except Exception:  # noqa: BLE001
@@ -7324,8 +7343,6 @@ def _denoiser_streams_from_host(state: Any) -> bool:
         return False
     if policy != OFFLOAD_GROUP:
         return True
-    from .diffusion_memory import DENOISER_RESIDENT
-
     return denoiser_offload(getattr(state, "pipe", None), policy) != DENOISER_RESIDENT
 
 
@@ -8583,12 +8600,17 @@ class DiffusionBackend:
     ) -> Optional[str]:
         if kind == "pipeline" and fam is not None:
             asked = {**settings, "repo_id": repo_id, "base_repo": base_repo, "hf_token": hf_token}
-            return self._pipeline_int8_ram_refusal(fam, asked) or self._windows_limit(
-                fam, kind, asked
+            return (
+                self._pipeline_int8_ram_refusal(fam, asked)
+                or self._rocm_ram_refusal(fam, kind, asked)
+                or self._windows_limit(fam, kind, asked)
             )
         if kind == "gguf" and fam is not None:
             asked = {**settings, "repo_id": repo_id, "gguf_filename": gguf_filename}
-            if (short := self._windows_limit(fam, kind, asked)) is not None:
+            short = self._rocm_ram_refusal(
+                fam, kind, {**asked, "base_repo": base_repo, "hf_token": hf_token}
+            )
+            if (short := short or self._windows_limit(fam, kind, asked)) is not None:
                 return short
         chosen = normalize_transformer_quant(settings.get("transformer_quant"))
         if kind != "gguf" or fam is None or chosen in (None, TQ_AUTO):
@@ -8888,6 +8910,59 @@ class DiffusionBackend:
             if size.bytes_by_dtype
         }
         return refusal(stored) if stored else None
+
+    def _rocm_ram_refusal(self, fam: Any, kind: str, kwargs: dict) -> Optional[str]:
+        from .diffusion_comfy_components import TEXT_ENCODER_COMPONENTS
+        from .diffusion_rocm_host_ram import converts_in_ram, refusal_before_download
+        from .diffusion_small_host import INT8_DENOISER_NAMES
+
+        quant = str(kwargs.get("transformer_quant") or TQ_AUTO).strip().lower()
+        if kind == "pipeline" and (
+            quant not in (TQ_AUTO, "none") or kwargs.get("transformer_prequant_path")
+        ):
+            return None
+        if (
+            kind not in ("pipeline", "gguf")
+            or kwargs.get("text_encoder_files")
+            or not kwargs.get("memory_verdict", True)
+        ):
+            return None
+        try:
+            ordinal = kwargs.get("gpu_ordinal")
+            with media_plan_scope(), diffusion_device_scope(ordinal):
+                target = self._target_for_ordinal(fam, ordinal)
+                if not converts_in_ram(target):
+                    return None
+                base, token = kwargs.get("base_repo"), kwargs.get("hf_token")
+                if kind == "gguf":
+                    base = _resolve_base_repo(
+                        kwargs["repo_id"], base, fam, token, kwargs.get("gguf_filename")
+                    )
+                base = base or kwargs["repo_id"]
+
+                def converted(source: str) -> tuple:
+                    snapshot = resolve_snapshot_dir(source, hub_cache_dir())
+                    if kind != "pipeline":
+                        return ()
+                    if local_fp16_variant(snapshot and str(snapshot), load_dtype = target.dtype):
+                        return (*INT8_DENOISER_NAMES, *TEXT_ENCODER_COMPONENTS)
+                    rows = _image_cast_candidates(fam, snapshot, dtype = target.dtype, base = base)
+                    return tuple(_image_cast_cached(rows, None))
+
+                return refusal_before_download(
+                    fam,
+                    base,
+                    target,
+                    gguf = kind == "gguf",
+                    outgoing_mib = self._outgoing_host_mib(),
+                    converted = converted,
+                    text_encoder_quant = kwargs.get("text_encoder_quant"),
+                    hf_token = token,
+                    allow_hub = not kwargs.get("local_files_only"),
+                )
+        except Exception as exc:  # noqa: BLE001 - the load itself checks again
+            logger.debug("diffusion.rocm_ram: not answered (%r)", exc)
+            return None
 
     def _hosted_prequant_reachable(self, fam: Any, scheme: Optional[str], kwargs: dict) -> bool:
         try:
@@ -9208,6 +9283,11 @@ class DiffusionBackend:
                 f"separate text encoder / VAE files are not supported for '{fam.name}' yet; omit "
                 "text_encoder_files and vae_file (the base repo's encoder and VAE are used)."
             )
+        if vae_file and fam.name == IDEOGRAM46_FAMILY_NAME:
+            raise ValueError(
+                "Ideogram 4.6 has a VAE of its own, and the FLUX.2 VAE file that other programs use has different "
+                f"settings. Remove the VAE file: Unsloth takes the right one from {fam.base_repo}."
+            )
         return validate_component_specs(
             list(text_encoder_files or ()),
             vae_file,
@@ -9444,6 +9524,11 @@ class DiffusionBackend:
             raise ValueError(
                 f"Unsloth cannot run {fam.label or fam.name} from a GGUF or a single file. "
                 f"Pick the full repository instead, for example {fam.base_repo}."
+            )
+        if kind in ("gguf", "single_file") and _names_another_ideogram(fam, base_repo):
+            raise ValueError(
+                f"'{base_repo}' is Ideogram 4, and this file is Ideogram 4.6, which has a VAE of its own. Leave out "
+                f"base_repo, or use {fam.base_repo}."
             )
         # Imported here: the router imports this module's siblings.
         from .diffusion_engine_router import (
@@ -12962,8 +13047,10 @@ class DiffusionBackend:
             asked |= {"base_repo": base, "hf_token": hf_token}
             asked |= {"text_encoder_quant": text_encoder_quant}
             asked |= {"_pipeline_prequant_planned": pipeline_planned}
-            incompatible = incompatible or self._windows_limit(
-                fam, kind, asked, notices = memory_notices
+            incompatible = (
+                incompatible
+                or self._rocm_ram_refusal(fam, kind, asked)
+                or self._windows_limit(fam, kind, asked, notices = memory_notices)
             )
         skip_transformer_weights = kind == "pipeline" and (
             dit_prequant is not None or own is not None
@@ -16636,6 +16723,8 @@ class DiffusionBackend:
                                     base,
                                 ),
                             }
+                            if fam.name == IDEOGRAM46_FAMILY_NAME:
+                                register_ideogram46_transformer()
                             # Before the prefix shim, which cannot wrap an unregistered class.
                             _register_unregistered_single_file_classes(logger)
                             _install_saved_names(transformer_cls, logger)
@@ -16742,10 +16831,22 @@ class DiffusionBackend:
                                         ),
                                     )
                                 else:
-                                    transformer = transformer_cls.from_single_file(
-                                        single_file_path, **sf_kwargs
-                                    )
+                                    try:
+                                        transformer = transformer_cls.from_single_file(
+                                            single_file_path, **sf_kwargs
+                                        )
+                                    except NotImplementedError as exc:
+                                        if (
+                                            fam.name != IDEOGRAM46_FAMILY_NAME
+                                            or "meta tensor" not in str(exc)
+                                        ):
+                                            raise
+                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT) from exc
                                 if kind == "gguf":
+                                    if fam.name == IDEOGRAM46_FAMILY_NAME and any(
+                                        param.is_meta for param in transformer.parameters()
+                                    ):
+                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT)
                                     _dequantize_gguf_outside_linears(transformer, dtype, logger)
                             self._raise_if_load_cancelled(_load_token)
 
@@ -16806,6 +16907,23 @@ class DiffusionBackend:
                                         vae = moss_components.get("vae"),
                                         checkpoint = base,
                                     )
+                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
+                                pipe = self._assemble_ideogram46(
+                                    _base_local_dir or fetch_base,
+                                    fetch_base,
+                                    transformer,
+                                    dtype,
+                                    hf_token,
+                                    target,
+                                    _load_device(target),
+                                    fam = fam,
+                                    te_quant_mode = text_encoder_quant,
+                                    local_files_only = local_files_only,
+                                    config_source = _base_local_dir,
+                                    check_cancelled = lambda: self._raise_if_load_cancelled(
+                                        _load_token
+                                    ),
+                                )
                             elif is_anima_family(fam):
                                 from .diffusion_anima import load_anima_pipeline
                                 anima_supplied = supplied_component_pipe_kwargs(
@@ -18609,6 +18727,8 @@ class DiffusionBackend:
                             compiled = bool(speed_applied.get("compiled")),
                             resident = effective_policy == OFFLOAD_NONE,
                             background = load_bg_compile is not None,
+                            denoiser_resident = denoiser_offload(pipe, effective_policy)
+                            == DENOISER_RESIDENT,
                         ),
                         deferred_static_plan = deferred_static_plan,
                         compile_cache_ctx = compile_ctx,
@@ -19143,6 +19263,16 @@ class DiffusionBackend:
             if scan is None or scan.problems:
                 return None
             name = getattr(fam, "name", None)
+            if is_anima_family(fam):
+                # its loader widens every quantized layer
+                return comfy_resident_mib(
+                    single_file_path,
+                    scan,
+                    keep_int8 = False,
+                    keep_fp8 = False,
+                    target = target,
+                    **_comfy_keep_fp32_pricing(fam, target),
+                )
             from .diffusion_grouped_int8 import grouped_packed_wanted
 
             int8_backend = comfy_int8_backend(target, name, base, offload = offload, lora = lora)
@@ -19728,6 +19858,48 @@ class DiffusionBackend:
             return None
 
     @staticmethod
+    def _assemble_ideogram46(
+        source: str,
+        base: str,
+        transformer: Any,
+        dtype: Any,
+        hf_token: Optional[str],
+        target: Any,
+        load_device: Any,
+        *,
+        fam: DiffusionFamily,
+        te_quant_mode: Optional[str],
+        local_files_only: bool,
+        config_source: Optional[str],
+        check_cancelled: Callable[[], None],
+    ) -> Any:
+        text_encoder = None
+        if target is not None:
+            text_encoder = te_prequant_pipe_kwargs(
+                fam,
+                base,
+                te_quant_mode = te_quant_mode,
+                target = target,
+                dtype = dtype,
+                hf_token = hf_token,
+                logger = logger,
+                local_files_only = local_files_only,
+                dense_source = config_source or (base if local_files_only else None),
+                config_source = config_source,
+            ).get("text_encoder")
+        check_cancelled()
+        with _custom_pipeline_pread(dtype, None, load_device):
+            return load_ideogram46_pipeline(
+                source,
+                dtype,
+                hf_token = hf_token,
+                check_cancelled = check_cancelled,
+                transformer = transformer,
+                text_encoder = text_encoder,
+                local_files_only = local_files_only,
+            )
+
+    @staticmethod
     def _assemble_pipe(
         pipeline_cls: Any,
         base: str,
@@ -19871,6 +20043,24 @@ class DiffusionBackend:
                         logger = logger,
                     ).get("vae"),
                 )
+            check_cancelled()
+            move_pipeline(pipe, device, logger)
+            return pipe
+        if getattr(fam, "name", None) == IDEOGRAM46_FAMILY_NAME:
+            pipe = DiffusionBackend._assemble_ideogram46(
+                base_local_dir or base,
+                base,
+                transformer,
+                dtype,
+                hf_token,
+                target,
+                _load_device(target, device),
+                fam = fam,
+                te_quant_mode = te_quant_mode,
+                local_files_only = local_files_only,
+                config_source = base_local_dir,
+                check_cancelled = check_cancelled,
+            )
             check_cancelled()
             move_pipeline(pipe, device, logger)
             return pipe
@@ -23818,7 +24008,6 @@ class DiffusionBackend:
                         diffusion_tp2_rows.make_room(
                             state.pipe, _qwen21_tokens(width, height), plain, logger
                         )
-                # FLUX.2 pads every prompt to one length, Qwen-Image-2.1 keeps each row's own: any two rows pair.
                 any_pairs = zimage_pairs or (
                     rows_pairs and state.family.name in ("flux.2-klein", "qwen-image-2.1")
                 )
@@ -23854,6 +24043,11 @@ class DiffusionBackend:
 
                 if not (qwen21 and rows_pairs):
                     chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
+                chunks = [
+                    run
+                    for chunk in chunks
+                    for run in klein_length_runs(state.family.name, pipe, chunk)
+                ]
                 # SD / SDXL chunked encode pads a batch to its longest prompt: equal chunk counts only.
                 chunks = [
                     run
@@ -24930,11 +25124,17 @@ class DiffusionBackend:
                                 )
                             if isinstance(chunk_kwargs.get("negative_prompt"), list):
                                 chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
-                        text_len = flux_t5_kwarg(
-                            state.family.name, pipe, call_params, chunk_kwargs
-                        ) or zimage_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
+                        text_args = (state.family.name, pipe, call_params, chunk_kwargs)
+                        text_len = (
+                            flux_t5_kwarg(*text_args)
+                            or zimage_kwarg(*text_args)
+                            or klein_kwarg(*text_args)
+                        )
                         if text_len is not None:
                             chunk_kwargs["max_sequence_length"] = text_len
+                            if state.family.name == KLEIN_FAMILY:
+                                # A graph per text length would fill the slots that 512 tokens replay from.
+                                bypass_graphs = True
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.
                         if state.cuda_graphs:
                             cuda_graph.set_bypass(
@@ -25128,7 +25328,11 @@ class DiffusionBackend:
                                 and q21_host_prefix.give_up_room(state.pipe)
                             )
                             if less_kept or (
-                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                                oom
+                                and not cancel.is_set()
+                                # the pass after the load ends here: the first image decides with its own work
+                                and not batch_idle_race.may_compile()
+                                and rocm_card_room.give_up(state.device)
                             ):
                                 from .image_request_batching import _drop_tracebacks
 
@@ -26132,6 +26336,9 @@ class DiffusionBackend:
         transformer = getattr(state.pipe, "transformer", None)
         if transformer is None:
             return True
+        if not rocm_card_room.kernels_fit(state):
+            logger.info("diffusion.bg_compile: nothing runs after the load, the card is full")
+            return False
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
@@ -26983,7 +27190,7 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
 
     if grouped_packed_layers(getattr(pipe, "transformer", None)):
         return (
-            "LoRA is not available on this load: the file's W4A8 / W6A8 layers are kept packed and decoded per "
+            "LoRA is not available on this load: the file's W4A8 / W6A8 / W4A4 layers are kept packed and decoded per "
             f"layer, which cannot carry adapters. Set {GROUPED_PACKED_ENV}=0, or name the LoRA in the API load "
             "request (Unsloth then decodes those layers at load)."
         )
@@ -27110,12 +27317,40 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
+    workflows = [w for w in workflows if w not in _native_lacks(fam, repo_id)]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]
     elif getattr(fam, "redraws_itself", False) and _only_native_engine():
         workflows = [w for w in workflows if w in _MAIN_PIPE_WORKFLOWS]
     return workflows
+
+
+def _native_lacks(fam: DiffusionFamily, repo_id: str) -> tuple[str, ...]:
+    from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
+    from .generate_image_tool import edit_workflow
+    from .openai_image_edits import _native_workflows, engine_workflows
+
+    if not family_sd_cpp_supported(fam):
+        return ()
+    if _radeon_leaves_torch(fam, repo_id):
+        offers = [_native_workflows(fam)]
+    elif _only_native_engine():
+        offers = engine_workflows(ENGINE_SD_CPP, fam)
+    else:
+        return ()
+    edits = any(edit_workflow(tools) for tools in offers)
+    masks = any("inpaint" in tools for tools in offers)
+    return (() if edits else ("edit", "reference")) + (() if masks else ("inpaint", "outpaint"))
+
+
+def _radeon_leaves_torch(fam: DiffusionFamily, repo_id: str) -> bool:
+    from .diffusion_rocm_host_ram import engine_draws
+
+    if not repo_id.lower().endswith("-gguf"):
+        return False
+    base = resolve_base_repo(fam, named_variant_base(fam, repo_id, None))
+    return engine_draws(fam, base, resolve_diffusion_device_target())
 
 
 def _only_native_engine() -> bool:
@@ -27126,6 +27361,13 @@ def _only_native_engine() -> bool:
     )
     from .torch_free import torch_absent
     return env_forced_engine() == ENGINE_SD_CPP or torch_absent() or host_runs_gguf_native_only()
+
+
+def _names_another_ideogram(fam: DiffusionFamily, repo: Optional[str]) -> bool:
+    if getattr(fam, "name", None) != IDEOGRAM46_FAMILY_NAME or not (repo or "").strip():
+        return False
+    named = detect_family_by_pipeline_index(repo) if _is_local_path(repo) else detect_family(repo)
+    return named is not None and named.name == IDEOGRAM4_FAMILY_NAME
 
 
 def _resolve_base_repo(
@@ -27140,6 +27382,9 @@ def _resolve_base_repo(
     base = (base_repo or "").strip()
     if not base:
         tag = _hf_base_model(repo_id, hf_token)
+        if tag and _names_another_ideogram(fam, tag):
+            # A card naming Ideogram 4 would lend its VAE, which normalises pictures differently.
+            tag = ""
         if tag and _is_trusted_diffusion_repo(tag):
             base = canonical_base(tag)
             # A distilled student is its own base: the teacher's hosted quantized artifacts hold other weights.

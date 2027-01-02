@@ -318,3 +318,171 @@ def test_a_class_answer_does_not_replace_its_explanation():
     names = ClassLabel(names = ["no", "yes"])
     mapping = detect_custom_format_heuristic(Dataset.from_dict(rows).cast_column("answer", names))
     assert mapping == {"question": "user", "explanation": "assistant"}
+
+
+_MC_QUESTIONS = ["What color?", "Which shape?"]
+_MC_OPTIONS = [["red", "blue"], ["cube", "ball"]]
+_MC_SHOWN = ["What color?\n\nA. red\nB. blue", "Which shape?\n\nA. cube\nB. ball"]
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"choices": _MC_OPTIONS},
+        {"options": _MC_OPTIONS},
+        {"A": ["red", "cube"], "B": ["blue", "ball"]},
+        {"option_b": ["blue", "ball"], "option_a": ["red", "cube"]},
+        {"choices": [["A. red", "B. blue"], ["A. cube", "B. ball"]]},
+        {"choices": [{"label": ["A", "B"], "text": o} for o in _MC_OPTIONS]},
+    ],
+)
+def test_a_letter_answer_shows_the_options_it_names(columns):
+    answers = ["B", "(A)"]
+    out = _format({"question": _MC_QUESTIONS, **columns, "answer": answers})
+    assert [_turns(row) for row in out] == list(zip(_MC_SHOWN, answers))
+
+
+def test_a_number_answer_shows_the_options_from_the_number_the_dataset_starts_at():
+    rows = {"question": _MC_QUESTIONS, "choices": _MC_OPTIONS}
+    mapping = {"image": "image", "answer": "text"}
+    asked = [_turns(row)[0] for row in _format({**rows, "answer": [1, 0]}, mapping)]
+    assert asked == ["What color?\n\n0. red\n1. blue", "Which shape?\n\n0. cube\n1. ball"]
+    asked = [_turns(row)[0] for row in _format({**rows, "answer": [1, 2]}, mapping)]
+    assert asked == ["What color?\n\n1. red\n2. blue", "Which shape?\n\n1. cube\n2. ball"]
+
+
+def test_rows_that_need_no_options_keep_their_question():
+    listed = "What color? A. red B. blue"
+    for questions, options, answers in (
+        ([listed, _MC_SHOWN[1]], _MC_OPTIONS, ["B", "A"]),
+        (_MC_QUESTIONS, _MC_OPTIONS, ["blue", "cube"]),
+        (_MC_QUESTIONS, _MC_OPTIONS, ["C", "a round ball"]),
+        (_MC_QUESTIONS, [["A", "B"], ["A", "B"]], ["B", "A"]),
+        (_MC_QUESTIONS, [["2", "3"], ["1", "2"]], ["3", "1"]),
+    ):
+        out = _format({"question": questions, "choices": options, "answer": answers})
+        assert [_turns(row) for row in out] == list(zip(questions, answers))
+
+
+def test_an_open_question_between_choice_questions_stays_open():
+    rows = {"question": _MC_QUESTIONS, "choices": [_MC_OPTIONS[0], None], "answer": ["B", "a ball"]}
+    assert [_turns(row)[0] for row in _format(rows)] == [_MC_SHOWN[0], _MC_QUESTIONS[1]]
+
+
+def test_options_that_are_only_letters_are_in_the_picture():
+    options = [_MC_OPTIONS[0], ["A", "B"]]
+    rows = {"question": _MC_QUESTIONS, "choices": options, "answer": ["B", "A"]}
+    assert [_turns(row)[0] for row in _format(rows)] == [_MC_SHOWN[0], _MC_QUESTIONS[1]]
+
+
+def test_captions_beside_options_keep_their_instruction():
+    rows = {"options": _MC_OPTIONS, "caption": ["A red cube.", "B"]}
+    assert [_turns(row) for row in _format(rows)] == [(HELPER_SENTENCE, c) for c in rows["caption"]]
+
+
+def test_solution_columns_are_not_shown_as_options():
+    rows = {
+        "question": _MC_QUESTIONS,
+        "solution_1": ["The sky is B", "It rolls, so A"],
+        "solution_2": ["We get B", "This gives A"],
+        "answer": ["B", "A"],
+    }
+    assert [_turns(row)[0] for row in _format(rows)] == _MC_QUESTIONS
+
+
+def test_a_video_question_shows_the_options_too():
+    from utils.datasets.format_conversion import convert_video_to_vlm_format
+
+    rows = {"video": ["a.mp4"] * 2, "question": _MC_QUESTIONS, "choices": _MC_OPTIONS}
+    rows = Dataset.from_dict({**rows, "answer": ["B", "A"]})
+    out = convert_video_to_vlm_format(rows, "video", "answer", question_column = "question")
+    assert [_turns(row)[0] for row in out] == _MC_SHOWN
+
+
+@pytest.mark.parametrize(
+    "question, options",
+    [
+        ("颜色？A、红 B、蓝", ["红", "蓝"]),
+        ("颜色A.红B.蓝", ["红", "蓝"]),
+        ("颜色？（A）红（B）蓝", ["红", "蓝"]),
+        ("What color? (A): red (B): blue", ["red", "blue"]),
+        ("What color? A. red B. blue", ["A. red", "(B) blue"]),
+    ],
+)
+def test_options_listed_on_one_line_are_not_repeated(question, options):
+    rows = {"question": [question] * 2, "choices": [options] * 2, "answer": ["B", "A"]}
+    assert [_turns(row)[0] for row in _format(rows)] == [question] * 2
+
+
+def test_a_longer_word_in_the_question_is_not_a_listed_option():
+    question = "A. redder B. bluer, which?"
+    rows = {"question": [question] * 2, "choices": [["red", "blue"]] * 2, "answer": ["B", "A"]}
+    assert _turns(_format(rows)[0])[0] == f"{question}\n\nA. red\nB. blue"
+
+
+def test_bracketed_letters_as_options_are_in_the_picture():
+    rows = {"question": _MC_QUESTIONS, "choices": [["(A)", "(B)"], ["A", "B"]]}
+    out = _format({**rows, "answer": ["B", "(A)"]})
+    assert [_turns(row)[0] for row in out] == _MC_QUESTIONS
+
+
+def test_image_marks_in_the_options_do_not_drop_the_row():
+    from utils.datasets.format_conversion import convert_to_vlm_format
+
+    picture = Image.new("RGB", (8, 8))
+    rows = {"question": _MC_QUESTIONS, "choices": [["<image>"] * 2] * 2, "answer": ["B", "A"]}
+    rows = Dataset.from_dict({**rows, "image": [[picture] * 3] * 2})
+    out = convert_to_vlm_format(rows, text_column = "answer")
+    assert [_turns(row)[0] for row in out] == _MC_QUESTIONS
+
+
+def test_picture_options_are_not_opened_to_read_the_answers(monkeypatch):
+    from datasets import Image as ImageFeature
+    from utils.datasets.format_conversion import _shows_choices
+
+    picture = Image.new("RGB", (8, 8))
+    rows = Dataset.from_dict(
+        {"question": _MC_QUESTIONS, "A": [picture] * 2, "B": [picture] * 2, "answer": ["B", "A"]}
+    )
+    monkeypatch.setattr(ImageFeature, "decode_example", lambda *a, **k: pytest.fail("opened"))
+    show = _shows_choices(rows, "question", "answer", None)
+    assert show(_MC_QUESTIONS[0], {}, "B") == _MC_QUESTIONS[0]
+
+
+def test_a_video_stream_without_known_columns_still_converts():
+    from datasets import IterableDataset
+    from utils.datasets.format_conversion import convert_video_to_vlm_format
+
+    def rows():
+        yield {
+            "video": "a.mp4",
+            "question": "What color?",
+            "choices": ["red", "blue"],
+            "answer": "B",
+        }
+
+    stream = IterableDataset.from_generator(rows)
+    assert stream.column_names is None
+    out = convert_video_to_vlm_format(stream, "video", "answer", question_column = "question")
+    assert [_turns(row) for row in out] == [("What color?", "B")]
+
+
+def test_grpo_prompts_read_only_lowercase_option_columns():
+    from core.training.grpo import build_prompt_dataset
+
+    rows = {"question": _MC_QUESTIONS, "Choices": _MC_OPTIONS, "answer": ["B", "A"]}
+    rewards = [{"type": "exact_match"}]
+    for extra, shown in ({}, _MC_QUESTIONS), ({"options": _MC_OPTIONS[::-1]}, None):
+        out, selector, _ = build_prompt_dataset(
+            Dataset.from_dict({**rows, **extra}), rewards = rewards
+        )
+        assert "Choices" not in selector
+        assert shown is None or [row["prompt"][-1]["content"] for row in out] == shown
+
+
+@pytest.mark.parametrize("empty", ["nan", None, "", float("nan")])
+def test_empty_last_option_columns_are_not_shown(empty):
+    last = [empty] * 2
+    columns = {"A": ["red", "cube"], "B": ["blue", "ball"], "C": last, "D": last}
+    out = _format({"question": _MC_QUESTIONS, **columns, "answer": ["B", "A"]})
+    assert [_turns(row)[0] for row in out] == _MC_SHOWN

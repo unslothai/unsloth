@@ -30,10 +30,11 @@ export function namedLoraRecipe(name: string): StepRecipe | null {
 }
 
 export function loraPresetRecipe(
-  selected: ReadonlyArray<{ id: string }>,
+  selected: ReadonlyArray<{ id: string; weight?: number }>,
   catalog: ReadonlyArray<DiffusionLoraInfo>,
 ): StepRecipe | null {
   for (const spec of selected) {
+    if (spec.weight === 0) continue;
     const id = spec.id.trim();
     const preset = catalog.find((l) => l.id === id);
     if (preset?.recommended_steps) {
@@ -47,8 +48,24 @@ export function loraPresetRecipe(
 
 export function pickRecipe(
   modelDefaults: StepRecipe,
-  selected: ReadonlyArray<{ id: string }>,
+  selected: ReadonlyArray<{ id: string; weight?: number }>,
   catalog: ReadonlyArray<DiffusionLoraInfo>,
 ): StepRecipe {
   return loraPresetRecipe(selected, catalog) ?? modelDefaults;
+}
+
+export interface HeldRecipe {
+  shown: StepRecipe;
+  model: StepRecipe;
+  off?: boolean;
+}
+
+export function recipeForLoras(
+  held: HeldRecipe,
+  selected: ReadonlyArray<{ id: string; weight?: number }>,
+  catalog: ReadonlyArray<DiffusionLoraInfo>,
+): StepRecipe {
+  const active = (held.off ? [] : selected).flatMap((spec) => loraPresetRecipe([spec], catalog) ?? []);
+  const same = ({ steps, guidance }: StepRecipe) => steps === held.shown.steps && guidance === held.shown.guidance;
+  return active.find(same) ?? active[0] ?? held.model;
 }

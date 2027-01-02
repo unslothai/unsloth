@@ -436,6 +436,31 @@ def test_attached_mtp_head_keeps_the_save_synchronous(async_on, monkeypatch, tmp
     assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 0, m.ASYNC_CHECKPOINT_STATS
 
 
+def test_fast_pissa_keeps_the_save_synchronous(async_on, monkeypatch, tmp_path):
+    """The record beside the adapter holds the hash of the written file."""
+    peft = pytest.importorskip("peft")
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth")
+    path = os.path.join(path, "models", "lora_init.py")
+    spec = importlib.util.spec_from_file_location("_async_lora_init", path)
+    lora_init = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lora_init)
+    real_model = _model
+
+    def pissa():
+        config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], init_lora_weights = "pissa")
+        with lora_init.fast_lora_init(force = True):
+            model = peft.get_peft_model(real_model(), config)
+        lora_init.record_fast_pissa(model)
+        return model
+
+    monkeypatch.setattr(sys.modules[__name__], "_model", pissa)
+    _trainer(tmp_path / "async", use_async = True).train()
+    found = _checkpoints(tmp_path / "async")
+    assert found
+    for name in found:
+        assert lora_init.adapter_used_fast_pissa(str(tmp_path / "async" / name)), name
+
+
 @pytest.mark.parametrize("use_mtime", [False, True])
 def test_rotation_ignores_a_newer_checkpoint_another_rank_started(tmp_path, use_mtime):
     import types
