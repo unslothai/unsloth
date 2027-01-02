@@ -33,7 +33,7 @@ test("leaving a pinned bottom as the page changes height, with no key or pointer
   const body = between("const onScroll = () => {", "\n      };");
   assert.match(
     body,
-    /const clamped =\s*lastDistanceFromBottom <= AT_BOTTOM_THRESHOLD_PX &&\s*\(scrollHeight !== lastScrollHeight \|\|\s*stabilizerPx !== lastStabilizerPx \|\|\s*rowsToggledSinceScroll\) &&\s*!keyed &&\s*!pointerHeld;/,
+    /const clamped =\s*lastDistanceFromBottom <= AT_BOTTOM_THRESHOLD_PX &&\s*\(scrollHeight !== lastScrollHeight \|\|\s*stabilizerPx !== lastStabilizerPx \|\|\s*rowsToggledSinceScroll \|\|[^&]*\(mutatedSinceScroll &&\s*-delta <= clientHeight \/ 4 &&\s*runSettling\(\)\)\) &&\s*!keyed &&\s*!pointerHeld;/,
     "a row below shrinking as the next one lands pulls scrollTop up in the same event; detaching there stops the stream following",
   );
   assert.match(HOOK, /el\.addEventListener\("pointerdown", onPointerDown, \{ passive: true \}\);/, "a scrollbar drag starts with a pointerdown on the viewport");
@@ -53,7 +53,7 @@ test("a distant row skipped or released at a pinned bottom is a clamp, even when
     /if \(records\.some\(\(record\) => record\.attributeName === ROW_DISTANT_ATTRIBUTE\)\) \{\s*rowsToggledSinceScroll = true;\s*\}/,
   );
   const body = between("const onScroll = () => {", "\n      };");
-  assert.match(body, /rowsToggledSinceScroll = false;\s*lastScrollTop = scrollTop;/, "one scroll event consumes the toggle");
+  assert.match(body, /rowsToggledSinceScroll = false;\s*mutatedSinceScroll = false;\s*lastScrollTop = scrollTop;/, "one scroll event consumes the toggle");
 });
 
 test("the correction resyncs the height baseline with the others", () => {
@@ -213,6 +213,8 @@ function followedViewport() {
     distance,
     mutate: (attributeName: string | null) => mutate([{ attributeName }]),
     grow: (px: number) => { content += px; },
+    layout,
+    jump: (px: number) => el.scrollTo({ top: top - px }),
     spacer: () => stabilizer,
   };
 }
@@ -256,4 +258,52 @@ test("a reply that settles shorter on a hidden page leaves no blank space under 
   }
   assert.equal(view.spacer(), 0);
   assert.equal(view.distance(), 0);
+});
+
+test("a card that closes and regrows before the pin's own scroll event keeps the stream followed", () => {
+  const view = followedViewport();
+  view.grow(40);
+  view.mutate(null);
+  view.frame();
+  // The event for that pin already reads the next text, 28px below the view; the tick then pins it.
+  view.grow(28);
+  view.mutate(null);
+  view.frame();
+  // One card closes, which moves the view up, and the next opens before the event for the second pin.
+  view.grow(-100);
+  view.layout();
+  view.grow(150);
+  view.mutate(null);
+  for (let i = 0; i < 4; i++) {
+    view.frame();
+  }
+  assert.ok(view.distance() <= 2, `the new text stayed ${view.distance()}px below the fold`);
+});
+
+test("a card replaced by one of the same height keeps the stream followed", () => {
+  const view = followedViewport();
+  view.grow(-84);
+  view.layout();
+  view.grow(84);
+  view.mutate(null);
+  for (let i = 0; i < 4; i++) {
+    view.frame();
+  }
+  assert.ok(view.distance() <= 2, `the view stayed ${view.distance()}px above the bottom`);
+});
+
+test("a scroll up that no card explains still leaves the bottom mid-run", () => {
+  const still = followedViewport();
+  still.jump(84);
+  for (let i = 0; i < 4; i++) {
+    still.frame();
+  }
+  assert.equal(still.distance(), 84, "nothing in the page changed, so the reader scrolled");
+  const found = followedViewport();
+  found.mutate(null);
+  found.jump(400);
+  for (let i = 0; i < 4; i++) {
+    found.frame();
+  }
+  assert.equal(found.distance(), 400, "find in page moves further than a swapped card");
 });

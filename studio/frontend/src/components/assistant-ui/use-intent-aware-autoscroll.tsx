@@ -168,6 +168,7 @@ export function useIntentAwareAutoScroll(): {
       let pointerHeld = false;
       let insertionRemainder = 0;
       let rowsToggledSinceScroll = false;
+      let mutatedSinceScroll = false;
 
       const distanceFromBottom = (): number => {
         if (el.scrollHeight <= el.clientHeight) {
@@ -178,6 +179,13 @@ export function useIntentAwareAutoScroll(): {
       let lastDistanceFromBottom = distanceFromBottom();
       let lastScrollHeight = el.scrollHeight;
       let lastStabilizerPx = 0;
+      // A pin's own scroll event lands a frame later, after the page may have changed again.
+      const syncScrollBaseline = (): void => {
+        lastScrollTop = el.scrollTop;
+        lastDistanceFromBottom = distanceFromBottom();
+        lastScrollHeight = el.scrollHeight;
+        lastStabilizerPx = stabilizerPx;
+      };
 
       const atBottomStrict = (): boolean =>
         distanceFromBottom() <= AT_BOTTOM_THRESHOLD_PX;
@@ -235,6 +243,11 @@ export function useIntentAwareAutoScroll(): {
       const holdStill = (): boolean =>
         runStartedHereRef.current &&
         !useChatPreferencesStore.getState().autoScrollWhileGenerating &&
+        (aui.thread().getState().isRunning ||
+          performance.now() - runEndAtRef.current < FOLLOW_SETTLE_MS);
+
+      const runSettling = (): boolean =>
+        aui.thread.source != null &&
         (aui.thread().getState().isRunning ||
           performance.now() - runEndAtRef.current < FOLLOW_SETTLE_MS);
 
@@ -347,6 +360,7 @@ export function useIntentAwareAutoScroll(): {
           if (!pinned && scrollHeight > el.clientHeight) {
             el.scrollTo({ top: scrollHeight, behavior: "instant" });
           }
+          syncScrollBaseline();
           setIsAtBottom(true);
           if (layoutChanged || !pinned) {
             layoutChanged = false;
@@ -490,7 +504,11 @@ export function useIntentAwareAutoScroll(): {
             lastDistanceFromBottom <= AT_BOTTOM_THRESHOLD_PX &&
             (scrollHeight !== lastScrollHeight ||
               stabilizerPx !== lastStabilizerPx ||
-              rowsToggledSinceScroll) &&
+              rowsToggledSinceScroll ||
+              // A card replaced by one of the same height; find in page jumps further.
+              (mutatedSinceScroll &&
+                -delta <= clientHeight / 4 &&
+                runSettling())) &&
             !keyed &&
             !pointerHeld;
           if (
@@ -508,6 +526,7 @@ export function useIntentAwareAutoScroll(): {
         }
 
         rowsToggledSinceScroll = false;
+        mutatedSinceScroll = false;
         lastScrollTop = scrollTop;
         lastClientWidth = clientWidth;
         lastClientHeight = clientHeight;
@@ -527,12 +546,8 @@ export function useIntentAwareAutoScroll(): {
           return currentContent;
         }
         // Pad only around runs, or spacers stick under replies on open.
-        const runSettling =
-          aui.thread.source != null &&
-          (aui.thread().getState().isRunning ||
-            performance.now() - runEndAtRef.current < FOLLOW_SETTLE_MS);
         const followActive =
-          runSettling &&
+          runSettling() &&
           !userDetachedRef.current &&
           performance.now() < followUntilRef.current;
         if (!followActive) {
@@ -570,6 +585,7 @@ export function useIntentAwareAutoScroll(): {
           return;
         }
         el.scrollTo({ top: scrollHeight, behavior: "instant" });
+        syncScrollBaseline();
       };
 
       // Extend follow first so stabilize sees it active.
@@ -584,6 +600,7 @@ export function useIntentAwareAutoScroll(): {
       };
 
       const onMutation = (records: MutationRecord[]): void => {
+        mutatedSinceScroll = true;
         if (records.some((record) => record.attributeName === ROW_DISTANT_ATTRIBUTE)) {
           rowsToggledSinceScroll = true;
         }

@@ -54,10 +54,10 @@ test("opening or switching a thread never leaves stabilizer padding under the re
       /const stabilize = \(\): number => \{([\s\S]*?)\n {6}\};/,
     )?.[1] ?? "";
   assert.match(
-    stabilize,
-    /const runSettling =\s*aui\.thread\.source != null &&\s*\(aui\.thread\(\)\.getState\(\)\.isRunning \|\|/,
+    scroll,
+    /const runSettling = \(\): boolean =>\s*aui\.thread\.source != null &&\s*\(aui\.thread\(\)\.getState\(\)\.isRunning \|\|/,
   );
-  assert.match(stabilize, /const followActive =\s*runSettling &&/);
+  assert.match(stabilize, /const followActive =\s*runSettling\(\) &&/);
 });
 
 test("a conversation still attaching from the URL keeps the one-row composer", () => {
