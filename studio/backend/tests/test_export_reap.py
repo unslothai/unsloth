@@ -684,12 +684,16 @@ def test_stateful_model_types_match_transformers():
     import importlib
     import inspect
 
+    import transformers
+    from packaging.version import Version
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
 
     for model_type in sorted(reap_mod._STATEFUL_MODEL_TYPES - {"glm5_next_text"}):
         if model_type not in CONFIG_MAPPING_NAMES:
             continue
         module = importlib.import_module(f"transformers.models.{model_type}.modeling_{model_type}")
+        if model_type == "glm_moe_dsa" and Version(transformers.__version__) < Version("5.6"):
+            continue  # no state between its layers yet
         layers = [
             c
             for n, c in vars(module).items()

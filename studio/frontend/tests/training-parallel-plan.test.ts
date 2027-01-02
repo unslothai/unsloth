@@ -312,6 +312,22 @@ test("the plan request names a GGUF selection, so the backend sizes the GGUF", (
   assert.match(key, /s\.modelLocalPath/);
 });
 
+test("the plan is asked again when the preference method or GRPO's vLLM switch changes", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(hook, /request\.use_vllm = config\.grpo\.useVllm/);
+  assert.match(key, /s\.trainingMethod,\s+s\.preference\.method,\s+s\.grpo\.useVllm,/);
+});
+
 test("ticking every GPU again returns to 'all GPUs' (null)", () => {
   const all = [0, 1, 2, 3];
   const without2 = toggleGpuSelection(null, 2, all);

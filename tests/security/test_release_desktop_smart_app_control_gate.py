@@ -23,6 +23,7 @@ import smart_app_control_verdict as sac  # noqa: E402
 
 INSTALLERS = [f"Unsloth-Desktop-Windows{arch}.exe" for arch in ("", "-ARM64", "-x64")]
 ARM64 = INSTALLERS[1]
+SIGNED = ["windows-arm64", "windows-x64", "windows-universal"]
 
 
 def _jobs():
@@ -45,24 +46,29 @@ def test_publishing_waits_for_the_verdict_and_not_for_a_machine_that_can_hang():
     assert "continue-on-error" not in gate
     assert machines["needs"] == ["prepare-version"] and machines["continue-on-error"] is True
     assert machines["runs-on"] == "windows-11-arm"
-    for job in (gate, machines):
-        wait = _step(job, "Wait for the signed Windows installers")["run"]
-        assert f"LEGS=('{jobs['windows-installer']['name']}')" in wait
-        download = _step(job, "Download the signed Windows installers")
-        assert download["with"]["pattern"] == "desktop-release-windows-*"
+    assert _step(gate, "Fetch the signed Windows installers")["run"].split()[3:] == SIGNED
 
 
-def test_three_machines_start_all_and_install_and_use_one():
+def test_each_installer_has_a_spare_machine_and_three_use_the_app():
     jobs = _jobs()
     machines, gate = jobs["smart-app-control-windows"], jobs["smart-app-control"]
     names = [step["name"] for step in machines["steps"]]
     start = _step(machines, "Start and install them like a user would")
     use = _step(machines, "Set Studio up, load a tiny model and chat")
     assert "-Path $files -Install $native -SmartAppControl -Recheck 3" in start["run"]
-    assert machines["strategy"]["matrix"] == {"machine": [1, 2, 3]}
+    legs = machines["strategy"]["matrix"]["include"]
+    assert [leg["machine"] for leg in legs] == list(range(1, len(legs) + 1))
+    for name in SIGNED:
+        assert sum(name in leg["installers"].split() for leg in legs) == 3, name
+    assert {leg["installers"] for leg in legs if leg["use"]} == {"windows-arm64"}
+    fetch = _step(machines, "Fetch the signed Windows installers")["run"]
+    assert fetch.endswith(' "$RUNNER_TEMP/windows-installers" ${{ matrix.installers }}')
     assert machines["strategy"]["fail-fast"] is False
-    assert "--machines 3 " in _step(gate, "Check the answers")["run"]
-    assert start["id"] == "start" and use["if"] == "steps.start.outputs.defender == 'true'"
+    users = sum(leg["use"] for leg in legs)
+    assert users == 3
+    assert f"--machines {len(legs)} --uses {users} " in _step(gate, "Check the answers")["run"]
+    assert start["id"] == "start"
+    assert use["if"] == "matrix.use && steps.start.outputs.defender == 'true'"
     assert re.findall(r"exit \S+", start["run"]) == ["exit 0", "exit $code"]
     assert "-eq 2) { exit 0 }" in start["run"]
     version = "${{ needs.prepare-version.outputs.pypi_version }}"
@@ -71,7 +77,9 @@ def test_three_machines_start_all_and_install_and_use_one():
     first = _step(machines, "Hand the answer over")
     second = _step(machines, "Hand the result of the real use over")
     assert names.index(first["name"]) < names.index(use["name"]) < names.index(second["name"])
-    assert first["if"] == second["if"] == "always()"
+    assert first["if"] == "always()"
+    # A machine that never uses the app would otherwise count as done with it.
+    assert second["if"] == "always() && matrix.use"
     assert first["with"]["name"].startswith(sac.STARTS)
     assert second["with"]["name"].startswith(sac.USE)
     # A failed upload would lose a detection, so it gets a second try.
@@ -88,7 +96,7 @@ def test_a_slow_build_still_leaves_time_for_the_check():
         return int(re.search(r"^DEADLINE=.*\+ (\d+) \* 60", _step(job, step)["run"], re.M)[1])
 
     gate, publish = jobs["smart-app-control"], jobs["publish-release"]
-    gate_wait = waits(gate, "Wait for the signed Windows installers")
+    gate_wait = int(_step(gate, "Fetch the signed Windows installers")["run"].split()[1])
     check = _step(gate, "Check the answers")["run"]
     check = int(re.search(r"--timeout-seconds (\d+)", check)[1]) / 60
     machines = jobs["smart-app-control-windows"]
@@ -242,7 +250,8 @@ def _run(
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if earlier else "1")
     for name in INSTALLERS:
         (tmp_path / name).write_bytes(name.encode())
-    return sac.main([str(tmp_path), "--machines", "3", *options]), now[0]
+    counts = ["--machines", "3", "--uses", "3"]
+    return sac.main([str(tmp_path), *counts, *options]), now[0]
 
 
 def _starts(number, at, **report):
@@ -397,7 +406,72 @@ def test_an_earlier_pass_does_not_hide_a_new_refusal_by_defender(tmp_path, monke
 
 
 def test_a_missing_download_fails(tmp_path, monkeypatch):
-    assert sac.main([str(tmp_path), "--machines", "3"]) == 1
+    assert sac.main([str(tmp_path), "--machines", "3", "--uses", "3"]) == 1
+
+
+def _part(names, **report):
+    hashes = [sha256 for sha256, name in _hashes().items() if name in names]
+    data = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(_report(installers = hashes, **report))) as old:
+        with zipfile.ZipFile(data, "w") as new:
+            for entry in old.namelist():
+                part = json.loads(old.read(entry).decode("utf-8-sig"))
+                if entry == "verdict.json":
+                    part = [row for row in part if row["file"].split(",")[0] in names]
+                new.writestr(entry, json.dumps(part))
+    return data.getvalue()
+
+
+SIX = ["--machines", "6"]
+OTHERS = [INSTALLERS[0], INSTALLERS[2]]
+
+
+def _six(others = (300, 320, 340), **report):
+    uploads = [(60 * n, f"sac-verdict-{n}", _part([ARM64])) for n in (1, 2, 3)]
+    uploads += [(390 + 30 * n, f"sac-use-{n}", _part([ARM64], use = _use())) for n in (1, 2, 3)]
+    return uploads + [
+        (at, f"sac-verdict-{n}", _part(OTHERS, **report)) for n, at in enumerate(others, 4)
+    ]
+
+
+def test_the_verdict_puts_the_parts_together(tmp_path, monkeypatch, capsys):
+    assert _run(tmp_path, monkeypatch, _six(), *SIX) == (0, 480)
+    out = capsys.readouterr().out
+    assert "::warning" not in out and "6 of 6 Windows 11 machines" in out
+    assert all(f"| {name} | yes |" in out for name in INSTALLERS)
+    assert "set up and used on 3 of 3 machines" in out
+
+
+def test_the_grace_time_starts_only_when_every_installer_has_an_answer(tmp_path, monkeypatch):
+    assert _run(tmp_path, monkeypatch, _six(others = (690,)), *SIX) == (0, 930)
+
+
+def test_a_refused_combined_installer_is_found_by_the_other_machines(tmp_path, monkeypatch):
+    uploads = _six(refused = [INSTALLERS[0]])
+    assert _run(tmp_path, monkeypatch, uploads, *SIX) == (1, 300)
+
+
+def test_an_installer_nobody_could_check_is_named(tmp_path, monkeypatch, capsys):
+    assert _run(tmp_path, monkeypatch, _six(proven = False), *SIX) == (0, 480)
+    out = capsys.readouterr().out
+    for name in OTHERS:
+        assert f"::warning::No machine could tell what Smart App Control does with {name}." in out
+    assert f"Smart App Control does with {ARM64}" not in out
+
+
+def test_a_new_answer_about_one_installer_does_not_drop_an_earlier_refusal_of_another(
+    tmp_path, monkeypatch
+):
+    earlier = [(0, "sac-verdict-4", _part(OTHERS, refused = [INSTALLERS[2]]))]
+    again = _six(others = ()) + [(300, "sac-verdict-4", _part(OTHERS, verdict = False))]
+    assert _run(tmp_path, monkeypatch, earlier + again, *SIX, earlier = 1)[0] == 1
+    assert _run(tmp_path, monkeypatch, earlier + _six(), *SIX, earlier = 1)[0] == 0
+
+
+def test_a_machine_that_cannot_tell_does_not_start_the_grace_time(tmp_path, monkeypatch):
+    uploads = _six(others = (300,), proven = False)
+    uploads.append((800, "sac-verdict-5", _part(OTHERS, refused = [INSTALLERS[2]])))
+    assert _run(tmp_path, monkeypatch, uploads, *SIX)[0] == 1
 
 
 def test_the_refused_files_are_kept_to_report_them():

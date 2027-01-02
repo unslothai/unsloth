@@ -20,7 +20,7 @@ PER_RUN = ("MASTER_PORT", "PYTEST_CURRENT_TEST", "UNSLOTH_COMPILE_LOCATION")
 
 class Run:
     def __init__(self, server, log):
-        self.server, self.log, self.pid, self.code = server, log, None, None
+        self.server, self.log, self.pid, self.code = server, str(log), None, None
 
     def wait(self, timeout = None):
         end = None if timeout is None else time.monotonic() + timeout
@@ -31,7 +31,6 @@ class Run:
             if not answer:
                 self.code = self.server.ended(self.log)
                 break
-            self.pid, self.code = answer.get("pid", self.pid), answer.get("code")
         return self.code
 
     def poll(self):
@@ -62,16 +61,25 @@ class _Server:
             stderr = self.log,
             bufsize = 0,  # select() does not see what a buffer holds
         )
+        self.runs = []
 
-    def send(self, **run):
+    def send(self, log, **run):
+        self.runs.append(Run(self, log))
+        run = dict(run, id = len(self.runs) - 1, log = str(log))
         self.process.stdin.write(json.dumps(run).encode() + b"\n")
         self.process.stdin.flush()
+        return self.runs[-1]
 
     def read(self, timeout):
+        """One answer, given to the run it is about, which may be another than the caller's."""
         if timeout is not None and not select.select([self.process.stdout], [], [], timeout)[0]:
             return None
         line = self.process.stdout.readline()
-        return json.loads(line) if line else {}
+        answer = json.loads(line) if line else {}
+        if answer:
+            run = self.runs[answer["id"]]
+            run.pid, run.code = answer["pid"], answer["code"]
+        return answer
 
     def ended(self, log):
         code = self.process.wait() or 1
@@ -95,20 +103,24 @@ class WarmScripts:
         self,
         folder,
         imports = ("unsloth",),
+        most = None,
+        per_run = (),
     ):
-        self.folder, self.imports, self.servers = str(folder), imports, {}
+        self.folder, self.imports, self.most, self.servers = str(folder), imports, most, {}
+        self.per_run = (*PER_RUN, *per_run)
 
     def start(self, script, args, env, cwd, log):
-        key = json.dumps(sorted((k, v) for k, v in env.items() if k not in PER_RUN))
+        key = json.dumps(sorted((k, v) for k, v in env.items() if k not in self.per_run))
         if key in self.servers and self.servers[key].process.poll() is not None:
             self.servers.pop(key).close()
-        if key not in self.servers:
-            self.servers[key] = _Server(self.imports, env, self.folder)
-        server = self.servers[key]
-        own = {k: env[k] for k in PER_RUN if k in env}
-        run = dict(script = str(script), args = list(args), env = own, cwd = str(cwd), log = str(log))
-        server.send(**run)
-        return Run(server, str(log))
+        server = self.servers.pop(key, None)
+        if server is None:
+            while self.most and len(self.servers) >= self.most:
+                self.servers.pop(next(iter(self.servers))).close()  # the one used longest ago
+            server = _Server(self.imports, env, self.folder)
+        self.servers[key] = server
+        own = {k: env[k] for k in self.per_run if k in env}
+        return server.send(log, script = str(script), args = list(args), env = own, cwd = str(cwd))
 
     def close(self):
         for server in self.servers.values():
@@ -127,6 +139,9 @@ def _run(run):
     os.chdir(run["cwd"])
     # The import may have changed the rest: unsloth turns UNSLOTH_PARALLEL into its other variables.
     os.environ.update(run["env"])
+    if "torch" in sys.modules:
+        # torch replaces its thread pool at the first use after a fork: two loader threads at once would abort.
+        sys.modules["torch"].set_num_threads(sys.modules["torch"].get_num_threads())
     script = run["script"]
     sys.argv, sys.path[0] = [script, *run["args"]], os.path.dirname(script)
     code = 0
@@ -156,17 +171,30 @@ def _serve(*imports):
     _stop_tqdm_monitor()
     threads = threading.enumerate()
     assert len(threads) == 1, f"a fork would lose the threads these imports started: {threads}"
-    for line in sys.stdin:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        pid = os.fork()
-        if pid == 0:
-            answers.close()
-            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-            _leave(_run(json.loads(line)))
-        print(json.dumps({"pid": pid}), file = answers)
-        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        print(json.dumps({"code": code}), file = answers)
+    asked = os.fdopen(os.dup(0), "rb", buffering = 0)  # select() does not see what a buffer holds
+    running, more = {}, True
+    while more or running:
+        if more and select.select([asked], [], [], 0.02 if running else None)[0]:
+            line = asked.readline()
+            more = bool(line)
+            if line:
+                run = json.loads(line)
+                sys.stdout.flush()
+                sys.stderr.flush()
+                pid = os.fork()
+                if pid == 0:
+                    answers.close()
+                    asked.close()
+                    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+                    _leave(_run(run))
+                running[pid] = run["id"]
+                print(json.dumps({"id": run["id"], "pid": pid, "code": None}), file = answers)
+        for pid in list(running):
+            # Without further requests nothing else is left to watch.
+            done, status = os.waitpid(pid, os.WNOHANG if more else 0)
+            if done:
+                code = os.waitstatus_to_exitcode(status)
+                print(json.dumps({"id": running.pop(pid), "pid": pid, "code": code}), file = answers)
     os._exit(0)
 
 

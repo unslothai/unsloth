@@ -39,6 +39,7 @@ export function replySourceMarkdown(
     contentBlocksToMarkdownBlocks(
       withoutProjectPassages(content, outsideProject),
       normalizeToolResult,
+      "assistant",
     ),
   );
 }

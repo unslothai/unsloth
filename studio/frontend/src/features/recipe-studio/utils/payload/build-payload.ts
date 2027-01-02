@@ -50,6 +50,7 @@ import {
   validateUsedProviders,
 } from "./validate";
 import { isLikelyImageValue } from "../image-preview";
+import { unfinishedWork } from "../unfinished";
 
 function pushUniqueJson(
   label: string,
@@ -121,6 +122,7 @@ export function buildRecipePayload(
   const nameToConfig = new Map<string, NodeConfig>();
   const allNameToConfig = new Map<string, NodeConfig>();
   const firstSeed = pickFirstSeedConfig(configs);
+  const errorStarts: [NodeConfig, number][] = [];
 
   for (const config of Object.values(configs)) {
     if (config.kind === "seed") {
@@ -134,6 +136,7 @@ export function buildRecipePayload(
     if (!config) {
       continue;
     }
+    errorStarts.push([config, errors.length]);
     for (const error of getConfigErrors(config)) {
       errors.push(`${config.name}: ${error}`);
     }
@@ -247,6 +250,13 @@ export function buildRecipePayload(
     }
     modelConfigConfigs.push(config);
   }
+  const unfinished = new Set(
+    errorStarts
+      .filter(
+        ([, start], i) => (errorStarts[i + 1]?.[1] ?? errors.length) > start,
+      )
+      .map(([config]) => config),
+  );
 
   validateSubcategoryConfigs(configs, nameToConfig, errors);
   validateTimedeltaConfigs(configs, nameToConfig, errors);
@@ -268,12 +278,17 @@ export function buildRecipePayload(
     errors,
     modelAliases,
   );
-  const modelConfigs = modelConfigConfigs.map((config) =>
-    buildModelConfig(config, errors, {
+  const modelConfigs = modelConfigConfigs.map((config) => {
+    const start = errors.length;
+    const built = buildModelConfig(config, errors, {
       local: localProviderNames.has(config.provider.trim() || defaultProvider),
       used: modelAliases.has(config.name),
-    }),
-  );
+    });
+    if (errors.length > start) {
+      unfinished.add(config);
+    }
+    return built;
+  });
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);
@@ -419,8 +434,13 @@ export function buildRecipePayload(
       ];
     },
   );
+  const processorsStart = errors.length;
   const recipeProcessors = buildProcessors(processors, errors);
+  const processorsUnfinished = errors.length > processorsStart;
   const seedConfig = firstSeed ? buildSeedConfig(firstSeed, errors) : undefined;
+  if (firstSeed && !seedConfig) {
+    unfinished.add(firstSeed);
+  }
   const seedDropProcessor = firstSeed
     ? buildSeedDropProcessor(firstSeed, errors)
     : null;
@@ -428,6 +448,10 @@ export function buildRecipePayload(
     recipeProcessors.push(seedDropProcessor);
   }
   const uiAdvancedOpenByNode = collectAdvancedOpenByNode(uiConfigs);
+  const uiUnfinished = unfinishedWork(
+    [...unfinished],
+    processorsUnfinished ? processors : [],
+  );
 
   return {
     errors,
@@ -460,6 +484,7 @@ export function buildRecipePayload(
         nodes: uiNodes,
         edges: uiEdges,
         layout_direction: layoutDirection,
+        ...(uiUnfinished && { unfinished: uiUnfinished }),
         ...(uiAuxNodes.length > 0 && { aux_nodes: uiAuxNodes }),
         ...(firstSeed && { seed_source_type: firstSeed.seed_source_type }),
         ...(firstSeed && { seed_columns: firstSeed.seed_columns ?? [] }),

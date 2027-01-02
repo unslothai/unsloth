@@ -58,6 +58,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { missingPartsHint, missingPartsLabel, ownFileRowProblem } from "../lib/missing-parts";
 import { paramLabelFromId } from "../lib/view-models";
 import type {
   CachedInventoryRow,
@@ -65,6 +66,7 @@ import type {
   LocalInventoryRow,
 } from "../types";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
+import { isUnfinishedRow } from "../inventory/inventory-dedupe";
 import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
@@ -400,6 +402,8 @@ export function buildRowStatusTooltip({
   isAvailableOnDevice,
   isSharedAsset,
   partialRepoId,
+  missingHint,
+  problem,
   downloading = false,
   unsupported,
   unsupportedReason,
@@ -410,6 +414,8 @@ export function buildRowStatusTooltip({
   isAvailableOnDevice?: boolean;
   isSharedAsset?: boolean;
   partialRepoId?: string;
+  missingHint?: string | null;
+  problem?: string | null;
   downloading?: boolean;
   unsupported?: boolean;
   unsupportedReason?: string | null;
@@ -437,6 +443,12 @@ export function buildRowStatusTooltip({
       <TooltipLegendRow key="downloading" toneClass={DOWNLOADING_DOT_CLASS}>
         Downloading <span className="font-medium">{partialRepoId}</span>.
         Progress is in the downloads panel.
+      </TooltipLegendRow>,
+    );
+  } else if (problem || (partialRepoId && missingHint)) {
+    lines.push(
+      <TooltipLegendRow key="partial" toneClass="bg-status-warning">
+        {problem || missingHint}
       </TooltipLegendRow>,
     );
   } else if (partialRepoId) {
@@ -669,6 +681,17 @@ export const InventoryRow = memo(function InventoryRow({
       : row.kind === "local" && row.updatedAt
         ? formatLocalUpdated(row.updatedAt)
         : null;
+  const sizeChip =
+    row.kind === "cache" || (row.totalBytes && row.repoId) ? (
+      <CachedSizeChip
+        repoId={row.repoId ?? ""}
+        elsewhereBytes={row.elsewhereBytes ?? 0}
+        totalBytes={row.totalBytes ?? row.bytes ?? 0}
+        isGguf={row.isGguf}
+        isDataset={isDataset}
+        cachePath={row.kind === "cache" ? row.cachePath : row.path}
+      />
+    ) : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -684,18 +707,22 @@ export const InventoryRow = memo(function InventoryRow({
       ? row.path
       : null;
   const partialRepoId =
-    row.partial && !row.companionPrefetch
+    isUnfinishedRow(row) && !row.companionPrefetch
       ? row.kind === "cache"
         ? row.repoId
         : (row.repoId ?? row.loadId)
       : undefined;
   const downloading = Boolean(partialRepoId && row.downloading);
+  const missingLabel = missingPartsLabel(row);
+  const problem = isDataset ? null : ownFileRowProblem(row);
   const tooltip = buildRowStatusTooltip({
     isGguf: showFormatDot && row.isGguf,
     isAdapter: showFormatDot && row.modelFormat === "adapter",
-    isAvailableOnDevice: !row.partial,
+    isAvailableOnDevice: !isUnfinishedRow(row),
     isSharedAsset: row.companionPrefetch,
     partialRepoId,
+    missingHint: missingPartsHint(row),
+    problem,
     downloading,
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
@@ -746,7 +773,9 @@ export const InventoryRow = memo(function InventoryRow({
           className="inline-block size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-format-adapter"
         />
       )}
-      {partialRepoId ? (
+      {problem && !downloading ? (
+        <StatusDot tone="warning" label="Not ready to use" />
+      ) : partialRepoId ? (
         <PartialStatusDot downloading={downloading} />
       ) : row.companionPrefetch ? (
         <StatusDot tone="asset" label="Shared assets" />
@@ -760,9 +789,11 @@ export const InventoryRow = memo(function InventoryRow({
   );
 
   const compactMarkers =
-    partialRepoId || row.companionPrefetch || unsupported ? (
+    problem || partialRepoId || row.companionPrefetch || unsupported ? (
       <span className="flex shrink-0 items-center gap-1">
-        {partialRepoId ? (
+        {problem && !downloading ? (
+          <StatusDot tone="warning" label="Not ready to use" />
+        ) : partialRepoId ? (
           <PartialStatusDot downloading={downloading} />
         ) : row.companionPrefetch ? (
           <StatusDot tone="asset" label="Shared assets" />
@@ -781,6 +812,14 @@ export const InventoryRow = memo(function InventoryRow({
           aria-label="Verified Unsloth"
           className="hub-verified-badge size-3.5 shrink-0 text-verified"
         />
+      )}
+      {missingLabel && (
+        <>
+          <MetaDivider />
+          <span className="truncate" title={missingLabel}>
+            {missingLabel}
+          </span>
+        </>
       )}
     </span>
   );
@@ -883,6 +922,24 @@ export const InventoryRow = memo(function InventoryRow({
           },
           onDeleted: onChange,
         } : undefined}
+      />
+    ) : isDataset && row.kind === "local" && row.datasetSource === "linked" ? (
+      <ModelRowMenu
+        ariaLabel={`More options for ${title}`}
+        buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        del={{
+          title: "Remove dataset from Unsloth?",
+          description: (
+            <>
+              <span className="break-all font-mono text-xs">{row.path}</span>{" "}
+              leaves the list. The file stays where it is.
+            </>
+          ),
+          successMessage: `Removed ${title}`,
+          keepsFiles: true,
+          onConfirm: () => deleteUploadedDataset(row.id),
+          onDeleted: onChange,
+        }}
       />
     ) : isDataset && row.kind === "local" && row.datasetSource === "upload" ? (
       <ModelRowMenu
@@ -987,21 +1044,18 @@ export const InventoryRow = memo(function InventoryRow({
                   <span className="shrink-0 tabular-nums">{paramLabel}</span>
                 </>
               )}
+              {missingLabel && (
+                <>
+                  <MetaDivider />
+                  <span className="truncate" title={missingLabel}>
+                    {missingLabel}
+                  </span>
+                </>
+              )}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2 text-ui-10p5 tabular-nums text-muted-foreground/70">
-            {row.kind === "cache" ? (
-              <CachedSizeChip
-                repoId={row.repoId}
-                elsewhereBytes={row.elsewhereBytes ?? 0}
-                totalBytes={row.totalBytes ?? row.bytes}
-                isGguf={row.isGguf}
-                isDataset={isDataset}
-                cachePath={row.cachePath}
-              />
-            ) : trailing ? (
-              <span>{trailing}</span>
-            ) : null}
+            {sizeChip ?? (trailing ? <span>{trailing}</span> : null)}
             {rowMenu}
           </div>
         </div>
@@ -1043,15 +1097,8 @@ export const InventoryRow = memo(function InventoryRow({
         {metaChips}
 
         <div className="flex w-[calc(96px*var(--ui-space-scale,1))] shrink-0 items-center justify-end text-right">
-          {row.kind === "cache" ? (
-            <CachedSizeChip
-              repoId={row.repoId}
-              elsewhereBytes={row.elsewhereBytes ?? 0}
-              totalBytes={row.totalBytes ?? row.bytes}
-              isGguf={row.isGguf}
-              isDataset={isDataset}
-              cachePath={row.cachePath}
-            />
+          {sizeChip ? (
+            sizeChip
           ) : trailing ? (
             <span className="truncate text-ui-11p5 tabular-nums text-muted-foreground/70">
               {trailing}

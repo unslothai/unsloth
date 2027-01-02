@@ -153,6 +153,17 @@ def test_env_cp_sets_trl_style_configs_in_place(clean_env):
     assert config.context_parallel_size == 2 and "context_parallel_size" not in kwargs
 
 
+@pytest.mark.parametrize("keyword", [None, 1, 2])
+@pytest.mark.parametrize("size", [1, 2])
+def test_pipeline_stages_leave_no_cp_size_to_the_trainer(clean_env, size, keyword):
+    clean_env.setenv("UNSLOTH_CP_SIZE", "2")
+    clean_env.setattr(cp, "_pipeline_owns_cp", lambda: True)
+    config = _config(size)
+    kwargs = {} if keyword is None else {"context_parallel_size": keyword}
+    assert cp._inject_env_cp(config, kwargs, keyword or size, "DPOTrainer") == 1
+    assert config.context_parallel_size == 1 and not kwargs
+
+
 def test_env_cp_with_positional_plain_training_arguments_becomes_a_keyword(clean_env, monkeypatch):
     # Unsloth's trainer wrapper folds cp kwargs only into a keyword `args`.
     import trl

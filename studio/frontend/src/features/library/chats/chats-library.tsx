@@ -53,6 +53,8 @@ import {
   usePinnedProjectsStore,
   useSidebarOrganizationStore,
   useFileProjectInSection,
+  eachChat,
+  writeEachChat,
 } from "@/features/chat";
 import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
@@ -639,7 +641,9 @@ export function ChatsLibrary({
     setSelection(new Set());
     void run(
       async () => {
-        await Promise.all(chats.map((chat) => moveChatItemToProject(chat, destination)));
+        await writeEachChat(chats, (chat) =>
+          moveChatItemToProject(chat, destination, { ifDeleted: t("messageActions.toast.chatDeleted") }),
+        );
         notifyChatHistoryUpdated();
       },
       destination
@@ -689,29 +693,20 @@ export function ChatsLibrary({
     else if (destination.kind === "newSection") setMovingIntoNew({ kind: "section", chats: [], project });
   };
 
-  async function eachChat(
+  async function inTurn(
     chats: SidebarItem[],
     act: (chat: SidebarItem) => Promise<unknown>,
     success: (count: number) => string,
     failure: string,
   ) {
-    let done = 0;
-    let error: unknown;
-    for (const chat of chats) {
-      try {
-        await act(chat);
-        done += 1;
-      } catch (err) {
-        error = err;
-      }
-    }
-    if (done > 0) toast.success(success(done));
-    if (done < chats.length) toast.error(failure, { description: errorDescription(error) });
+    const { done, error } = await eachChat(chats, act, 1);
+    if (done.length > 0) toast.success(success(done.length));
+    if (error) toast.error(failure, { description: errorDescription(error) });
   }
 
   const archiveChats = (chats: SidebarItem[]) => {
     setSelection(new Set());
-    void eachChat(
+    void inTurn(
       chats,
       (chat) => archiveChatItems([chat], activeChatId(), () => {}),
       (count) =>
@@ -724,7 +719,7 @@ export function ChatsLibrary({
 
   const unarchiveChats = (chats: SidebarItem[]) => {
     setSelection(new Set());
-    void eachChat(
+    void inTurn(
       chats,
       unarchiveChatItem,
       (count) => t("settings.data.library.restoredChats", { count }),
@@ -782,13 +777,17 @@ export function ChatsLibrary({
         async () => {
           const args = { deleteFiles: target.deleteFiles };
           let { chats } = target;
-          if (archived)
-            chats = await deleteArchivedChatItems(chats, activeChatId(), () => {}, args);
-          else await deleteChatItems(chats, activeChatId(), () => {}, args);
+          let error: Error | undefined;
+          if (archived) {
+            ({ done: chats, error } = await deleteArchivedChatItems(chats, activeChatId(), () => {}, args));
+          } else await deleteChatItems(chats, activeChatId(), () => {}, args);
           const ids = chats.map((chat) => chat.id);
           setFavoriteChats(ids, false);
           setPinned(ids, false);
-          toast.success(t("settings.data.library.deletedChats", { count: ids.length }));
+          if (ids.length > 0 || !error) {
+            toast.success(t("settings.data.library.deletedChats", { count: ids.length }));
+          }
+          if (error) throw error;
         },
         null,
         t("settings.data.library.deleteFailed"),

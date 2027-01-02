@@ -98,6 +98,33 @@ test("the picker keeps asking until the backend has looked, and stops once close
   );
 });
 
+test("a window waits for the first look at this PC, asks for it itself, and only once", async () => {
+  Object.assign(globalThis, { window: globalThis });
+  const { system, requests } = harness();
+  const first = system.fetchSystemInfo();
+  requests[0].resolve(Response.json({ media_capabilities_pending: true, media_offers: null }));
+  await first;
+  const measured = system.measuredSystemInfo();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.match(requests[1].url, /probe_media=true/);
+  requests[1].resolve(Response.json({ media_capabilities_pending: false, media_offers: [{ offers: ["gguf"] }] }));
+  assert.deepEqual((await measured)?.media_offers, [{ offers: ["gguf"] }]);
+  await system.measuredSystemInfo();
+  assert.equal(requests.length, 2);
+  const slow = harness();
+  assert.equal(await slow.system.measuredSystemInfo(5), null, "a PC that does not answer keeps no window waiting");
+});
+
+test("an answer another place asked for fills a placeholder or tells what was not measured yet", () => {
+  const { newerSystemInfo } = harness().system;
+  type Info = Parameters<typeof newerSystemInfo>[0];
+  const info = { status: "ready", device_backend: "rocm", media_capabilities_pending: false } as Info;
+  for (const status of ["pending", "unavailable"]) assert.equal(newerSystemInfo({ status } as Info, info), info);
+  const mine = { status: "ready", device_backend: "cuda" } as Info;
+  assert.equal(newerSystemInfo(mine, info), mine, "a reading already on screen is left to its own poll");
+  assert.equal(newerSystemInfo({ ...mine, media_capabilities_pending: true }, info), info);
+});
+
 test("the picker requests media capabilities only while open for image or video tasks", () => {
   const source = readSrc("features/model-picker/components/model-selector/pickers.tsx");
   const taskNames = (name: string): string[] => {

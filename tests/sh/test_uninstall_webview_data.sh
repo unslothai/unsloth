@@ -137,6 +137,23 @@ assert_present "macOS: Preferences/$BID.plist kept when the app owns it"   "$H/L
 assert_present "macOS: Cookies kept when the app owns it"                  "$H/Library/Cookies/$BID.binarycookies"
 assert_gone    "macOS: shell launcher bundle still removed"                "$H/Applications/Unsloth Studio.app"
 
+# The closing note must agree that the app's data was kept, with and without a studio.db.
+for _case in dbremoved nodb; do
+    H=$(new_home)
+    seed_app_data "$H"
+    mkdir -p "$H/.unsloth/studio/unsloth_studio"
+    : > "$H/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
+    [ "$_case" = dbremoved ] && : > "$H/.unsloth/studio/studio.db"
+    _out=$(run_uninstall_out "$H" Darwin "$OWNED_APPS")
+    case "$_out" in
+        *"removed the app's WebView data"*)
+            echo "  FAIL: macOS: $_case: claimed the kept app data was removed"; FAIL=$((FAIL+1)) ;;
+        *"WebView data was kept"*)
+            echo "  PASS: macOS: $_case: says the app data was kept"; PASS=$((PASS+1)) ;;
+        *)  echo "  FAIL: macOS: $_case: never says the app data was kept"; FAIL=$((FAIL+1)) ;;
+    esac
+done
+
 for _case in "Unsloth Studio Beta.app" "AI & ML/Unsloth.app" "Development/AI/Local/Unsloth.app"; do
     MOVED_APPS="$_TMP_ROOT/Applications-moved"
     rm -rf "$MOVED_APPS"
@@ -475,7 +492,7 @@ case "$_out" in
         PASS=$((PASS+1)) ;;
 esac
 
-# Provider API keys live in browser localStorage, which is never removed here.
+# Provider API keys live in studio.db; older versions left them in localStorage.
 for _case in dbremoved nodb; do
     H=$(new_home)
     mkdir -p "$H/.unsloth/studio/unsloth_studio"
@@ -489,7 +506,7 @@ for _case in dbremoved nodb; do
             PASS=$((PASS+1)) ;;
     esac
     case "$_out" in
-        *"localStorage, not in studio.db"*)
+        *"API keys are saved in studio.db"*"Older versions kept them in the browser's localStorage"*)
             echo "  PASS: $_case: says where the keys actually are"; PASS=$((PASS+1)) ;;
         *)  echo "  FAIL: $_case: never says where the keys actually are"; FAIL=$((FAIL+1)) ;;
     esac

@@ -33,6 +33,14 @@ export function bakedVideoLoraSpecs(status: VideoStatus | null | undefined): Lor
   return videoLoraSpecs(heldVideoLoraSpecs(status)) ?? [];
 }
 
+export function clipLorasNotLoaded(
+  made: readonly string[] | null | undefined,
+  status: VideoStatus | null | undefined,
+): string[] {
+  const held = new Set(status?.loaded ? status.baked_loras : []);
+  return (made ?? []).filter((name) => !held.has(name));
+}
+
 /** With the file where Studio picked one. */
 export function bakedVideoLoraLabels(status: VideoStatus | null | undefined): string[] {
   const files = status?.baked_lora_files ?? {};

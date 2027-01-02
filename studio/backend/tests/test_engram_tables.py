@@ -1519,6 +1519,11 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
             engram_precision = "Q8_0",
         )
 
+    @pytest.fixture(autouse = True)
+    def _file_check(self, monkeypatch):
+        # The outer wrapper that unwrap() leaves out makes one for each load (#28693).
+        monkeypatch.setattr(lc._FILE_CHECK, "now", lc._FileCheck(lambda: False), raising = False)
+
     @staticmethod
     def _load(backend, intent, load_cancel_event):
         import inspect

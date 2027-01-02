@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 # Small models pass over this in the system prompt.
-CITE_REMINDER = "\n\n(End each sentence that uses a passage with that passage's id in square brackets, like [{example}].)"
+CITE_REMINDER = "\n\n(End each sentence that uses a passage with the source marker 【source:{example}】, replacing the number with the passage id. Keep ordinary bracketed numbers unchanged.)"
 
 _HEADER = re.compile(r'^<chunk id="(\d{1,6})" source=', re.MULTILINE)
 _REMOVED = re.compile(r"(?:\A|\n</chunk>\n\n)Passage (\d{1,6}) was removed\.")

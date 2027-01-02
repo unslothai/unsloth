@@ -10,6 +10,7 @@ import {
   addToChatText,
   changeStatusTone,
   closeSubtree,
+  filterProjectChanges,
   flattenFileTree,
   joinProjectPath,
   pathsToLoad,
@@ -181,4 +182,28 @@ test("Open Folder sends the lease as the working folder and asks to reuse a proj
     dialog,
     /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*serverPath: serverFolder\?\.serverPath,\s*\}\)/,
   );
+});
+
+test("Changes keeps Git metadata and ranks names before path and fuzzy matches", () => {
+  const renamed = { path: "docs/README.md", status: "renamed", oldPath: "intro.md" } as const;
+  const removed = { path: "guide.md", status: "deleted" } as const;
+  const changes = [
+    { path: "r/e/a/d.md", status: "added" } as const,
+    { path: "read/file.txt", status: "modified" } as const,
+    removed,
+    renamed,
+  ];
+  assert.deepEqual(filterProjectChanges(changes, "read"), [renamed, changes[1], changes[0]]);
+  assert.deepEqual(filterProjectChanges(changes, "rdme"), [renamed]);
+  assert.deepEqual(filterProjectChanges(changes, "docs\\readme"), [renamed]);
+  assert.deepEqual(filterProjectChanges(changes, "MD guíde"), [removed]);
+  assert.deepEqual(filterProjectChanges(changes, "rdme md"), []);
+  assert.equal(filterProjectChanges(changes, "  "), changes);
+});
+
+test("Changes ignores case in Greek and German names like the folder search", () => {
+  for (const [path, query] of [["ΛΟΓΟΣ.md", "λογος"], ["λογοσ.md", "ΛΟΓΟΣ"], ["Straße.md", "STRASSE"], ["STRASSE.md", "straße"]]) {
+    const change = { path, status: "modified" } as const;
+    assert.deepEqual(filterProjectChanges([change], query), [change], `${query} finds ${path}`);
+  }
 });

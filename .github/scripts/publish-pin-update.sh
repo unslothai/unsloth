@@ -13,16 +13,27 @@ issues="$(gh api "repos/$REPO/issues?state=all&creator=github-actions%5Bbot%5D&p
 open="$(awk -F '\t' -v s="$subject (" '$2 == "open" && index($3, s) == 1 { print $1; exit }' <<< "$issues")"
 
 if git diff --quiet -- "$PINS"; then
-  if [ -n "$open" ]; then
+  if [ -n "$open" ] && ! grep -q waits "$CHANGES"; then
     gh issue close "$open" --repo "$REPO" --comment "$BASE has these releases now."
   fi
   exit 0
 fi
 
+# A pull request from this branch is being reviewed: what was read must be what gets merged.
+# Assigned first: inside the test, a failed lookup would count as "no pull request".
+pulls="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json isCrossRepository \
+  --jq '.[] | select(.isCrossRepository | not)')"
+if [ -n "$pulls" ]; then
+  echo "A pull request from ${BRANCH} is open; the next update waits for it."
+  exit 0
+fi
+
 title="$subject ($(paste -sd ';' "$CHANGES" | sed 's/;/, /g'))"
 remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+# Kept only as this script leaves it: one commit that changes nothing but the pins.
 if git fetch --quiet --depth 1 "$remote" "refs/heads/${BRANCH}" 2>/dev/null \
-  && git diff --quiet FETCH_HEAD -- "$PINS"; then
+  && git diff --quiet FETCH_HEAD -- "$PINS" \
+  && [ "$(gh api "repos/$REPO/compare/$BASE...$BRANCH" --jq '[.ahead_by, .files[].filename] | join(" ")')" = "1 $PINS" ]; then
   echo "${BRANCH} already pins these releases."
 else
   git config user.name "github-actions[bot]"

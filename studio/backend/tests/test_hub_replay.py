@@ -20,7 +20,7 @@ if getattr(huggingface_hub, "set_client_factory", None) is None:  # pragma: no c
 from huggingface_hub import HfApi, hf_hub_download  # noqa: E402
 from huggingface_hub.utils import _http as _hub_http  # noqa: E402
 
-from core.inference import hub_reachability, hub_replay  # noqa: E402
+from core.inference import hub_pause, hub_reachability, hub_replay  # noqa: E402
 from models.inference import DiffusionLoadRequest  # noqa: E402
 from utils.account_context import OWNER, AccountContext, account_thread, run_as  # noqa: E402
 
@@ -129,12 +129,14 @@ def hub(monkeypatch, tmp_path):
     state.checks = []
     state.roots = [state.cache]
     hub_reachability._UNREACHABLE.clear()
+    hub_pause.reset()
     huggingface_hub.set_client_factory(lambda: httpx.Client(transport = httpx.MockTransport(handler)))
     try:
         yield state
     finally:
         huggingface_hub.set_client_factory(_hub_http.default_client_factory)
         hub_reachability._UNREACHABLE.clear()
+        hub_pause.reset()
 
 
 class _Backend:

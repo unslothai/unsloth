@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -48,6 +49,8 @@ CTX_CHECKPOINT_HOST_BUDGET_FRACTION = 0.05
 CTX_CHECKPOINT_HOST_BUDGET_FLOOR_BYTES = 1024**3
 # Zero forces a full prompt re-ingest after divergence.
 CTX_CHECKPOINTS_MIN_USEFUL = 2
+# With fewer, llama-server b13729 reads the whole chat again after an edit of the last message, with 2 at every new message.
+CTX_CHECKPOINTS_FOR_EDITS = 5
 
 _PARALLEL_FLAGS: frozenset[str] = frozenset({"-np", "--parallel", "--n-parallel"})
 
@@ -286,6 +289,7 @@ def max_extra_args_bytes() -> int:
     return MAX_EXTRA_ARGS_BYTES_WINDOWS if sys.platform == "win32" else MAX_EXTRA_ARGS_BYTES
 
 
+@functools.lru_cache(maxsize = 1024)
 def _flag_name(token: str) -> Optional[str]:
     token = token.strip()
     if not token.startswith("-") or token in {"-", "--"}:
@@ -427,6 +431,7 @@ _NEUTRAL_SWITCHES: frozenset[str] = frozenset(
 )
 # They change nothing that a plan is about, but today's launch may give more than Auto's: both are compared.
 _FREE_SWITCHES: frozenset[str] = frozenset({"--offline", "--warmup", "--no-warmup"})
+_NO_PICTURES: frozenset[str] = frozenset({"--no-mmproj", "--no-mmproj-auto"})
 
 
 def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
@@ -689,6 +694,11 @@ def _int(text: Optional[str]) -> int:
 def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:
     """The arguments that may keep Auto from its own launch: also a prompt cache size, which Auto then leaves as it is."""
     return split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[0]
+
+
+def args_set_a_launch(args: Optional[Iterable[str]]) -> bool:
+    """Whether an argument plans any part of the launch; pictures switched off do not."""
+    return bool(split_neutral_args(args_set_by_hand(args), _NO_PICTURES, frozenset())[0])
 
 
 def args_beside_auto(args: Optional[Iterable[str]]) -> tuple[list[str], list[str]]:
@@ -1281,6 +1291,38 @@ def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
     return value
 
 
+MANUAL_AUTO_LAYERS_ENV = "UNSLOTH_PLAN_MANUAL_AUTO_LAYERS"
+
+
+def plans_manual_auto_layers() -> bool:
+    switch = str(os.environ.get(MANUAL_AUTO_LAYERS_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
+def planned_gpu_memory_mode(
+    gpu_memory_mode: Optional[str],
+    gpu_layers: Optional[int],
+    extra_args: Optional[Iterable[str]] = None,
+    *,
+    card_count: Optional[int] = None,
+) -> Optional[str]:
+    """Manual without a layer count sets nothing by hand, so one GPU is planned as "auto".
+
+    On several GPUs it stays manual: that is how a user gets all of them, where "auto" takes
+    the fewest that hold the model."""
+    if gpu_memory_mode != "manual" or (card_count or 0) > 1:
+        return gpu_memory_mode
+    if not plans_manual_auto_layers():
+        return gpu_memory_mode
+    try:
+        typed = parse_gpu_layers_override(extra_args)
+    except ValueError:
+        # The load refuses this argument by name.
+        return gpu_memory_mode
+    layers = gpu_layers if typed is None else typed
+    return "auto" if layers is None or layers < 0 else gpu_memory_mode
+
+
 def _as_emitted(value: float) -> float:
     """The manual launcher writes {x:g}, so the child may parse a different number."""
     return float(f"{value:g}")
@@ -1508,12 +1550,11 @@ def _tensor_parallel_matches_loaded(
     return requested == loaded_tensor_parallel
 
 
-_MMPROJ_DISABLE_FLAGS: frozenset[str] = frozenset({"--no-mmproj", "--no-mmproj-auto"})
 _MMPROJ_ENABLE_FLAGS: frozenset[str] = frozenset({"--mmproj-auto"})
 
 
 def extra_args_disable_mmproj(args: Optional[Iterable[str]]) -> bool:
-    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS) is False
+    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _NO_PICTURES) is False
 
 
 def _extra_args_positive_int(
@@ -1561,7 +1602,7 @@ def extra_args_mmproj_auto(
         raw = source_env.get("LLAMA_ARG_MMPROJ_AUTO")
         if raw is not None:
             enabled = str(raw).strip().lower() in _ENV_TRUE_VALUES
-    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS)
+    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _NO_PICTURES)
     return enabled if asked is None else asked
 
 
@@ -2151,6 +2192,62 @@ _LEGACY_LOAD_MODE_FLAGS: dict[str, list[str]] = {
 }
 _LOAD_MODE_MLOCK_VALUES = frozenset({"mlock", "mmap+mlock"})
 _LOAD_MODE_RESERVING_VALUES = frozenset({"none", "mlock"})
+
+
+_OLD_LOAD_MODE_FLAGS: frozenset[str] = _MLOCK_FLAGS | _LOAD_MODE_ALIAS_FLAGS
+_OLD_LOAD_MODE_ENV: dict[str, str] = {
+    "LLAMA_ARG_MLOCK": "--mlock",
+    "LLAMA_ARG_MMAP": "--mmap",
+    "LLAMA_ARG_NO_MMAP": "--no-mmap",
+    "LLAMA_ARG_DIO": "--direct-io",
+    "LLAMA_ARG_NO_DIO": "--no-direct-io",
+}
+
+
+def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
+    mlock, reserves_ram, direct_io, auto = state
+    if auto:
+        return None
+    if direct_io:
+        return "dio"
+    if mlock:
+        # Old --mlock kept mmap, so only a --no-mmap before it means a full copy.
+        return "mlock" if reserves_ram else "mmap+mlock"
+    return "none" if reserves_ram else "mmap"
+
+
+def old_load_mode_as_load_mode(
+    argv: Iterable[str], env: Mapping[str, str], known_flags: Optional[Iterable[str]]
+) -> Optional[tuple[list[str], dict[str, str]]]:
+    known = frozenset(known_flags or ())
+    if "--load-mode" not in known:
+        return None
+    tokens = [str(a) for a in argv]
+    new_env = dict(env)
+    old_vars = [n for n, flag in _OLD_LOAD_MODE_ENV.items() if n in env and flag not in known]
+    if old_vars:
+        mode = _load_mode_of(_resolve_load_state((), env))
+        for name in old_vars:
+            new_env.pop(name)
+        if mode is not None:
+            new_env["LLAMA_ARG_LOAD_MODE"] = mode
+    if not any(_flag_name(t) in _OLD_LOAD_MODE_FLAGS - known for t in tokens):
+        return (tokens, new_env) if old_vars else None
+    out: list[str] = []
+    last, i = 0, 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        step = 1
+        if flag in _LOAD_MODE_FLAGS:
+            step = 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
+        elif flag not in _OLD_LOAD_MODE_FLAGS:
+            out.append(tokens[i])
+            i += 1
+            continue
+        last = len(out)
+        i += step
+    mode = _load_mode_of(_resolve_load_state(tokens, env)) or "auto"
+    return [*out[:last], "--load-mode", mode, *out[last:]], new_env
 
 
 def resolve_effective_memory_state(

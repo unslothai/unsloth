@@ -50,6 +50,7 @@ interface RemoteCodeScanResponse {
   fingerprint?: string | null;
   findings?: FindingResponse[];
   findings_summary?: string;
+  scanned?: boolean;
   code_sources?: Array<{ source: string; files: string[] }>;
   model_name?: string;
   created_by_scan?: boolean;
@@ -90,6 +91,7 @@ export function ggufReviewScan(review: GgufReviewResponse): RemoteCodeScan {
     fingerprint: review.fingerprint,
     findings: parseFindings(review.findings),
     findingsSummary: review.findings_summary ?? "",
+    scanned: true,
     codeSources: [],
     modelName: review.model_name,
     createdByScan: false,
@@ -156,6 +158,7 @@ export async function getRemoteCodeScan(
     fingerprint: data.fingerprint ?? null,
     findings,
     findingsSummary: data.findings_summary ?? "",
+    scanned: data.scanned ?? true,
     codeSources: data.code_sources ?? [],
     modelName: data.model_name ?? modelName,
     createdByScan: Boolean(data.created_by_scan),

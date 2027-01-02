@@ -64,6 +64,7 @@ import {
   changeStatusTone,
   closeSubtree,
   dirStateAt,
+  filterProjectChanges,
   flattenFileTree,
   pathsToLoad,
   splitProjectPath,
@@ -536,10 +537,15 @@ function ProjectFiles({
     };
   }, []);
 
+  const repo = changes.status === "ready" && changes.data.repo;
+  const changeCount = repo ? changes.data.changes.length : 0;
+  const view = repo && mode === "changes" ? "changes" : "all";
+
   const trimmed = query.trim();
+  const folderQuery = view === "all" ? trimmed : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: searchNonce is the refetch trigger for Refresh and Retry.
   useEffect(() => {
-    if (!trimmed) {
+    if (!folderQuery) {
       setSearch(null);
       return;
     }
@@ -549,11 +555,11 @@ function ProjectFiles({
     );
     const timer = window.setTimeout(() => {
       const find = showHidden ? searchAllProjectFiles : searchProjectFiles;
-      find(projectId, trimmed, controller.signal).then(
+      find(projectId, folderQuery, controller.signal).then(
         (data) => {
           if (controller.signal.aborted) return;
           setSearch({ status: "ready", data });
-          setFoundFor(trimmed);
+          setFoundFor(folderQuery);
         },
         (error) => {
           if (!controller.signal.aborted) {
@@ -566,7 +572,7 @@ function ProjectFiles({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [projectId, trimmed, searchNonce, showHidden]);
+  }, [projectId, folderQuery, searchNonce, showHidden]);
 
   const refresh = useCallback(() => {
     for (const controller of dirControllers.current.values()) {
@@ -674,12 +680,8 @@ function ProjectFiles({
   const rows = useMemo(() => flattenFileTree(dirs, open), [dirs, open]);
   const rootState = dirs[""];
   const rootListing = rootState?.status === "ready" ? rootState.listing : null;
-  const repo = changes.status === "ready" && changes.data.repo;
-  const changeCount = repo ? changes.data.changes.length : 0;
-  const view = repo && mode === "changes" ? "changes" : "all";
-
   let body: ReactNode;
-  if (trimmed) {
+  if (folderQuery) {
     if (!search || search.status === "loading") {
       body = (
         <StatusRow>
@@ -718,11 +720,13 @@ function ProjectFiles({
       );
     }
   } else if (view === "changes" && changes.status === "ready") {
-    const list = changes.data.changes;
+    const list = filterProjectChanges(changes.data.changes, trimmed);
     body = (
       <>
         {list.length === 0 ? (
-          <StatusRow>{t("chatExtras.edits.noChanges")}</StatusRow>
+          <StatusRow>
+            {t(trimmed ? "chatExtras.edits.noMatch" : "chatExtras.edits.noChanges")}
+          </StatusRow>
         ) : (
           list.map((change) => (
             <FlatFileRow
@@ -741,7 +745,7 @@ function ProjectFiles({
         )}
         {changes.data.truncated && (
           <StatusRow>
-            {t("chatExtras.projectFiles.firstChanges", { count: list.length })}
+            {t("chatExtras.projectFiles.firstChanges", { count: changeCount })}
           </StatusRow>
         )}
       </>
@@ -841,8 +845,13 @@ function ProjectFiles({
                 event.preventDefault();
                 first?.focus();
               }
-              if (event.key === "Enter" && trimmed && foundFor === trimmed)
+              if (
+                event.key === "Enter" &&
+                trimmed &&
+                (view === "changes" || foundFor === trimmed)
+              ) {
                 first?.click();
+              }
             }}
             className="h-full min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground"
           />

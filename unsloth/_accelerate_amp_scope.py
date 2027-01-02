@@ -134,9 +134,8 @@ def _scoped(method):
             return method(self, *args, **kwargs)
         depth = self.__dict__.get(_DEPTH, 0)
         if depth == 0:
-            model = getattr(self, "model", None)
-            if model is not None:
-                restore_accelerate_amp_forward(model)
+            # model_init may replace it in train(); do not hold the old model until the last step.
+            restore_accelerate_amp_forward(getattr(self, "model", None))
         self.__dict__[_DEPTH] = depth + 1
         try:
             return method(self, *args, **kwargs)

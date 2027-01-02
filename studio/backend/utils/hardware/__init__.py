@@ -81,6 +81,10 @@ def video_capability() -> dict:
     return _hardware.video_capability()
 
 
+def restyle_capability() -> dict:
+    return _hardware.restyle_capability()
+
+
 def amd_driver_warning_report() -> dict:
     return _hardware.amd_driver_warning_report()
 
@@ -101,6 +105,7 @@ __all__ = [
     "get_device",
     "export_capability",
     "video_capability",
+    "restyle_capability",
     "amd_driver_warning_report",
     "is_apple_silicon",
     "clear_gpu_cache",

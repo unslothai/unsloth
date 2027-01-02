@@ -670,6 +670,34 @@ test("an appearance edit uploads only that change, keeping newer values from oth
   app.host.unmount();
 });
 
+test("the steps of a drag are turned into text once, when it rests", async () => {
+  const app = setup("stalled", { remote: { ...remotePersonalization("auto"), version: 7 } });
+  app.render();
+  await settle();
+  app.render();
+  app.runTimers();
+  const stringify = JSON.stringify;
+  let whole = 0;
+  JSON.stringify = ((value: unknown, ...rest: []) => {
+    if (value && typeof value === "object" && "appearance" in value && "profile" in value) whole += 1;
+    return stringify(value, ...rest);
+  }) as typeof JSON.stringify;
+  try {
+    for (let step = 1; step <= 20; step++) {
+      app.edit({ elementOutline: step });
+      app.render();
+    }
+    assert.equal(whole, 0);
+    app.runTimers();
+    assert.equal(whole, 1);
+  } finally {
+    JSON.stringify = stringify;
+  }
+  await settle();
+  assert.deepEqual(app.saves.at(-1)?.appearance, { customization: { elementOutline: 20 } });
+  app.host.unmount();
+});
+
 test("an edit queued behind a pending save is diffed against what that save stored", async () => {
   const remote = remotePersonalization("auto");
   let releaseSave!: () => void;

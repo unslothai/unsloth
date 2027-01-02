@@ -214,25 +214,30 @@ def test_generate_reads_a_prompt_longer_than_max_seq_length_whole():
     assert _scored_length(decoder) == MAX_SEQ_LENGTH
 
 
+def _pipeline_driver(monkeypatch, model, **methods):
+    """A one-stage PipelineDriver from its own __init__, so that a field added there is here too."""
+    from unsloth.models import pp_driver
+
+    alone = SimpleNamespace(
+        get_world_size = lambda: 1,
+        get_rank = lambda *group: 0,
+        all_gather_object = lambda box, mine: box.__setitem__(0, mine),
+        new_group = lambda *ranks, **options: None,
+    )
+    monkeypatch.setattr(pp_driver, "_dist", lambda: alone)
+    stage = MagicMock(shared_experts = False, cp = None, tp_mesh = None, _global_ranks = [0])
+    stage.model, stage.device, stage.activation_dtype = model, torch.device("cpu"), torch.float32
+    stage.ctx = SimpleNamespace(ple = None, moe = None, stage_forward = None)
+    stage.parts = SimpleNamespace(decoder = model, inner = model)
+    return type("_Driver", (pp_driver.PipelineDriver,), methods)(stage, MagicMock())
+
+
 def test_generate_over_pipeline_stages_reads_the_whole_prompt(monkeypatch):
     from transformers import GenerationMixin
 
-    from unsloth.models.pp_driver import PipelineDriver
-
     model, seen = _model(), []
-
-    class _Driver(PipelineDriver):
-        fast_decoder = False
-        _tell_generation = lambda self, *args: None
-
-    driver = _Driver.__new__(_Driver)
-    vars(driver).update(
-        parts = SimpleNamespace(inner = model),
-        model = model,
-        stage = SimpleNamespace(
-            shared_experts = False, device = torch.device("cpu"), activation_dtype = torch.float32
-        ),
-        tp_group = None,
+    driver = _pipeline_driver(
+        monkeypatch, model, fast_decoder = False, _tell_generation = lambda self, *args: None
     )
     monkeypatch.setattr(
         GenerationMixin, "generate", lambda self, **kwargs: seen.append(_scored_length(self))
@@ -303,31 +308,24 @@ def test_overlapping_scopes_do_not_leave_the_flag_on_or_drop_it_early():
     assert _scored_length(model) == MAX_SEQ_LENGTH
 
 
-def test_pipeline_stages_hear_that_the_scope_has_ended():
-    from unsloth.models.pp_driver import PipelineDriver
+def test_pipeline_stages_hear_that_the_scope_has_ended(monkeypatch):
     from unsloth.utils.packing import allow_overlength
 
     model, sent = _model(), []
 
-    class _Driver(PipelineDriver):
-        def _tell(self, message):
-            sent.append(message["attrs"]["_unsloth_allow_packed_overlength"])
-            raise _Captured
+    def tell(self, message):
+        sent.append(message["attrs"]["_unsloth_allow_packed_overlength"])
+        raise _Captured
 
-        def _taken(self, records):
-            return []
-
-        _parts = _adapters = _autocast = lambda self, *args: 1
-
-    driver = _Driver.__new__(_Driver)
-    vars(driver).update(
-        numbers = iter(range(9)),
-        ctx = SimpleNamespace(ple = None, moe = None),
-        parts = SimpleNamespace(decoder = model, inner = model),
-        model = model,
-        stage = MagicMock(shared_experts = False),
-        dropped_records = [],
-        dropped_caches = [],
+    one = lambda self, *args: 1
+    driver = _pipeline_driver(
+        monkeypatch,
+        model,
+        _tell = tell,
+        _taken = lambda self, records: [],
+        _parts = one,
+        _adapters = one,
+        _autocast = one,
     )
 
     def forward():

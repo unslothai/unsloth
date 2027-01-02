@@ -193,7 +193,7 @@
   ],
   "hunyuanimage-2.1": [
    50,
-   3.25
+   3.5
   ],
   "hunyuanvideo-1.5": {
    "fields": [
@@ -656,7 +656,8 @@
      10,
      0
     ],
-    "gfx1151"
+    "gfx1151",
+    "gfx1200"
    ],
    "vae_fused_encoder": true
   }

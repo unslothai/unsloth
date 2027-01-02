@@ -96,7 +96,11 @@ function sidebar(deleteResult: () => Promise<string[]>) {
     new URL("../src/features/chat/hooks/use-chat-sidebar-items.ts", import.meta.url),
     {
       react: { useEffect: () => {}, useState: () => [] },
+      "@/features/auth": {},
+      "@/i18n": {},
       "@/lib/keep-unchanged": {},
+      "@/lib/name-failures": {},
+      "@/lib/settle-each": {},
       "../api/chat-api": {
         CHAT_HISTORY_UPDATED_EVENT: "chat-history-updated",
         notifyChatHistoryUpdated: () => {},

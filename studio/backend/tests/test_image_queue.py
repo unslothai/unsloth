@@ -321,3 +321,69 @@ def test_the_switch_restores_one_order_for_all_accounts(monkeypatch):
         assert runner.started == ["a0", "a1", "a2", "b0"]
 
     asyncio.run(scenario())
+
+
+UPLOADS = {
+    "init_image": "canvas",
+    "mask_image": "mask",
+    "source_image": "original",
+    "reference_images": ["other"],
+    "localized_edit": {"mode": "paint", "image": "layer"},
+    "controlnet": {"id": "lines", "image": "map"},
+}
+
+
+@pytest.mark.parametrize("ends", ["done", "failed", "stopped", "never ran"])
+def test_a_finished_job_keeps_its_settings_but_not_the_uploaded_pictures(ends):
+    from models.inference import DiffusionGenerateRequest
+
+    request = DiffusionGenerateRequest(prompt = "p", saved_prompt = "shown", width = 640, **UPLOADS)
+    whole = request.model_copy()
+
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        if ends == "never ran":
+            queue.enqueue(OWNER, _request("before"))
+        job = queue.enqueue(OWNER, request)
+        await _settle()
+        assert job.request is request
+        if ends == "never ran":
+            queue.cancel("owner", job.id)
+        else:
+            if ends == "failed":
+                runner.outcomes["p"] = RuntimeError("no")
+            if ends == "stopped":
+                runner.outcomes["p"] = JobCancelled()
+            runner.gate("p").set()
+            await _settle()
+        kept = queue.get("owner", job.id)
+        assert kept is job and kept.status in image_queue.FINISHED
+        assert all(getattr(kept.request, name) is None for name in UPLOADS)
+        assert (kept.request.prompt, kept.request.saved_prompt) == ("p", "shown")
+        assert kept.request.width == 640 and "steps" not in kept.request.model_fields_set
+        assert request == whole  # a thread that still draws from it loses nothing
+        queue.clear("owner")
+
+    asyncio.run(scenario())
+
+
+def test_every_field_that_can_hold_a_picture_is_dropped():
+    from models.inference import DiffusionGenerateRequest
+
+    schema = DiffusionGenerateRequest.model_json_schema()
+
+    def holds_a_picture(node) -> bool:
+        if isinstance(node, list):
+            return any(map(holds_a_picture, node))
+        if not isinstance(node, dict):
+            return False
+        if node.get("maxLength", 0) >= 1 << 20 or "base64" in str(node.get("description")).lower():
+            return True
+        ref = node.get("$ref")
+        if ref and holds_a_picture(schema["$defs"][ref.rsplit("/", 1)[1]]):
+            return True
+        return any(holds_a_picture(value) for value in node.values())
+
+    fields = {name for name, node in schema["properties"].items() if holds_a_picture(node)}
+    assert fields == set(image_queue._UPLOADED) == set(UPLOADS)

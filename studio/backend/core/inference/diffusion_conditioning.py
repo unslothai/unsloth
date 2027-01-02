@@ -455,4 +455,6 @@ def conditioning_capabilities(
         "unified_edit": unified,
         "multi_image_edit": edit_takes_extra_images(fam) and "edit" in workflows,
         "localized_edit_modes": list(LOCALIZED_EDIT_MODES) if localized else [],
+        "restores_unchanged_areas": bool(getattr(fam, "restores_unchanged_areas", False))
+        and "edit" in workflows,
     }

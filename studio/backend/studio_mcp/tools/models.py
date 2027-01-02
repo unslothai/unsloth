@@ -26,6 +26,7 @@ from studio_mcp.outputs import (
     PlanLoadResult,
     UnloadAllResult,
     UnloadResult,
+    VideoLimits,
 )
 from studio_mcp.tools import (
     DESTRUCTIVE,
@@ -35,6 +36,7 @@ from studio_mcp.tools import (
     integer,
     opt_text,
     route_json,
+    size_names,
     strings,
     try_json,
 )
@@ -132,7 +134,7 @@ TRAINING_DEFAULT_KEYS = {
 }
 
 
-CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source")
+CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source", "video_limits")
 
 
 def kind_of(entry: dict) -> str:
@@ -186,6 +188,23 @@ def fits(size_bytes: Optional[int], free: Optional[float]) -> Optional[bool]:
     return size_bytes / 1e9 <= free
 
 
+def _video_limits(row: dict) -> Optional[VideoLimits]:
+    limits = as_dict(row.get("video_limits"))
+    step, offset, low, high = (
+        integer(limits.get(name))
+        for name in ("frame_step", "frame_offset", "min_num_frames", "max_num_frames")
+    )
+    if not limits or None in (step, offset, low):
+        return None
+    between = limits.get("fps_range")
+    rates = limits.get("fps_choices") or [limits.get("fps")]
+    return VideoLimits(
+        size_presets = size_names(limits.get("resolution_presets")),
+        frame_counts = f"{step} * k + {offset}, from {low}" + (f" to {high}" if high else ""),
+        fps = f"{between[0]} to {between[1]}" if between else ", ".join(map(str, rates)),
+    )
+
+
 async def _catalog_part(path: str, label: str, others: Optional[str]) -> list:
     try:
         listing = await route_json("GET", path)
@@ -236,6 +255,7 @@ async def _catalog(
                 low_vram = low_vram,
                 fits_now = fits(size, free),
                 source = "catalog",
+                video_limits = _video_limits(row),
             )
         )
     for row in audio:
@@ -327,10 +347,28 @@ async def _full_id(model: str, catalog: Any) -> str:
     return (await catalog.catalog_id() or model) if _bare(model) else model
 
 
+def _offered_kind(model: str) -> Optional[str]:
+    """The kind of a repo id Studio offers. The catalog lists one build of a model: not the maker's id beside our mirror, nor every GGUF."""
+    from core.inference.diffusion_families import prequant_only_repo_ids
+    from core.inference.media_offers import _models
+    from core.inference.video_families import fp8_repo_model
+
+    repo = model_downloads._split(model, None)[0]
+    if "/" not in repo or model_downloads._looks_local(repo):
+        return None
+    repo = repo.lower()
+    for offer in _models():
+        if repo in offer.ids:
+            return "video" if offer.video else "image"
+    if fp8_repo_model(repo):
+        return "video"
+    return "image" if repo in prequant_only_repo_ids() else None
+
+
 async def _inferred_kind(
     caller: Caller, model: str, catalog: Callable[[], Awaitable[Optional[str]]]
 ) -> ModelKind:
-    found = await catalog()
+    found = await catalog() or await asyncio.to_thread(_offered_kind, model)
     if found:
         return found
     rows = as_dict(await _bounded_json(caller, "/v1/models")).get("data")
@@ -495,12 +533,11 @@ async def _refuse_certain_chat_unload(
 
 async def _refuse_llm_kind_for_media(model: str, catalog: Any) -> None:
     """An llm load of an image, video or STT model would fail only after unloading others."""
-    found = await catalog()
+    found = await catalog() or await asyncio.to_thread(_offered_kind, model)
     if found in ("image", "video", "stt"):
         noun = problems.WHAT.get(found, "model")
         raise ToolError(
-            f"'{model}' is {'an' if noun[0] in 'aeiou' else 'a'} {noun} in the Unsloth Studio catalog, not a "
-            f"chat model: call load_model(model='{model}', kind='{found}'), or leave kind out."
+            f"'{model}' is {'an' if noun[0] in 'aeiou' else 'a'} {noun}, not a chat model: call load_model(model='{model}', kind='{found}'), or leave kind out."
         )
 
 
@@ -614,7 +651,7 @@ async def list_models(
     A model without a task is listed as "llm" (embedding and some text-to-speech models)<<load_model: ; give load_model its kind>>.
     ``model``: only that model, or any Hugging Face repo id, with its training defaults (gated repo: X-Unsloth-HF-Token header).
     ``workflow``: only audio models that can do it, such as "separate".
-    source="catalog": image, video and audio models to download, with size_bytes, low_vram and fits_now (fits one GPU's free memory; null when unknown). It has no LLMs<<load_model: : load those by Hugging Face id>>."""
+    source="catalog": image, video and audio models to download, with size_bytes, low_vram, fits_now (fits one GPU's free memory; null when unknown) and, for video, the sizes and lengths it takes. It has no LLMs<<load_model: : load those by Hugging Face id>>."""
     if source == "catalog":
         models = await _catalog(kind, loaded_only, workflow)
         models = [

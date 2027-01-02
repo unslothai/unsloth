@@ -17,6 +17,7 @@ import {
 } from "@/features/hub";
 import { useMemo } from "react";
 import { pickerLocalCacheSnapshots } from "./local-cache-snapshot";
+import { oneFileModelRepos } from "./one-file-models";
 import {
   allowedHiddenModelIdMatches,
   umbrellaFolderRowAllowed,
@@ -141,8 +142,8 @@ export function useChatPickerInventory(
     [inventory.cachedRows, options.allowedHiddenModelIds],
   );
   const cachedModels = useMemo(
-    () =>
-      inventory.cachedRows
+    () => [
+      ...inventory.cachedRows
         .filter(
           (row) =>
             row.modelFormat !== "gguf" &&
@@ -158,7 +159,14 @@ export function useChatPickerInventory(
               )),
         )
         .map((row) => toCachedModelRepo(row, options.opaqueKind)),
-    [inventory.cachedRows, options.allowedHiddenModelIds, options.opaqueKind],
+      ...oneFileModelRepos(inventory.localRows),
+    ],
+    [
+      inventory.cachedRows,
+      inventory.localRows,
+      options.allowedHiddenModelIds,
+      options.opaqueKind,
+    ],
   );
   const cacheSnapshots = useMemo(
     () =>

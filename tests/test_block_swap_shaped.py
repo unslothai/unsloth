@@ -374,6 +374,7 @@ def test_both_adapter_reload_paths_wrap_evicted_experts(tmp_path):
             contextlib = contextlib,
             fast_pissa = False,
             _report_unplaced = contextlib.nullcontext(),
+            adapter_must_fit = lambda name: contextlib.nullcontext(),
             snapshot_residual_lora_load = lambda config: contextlib.nullcontext(),
             old_model_name = str(tmp_path),
             token = None,

@@ -383,6 +383,35 @@ def test_another_quant_of_the_same_repo_fails_the_waiting_job(gated):
     assert order == ["blocker"]
 
 
+@pytest.mark.parametrize("at_queueing", [[], [{"id": "style", "weight": 1.0}]])
+def test_a_waiting_job_keeps_the_loras_of_the_load_it_was_queued_on(
+    gated, monkeypatch, at_queueing
+):
+    client, gates, order, backend = gated
+    real_status, real_generate = backend.status, backend.generate
+    specs, used = list(at_queueing), {}
+    backend.status = lambda: {**real_status(), "supports_lora": True, "load_lora_specs": specs}
+
+    def generate(
+        *,
+        prompt = None,
+        loras = None,
+        **kwargs,
+    ):
+        used[prompt] = [(str(i), float(w)) for i, w in loras or ()]
+        return real_generate(prompt = prompt, **kwargs)
+
+    monkeypatch.setattr(backend, "generate", generate)
+    client.post(QUEUE, json = {"prompt": "blocker"})
+    client.post(QUEUE, json = {"prompt": "waits"})
+    _wait(client, lambda jobs: _by_prompt(jobs)["blocker"]["status"] == "running")
+    specs[:] = [{"id": "style", "weight": 0.5}]
+    for prompt in ("blocker", "waits"):
+        _gate(gates, prompt).set()
+    _wait(client, lambda jobs: _by_prompt(jobs)["waits"]["status"] in ("done", "failed"))
+    assert used["waits"] == [(spec["id"], spec["weight"]) for spec in at_queueing]
+
+
 def test_a_multi_run_generate_holds_the_queue_across_a_long_gap(client, monkeypatch):
     """Run 1 says another follows: a job queued meanwhile waits past the settle window for run 2."""
     monkeypatch.setattr(inference_routes, "_image_queue", None)

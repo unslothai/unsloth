@@ -105,6 +105,7 @@ from .models._utils import (
     map_through_disk,
     is_bfloat16_supported,
 )
+from ._saved_layouts import _WEIGHTS_BEFORE, _replaces_the_other_layout
 from ._lora_gguf_converter import LORA_CONVERTER_RUNNER as _LORA_CONVERTER_RUNNER
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
@@ -136,6 +137,13 @@ from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
 from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 from peft.utils.other import AuxiliaryTrainingWrapper
+from ._adapter_side_files import (
+    MTP_HEAD_FILES,
+    install as _install_adapter_side_files,
+    loaded_from as _loaded_from,
+)
+
+_install_adapter_side_files()
 
 
 def _unload_changes_base(tuner):
@@ -147,6 +155,12 @@ def _unload_changes_base(tuner):
         if isinstance(init, str) and init.lower() not in ("gaussian", "eva", "orthogonal"):
             return True
     return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
+
+
+def _whole_q_galore_weights(model):
+    q_galore = sys.modules.get("unsloth.optimizers.q_galore_adamw")
+    if q_galore is not None and isinstance(model, torch.nn.Module):
+        q_galore.restore_whole_weights(model)
 
 
 def _mark_peft_unloads():
@@ -163,6 +177,7 @@ def _mark_peft_unloads():
             _merges = name == "merge_and_unload",
             **kwargs,
         ):
+            _whole_q_galore_weights(self)
             merged = _merges or _unload_changes_base(self)
             model = _original(self, *args, **kwargs)
             model._unsloth_peft_unloaded = True
@@ -959,11 +974,43 @@ def _gguf_dense_load_saveable(model):
             model._weight_conversions = []
 
 
-def base_changed_since_load(model):
-    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
+_NO_BASE_WEIGHT = re.compile(
+    r"\.lora_|\.modules_to_save\.|\.original_module\.|\.trainable_tokens_|\.token_adapter\.|_unsloth_mtp_head\."
+)
+
+
+def _trained_beside_the_lora(model, merge_writes_layers = False):
+    """Names of base weights that train together with a LoRA; without those the merge of unsloth_zoo writes, if asked."""
+    if not isinstance(model, PeftModel):
+        return []
+    from ._loaded_weights import is_torchao_weight, weights_the_merge_leaves_out
+
+    if merge_writes_layers:
+        try:
+            return weights_the_merge_leaves_out(model)
+        except ImportError:
+            pass
+
+    configs = [model.peft_config.get(a) for a in getattr(model, "active_adapters", None) or ()]
+    biases = {getattr(config, "bias", "none") for config in configs} - {"none", None}
+    return [
+        name
+        for name, param in model.get_base_model().named_parameters()
+        if param.requires_grad
+        and param.is_floating_point()
+        and not is_torchao_weight(param)
+        and not _NO_BASE_WEIGHT.search(f".{name}")
+        and not (biases and name.endswith("bias"))
+    ]
+
+
+def base_changed_since_load(model, merge_writes_layers = True):
+    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was finetuned."""
     base = model.get_base_model() if isinstance(model, PeftModel) else model
-    return getattr(base, "_unsloth_peft_merged", False) or getattr(
-        base, "_unsloth_full_finetuning", False
+    return (
+        getattr(base, "_unsloth_peft_merged", False)
+        or getattr(base, "_unsloth_full_finetuning", False)
+        or bool(_trained_beside_the_lora(model, merge_writes_layers))
     )
 
 
@@ -1579,9 +1626,10 @@ def _save_mtp_head_beside_adapter(model, save_directory):
         return None
     if head is None:
         # A reused folder's earlier head would be re-attached to this unrelated adapter on load.
-        stale = os.path.join(save_directory, "mtp_head.safetensors")
-        if os.path.isfile(stale):
-            os.remove(stale)
+        for name in MTP_HEAD_FILES:
+            stale = os.path.join(save_directory, name)
+            if os.path.isfile(stale) and not _loaded_from(model, save_directory, name):
+                os.remove(stale)
         return None
     from unsloth_zoo.speculative.stitch import save_mtp_head
 
@@ -1708,6 +1756,45 @@ def _has_expert_lora(model):
     return False
 
 
+def _outside_the_text_decoder(model):
+    """Whether a layer is of a vision / audio tower, asked of the model: Granite Speech calls its one `encoder`."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    text = []
+    try:
+        # A tower is a sub-config besides text_config (Gemma 4's assistant has none); T5's encoder is text.
+        config, text_config = base.config, base.config.get_text_config()
+        has_tower = text_config is not config and any(
+            hasattr(part, "model_type") and part is not text_config
+            for part in vars(config).values()
+        )
+        if has_tower and not getattr(config, "is_encoder_decoder", False):
+            names = {id(module): name for name, module in base.named_modules()}
+            decoder = names.get(id(base.get_decoder()))
+            table, head = (
+                names.get(id(base.get_input_embeddings())),
+                names.get(id(base.get_output_embeddings())),
+            )
+            if not decoder and table:
+                # Transformers 4 answers with the whole model here: take what holds both the token table and the head.
+                parts = [name.split(".")[:-1] for name in (table, head) if name]
+                decoder = head = ".".join(os.path.commonprefix(parts))
+            if decoder:
+                text = [decoder, head or decoder]
+    except Exception:
+        pass
+
+    def outside(name):
+        name = name.removeprefix("base_model.model.")
+        if text and not any(name == part or name.startswith(part + ".") for part in text):
+            return True
+        return bool(
+            re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+            and not re.search(r"language_model|text_model", name)
+        )
+
+    return outside
+
+
 def _trains_only_projector_parts(model):
     """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
     if not isinstance(model, PeftModel) or any(
@@ -1725,11 +1812,7 @@ def _trains_only_projector_parts(model):
             )
         )
     ]
-    return bool(trained) and all(
-        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
-        and not re.search(r"language_model|text_model", name)
-        for name in trained
-    )
+    return bool(trained) and all(map(_outside_the_text_decoder(model), trained))
 
 
 def _gpt_oss_mxfp4_method(
@@ -1903,6 +1986,7 @@ def _model_parallel_refuses_save(method):
         def wrapper(*args, **kwargs):
             model = args[0] if args else kwargs.get("model", kwargs.get("self"))
             whole_layers_for_export(model)
+            _whole_q_galore_weights(model)
             if model is not None and _is_unsloth_pipeline_parallel(model):
                 # UNSLOTH_PP_SIZE: the whole model is put back on every rank and rank 0 exports; refused otherwise.
                 _refuse_model_parallel_export(model, method)
@@ -2255,6 +2339,12 @@ def unsloth_save_model(
                 model, save_pretrained_settings["save_directory"], started
             )
         else:
+            # A model with a LoRA was written as a LoRA here, which has to stay.
+            has_lora = isinstance(model, PeftModel) or getattr(
+                model, "_hf_peft_config_loaded", False
+            )
+            if not push_to_hub and not has_lora and _is_main_rank():
+                _move_aside_lora_adapter(save_pretrained_settings["save_directory"])
             _stitch_mtp_head(model, save_pretrained_settings["save_directory"])
 
         if push_to_hub and hasattr(model, "config"):
@@ -2549,6 +2639,8 @@ def unsloth_save_model(
             save_pretrained_settings["save_directory"] = new_save_directory
             save_pretrained_settings["push_to_hub"] = False
             internal_model.save_pretrained(**save_pretrained_settings)
+            if _is_main_rank() and not getattr(internal_model, "_hf_peft_config_loaded", False):
+                _move_aside_lora_adapter(new_save_directory)
 
             filenames = os.listdir(new_save_directory)
 
@@ -2561,11 +2653,18 @@ def unsloth_save_model(
                 repo_id = new_save_directory,
                 repo_type = "model",
                 commit_message = "(Trained with Unsloth)",
-                ignore_patterns = "*.md",
+                ignore_patterns = ["*.md", f"{_WEIGHTS_BEFORE}/*"],
             )
         else:
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
+            if (
+                not save_pretrained_settings["push_to_hub"]
+                and is_main_process
+                and _is_main_rank()
+                and not getattr(internal_model, "_hf_peft_config_loaded", False)
+            ):
+                _move_aside_lora_adapter(save_pretrained_settings["save_directory"])
     finally:
         for owner, quantizer in _detached_quantizers:
             owner.hf_quantizer = quantizer
@@ -3568,6 +3667,11 @@ def save_to_gguf(
     if n_cpus is None:
         n_cpus = 1
     n_cpus *= 2
+    from ._cpu_thread_limit import cpu_limit
+
+    thread_limit = cpu_limit()
+    if thread_limit is not None:
+        n_cpus = thread_limit
 
     if not is_gpt_oss:
         base_gguf = initial_files[0]
@@ -3760,7 +3864,7 @@ def save_to_gguf(
                 print(
                     f"Unsloth: [2] Converting GGUF {first_conversion_dtype} into {quant_method}. This might take 10 minutes..."
                 )
-                quantized_files.append(_quantize_one(quant_method))
+                quantized_files.append(_quantize_one(quant_method, thread_limit))
 
         made = {**already_made, **dict(zip(methods_to_quantize, quantized_files))}
         quantized_files = [made[m] for m in second_pass_methods]
@@ -4125,6 +4229,7 @@ def _refuse_private_push_to_public_repo(
         return
     from huggingface_hub.utils import RepositoryNotFoundError
 
+    is_private = error = None
     try:
         if api is None:
             api = HfApi(token = token)
@@ -4133,9 +4238,14 @@ def _refuse_private_push_to_public_repo(
         # A bare name was never resolved to its owner, so its 404 proves nothing.
         if isinstance(exc, RepositoryNotFoundError) and "/" in str(repo_id):
             return
-        print(f"Unsloth: Could not confirm the visibility of {repo_id} ({exc}); continuing.")
-        return
-    if is_private is False:
+        error = exc
+    if is_private is None:
+        raise RuntimeError(
+            f"Unsloth: private=True was requested, but the Hugging Face Hub did not say whether {repo_id!r} is "
+            "private. Stopping the upload so private weights are not published. Check your connection and token, "
+            "then try again."
+        ) from error
+    if not is_private:
         raise RuntimeError(
             f"Unsloth: private=True was requested but the Hugging Face repo {repo_id!r} already exists and is "
             "public. Refusing to upload so private weights are not published. Make the repo private on the Hub, "
@@ -4178,33 +4288,74 @@ def _keep_hub_model_card(
         return True
 
 
-def _say_if_a_lora_stays_on_the_hub(
+# In the order in which Transformers looks for them.
+_HUB_WEIGHT_FILES = (
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
+)
+_PUSHED = contextvars.ContextVar("unsloth_pushed", default = None)
+
+
+def _names_in(folder):
+    return [path.name for path in Path(folder).glob("*")]
+
+
+def _note_push(folder, commit):
+    pushed = _PUSHED.get()
+    if pushed is not None:
+        pushed["written"] = _names_in(folder)
+        pushed["revision"] = getattr(commit, "pr_revision", None)
+
+
+def _say_what_stays_on_the_hub(
     repo_id,
+    written,
     token = None,
     folder = "",
+    revision = None,
 ):
     """Called after merged weights were uploaded. Files of the user on the Hub are never deleted."""
     try:
         repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
-        name = f"{folder}/adapter_config.json" if folder else "adapter_config.json"
-        if HfApi(token = token).file_exists(repo_id, name):
+        folder = f"{folder}/" if folder else ""
+        new = next((name for name in _HUB_WEIGHT_FILES if name in written), None)
+        # Only a file that Transformers looks for first, and that this push did not write, hides the new weights.
+        first = _HUB_WEIGHT_FILES[: _HUB_WEIGHT_FILES.index(new)] if new else ()
+        names = [folder + name for name in ("adapter_config.json", *first)]
+        info = HfApi(token = token).get_paths_info(repo_id, names, revision = revision)
+        found = {file.path for file in info}
+        if names[0] in found:
             print(
-                f"Unsloth: {repo_id} still holds a LoRA adapter ({name}) from an earlier upload. Nothing was "
+                f"Unsloth: {repo_id} still holds a LoRA adapter ({names[0]}) from an earlier upload. Nothing was "
                 "deleted, but loading this repo can apply that LoRA on top of the merged weights, or load the base "
                 "model instead of them. Delete that file on the Hub, or push to a new repo."
+            )
+        loaded = next((name for name in names[1:] if name in found), None)
+        if loaded:
+            print(
+                f"Unsloth: {repo_id} still holds {loaded} from an earlier upload. Nothing was deleted, but "
+                f"Transformers loads that file instead of the new {folder}{new}, so this repo still gives the OLD "
+                "weights. Delete that file on the Hub, or push to a new repo."
             )
     except Exception:
         pass  # Only a hint: the upload itself is done.
 
 
-def _checks_the_hub_for_an_old_lora(fn):
+def _checks_the_hub_for_old_files(fn):
     import inspect
 
     signature = inspect.signature(fn)
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        result = fn(*args, **kwargs)
+        pushed = {}
+        reset = _PUSHED.set(pushed)
+        try:
+            result = fn(*args, **kwargs)
+        finally:
+            _PUSHED.reset(reset)
         given = signature.bind(*args, **kwargs).arguments
         repo_id = given.get("repo_id")
         if repo_id is None and given.get("push_to_hub"):
@@ -4214,7 +4365,12 @@ def _checks_the_hub_for_an_old_lora(fn):
             and given.get("is_main_process", True)
             and not _is_adapter_save_method(given.get("save_method"))
         ):
-            _say_if_a_lora_stays_on_the_hub(repo_id, given.get("token"))
+            _say_what_stays_on_the_hub(
+                repo_id,
+                pushed.get("written", ()),
+                given.get("token"),
+                revision = pushed.get("revision") or given.get("revision"),
+            )
         return result
 
     return wrapper
@@ -4457,12 +4613,17 @@ def _set_ollama_system_message(modelfile, system_message):
 
 def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     ollama_modelfile = getattr(tokenizer, "_ollama_modelfile", None)
+    system_message = getattr(tokenizer, "_ollama_system_message", None)
     if not ollama_modelfile or ollama_modelfile in OLLAMA_TEMPLATES.values():
         ollama_template_name = MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(base_model_name)
         mapped = OLLAMA_TEMPLATES.get(ollama_template_name)
         if isinstance(getattr(tokenizer, "chat_template", None), str):
-            from .chat_templates import _choose_ollama_modelfile
-            mapped = _choose_ollama_modelfile(tokenizer, mapped)
+            from .chat_templates import _choose_ollama_modelfile, _saved_ollama_format
+
+            saved = None
+            if not ollama_modelfile and system_message is None:
+                saved, system_message = _saved_ollama_format(tokenizer)
+            mapped = saved or _choose_ollama_modelfile(tokenizer, mapped)
         ollama_modelfile = mapped or ollama_modelfile
     if not ollama_modelfile:
         print(
@@ -4489,6 +4650,8 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     )
 
     if "__EOS_TOKEN__" in modelfile:
+        if not hasattr(tokenizer, "eos_token"):
+            tokenizer = tokenizer.tokenizer
         modelfile = modelfile.format(
             __FILE_LOCATION__ = model_location,
             __EOS_TOKEN__ = tokenizer.eos_token,
@@ -4501,7 +4664,6 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     modelfile = modelfile.replace("⚫@✅#🦥", "{").replace("⚡@🦥#⛵", "}")
 
     # Applied after formatting, so the message is written verbatim.
-    system_message = getattr(tokenizer, "_ollama_system_message", None)
     if system_message is not None:
         modelfile = _set_ollama_system_message(modelfile, system_message)
 
@@ -4845,6 +5007,97 @@ def _temporary_merge_parent(beside = None):
     return here if not _in_ram(here) and os.access(here, os.W_OK) else temp
 
 
+_KEPT_UPLOAD = "unsloth_kept_upload_"
+
+
+def _drop_kept_upload(repo_id):
+    import glob
+    parent = glob.escape(_temporary_merge_parent())
+    for kept in glob.glob(os.path.join(parent, f"{_KEPT_UPLOAD}*")):
+        with suppress(OSError, ValueError):
+            # The note names its own folder, so a copy made by the user stays.
+            note = Path(kept, ".repo_id").read_text(encoding = "utf-8")
+            if note == f"{repo_id}\n{os.path.basename(kept)}":
+                folder = os.path.join(kept, gguf_folder_name(repo_id))
+                if os.path.isdir(folder):  # before the note: Windows may refuse an open file
+                    shutil.rmtree(folder)
+                shutil.rmtree(kept)
+                print(f"Unsloth: Removed the files kept from the last failed upload to {repo_id}.")
+
+
+def _keep_failed_upload(
+    repo_id,
+    files,
+    temporary,
+    private = None,
+    refused = False,
+    **where,
+):
+    kept, inside = None, os.path.join(os.path.realpath(temporary), "")
+    parent = os.path.dirname(os.path.abspath(temporary))
+    if _in_ram(parent):
+        return (
+            f"Unsloth: The finished files were not kept, because {parent} is in RAM. To keep them next time, "
+            "set the environment variable TMPDIR to a folder on a disk."
+        )
+    try:
+        kept = tempfile.mkdtemp(prefix = _KEPT_UPLOAD, dir = parent)
+        note = f"{repo_id}\n{os.path.basename(kept)}"
+        Path(kept, ".repo_id").write_text(note, encoding = "utf-8")
+        folder = os.path.join(kept, gguf_folder_name(repo_id))
+        os.mkdir(folder)
+        for name, source in files.items():
+            target = os.path.join(folder, name)
+            if isinstance(source, bytes):
+                Path(target).write_bytes(source)
+                continue
+            source = os.path.realpath(source)
+            if source.startswith(inside):
+                with suppress(OSError):  # Windows cannot move an open file, but can copy it
+                    os.replace(source, target)
+            if not os.path.exists(target):
+                (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, target)
+    except OSError as error:
+        if kept is not None:
+            shutil.rmtree(kept, ignore_errors = True)
+        return f"Unsloth: The finished files could not be kept ({error})."
+    said = f"Unsloth: The export is finished and only the upload is missing. Its files are kept in {folder}\n"
+    if not refused:
+        options = "".join(f", {name} = {value!r}" for name, value in where.items() if value)
+        said += (
+            "To upload them without exporting again"
+            f"{' (check first that the repo is still private)' if private else ''}:\n"
+            "    from huggingface_hub import HfApi\n"
+            f"    HfApi(token = ...).upload_folder(repo_id = {repo_id!r}, folder_path = {folder!r}{options})\n"
+        )
+    return (
+        said
+        + f"The next export to {repo_id} replaces this folder, so move it if you want to keep it."
+    )
+
+
+def _upload_folder_or_keep(
+    api,
+    temporary,
+    private,
+    folder_path,
+    repo_id,
+    revision = None,
+    create_pr = False,
+    **kwargs,
+):
+    where, refused = dict(revision = revision, create_pr = create_pr), bool(private)
+    try:
+        # Again right before the upload: the repo may have been made public during the export.
+        _refuse_private_push_to_public_repo(repo_id, private, api = api)
+        refused = False
+        return api.upload_folder(folder_path = folder_path, repo_id = repo_id, **where, **kwargs)
+    except Exception:
+        files = {name: os.path.join(folder_path, name) for name in os.listdir(folder_path)}
+        print(_keep_failed_upload(repo_id, files, temporary, private, refused, **where))
+        raise
+
+
 def _destination_holds_torchao_staging(destination, need_bytes, staging_bytes):
     """Torchao staging coexists with the quantized sibling; kept out of need_bytes so fitting exports aren't moved."""
     try:
@@ -5063,29 +5316,54 @@ def _push_lfm3_audio_release_config(
     return True
 
 
-def _stamp_saved_config_float32(save_directory):
-    # The saved config names the model's 16-bit dtype, so dtype = "auto" would cast float32 tensors down on load.
+def _stamp_saved_config_dtype(save_directory, dtype):
+    # Make the config name the cast dtype, so dtype = "auto" loads the cast tensors in it.
     path = os.path.join(save_directory, "config.json")
     if not os.path.exists(path):
         return
     with open(path, "r", encoding = "utf-8") as f:
         data = json.load(f)
+    dtype = str(dtype).removeprefix("torch.")
+    wrong = ("bfloat16", "float16") if dtype == "float32" else ("float32",)
+    changed = False
 
     def _walk(obj):
+        nonlocal changed
         if isinstance(obj, dict):
             for key in ("torch_dtype", "dtype"):
-                if obj.get(key) in ("bfloat16", "float16"):
-                    obj[key] = "float32"
-            for value in obj.values():
-                _walk(value)
+                if obj.get(key) in wrong:
+                    obj[key] = dtype
+                    changed = True
+            for key, value in obj.items():
+                if key not in ("quantization_config", "compression_config"):
+                    _walk(value)
         elif isinstance(obj, list):
             for value in obj:
                 _walk(value)
 
     _walk(data)
+    if not changed:
+        return
     with open(path, "w", encoding = "utf-8") as f:
         json.dump(data, f, indent = 2, sort_keys = True)
         f.write("\n")
+
+
+def _dtype_to_load_a_save_in(model, state_dict, dtype):
+    if dtype == torch.float16 and (
+        getattr(model, "_unsloth_forced_float32", False)
+        or getattr(model, "_unsloth_user_float32", False)
+    ):
+        return None  # it may overflow in float16
+    # Transformers keeps these in float32 itself; 4.57 reads only the outer model's lists.
+    names = set(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    if dtype == torch.float16:
+        names.update(getattr(model, "_keep_in_fp32_modules", None) or ())
+    kept = re.compile("|".join(rf"(^|\.){re.escape(n)}($|\.)" for n in sorted(names)) or "$^")
+    planned = _planned_save_dtypes(model, state_dict, dtype)
+    if all(written == dtype or kept.search(key) for key, written in planned.items()):
+        return dtype
+    return None
 
 
 def _preflight_merge_disk(
@@ -5278,7 +5556,11 @@ def _converter_weight_files(folder):
     return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
 
 
-def _gguf_reused_checkpoint_dir(model, state_dict = None):
+def _gguf_reused_checkpoint_dir(
+    model,
+    state_dict = None,
+    compare = True,
+):
     """Folder to convert instead of saving, or None when the model's weights may differ from the loaded ones."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return None
@@ -5324,7 +5606,9 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
             "mixed-precision",
         ) or checkpoint_folder_quant_method(folder) in ("bitsandbytes", "torchao"):
             return None
-        return folder
+        from unsloth._loaded_weights import trained_since_load
+
+        return None if compare and trained_since_load(model, folder) else folder
     except Exception:
         return None
 
@@ -5383,9 +5667,10 @@ def _staged_checkpoint_copy_bytes(
     """Bytes that staging must copy because neither a hard link nor a symlink works; zero when unmeasurable."""
     import tempfile
     try:
-        if not _gguf_reuses_loaded_checkpoint(model, state_dict):
+        source = _gguf_reused_checkpoint_dir(model, state_dict, compare = False)
+        if source is None:
             return 0
-        source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
+        source = os.path.abspath(source)
         from unsloth._loaded_weights import loaded_weights
 
         unused = (loaded_weights(model, source) or ((), None, ()))[2]
@@ -5489,6 +5774,10 @@ def _sync_rope_section(target, effective, baseline):
         for key in _GGUF_ROPE_DICT_KEYS:
             if key in target or effective.get(key):
                 target[key] = rope
+        # On transformers 4 the base sits beside rope_scaling, not in it.
+        for key in ("rope_theta", "partial_rotary_factor"):
+            if key not in rope and effective.get(key) is not None:
+                target[key] = effective[key]
         changed = True
     return changed
 
@@ -5501,7 +5790,9 @@ def _sync_staged_rope_config(model, staged_directory):
         effective = config.to_dict()
         with open(path, "r", encoding = "utf-8") as file:
             on_disk = json.load(file)
-        baseline = type(config).from_dict(dict(on_disk)).to_dict()
+        # Read as the load did, so another transformers' file is no override.
+        as_loaded = type(config).get_config_dict(staged_directory)[0]
+        baseline = type(config).from_dict(as_loaded).to_dict()
     except Exception:
         return
     changed = _sync_rope_section(on_disk, effective, baseline)
@@ -5722,7 +6013,9 @@ def _preflight_gguf_disk(
         except Exception:
             need_sibling = 0
         # The staged copy lands in the `_gguf` sibling, so it is charged to both figures.
-        staged_copy = _staged_checkpoint_copy_bytes(model, save_directory, state_dict)
+        staged_copy = (
+            0 if needs_merge else _staged_checkpoint_copy_bytes(model, save_directory, state_dict)
+        )
         need += staged_copy
         need_with_cache += staged_copy
         if need_sibling > 0:
@@ -6530,9 +6823,11 @@ def unsloth_save_pretrained_gguf(
                 # This is the user's own checkpoint, so it must never be reclaimed to free disk.
                 merge_is_disposable = False
             elif (
-                (quantized_format is not None or torchao_weights)
+                (quantized_format is not None or bnb_weights or torchao_weights)
                 and state_dict is None
-                and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
+                and write_base_checkpoint_16bit(
+                    self, tokenizer, save_directory, token = token, local_only = True
+                )
             ):
                 print(
                     "Unsloth: Model is not a PEFT model. Wrote its quantized checkpoint as 16-bit."
@@ -6548,7 +6843,12 @@ def unsloth_save_pretrained_gguf(
                         if quantized_format is not None or bnb_weights or torchao_weights
                         else nullcontext()
                     )
-                    with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
+                    with (
+                        _internal_mtp_save(),
+                        _gguf_dense_load_saveable(self),
+                        _dense,
+                        _replaces_the_other_layout(save_directory),
+                    ):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -6766,7 +7066,10 @@ def _move_aside_lora_adapter(save_directory):
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,
+        "unsloth_lora_init.json",
+        "frozen_tables.json",
         "mtp_head.safetensors",
+        "mtp_head.json",
     ):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
@@ -7109,8 +7412,9 @@ def _gguf_failure_looks_like_disk(
     written, written_device = 0, None
     if partial_output:
         try:
-            _stat = os.stat(partial_output)
-            written, written_device = _stat.st_size, _stat.st_dev
+            written = os.stat(partial_output).st_size
+            # The folder's: on the overlay disk of a container a file can report another device.
+            written_device = os.stat(os.path.dirname(os.path.abspath(partial_output))).st_dev
         except OSError:
             written = 0
     for path in (save_directory, os.getcwd()):
@@ -7312,7 +7616,7 @@ def _inkling2_writer_saves(model):
 
     if is_gguf_packed_model(model):
         return False
-    if base_changed_since_load(model):
+    if base_changed_since_load(model, merge_writes_layers = False):
         raise RuntimeError(
             "Unsloth: this Inkling 2 export reads the original checkpoint, but the base changed since it was loaded. "
             "Nothing was written. Call `model.merge_and_unload()`, then `save_pretrained_merged` on what it returns."
@@ -7327,6 +7631,61 @@ def _defer_to_main_process(is_main_process, model = None):
     from .models.fsdp2_save import fsdp2_gather_active
 
     return not fsdp2_gather_active()
+
+
+def _open_gguf_repo(
+    model, repo_id, quantization_method, imatrix_file, private, token, create_pr, revision
+):
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import HfHubHTTPError
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    # The export checks this too, but a misspelled type should not create a repo first.
+    if not _is_gpt_oss(model) and not is_gguf_packed_model(model):
+        _check_gguf_quantization_methods(quantization_method, imatrix_file)
+    try:
+        api = HfApi(token = token)
+        if "/" not in repo_id:
+            repo_id = f"{api.whoami()['name']}/{repo_id}"
+        api.create_repo(
+            repo_id = repo_id,
+            repo_type = "model",
+            private = private,
+            exist_ok = True,
+        )
+        _refuse_private_push_to_public_repo(repo_id, private, api = api)
+        if revision is not None and not revision.startswith("refs/pr/"):
+            try:
+                api.create_branch(
+                    repo_id = repo_id, repo_type = "model", branch = revision, exist_ok = True
+                )
+            except HfHubHTTPError as error:
+                if not create_pr or error.response.status_code != 403:
+                    raise
+    except Exception as e:
+        raise RuntimeError(f"Failed to upload to Hugging Face Hub: {_describe_exception(e)}") from e
+    _drop_kept_upload(repo_id)
+    return api, repo_id
+
+
+class _AskedOnce:
+    def __init__(self, api, revision):
+        self.api, self.revision, self.files = api, revision, None
+
+    def repo_info(self, **kwargs):
+        try:
+            info = self.api.repo_info(revision = self.revision, **kwargs)
+        except Exception:
+            if self.revision is None:
+                raise
+            return self.api.repo_info(**kwargs)
+        self.files = getattr(info, "siblings", None)
+        return info
+
+    def file_exists(self, repo_id, name, **kwargs):
+        if self.files is None:
+            return self.api.file_exists(repo_id, name, **kwargs)
+        return any(file.rfilename == name for file in self.files)
 
 
 @_model_parallel_refuses_save("push_to_hub_gguf")
@@ -7381,11 +7740,12 @@ def unsloth_push_to_hub_gguf(
             revision = revision,
         )
 
+    api, full_repo_id = _open_gguf_repo(
+        self, repo_id, quantization_method, imatrix_file, private, token, create_pr, revision
+    )
     model_name = repo_id.split("/")[-1] if "/" in repo_id else repo_id
 
     if use_temp_dir or use_temp_dir is None:
-        import tempfile
-
         temp_dir = tempfile.mkdtemp(prefix = "unsloth_gguf_", dir = _temporary_merge_parent())
         save_directory = os.path.join(temp_dir, gguf_folder_name(model_name))
         cleanup_temp = True
@@ -7430,35 +7790,10 @@ def unsloth_push_to_hub_gguf(
 
     print("Unsloth: Uploading GGUF to Huggingface Hub...")
 
+    operations, refused = [], bool(private)
     try:
-        from huggingface_hub import CommitOperationAdd, HfApi
-        from huggingface_hub.errors import HfHubHTTPError
+        from huggingface_hub import CommitOperationAdd
 
-        api = HfApi(token = token)
-
-        if "/" not in repo_id:
-            username = api.whoami()["name"]
-            full_repo_id = f"{username}/{repo_id}"
-        else:
-            full_repo_id = repo_id
-
-        api.create_repo(
-            repo_id = full_repo_id,
-            repo_type = "model",
-            private = private,
-            exist_ok = True,
-        )
-        _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
-        if revision is not None and not revision.startswith("refs/pr/"):
-            try:
-                api.create_branch(
-                    repo_id = full_repo_id, repo_type = "model", branch = revision, exist_ok = True
-                )
-            except HfHubHTTPError as error:
-                if not create_pr or error.response.status_code != 403:
-                    raise
-
-        operations = []
         for file_location in all_file_locations:
             original_name = os.path.basename(file_location)
             if cleanup_temp:
@@ -7535,7 +7870,10 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
-        if _keep_hub_model_card(api, full_repo_id, revision):
+        asked = _AskedOnce(api, revision) if private else api
+        _refuse_private_push_to_public_repo(full_repo_id, private, api = asked)
+        refused = False
+        if _keep_hub_model_card(asked, full_repo_id, revision):
             readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, datasets)
         # Uploaded from memory: the save directory may be the user's checkpoint, whose README must survive.
         if readme_content is not None:
@@ -7572,7 +7910,22 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
         print(f"Unsloth: Successfully uploaded GGUF to {destination}")
 
     except Exception as e:
-        raise RuntimeError(f"Failed to upload to Hugging Face Hub: {_describe_exception(e)}") from e
+        if cleanup_temp:
+            files = {item.path_in_repo: item.path_or_fileobj for item in operations}
+            kept = _keep_failed_upload(
+                full_repo_id,
+                files,
+                temp_dir,
+                private,
+                refused,
+                revision = revision,
+                create_pr = create_pr,
+            )
+        else:
+            kept = f"Unsloth: The GGUF files are in {os.path.dirname(all_file_locations[0])}"
+        raise RuntimeError(
+            f"Failed to upload to Hugging Face Hub: {_describe_exception(e)}\n{kept}"
+        ) from e
 
     finally:
         if cleanup_temp:
@@ -7932,8 +8285,9 @@ def _lora_gguf_split_kv_b_adapter(adapter_dir, config, out_dir):
     path = os.path.join(adapter_dir, "adapter_model.safetensors")
     weights = load_file(path, device = "cpu")
     renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
-               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
-    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj.",
+               ".indexer.selector.": ".indexer."}  # fmt: skip
+    if not any(x in k for k in weights for x in (".kv_b_proj.", *renames)):
         return adapter_dir
     out = {}
     for key, value in weights.items():
@@ -8067,9 +8421,13 @@ def _lora_gguf_converter_input(
             r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
+    # gpt-oss bnb-4bit holds one Linear per expert, which the converter cannot map.
+    split_oss = getattr(getattr(model, "config", None), "model_type", None) == "gpt_oss" and any(
+        ".experts.gate_up_projs." in k or ".experts.down_projs." in k for k in weights
+    )
     # Reuse the saved folder only if llama.cpp applies exactly these factors, even once it reads use_rslora.
     if (
-        not (rewritten_base or rslora or alphas or conv1d)
+        not (rewritten_base or rslora or alphas or conv1d or split_oss)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
@@ -8079,6 +8437,8 @@ def _lora_gguf_converter_input(
     for key in conv1d & weights.keys():
         a = key[: -len("B.weight")] + "A.weight"
         weights[a], weights[key] = weights[key].T, weights[a].T
+    if split_oss:
+        _stack_gpt_oss_linear_lora(weights, model.config.num_local_experts)
     # Write to a fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -8172,6 +8532,37 @@ def _gguf_lora_mapped_experts(model_type):
     if len(leaves) != 2:
         return None, False
     return leaves["gate_up_proj"] + leaves["down_proj"], renamed
+
+
+def _stack_gpt_oss_linear_lora(weights, experts):
+    """Stacks gpt-oss bnb-4bit's LoRA, one pair per expert Linear, as llama.cpp reads it (scales already folded in)."""
+    stacks = {}
+    for key in list(weights):
+        match = re.fullmatch(
+            r"(.+)\.mlp\.experts\.(gate_up|down)_projs\.(\d+)\.(lora_[AB])\.weight", key
+        )
+        if match:
+            layer, proj, index, side = match.groups()
+            pairs = stacks.setdefault((layer, proj), {})
+            pairs.setdefault(int(index), {})[side] = weights.pop(key)
+    gate, up, down = _GGUF_LORA_STACKED_EXPERT_NAMES["gpt_oss"]
+    while stacks:  # Frees each stack's pairs once written.
+        (layer, proj), pairs = stacks.popitem()
+        first = next(iter(pairs.values()))
+        rank = max(pair["lora_A"].shape[0] for pair in pairs.values())
+        # Untrained experts stay zero.
+        A = first["lora_A"].new_zeros(experts, rank, first["lora_A"].shape[1])
+        B = first["lora_B"].new_zeros(experts, first["lora_B"].shape[0], rank)
+        for index, pair in pairs.items():
+            r = pair["lora_A"].shape[0]
+            A[index, :r] = pair["lora_A"]
+            # llama.cpp divides by the stack's rank.
+            B[index, :, :r] = pair["lora_B"] * (rank / r)
+        # The Linear's output alternates gate and up. Safetensors refuses a shared A.
+        leaves = (gate, up) if proj == "gate_up" else (down,)
+        for i, leaf in enumerate(leaves):
+            weights[f"{layer}.{leaf}.lora_A.weight"] = A.clone() if i else A
+            weights[f"{layer}.{leaf}.lora_B.weight"] = B[:, i :: len(leaves)].contiguous()
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
@@ -8653,6 +9044,13 @@ def _unsloth_save_lora_gguf(
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)
+            outside = _outside_the_text_decoder(model)
+            env["UNSLOTH_LORA_GGUF_TOWERS"] = os.path.join(scratch_root, "towers.json")
+            with open(env["UNSLOTH_LORA_GGUF_TOWERS"], "w", encoding = "utf-8") as f:
+                names = [
+                    name.removeprefix("base_model.model.") for name, _ in model.named_modules()
+                ]
+                json.dump([name for name in names if name and outside(name)], f)
 
             print(f"Unsloth: Converting LoRA adapter at '{lora_dir}' to GGUF -> '{out_gguf}'")
             output_tail = collections.deque(maxlen = 40)
@@ -9506,6 +9904,7 @@ def _push_merged_to_hub_revision(save_kwargs):
             ),
             commit_description = save_kwargs["commit_description"],
         )
+        _note_push(directory, commit)
         destination = getattr(commit, "pr_url", None)
         if destination is None:
             destination = f"https://huggingface.co/{repo_id}"
@@ -10042,6 +10441,13 @@ def unsloth_generic_save(
                 if _model_dtype in (torch.float16, torch.bfloat16)
                 else (torch.bfloat16 if _device_supports_bf16() else torch.float16)
             )
+            _config_dtype = (
+                _target_dtype
+                if _requests_float32(dtype)
+                else None
+                if _model_dtype == _target_dtype
+                else _dtype_to_load_a_save_in(model, state_dict, _target_dtype)
+            )
             if (
                 os.environ.get("UNSLOTH_SAVE_EAGER_CAST", "0") != "1"
                 and (safe_serialization is not False or not _honours_safe_serialization(_real_save))
@@ -10076,7 +10482,10 @@ def unsloth_generic_save(
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
         with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
-            with _cast_shards if _cast_shards is not None else nullcontext():
+            with (
+                _cast_shards if _cast_shards is not None else nullcontext(),
+                _replaces_the_other_layout(save_directory, variant),
+            ):
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:
                 # This transformers wrote through another function, uncast: write it again eagerly.
@@ -10090,13 +10499,14 @@ def unsloth_generic_save(
                     _save_kwargs["state_dict"] = _cast_state_dict_16bit(
                         model, _uncast_state_dict, _target_dtype
                     )
-                model.save_pretrained(save_directory, **_save_kwargs)
+                with _replaces_the_other_layout(save_directory, variant):
+                    model.save_pretrained(save_directory, **_save_kwargs)
             elif _cast_shards is not None:
                 _restamp_index_total_size(save_directory, variant)
         _uncast_state_dict = None
         _release_layout_for_merged_save(model, save_directory, save_method)
-        if "16bit" in save_method and _requests_float32(dtype):
-            _stamp_saved_config_float32(save_directory)
+        if "16bit" in save_method and _config_dtype is not None:
+            _stamp_saved_config_dtype(save_directory, _config_dtype)
         if (
             _stitch_mtp_head(model, save_directory) is not None
             and _written_tensor_names is not None
@@ -10578,7 +10988,7 @@ def _fsdp2_merged_gather_options(model, args, kwargs):
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
-@_checks_the_hub_for_an_old_lora
+@_checks_the_hub_for_old_files
 def unsloth_generic_save_pretrained_merged(
     self,
     save_directory: Union[str, os.PathLike],
@@ -10757,7 +11167,7 @@ def unsloth_generic_save_pretrained_merged(
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
-@_checks_the_hub_for_an_old_lora
+@_checks_the_hub_for_old_files
 def unsloth_generic_push_to_hub_merged(
     self,
     repo_id: str,
@@ -10924,6 +11334,27 @@ def _refuse_public_torchao_push(repo_id, private, token):
         _refuse_private_push_to_public_repo(repo_id, private, token = token)
 
 
+@contextmanager
+def _notes_saved_files(item, written):
+    """`push_to_hub` saves into a temporary folder and uploads it: adds the names of those files to `written`."""
+    save, own = item.save_pretrained, vars(item).get("save_pretrained")
+
+    @functools.wraps(save)
+    def save_pretrained(folder, *args, **kwargs):
+        result = save(folder, *args, **kwargs)
+        written.extend(_names_in(folder))
+        return result
+
+    item.save_pretrained = save_pretrained
+    try:
+        yield
+    finally:
+        if own is None:
+            del item.save_pretrained
+        else:
+            item.save_pretrained = own
+
+
 def _push_torchao_model(
     model,
     tokenizer,
@@ -10931,6 +11362,7 @@ def _push_torchao_model(
     token,
     private = None,
 ):
+    written = []
     for item in (model, tokenizer):
         # Only Transformers 4 takes these, and without use_temp_dir it saves into a local folder named like the repo.
         keywords = (
@@ -10938,8 +11370,9 @@ def _push_torchao_model(
             if _honours_safe_serialization(item.push_to_hub)
             else {}
         )
-        item.push_to_hub(repo_id, token = token, private = private, **keywords)
-    _say_if_a_lora_stays_on_the_hub(repo_id, token)
+        with _notes_saved_files(item, written):
+            item.push_to_hub(repo_id, token = token, private = private, **keywords)
+    _say_what_stays_on_the_hub(repo_id, written, token)
 
 
 def _unsloth_save_torchao_with_attached_config(
@@ -10983,7 +11416,10 @@ def _unsloth_save_torchao_with_attached_config(
         if push_to_hub:
             _push_torchao_model(model, tokenizer, save_directory, token, private)
         else:
-            model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            with _replaces_the_other_layout(save_directory):
+                model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            if _is_main_rank() and not getattr(model, "_hf_peft_config_loaded", False):
+                _move_aside_lora_adapter(save_directory)
             tokenizer.save_pretrained(save_directory)
 
 
@@ -11237,11 +11673,32 @@ def _reload_classes(model, tokenizer, auto_model, auto_processor):
     import transformers
 
     name = _classifier_auto_class(model)
-    if name is None:
+    config, causal = type(getattr(model, "config", None)), transformers.AutoModelForCausalLM
+    if name is not None:
+        auto_model = getattr(transformers, name)
+    # A model only the text class knows although its config has a vision part, as DeepSeek-V4.1's.
+    elif (
+        auto_model is not causal
+        and config not in getattr(auto_model, "_model_mapping", (config,))
+        and config in causal._model_mapping
+    ):
+        auto_model = causal
+    else:
         return auto_model, auto_processor
     if not isinstance(tokenizer, ProcessorMixin):
         auto_processor = transformers.AutoTokenizer
-    return getattr(transformers, name), auto_processor
+    return auto_model, auto_processor
+
+
+def _torchao_reload_device_map():
+    """Without a card, "auto" reads as offloading, so Transformers moves each layer to a card to quantize it."""
+    # torch.accelerator last: in torch 2.6 asking it starts CUDA.
+    backends = (
+        torch.cuda,
+        torch.backends.mps,
+        *(getattr(torch, x, None) for x in ("xpu", "accelerator")),
+    )
+    return "auto" if any(x is not None and x.is_available() for x in backends) else "cpu"
 
 
 def _torchao_reload_config(model, quant_type):
@@ -11360,7 +11817,7 @@ def _unsloth_save_torchao_with_given_config(
             with sync_load_when_quantizing(quantization_config, None):
                 quantized_model = auto_model.from_pretrained(
                     staging,
-                    device_map = "auto",
+                    device_map = _torchao_reload_device_map(),
                     quantization_config = quantization_config,
                     **kwargs,
                 )
@@ -11376,9 +11833,12 @@ def _unsloth_save_torchao_with_given_config(
                     quantized_model, tokenizer, torchao_save_directory, token, private
                 )
             else:
-                quantized_model.save_pretrained(
-                    torchao_save_directory, safe_serialization = safe_serialization
-                )
+                with _replaces_the_other_layout(torchao_save_directory):
+                    quantized_model.save_pretrained(
+                        torchao_save_directory, safe_serialization = safe_serialization
+                    )
+                if _is_main_rank():
+                    _move_aside_lora_adapter(torchao_save_directory)
                 tokenizer.save_pretrained(torchao_save_directory, token = token)
 
         finally:
@@ -11836,6 +12296,7 @@ def _unsloth_save_compressed_tensors(
                 exist_ok = True,
             )
             _refuse_private_push_to_public_repo(repo_id, merge_kwargs.get("private", None), api = api)
+            _drop_kept_upload(repo_id)
 
         # The subprocess reloads default weight filenames, so never write variant-named shards here.
         variant = merge_kwargs.pop("variant", None)
@@ -11991,7 +12452,8 @@ def _unsloth_save_compressed_tensors(
         error_file = os.path.join(lora_tmp, "error.txt")
         env["UNSLOTH_EXPORT_ERROR_FILE"] = error_file
         try:
-            _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
+            with _replaces_the_other_layout(out_dir, variant):
+                _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
             raise RuntimeError(_compressed_quantize_error(scheme, e.returncode, error_file))
 
@@ -12010,10 +12472,15 @@ def _unsloth_save_compressed_tensors(
             raise RuntimeError(
                 f"Unsloth: {scheme} export failed - no quantization_config written to {cfg_path}"
             )
+        if _is_main_rank():
+            _move_aside_lora_adapter(out_dir)
 
         if push_to_hub:
             print(f"Unsloth: Uploading {scheme} checkpoint to '{repo_id}' ...")
-            api.upload_folder(
+            commit = _upload_folder_or_keep(
+                api,
+                work_tmp,
+                merge_kwargs.get("private", None),
                 folder_path = out_dir,
                 repo_id = repo_id,
                 repo_type = "model",
@@ -12022,6 +12489,7 @@ def _unsloth_save_compressed_tensors(
                 create_pr = merge_kwargs.get("create_pr", False),
                 revision = merge_kwargs.get("revision", None),
             )
+            _note_push(out_dir, commit)
             datasets = merge_kwargs.get("datasets", None)
             if datasets:
                 try:
@@ -12184,6 +12652,7 @@ def _unsloth_save_torchao(
                 exist_ok = True,
             )
             _refuse_private_push_to_public_repo(repo_id, merge_kwargs.get("private", None), api = api)
+            _drop_kept_upload(repo_id)
 
         # The reload reads default weight filenames, so never write variant-named shards here.
         merge_kwargs.pop("variant", None)
@@ -12244,14 +12713,13 @@ def _unsloth_save_torchao(
         model_restore = _offload_model_for_quantize_subprocess(model)
         _collect_garbage(after = clean_gpu_cache)
 
-        # device_map="auto" falls back to CPU, so this needs no GPU.
         print(f"Unsloth: Quantizing the merged model to torchao {kind}...")
         dtype_kw = {"torch_dtype": torch.bfloat16} if HAS_TORCH_DTYPE else {"dtype": torch.bfloat16}
         _reload_qconfig = _torchao_reload_config(model, quant_type)
         with sync_load_when_quantizing(_reload_qconfig, None):
             quantized_model = auto_model.from_pretrained(
                 staging,
-                device_map = "auto",
+                device_map = _torchao_reload_device_map(),
                 quantization_config = _reload_qconfig,
                 trust_remote_code = model_trust,
                 **dtype_kw,
@@ -12275,7 +12743,8 @@ def _unsloth_save_torchao(
                 )
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
-        quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+        with _replaces_the_other_layout(out_dir):
+            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(
@@ -12295,10 +12764,15 @@ def _unsloth_save_torchao(
                 f"Unsloth: torchao {kind} export failed - no quantization_config written to "
                 f"{cfg_path}"
             )
+        if _is_main_rank():
+            _move_aside_lora_adapter(out_dir)
 
         if push_to_hub:
             print(f"Unsloth: Uploading torchao {kind} checkpoint to '{repo_id}' ...")
-            api.upload_folder(
+            commit = _upload_folder_or_keep(
+                api,
+                work_tmp,
+                merge_kwargs.get("private", None),
                 folder_path = out_dir,
                 repo_id = repo_id,
                 repo_type = "model",
@@ -12307,6 +12781,7 @@ def _unsloth_save_torchao(
                 create_pr = merge_kwargs.get("create_pr", False),
                 revision = merge_kwargs.get("revision", None),
             )
+            _note_push(out_dir, commit)
             datasets = merge_kwargs.get("datasets", None)
             if datasets:
                 try:
@@ -12676,6 +13151,7 @@ def _unsloth_save_openvino(
             api = HfApi(token = token)
             api.create_repo(repo_id = repo_id, repo_type = "model", private = private, exist_ok = True)
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
+            _drop_kept_upload(repo_id)
 
         print("Unsloth: Merging to 16bit before OpenVINO export...")
         unsloth_generic_save(
@@ -12727,7 +13203,10 @@ def _unsloth_save_openvino(
 
         if push_to_hub:
             print(f"Unsloth: Uploading OpenVINO model to '{repo_id}' ...")
-            api.upload_folder(
+            _upload_folder_or_keep(
+                api,
+                work_tmp,
+                private,
                 folder_path = final_dir,
                 repo_id = repo_id,
                 repo_type = "model",

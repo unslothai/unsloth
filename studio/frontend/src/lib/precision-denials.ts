@@ -21,6 +21,20 @@ export function deniedSelectionFallback<T extends string>(value: T, denials: Pre
   return deniedReason(value, denials) ? "auto" : value;
 }
 
+export type SetAside<T extends string> = { value: T; resident: string } | null;
+
+/** A choice that was put back to Auto returns when it can be used again, but not on another loaded model. */
+export function setAsideSelection<T extends string>(
+  aside: SetAside<T>,
+  value: T | "auto",
+  denials: PrecisionOptions,
+  resident: string,
+): { aside: SetAside<T>; restore: T | null } {
+  if (!aside || value !== "auto") return { aside: null, restore: null };
+  if (deniedReason(aside.value, denials)) return { aside: { ...aside, resident }, restore: null };
+  return { aside: null, restore: aside.resident === resident ? aside.value : null };
+}
+
 export type PlannedPrecision = {
   gpu: string;
   options: PrecisionOptions;

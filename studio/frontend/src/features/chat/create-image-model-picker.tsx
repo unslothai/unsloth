@@ -24,7 +24,8 @@ import {
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
-import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
+import { useMediaHost } from "@/hooks/use-host-class";
+import { measuredSystemInfo } from "@/hooks/use-system";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { cardForRow, gpuOnCard } from "@/lib/media-load-cards";
 import {
@@ -341,10 +342,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const catalog = useImageCatalog();
   // Labels only, no sizes, so `open` stays false: it asks just where the cards run different formats.
   const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: catalog }).answer);
-  const host = useHostClass(card);
+  // The picker lives only while it is open.
+  const { hostClass: host, denseQuantSchemes, slowRows, mediaOffers } = useMediaHost(card, true);
+  // Nobody may have asked for this PC yet; the list keeps its order, its next opening knows it.
+  useEffect(() => void measuredSystemInfo(), []);
   const smallSharedGpu = isSmallSharedGpu(gpuOnCard(useGpuInfo(), card));
-  const denseQuantSchemes = useDenseQuantSchemes(card);
-  const slowRows = useSlowMediaRows(card);
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -365,7 +367,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const [deviceModels, setDeviceModels] = useState<Awaited<ReturnType<typeof deviceImageModels>>>([]);
   const choices = useMemo(() => {
     const offerable = new Set(
-      catalogToModelOptions(catalog, host, denseQuantSchemes).map(
+      catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, mediaOffers).map(
         (option) => option.id,
       ),
     );
@@ -374,12 +376,13 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       ...imageModelChoices(
         catalog,
         offerable,
-        (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows),
+        (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows, mediaOffers),
         host,
         smallSharedGpu,
+        mediaOffers,
       ),
     ];
-  }, [catalog, host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
+  }, [catalog, host, smallSharedGpu, denseQuantSchemes, slowRows, mediaOffers, deviceModels]);
   const isLoaded = (c: ImageModelChoice) => loaded !== null && (c.localLoaded ?? namesModel(c, loaded));
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(

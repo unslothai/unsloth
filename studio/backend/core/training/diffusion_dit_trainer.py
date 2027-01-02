@@ -333,12 +333,20 @@ def _load_quantized_transformer(
 def _load_pipe_without_transformer(pipe_cls, cfg, device):
     import torch
 
-    pipe = pipe_cls.from_pretrained(
-        cfg.base_model,
-        transformer = None,
-        torch_dtype = torch.bfloat16,
-        token = cfg.hf_token,
-    )
+    options = {"transformer": None, "torch_dtype": torch.bfloat16, "token": cfg.hf_token}
+    try:
+        pipe = pipe_cls.from_pretrained(cfg.base_model, **options)
+    except OSError:
+        # Offline, diffusers also asks for parts a Video download leaves out.
+        from core.inference.diffusion_offline_source import (
+            loads_only_by_folder,
+            offline_base_snapshot,
+        )
+
+        folder = offline_base_snapshot((cfg.base_model,), denoisers = ("transformer",))
+        if not folder or not loads_only_by_folder(folder):
+            raise
+        pipe = pipe_cls.from_pretrained(folder, **options)
     # Stays on host until the text encoders are freed.
     pipe.vae.to(dtype = torch.float32)
     return pipe, pipe.vae
@@ -2931,11 +2939,9 @@ def _ltx25_worker_resident(worker_device: str, te_quant) -> bool:
     from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB, WORKER_CONTEXT_MIB
 
     try:
-        if kind == "cuda":
-            from core.inference.diffusion_memory import cuda_mem_get_info
-            free, _total = cuda_mem_get_info(torch.device(worker_device))
-        else:
-            free, _total = torch.xpu.mem_get_info(torch.device(worker_device))
+        from core.inference.diffusion_memory import cuda_mem_get_info, xpu_mem_get_info
+        reading = cuda_mem_get_info if kind == "cuda" else xpu_mem_get_info
+        free, _total = reading(torch.device(worker_device))
     except Exception:  # noqa: BLE001 -- unreadable: let the worker judge each encode
         return False
     weights_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9) >> 20

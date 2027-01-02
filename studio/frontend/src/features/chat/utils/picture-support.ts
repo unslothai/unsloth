@@ -36,6 +36,7 @@ export function pickedModelTakesPictures(): boolean {
       loadedIsMultimodal: state.loadedIsMultimodal,
       modelLoaded,
       visionDisabledByUser: state.loadedVisionDisabledByUser,
+      visionNeedsGpu: state.loadedVisionNeedsGpu,
       mmprojFallbackReason: state.mmprojFallbackReason,
     }) === null
   );

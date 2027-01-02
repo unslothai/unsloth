@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -88,6 +89,54 @@ def test_a_merged_save_equals_pefts_own_merge(released, tmp_path, parameters):
         _with_lora(again, parameters), None, str(second), save_method = "merged_16bit"
     )
     _load(str(second))
+
+
+@pytest.mark.parametrize("with_config", [True, False])
+def test_a_copy_in_a_subfolder_loads_its_merged_experts(released, tmp_path, with_config):
+    """save_pretrained keeps the packed format in the config: only the tensor names say which stacks are plain."""
+    from transformers import AutoConfig
+    from unsloth.models.nemochonk.convert import refuse_full_finetuning
+    from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+
+    merged = _with_lora(_load(released), EXPERTS).merge_and_unload()
+    merged.save_pretrained(tmp_path / "repo" / "sub")
+    config = AutoConfig.from_pretrained(tmp_path / "repo", subfolder = "sub")
+    assert config.unsloth_experts_format == "mxfp4"
+    refuse_full_finetuning(str(tmp_path / "repo"), config, subfolder = "sub")
+    again, info = NemoChonkForCausalLM.from_pretrained(
+        str(tmp_path / "repo"),
+        subfolder = "sub",
+        dtype = torch.bfloat16,
+        output_loading_info = True,
+        **({"config": config} if with_config else {}),
+    )
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    got, want = again.state_dict(), merged.state_dict()
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[name], want[name]) for name in want)
+
+
+def test_full_finetuning_on_cpu_looks_for_the_base_of_a_local_adapter_at_its_root(
+    released, tmp_path
+):
+    base, adapter = tmp_path / "base", tmp_path / "adapter"
+    _with_lora(_load(released), EXPERTS).merge_and_unload().save_pretrained(base)
+    (adapter / "sub").mkdir(parents = True)
+    saved = {"base_model_name_or_path": str(base), "peft_type": "LORA"}
+    (adapter / "sub" / "adapter_config.json").write_text(json.dumps(saved))
+    code = """
+import sys
+from unsloth import _cpu_init
+config, name, where = _cpu_init._cpu_model_config(sys.argv[1], None, {"subfolder": "sub"})
+assert name == sys.argv[2] and config["unsloth_experts_format"] == "mxfp4"
+_cpu_init._refuse_cpu_nemochonk_full_finetuning(config, name, where)
+"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
+    path = os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])
+    env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "", PYTHONPATH = path)
+    command = [sys.executable, "-c", code, str(adapter), str(base)]
+    run = subprocess.run(command, env = env, capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-2000:]
 
 
 def test_the_converted_copy_is_made_again_when_it_is_gone(released, tmp_path):

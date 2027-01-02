@@ -104,7 +104,7 @@ function search(query: string, options: Options) {
         getHfEndpoint: () => "https://huggingface.co",
         useHfEndpoint: () => "https://huggingface.co",
       },
-      "@huggingface/hub": { listModels, modelInfo },
+      "@/lib/hf-hub-client": { listModels, modelInfo },
       "../lib/hf-cache": {
         cachedModelInfo: modelInfo,
         primeCacheFromListing: () => {},

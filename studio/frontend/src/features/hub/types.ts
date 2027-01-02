@@ -73,6 +73,8 @@ export interface SelectedModelView {
   isDownloaded: boolean;
   runtimeCanChat: boolean;
   isPartial?: boolean;
+  /** Whole though "partial": it has no config, so nothing may load the folder as a pipeline. */
+  oneFileReady?: boolean;
   partialTransport?: string | null;
   partialResumable?: boolean;
   /** Only borrowed GGUF companions: deletable, not on device or partial. */

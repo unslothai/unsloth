@@ -118,20 +118,55 @@ export function raiseToEditResolution(
   return raised.width * raised.height > width * height ? raised : null;
 }
 
-export interface ReferenceRaise {
-  key: string;
-  raised?: { width: number; height: number };
-  from?: { width: number; height: number; aspect: string; portrait: boolean };
+interface Size {
+  width: number;
+  height: number;
 }
 
-export function sizeAfterReference(
-  width: number,
-  height: number,
-  raise: ReferenceRaise | null | undefined,
-): { width: number; height: number; aspect: string; portrait: boolean } | null {
-  if (!raise?.from || !raise.raised) return null;
-  if (width !== raise.raised.width || height !== raise.raised.height) return null;
-  return raise.from;
+export interface Canvas extends Size {
+  aspect: string;
+  portrait: boolean;
+}
+
+/** `from` is the size the page changed by itself, and applies while the form still shows `shown`. */
+export interface SizeChange {
+  key: string | null;
+  from?: Canvas;
+  shown?: Size;
+  raised?: boolean;
+  /** Picked by hand in Reference, so another model does not raise it. */
+  byHand?: boolean;
+}
+
+export function ownCanvas(now: Canvas, change: SizeChange | null | undefined): Canvas {
+  const { from, shown } = change ?? {};
+  return from && shown && shown.width === now.width && shown.height === now.height ? from : now;
+}
+
+export function sizeForModel(
+  now: Canvas,
+  change: SizeChange | null,
+  open: { key: string | null; refit: boolean; editOutputResolution: number | null | undefined; limits: SizeLimits },
+): { size: Size | Canvas; change: SizeChange } | null {
+  const { key, refit, editOutputResolution, limits } = open;
+  const own = ownCanvas(now, change);
+  const entered = key !== null && key !== change?.key;
+  const left = key === null && Boolean(change?.raised || change?.byHand);
+  if (!entered && !left && !refit) return null;
+  const restored = own !== now;
+  const fitted = refit || restored ? fitSize(own.width, own.height, limits) : now;
+  const raises = key !== null && !change?.byHand && (entered || (restored && change?.raised));
+  const raised = raises ? raiseToEditResolution(fitted.width, fitted.height, editOutputResolution, limits) : null;
+  const { width, height } = raised ?? fitted;
+  // A raise that nobody changed is made again the next time Reference opens.
+  const sizedFor = key ?? (left && change?.raised && restored ? null : (change?.key ?? null));
+  if (width === own.width && height === own.height) {
+    return { size: own, change: { key: sizedFor, byHand: key !== null && change?.byHand } };
+  }
+  return {
+    size: { width, height },
+    change: { key: sizedFor, from: own, shown: { width, height }, raised: raised !== null, byHand: key !== null && change?.byHand },
+  };
 }
 
 export const OFFICIAL_2K_PRESETS: ReadonlyArray<{
@@ -191,8 +226,32 @@ function isIdeogram46(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
 }
 
+/** An edit comes back at the picture's exact size; one with a side under 256 px is enlarged first. */
+export function ideogram46OutputSize(width: number, height: number): { width: number; height: number } {
+  const short = Math.min(width, height);
+  if (short >= MIN_DIM || Math.max(width, height) > 6 * short) return { width, height };
+  const scale = MIN_DIM / short;
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
+
+/** Omitted, the model decides; it restores only an edit that keeps the source's size. */
+export function snapbackRequest(wanted: boolean, shownDefault: boolean, modelRestores: boolean): boolean | undefined {
+  return wanted === shownDefault && wanted === modelRestores ? undefined : wanted;
+}
+
+export function editOutputSize(
+  sizing: EditSizing,
+  source: { width: number; height: number } | null,
+  rendered: { width: number; height: number },
+  family: string | null | undefined,
+): { width: number; height: number } {
+  if (sizing !== "source" || !source || !isIdeogram46(family)) return rendered;
+  return ideogram46OutputSize(source.width, source.height);
+}
+
 /** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
-export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
+export function ideogram46SourceSize(sourceWidth: number, sourceHeight: number): { width: number; height: number } {
+  const { width, height } = ideogram46OutputSize(sourceWidth, sourceHeight);
   const m = 32;
   const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
   return {

@@ -31,7 +31,7 @@ from storage import sqlite_gate, usage_cap_db
 logger = get_logger(__name__)
 
 FORMAT = "unsloth-backup"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
 # Restoring an older token limit or its counter would undo a cap already reached.
@@ -139,6 +139,7 @@ def copy_database(
     target: Path,
     missing: set[str],
     fingerprints: Optional[dict[str, Optional[str]]] = None,
+    chat_workdirs: Optional[dict] = None,
 ) -> None:
     uri = f"{source.path.resolve().as_uri()}?mode=rw"
     with closing(sqlite_gate.connect(uri, uri = True, timeout = 30.0)) as live:
@@ -160,6 +161,16 @@ def copy_database(
                 if copy.execute("PRAGMA table_info(app_settings)").fetchone():
                     copy.execute("DELETE FROM app_settings WHERE key='network_settings'")
             elif name == "file_history/index.sqlite":
+                # Only the backup copy records which absolute history paths belonged to
+                # managed chats. Keep accounts separate, including identical thread IDs.
+                copy.execute("DROP TABLE IF EXISTS backup_chat_workdirs")
+                if chat_workdirs and copy.execute("PRAGMA table_info(chat_workdirs)").fetchone():
+                    copy.execute("CREATE TABLE backup_chat_workdirs(chat_id TEXT, workdir TEXT)")
+                    copy.executemany(
+                        "INSERT INTO backup_chat_workdirs SELECT chat_id, workdir FROM chat_workdirs "
+                        "WHERE chat_id = ? AND workdir = ?",
+                        chat_workdirs.get(account, ()),
+                    )
                 prefix = contents.account_prefix(account) + "file_history/objects/"
                 missing.update(
                     f"{prefix}{digest[:2]}/{digest[2:]}"
@@ -290,6 +301,11 @@ def create(
 ) -> Path:
     chat_files = list(contents.chat_files(root, account_ids, include_media))
     fingerprints = {s.name: s.fingerprint for s in chat_files}
+    chat_workdirs = {}
+    for source in chat_files:
+        if source.chat_workdir:
+            account, _ = contents.split_account(source.name)
+            chat_workdirs.setdefault(account, set()).add(source.chat_workdir)
     sources = sorted(
         contents.sources(root, account_ids, include_media), key = lambda s: not s.database
     )
@@ -302,6 +318,11 @@ def create(
     partial = folder / f".{name}.{install_id[:12]}.partial"
     work = root / WORK_FOLDER / uuid.uuid4().hex
     entries: list[dict] = []
+    dictionaries = {
+        contents.account_prefix(account) + contents.PRONUNCIATIONS
+        for account in (None, *account_ids)
+    }
+    version = 1
     missing: set[str] = set()
     transfer = _Transfer(total + extra, progress, cancelled)
 
@@ -317,7 +338,7 @@ def create(
                     path = source.path
                     if source.database:
                         path = work / uuid.uuid4().hex
-                        copy_database(source, path, missing, fingerprints)
+                        copy_database(source, path, missing, fingerprints, chat_workdirs)
                     try:
                         handle_in = open(path, "rb")
                     except OSError as exc:
@@ -332,6 +353,8 @@ def create(
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
                         size, digest = transfer.copy(handle_in, out)
                     missing.discard(source.name)
+                    if source.name in dictionaries:
+                        version = 3
                     entries.append(
                         {
                             "path": source.name,
@@ -384,9 +407,11 @@ def create(
                     output.truncate(end)
                     archive.start_dir = end
                     del archive.filelist[count:], entries[count:]
+                if len(entries) > count:
+                    version = max(version, 2)
                 manifest = {
                     "format": FORMAT,
-                    "format_version": FORMAT_VERSION if len(entries) > count else 1,
+                    "format_version": version,
                     "app_version": app_version,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
                     "automatic": automatic,

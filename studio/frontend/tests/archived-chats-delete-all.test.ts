@@ -22,7 +22,7 @@ const sent = () =>
 test("a chat that another window restored is kept and the rest is deleted", async () => {
   resetRecorder([], ["b"]);
   recorder.restored = new Set(["b"]);
-  const deleted = await deleteArchivedChatItems(chats("a", "b", "c"), undefined, () => {}, {
+  const { done: deleted } = await deleteArchivedChatItems(chats("a", "b", "c"), undefined, () => {}, {
     deleteFiles: true,
   });
   assert.deepEqual(deleted.map(({ id }) => id), ["a", "c"]);
@@ -39,7 +39,7 @@ test("many chats go in groups, and only a refused group is sent chat by chat", a
   const ids = Array.from({ length: 120 }, (_, i) => `c${i}`);
   resetRecorder([], ["c119"]);
   recorder.restored = new Set(["c119"]);
-  const deleted = await deleteArchivedChatItems(chats(...ids), undefined, () => {});
+  const { done: deleted } = await deleteArchivedChatItems(chats(...ids), undefined, () => {});
   assert.deepEqual(deleted.map(({ id }) => id), ids.slice(0, -1));
   assert.deepEqual(sent().map((group) => group.split(",").length), [50, 50, 20, ...Array(20).fill(1)]);
 });
@@ -50,8 +50,10 @@ test("a plain delete stops the reply before the chat goes", async () => {
   assert.deepEqual(recorder.stopped, ["a"]);
 });
 
-test("any other failure stops Delete all", async () => {
-  resetRecorder([], ["b"]);
-  await assert.rejects(() => deleteArchivedChatItems(chats("a", "b", "c"), undefined, () => {}), /offline/);
-  assert.deepEqual(sent(), ["a,b,c"]);
+test("a group that fails is named and does not stop the others", async () => {
+  const ids = Array.from({ length: 120 }, (_, i) => `c${i}`);
+  resetRecorder([], ["c60"]);
+  const { done, error } = await deleteArchivedChatItems(chats(...ids), undefined, () => {});
+  assert.deepEqual(done.map(({ id }) => id), [...ids.slice(0, 50), ...ids.slice(100)]);
+  assert.equal(error?.message, "c50, c51, c52, +47: offline");
 });

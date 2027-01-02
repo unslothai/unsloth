@@ -49,6 +49,8 @@ export interface RemoteCodeScan {
   fingerprint: string | null;
   findings: RemoteCodeFinding[];
   findingsSummary: string;
+  // False when the owner turned the custom code check off.
+  scanned: boolean;
   codeSources: RemoteCodeSource[];
   modelName: string;
   createdByScan: boolean;

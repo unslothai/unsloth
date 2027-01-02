@@ -3,6 +3,8 @@
 
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { reconcileLegacyHfToken } from "../../credentials/reconciliation.ts";
+import { isCustomHfEndpoint } from "../../../lib/hf-endpoint.ts";
+import { hfTokenError } from "../../../lib/hf-token-shape.ts";
 
 import { create } from "zustand";
 type HfTokenApi = typeof import("../api/hf-token-api");
@@ -364,10 +366,9 @@ export function mirrorHfTokenInto<T extends { hfToken: string }>(store: {
   });
 }
 
-// HF's JS client throws on a non-empty token without the `hf_` prefix.
 export function hfApiToken(
   token: string | undefined | null,
 ): string | undefined {
   const normalized = token ? normalizeHfToken(token) : "";
-  return normalized.startsWith("hf_") ? normalized : undefined;
+  return normalized && !hfTokenError(normalized, isCustomHfEndpoint()) ? normalized : undefined;
 }

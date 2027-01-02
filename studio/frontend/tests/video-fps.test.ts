@@ -199,7 +199,7 @@ test("a rate picked or restored mid-load goes through the pending preset rate", 
   assert.match(page, /setPickedFps = useCallback\(\s*\(picked: number\) => \{\s*setPendingPresetFps\(null\);/);
   assert.match(page, /if \(!statusKnown\) \{\s*setPendingPresetFps\(\{ fps: clipFps \}\);/);
   assert.match(page, /setPendingPresetFps\(\{ fps: clipFps \}\);[^}]*setNumFrames\(clipFrames\);/);
-  assert.match(page, /const runHeld = recoveringVideo \|\| addingRuns \|\| \(!hosted && busy !== null\) \|\| !readyToGenerate;/);
+  assert.match(page, /const runHeld =\s*recoveringVideo \|\| addingRuns \|\| switchingModel \|\| \(!hosted && busy !== null\) \|\| !readyToGenerate;/);
   assert.match(page, /const canRun = !runHeld && pressed === null && Boolean\(prompt\.trim\(\)\);/);
   assert.match(page, /readyToGenerate =\s*hosted !== null \|\| \(status\?\.loaded === true && statusKnown && pendingPresetFps == null\);/);
   const edge = videoDurationOptions([1, 2, 3, 5], 24, 4, 1, 5, 149);

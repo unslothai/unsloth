@@ -44,11 +44,13 @@ import {
   setLevel,
   setQuiet,
   skipBy,
+  stopLibraryAudioOf,
   usePlayback,
 } from "@/features/library/audio-playback";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { prefersReducedMotion } from "@/features/settings";
+import { isImeKey } from "@/lib/ime-key";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -62,6 +64,7 @@ import { useItemOutline, useItemSound } from "../records/record-sound";
 import {
   type RecordPage,
   type RecordStep,
+  beforeId,
   useBefore,
   useFullText,
 } from "../records/record-page";
@@ -232,7 +235,7 @@ export function ClipDetails({
               maxLength={200}
               onFocus={(event) => event.target.select()}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                if (event.key === "Enter" && !isImeKey(event.nativeEvent))
                   event.currentTarget.blur();
                 if (event.key !== "Escape") return;
                 event.preventDefault();
@@ -362,6 +365,10 @@ export function ClipDetails({
         </div>
       )}
 
+      {tool && before && (
+        <p className="text-ui-14 text-muted-foreground">Editing the After clip</p>
+      )}
+
       {split ? (
         <Lanes
           members={members}
@@ -467,9 +474,12 @@ export function ClipDetails({
               <button
                 key={id}
                 type="button"
-                onClick={() =>
-                  TOOLS.has(id) ? setTool(id as RangeTool) : run()
-                }
+                onClick={() => {
+                  if (!TOOLS.has(id)) return run();
+                  stopLibraryAudioOf([beforeId(item.id)]);
+                  setSide("after");
+                  setTool(id as RangeTool);
+                }}
                 className={SOFT}
               >
                 <HugeiconsIcon icon={icon} strokeWidth={1.75} />

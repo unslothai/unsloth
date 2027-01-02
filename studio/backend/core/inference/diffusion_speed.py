@@ -493,15 +493,17 @@ def family_compiles_regionally(family: Any) -> bool:
     if source == "" or re.search(r"^    _repeated_blocks = \[\s*[\"']", body, re.M):
         return True
     # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
+    window: Any = nullcontext()
     try:
         from loggers import get_logger
-        from utils.torch_warmup import close_dynamo_import_window
-        close_dynamo_import_window(get_logger(__name__))
+        from utils.torch_warmup import diffusers_import_window
+        window = diffusers_import_window(get_logger(__name__))
     except Exception:  # noqa: BLE001, S110 - optimisation only
         pass
     try:
-        import diffusers
-        cls = getattr(diffusers, name, None)
+        with window:
+            import diffusers
+            cls = getattr(diffusers, name, None)
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps today's behaviour
         return True
     if cls is None or not hasattr(cls, "_repeated_blocks"):
@@ -1979,7 +1981,10 @@ class _CompileGuard:
                 try:
                     return compiled(*args, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - reraised unless a compile-time failure
-                    if not is_compile_failure(exc) and (
+                    from .diffusion_native_quant import product_refused  # noqa: PLC0415
+
+                    # Eager layers cut a refused int8 product into sizes the card takes.
+                    if not (is_compile_failure(exc) or product_refused(exc)) and (
                         guard.passes_limit or not recompile_limit_hit(exc)
                     ):
                         raise

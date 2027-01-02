@@ -80,6 +80,7 @@ export {
   CHAT_HISTORY_UPDATED_EVENT,
   fetchSidebarThreadRows,
 } from "./api/chat-api";
+export { useServerFolderPick } from "./hooks/use-server-folder-pick";
 export type {
   ApiMonitorEntry,
   BackendModelDetails,
@@ -127,9 +128,7 @@ export {
   CHAT_RAG_OCR_KEY,
   normalizeSpeculativeType,
   readPersistedSpeculativeType,
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
-  readPersistedGpuMemoryMode,
   reconcilePersistedGpuIds,
   reconcilePersistedGpuSelection,
   GPU_LAYERS_AUTO,
@@ -137,6 +136,7 @@ export {
 export {
   gpuLayersPatch,
   moeCpuOffloadApplies,
+  plannedGpuMemoryMode,
   resolveStagedDiffusionClassification,
 } from "./lib/gpu-placement";
 export { describePlacement, offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
@@ -664,7 +664,7 @@ export {
 export {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "./utils/conversation-markdown";
+} from "./utils/conversation-markdown-format";
 export {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,
@@ -701,6 +701,8 @@ export {
   renameChatItem,
   unarchiveChatItem,
   useChatSidebarItems,
+  eachChat,
+  writeEachChat,
   type SidebarItem,
 } from "./hooks/use-chat-sidebar-items";
 export {

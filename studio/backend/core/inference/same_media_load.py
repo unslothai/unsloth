@@ -33,6 +33,55 @@ class LoadKey:
     replicas: bool = False
     second_card_back: bool = False
     discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
+    model: str = ""
+    shown: str = ""
+
+
+def _is_hub_id(path: str) -> bool:
+    return path.count("/") == 1 and not Path(path).expanduser().exists()
+
+
+def _same_model_name(request: Any, video: bool) -> str:
+    from core.inference.diffusion_families import canonical_base
+
+    path = request.model_path
+    if not _is_hub_id(path):
+        return path
+    from core.inference.media_auto_switch import DIFFUSION, VIDEO, _full_model_name
+
+    return canonical_base(_full_model_name(VIDEO if video else DIFFUSION, path)).lower()
+
+
+def _asked_settings(request: Any, model: str, video: bool) -> str:
+    from core.inference.media_auto_switch import DIFFUSION, VIDEO, _full_model_name
+
+    left_out = {*_NOT_COMPARED, "model_path"}
+    shown = request.display_repo_id
+    if shown and _is_hub_id(request.model_path):
+        from core.inference.diffusion_families import canonical_base
+        full = _full_model_name(VIDEO if video else DIFFUSION, shown)
+        if canonical_base(full).lower() == model:
+            left_out.add("display_repo_id")
+    if request.model_kind == "pipeline" and not request.gguf_filename:
+        left_out.add("model_kind")
+    if getattr(request, "int8_attention", None) == "auto":
+        left_out.add("int8_attention")
+    return f"{model} {request.model_dump_json(exclude = left_out, exclude_none = True)}"
+
+
+def _model_files(request: Any, family: Any) -> dict[str, Optional[tuple]]:
+    names, hub = [request.model_path], _is_hub_id(request.model_path)
+    if hub:
+        from core.inference.diffusion_families import canonical_base, mirror_repo
+        official = canonical_base(request.model_path)
+        names = [official, mirror_repo(official), *names]
+    more = () if family is None else (family,)
+    found: dict[str, Optional[tuple]] = {}
+    for name in filter(None, names):
+        key = name.lower() if hub else name
+        if found.get(key) is None:
+            found[key] = _on_disk(name, request.gguf_filename, *more)
+    return found
 
 
 def encoder_stamps(paths: Iterable[str]) -> Optional[dict]:
@@ -181,15 +230,16 @@ def load_key(
             if ref:
                 # Not the bare name: the checkpoint can lie in the same folder.
                 refs[f"base {ref}"] = (ref, None)
-        refs[request.model_path] = (request.model_path, request.gguf_filename)
-        if video_family is not None:
-            refs[request.model_path] += (video_family,)
+        model = _same_model_name(request, video_family is not None)
         with upcoming_load_budget() as budget:
             pass
         return LoadKey(
-            request = request.model_dump_json(exclude = _NOT_COMPARED, exclude_none = True),
+            request = _asked_settings(request, model, video_family is not None),
             env = {k: v for k, v in os.environ.items() if k.startswith("UNSLOTH_")},
-            files = {asked: _on_disk(*ref) for asked, ref in refs.items()},
+            files = {
+                **{asked: _on_disk(*ref) for asked, ref in refs.items()},
+                **_model_files(request, video_family),
+            },
             ordinal = ordinal,
             others_mib = _others_mib(ordinal),
             budget = budget,
@@ -204,6 +254,8 @@ def load_key(
                 for name in ("_card_replica_pool", "_replicas", "_second_resident")
             ),
             second_card_back = _second_card_back(engine),
+            model = model,
+            shown = request.display_repo_id or request.model_path,
         )
     except Exception:  # noqa: BLE001
         return None
@@ -257,4 +309,8 @@ def same_load(then: LoadKey, now: LoadKey, state: Any) -> bool:
     if hasattr(state, "hf_token"):
         # Later pictures fetch LoRAs and ControlNets with it. The state is frozen and known by identity.
         object.__setattr__(state, "hf_token", now.hf_token)
+    if now.shown and now.shown != then.shown and hasattr(state, "display_repo_id"):
+        same = now.shown == getattr(state, "repo_id", None)
+        object.__setattr__(state, "display_repo_id", None if same else now.shown)
+        object.__setattr__(then, "shown", now.shown)
     return True

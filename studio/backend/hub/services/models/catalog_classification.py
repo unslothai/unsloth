@@ -724,11 +724,28 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
         return "Unsloth knows this model, but cannot run this kind of file of it here."
     if file is not None:
         from core.inference import diffusion_content
+
         info = diffusion_content.inspect_checkpoint(str(file))
+        if diffusion_content.is_unnamed_online_only(str(file), info):
+            return (
+                "This file is only online, so Unsloth cannot tell which model it is. Download it in your "
+                "cloud drive's folder first."
+            )
         if info.role == diffusion_content.ROLE_DIT and not info.family:
             what = info.what.replace(" (not supported)", "")
-            return f"The file is {what}, which Unsloth cannot run."
+            return f"The file is {what}, which Unsloth cannot run. {info.hint}".rstrip()
     return "Unsloth does not know this kind of picture or video model, so it cannot run it."
+
+
+def local_pick_family(folder: Path, name: Optional[str], *, video: bool):
+    from core.inference.diffusion_families import detect_family_for_pick
+    from core.inference.video import _resolve_load_family
+
+    family = None if video else detect_family_for_pick(str(folder), name)
+    if family is not None:
+        return "image", family
+    family = _resolve_load_family(str(folder), name, None)
+    return None if family is None else ("video", family)
 
 
 def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Optional[str]]:
@@ -746,8 +763,7 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
         _UNSUPPORTED_DIFFUSION_TASK,
     ):
         return None, None
-    from core.inference.damaged_files import damaged_file_reason
-    from core.inference.diffusion_families import detect_family_for_pick
+    from core.inference.damaged_files import damaged_denoiser_reason
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     path = Path(model.path)
@@ -757,21 +773,16 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
             name = next((relative_name(file, folder) for file in _iter_gguf_paths(folder)), None)
         else:
             single = resolve_local_single_file(str(folder))
-            damaged = damaged_file_reason(str(folder / single)) if single else None
+            damaged = damaged_denoiser_reason(str(folder / single)) if single else None
             if damaged:
                 return None, damaged
     file = folder / name if name else None
     if name and model.model_format != "gguf" and task == _UNSUPPORTED_DIFFUSION_TASK:
-        return None, damaged_file_reason(str(file)) or _unsupported_media_reason(file, None)
-    family = None
-    if task != _VIDEO_GEN_TASK:
-        family = detect_family_for_pick(str(folder), name)
-    if family is None:
-        from core.inference.video import _resolve_load_family
-        family = _resolve_load_family(str(folder), name, None)
-    family = getattr(family, "name", None)
+        return None, damaged_denoiser_reason(str(file)) or _unsupported_media_reason(file, None)
+    family = local_pick_family(folder, name, video = task == _VIDEO_GEN_TASK)
+    family = getattr(family[1], "name", None) if family else None
     if path.is_file():
-        damaged = damaged_file_reason(str(path))
+        damaged = damaged_denoiser_reason(str(path))
         if damaged:
             return family, damaged
     if task == _UNSUPPORTED_DIFFUSION_TASK:

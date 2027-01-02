@@ -47,6 +47,7 @@ from hub.utils import download_manifest
 from hub.utils import download_registry
 from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils.hf_errors import hf_error_status, modelscope_missing
+from hub.utils.shared_files import shared_expected_files
 from hub.utils.hf_tokens import cached_read_refused as hub_cached_read_refused
 from hub.utils.hf_tokens import call_with_anonymous_retry
 from hub.utils.hf_cache_state import (
@@ -1232,6 +1233,7 @@ async def _audio_cpp_variants_answer(
 ) -> Optional[VariantsAnswer]:
     from core.inference import audio_cpp_models
     from core.inference.audio_cpp_failures import estimate_resident_gb, gpu_estimate_applies
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
 
     text = (repo_id or "").strip()
     umbrella = audio_cpp_models.is_umbrella_id(text)
@@ -1283,6 +1285,7 @@ async def _audio_cpp_variants_answer(
             for path in {f.path for f in variant.files}:
                 counts[path] = counts.get(path, 0) + 1
         gpu_placed = functools.cache(gpu_estimate_applies)
+        other_card = functools.cache(runs_off_torch_gpu)
         rows = []
         for variant in model.variants:
             row_model = model.with_variant(variant)
@@ -1334,9 +1337,11 @@ async def _audio_cpp_variants_answer(
                     size_bytes = variant.size_bytes,
                     download_size_bytes = variant.size_bytes + companion_bytes,
                     estimated_resident_gb = (
-                        estimate_resident_gb(variant.size_bytes, row_model.family)
-                        if not row_model.cpu_only and gpu_placed(row_model.audio_type)
-                        else None
+                        None
+                        if row_model.cpu_only or not gpu_placed(row_model.audio_type)
+                        else 0.0
+                        if other_card()
+                        else estimate_resident_gb(variant.size_bytes, row_model.family)
                     ),
                     audio_tools = list(row_model.tools),
                     download_remaining_bytes = remaining,
@@ -3345,6 +3350,17 @@ async def _scanned_variants_answer(
             else None
         )
 
+        shared_files = (
+            {}
+            if prefer_local_cache or offline
+            else shared_expected_files(
+                repo_id,
+                [f for r in requirements_by_quant.values() if r for f in r.expected_files],
+                hf_token,
+                hub_cache,
+            )
+        )
+
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
             key = v.quant.lower()
@@ -3370,6 +3386,11 @@ async def _scanned_variants_answer(
                     missing_is_update = False,
                 )
             pending_drafter = _pending_drafter(requirement, v.quant)
+            linked = (
+                sum(shared_files.get(file.path, 0) for file in requirement.expected_files)
+                if shared_files and requirement is not None and not downloaded
+                else 0
+            )
             return GgufVariantDetail(
                 filename = v.filename,
                 quant = v.quant,
@@ -3388,6 +3409,8 @@ async def _scanned_variants_answer(
                 download_remaining_bytes = (
                     variant_remaining_bytes(repo_id, requirement, repo_cache_dir)
                     if is_partial
+                    else max(1, requirement.download_size_bytes - linked)
+                    if linked
                     else None
                 ),
                 downloaded = downloaded,

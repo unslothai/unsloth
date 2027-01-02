@@ -22,10 +22,15 @@ export async function openPicture(
   current?: () => boolean,
 ): Promise<void> {
   if (typeof source === "function") {
-    const read = await source().catch(() => null);
-    if (current && !current()) return;
-    if (read) take(read);
-    else toast.error("Could not read the image");
+    try {
+      const read = await source();
+      if (!current || current()) take(read);
+    } catch (error) {
+      if (current && !current()) return;
+      toast.error("Could not read the image", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
     return;
   }
   if (!(source instanceof File)) return openLibraryImage(source, take, current);

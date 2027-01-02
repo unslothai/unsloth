@@ -151,6 +151,7 @@ function loadApi(calls: { path: string; init?: RequestInit }[], reply: () => unk
         },
       },
       "@/lib/api-base": { apiUrl: (path: string) => path },
+      "@/lib/download-folder": { requestPlan: () => assert.fail("no plan here") },
       "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
       "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
       "@/lib/unified-memory-load-refusal": { withAllowOversizedLoad: (body: unknown) => body },
@@ -202,7 +203,7 @@ test("the page queues on submit, cancels by id and resumes the queue on mount", 
 
 test("Generate waits for tab recovery, and stale probes cannot change the current view", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.match(page, /const runHeld = recoveringVideo \|\| /);
+  assert.match(page, /const runHeld =\s*recoveringVideo \|\| /);
   assert.equal(page.match(/disabled=\{!canRun \|\| ideas\.writing\}/g)?.length, 2);
   assert.match(page, /getVideoGenerateProgress\(id, signal\)/);
   assert.match(page, /if \(signal\.aborted\) return;\s*if \(recovery\.kind/);

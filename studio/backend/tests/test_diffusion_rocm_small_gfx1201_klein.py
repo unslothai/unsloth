@@ -114,10 +114,54 @@ def test_other_cards_keep_what_they_do(monkeypatch, arch, total_mib):
     assert _planned(monkeypatch) is None
 
 
-def test_a_12gb_card_plans_as_before(monkeypatch):
-    """By the planner's estimate, the int8 DiT does not stay on 12 GB (RX 9070 GRE)."""
-    _card(monkeypatch, total_mib = 12_272)
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
+@pytest.mark.parametrize("total_mib, planned", [(12_272, "int8"), (8_176, "int8"), (6_128, None)])
+def test_a_smaller_card_reads_the_file_and_streams_it(monkeypatch, arch, total_mib, planned):
+    _card(monkeypatch, arch, total_mib)
+    assert _planned(monkeypatch) == planned
+
+
+def test_other_programs_on_a_16gb_card_no_longer_bring_back_the_16_bit_file(monkeypatch):
+    from core.inference import gpu_arbiter, host_pinning
+
+    _card(monkeypatch)
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", 11_000, RX9070_MIB)
+    for name in ("snapshot_device_memory", "settled_snapshot_device_memory"):
+        monkeypatch.setattr(D, name, lambda target, *a, **k: memory)
+    monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *a, **k: False)
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda *a: False)
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {})
+    monkeypatch.setattr(gpu_arbiter, "_chat_occupied", lambda: False)
+    monkeypatch.setattr(gpu_arbiter, "_media_occupied", lambda owner: False)
+    monkeypatch.setattr(gpu_arbiter, "_media_status", lambda owner: None)
+    assert _planned(monkeypatch) == tq.TQ_INT8
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
     assert _planned(monkeypatch) is None
+
+
+@pytest.mark.parametrize("free_mib, policy", [(15_000, "group"), (11_000, "streaming")])
+def test_the_plan_and_the_load_place_the_file_alike(monkeypatch, free_mib, policy):
+    from core.inference.diffusion_rocm_discrete import rocm_hosted_int8_placement
+
+    _card(monkeypatch)
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", free_mib, RX9070_MIB)
+    plan = D.DiffusionBackend()._seeded_pipeline_plan(
+        "int8",
+        _target(),
+        KLEIN[0],
+        _fam(),
+        None,
+        False,
+        repo_id = KLEIN[0],
+        base_local_dir = None,
+        fetch_base = KLEIN[0],
+        device_memory_override = memory,
+    )
+    placed = rocm_hosted_int8_placement(_fam(), _target(), plan)
+    assert placed is not None and placed.offload_policy == policy
+    krea = types.SimpleNamespace(name = "krea-2")
+    streams = not D.plan_keeps_transformer_resident(plan)
+    assert (rocm_hosted_int8_placement(krea, _target(), plan) is None) is streams
 
 
 def test_z_image_stays_off_on_the_small_card(monkeypatch):

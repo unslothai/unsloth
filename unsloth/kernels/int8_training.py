@@ -117,7 +117,7 @@ class Int8TrainingLinear(torch.nn.Linear):
         weight = self.weight
         x2 = x.reshape(-1, x.shape[-1])
         if (
-            x2.shape[0] < _i8._MIN_ROWS
+            x2.shape[0] < _i8._MIN_ROWS * _i8.JOINED[0]
             or x.dtype not in (torch.bfloat16, torch.float16)
             or weight.dtype not in (x.dtype, torch.float32)
             or not x.is_cuda

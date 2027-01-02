@@ -2266,3 +2266,51 @@ def test_a_stream_with_several_outputs_counts_all_of_them(monkeypatch):
     monitor.finish(key)
     [row] = monitor.activity("u", 60, start["sampled_at"])["models"]
     assert (row["settled"], row["output_tokens"], row["unmeasured"]) == (40, 40, False)
+
+
+def test_a_caller_that_holds_the_entries_gets_them_only_when_they_changed(monkeypatch):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    app = FastAPI()
+    app.include_router(inference_route.studio_router)
+    app.dependency_overrides = {get_current_subject: lambda: "alice"}
+    client = TestClient(app)
+
+    def ask(known = None):
+        body = client.get("/monitor", params = {} if known is None else {"known": known}).json()
+        body.pop("server_time")
+        return body
+
+    first = _start(monitor, subject = "alice")
+    monitor.append_reply(first, "one")
+    plain = ask()
+    assert "entries_token" not in plain and "entries_unchanged" not in plain
+
+    held = ask("")
+    token = held.pop("entries_token")
+    assert held.pop("entries_unchanged") is False
+    assert held == plain
+    assert ask(token) == {
+        **plain,
+        "entries": [],
+        "entries_token": token,
+        "entries_unchanged": True,
+    }
+
+    other = _start(monitor, subject = "bob")
+    assert ask(token)["entries_unchanged"] is True
+    app.dependency_overrides = {get_current_subject: lambda: "bob"}
+    assert [row["id"] for row in ask(token)["entries"]] == [other]
+    app.dependency_overrides = {get_current_subject: lambda: "alice"}
+
+    for change in (
+        lambda: monitor.append_reply(first, " two"),
+        lambda: monitor.finish(first),
+        lambda: _start(monitor, subject = "alice"),
+        lambda: monitor.clear(subject = "alice"),
+    ):
+        change()
+        body = ask(token)
+        assert body["entries_unchanged"] is False
+        assert body["entries"] == ask()["entries"]
+        token = body["entries_token"]

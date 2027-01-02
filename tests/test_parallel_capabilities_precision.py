@@ -3,6 +3,7 @@
 
 """The registry refuses float8_training under pp before the split, and lets tp and cp run it. CPU only."""
 
+import dataclasses
 import types
 
 import pytest
@@ -165,6 +166,40 @@ def test_low_precision_training_with_dp_tp_or_cp_is_not_refused(kind):
             types.SimpleNamespace(packing = False),
             cp_backend = "ulysses",
         )
+
+
+@pytest.mark.parametrize("kind", sorted(BUILDERS))
+def test_a_moe_model_under_cp_runs_on_a_low_precision_base_with_lora_only(kind):
+    query = dataclasses.replace(
+        caps.query_from(None, None, BUILDERS[kind]()),
+        trainer = "sft",
+        family = "qwen3_moe",
+        moe = True,
+        cp = 2,
+        cp_backend = "ulysses",
+        torch = (2, 14),
+        compile = "eager",
+        memory = "none",
+        kernels = False,
+        loss = "standard",
+    )
+    assert query.mode == "fp8"
+    if "lora" in kind:
+        for experts in (False, True):
+            for aux in (False, True):
+                caps.check(dataclasses.replace(query, expert_lora = experts, router_aux_loss = aux))
+        return
+    with pytest.raises(NotImplementedError, match = "it runs with LoRA instead of full finetuning"):
+        caps.check(query)
+
+
+def test_a_refused_int8_moe_layout_names_the_16_bit_base_that_runs():
+    query = caps.Query(
+        trainer = "sft", family = "mixtral", moe = True, mode = "fp8", cp = 2, cp_backend = "ulysses"
+    )
+    query = dataclasses.replace(query, torch = (2, 14), attention = "eager")
+    with pytest.raises(NotImplementedError, match = "it runs with a 16-bit base"):
+        caps.check(query)
 
 
 def test_a_float8_request_that_converted_nothing_trains_in_16_bit_and_is_not_refused():

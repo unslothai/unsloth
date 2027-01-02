@@ -10,6 +10,7 @@ import {
   hasAuthToken,
 } from "@/features/auth";
 import { isBackendDownForDesktopUpdate } from "@/lib/desktop-update-activity";
+import { SIDEBAR_SECTIONS_IMPORTED_EVENT } from "../sidebar-layout";
 import {
   PIN_JOURNAL_PREFIX,
   discardUnboundPinEdits,
@@ -63,6 +64,7 @@ export function usePinnedChatsSync(): void {
     window.addEventListener(AUTH_SESSION_STORED_EVENT, reconcileSession);
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", refresh);
+    window.addEventListener(SIDEBAR_SECTIONS_IMPORTED_EVENT, refresh);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     const timer = window.setInterval(refresh, 30_000);
@@ -73,6 +75,7 @@ export function usePinnedChatsSync(): void {
       window.removeEventListener(AUTH_SESSION_STORED_EVENT, reconcileSession);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener(SIDEBAR_SECTIONS_IMPORTED_EVENT, refresh);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
       const clearPending =

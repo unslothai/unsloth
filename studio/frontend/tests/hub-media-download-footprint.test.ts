@@ -82,6 +82,7 @@ test("companions are the uncached plan entries beyond the checkpoint", async () 
     gguf_filename: "q5.gguf",
     model_kind: "gguf",
     hf_token: "hf_x",
+    download_dir: "",
   });
 
   planBody = plan([entry(GGUF_REPO, GGUF_BYTES + 7, true)]);

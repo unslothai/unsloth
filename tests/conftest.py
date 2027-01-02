@@ -55,6 +55,9 @@ import warnings
 
 import pytest
 
+# Imported under both names.
+pytest.register_assert_rewrite("tests._cp_tp_rl_runs", "_cp_tp_rl_runs")
+
 # Else model loads hit Hugging Face's limit of 500 requests in 5 minutes.
 os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
@@ -70,6 +73,11 @@ def _tests_package_origin() -> str | None:
     import importlib.machinery
     spec = importlib.machinery.PathFinder.find_spec("tests", list(sys.path))
     return getattr(spec, "origin", None)
+
+
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
 
 
 @pytest.hookimpl(tryfirst = True)
@@ -129,6 +137,18 @@ def pytest_runtest_teardown(item, nextitem):
     ):
         return result
     sys.path[:] = [p for p in sys.path if p in before]
+
+
+_DYNAMO_RULES = [None]
+
+
+@pytest.fixture(autouse = True)
+def _dynamo_rules_come_from_the_real_torch():
+    """Built under a mocked torch function, the rules keep the mock as a torch op for every later test."""
+    rules = getattr(sys.modules.get("torch._dynamo.trace_rules"), "get_torch_obj_rule_map", None)
+    if hasattr(rules, "cache_clear") and rules() is not _DYNAMO_RULES[0]:
+        rules.cache_clear()
+        _DYNAMO_RULES[0] = rules()
 
 
 @pytest.fixture(autouse = True)
@@ -288,7 +308,7 @@ def _unsloth_env() -> dict:
     return {
         name: value
         for name, value in os.environ.items()
-        if name.startswith("UNSLOTH_") and name not in _ENV_SET_BY_IMPORTS
+        if name.startswith(("UNSLOTH_", "ACCELERATE_")) and name not in _ENV_SET_BY_IMPORTS
     }
 
 
@@ -304,7 +324,8 @@ def _a_test_leaves_no_unsloth_env(request):
             os.environ[name] = before[name]
         else:
             del os.environ[name]
-    named = [name for name in changed if name not in _ENV_SET_BY_LOADS]
+    # Transformers 4's TrainingArguments leaves ACCELERATE_MIXED_PRECISION = bf16 for every later trainer.
+    named = [n for n in changed if n not in _ENV_SET_BY_LOADS and not n.startswith("ACCELERATE_")]
     if named:
         left = ", ".join(f"{name}={after.get(name)}" for name in named)
         warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
@@ -326,7 +347,10 @@ _DEVICE_ROUTE_ENV = (
     "CUDA_VISIBLE_DEVICES",
     "ZE_AFFINITY_MASK",
 )
-_DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
+
+
+def _device_route() -> dict:
+    return {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
 
 
 def device_route_changes(
@@ -350,15 +374,14 @@ def device_route_changes(
 
 @pytest.hookimpl(hookwrapper = True)
 def pytest_make_collect_report(collector):
+    before = _device_route()  # a conftest.py below may have set one by now
     outcome = yield
     if not isinstance(collector, pytest.Module):
         return
-    changed = device_route_changes(
-        _DEVICE_ROUTE_AT_START, {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
-    )
+    changed = device_route_changes(before, _device_route())
     if not changed:
         return
-    for name, value in _DEVICE_ROUTE_AT_START.items():
+    for name, value in before.items():
         if value is None:
             os.environ.pop(name, None)
         else:
@@ -372,8 +395,19 @@ def pytest_make_collect_report(collector):
     )
 
 
+def skip_on_request_runs(config, items):
+    """CI passes an -m of its own, which replaces the `not slow` of pyproject.toml."""
+    expression = config.getoption("markexpr")
+    if "slow" in expression or "on_request" in expression:
+        return
+    for item in items:
+        if item.get_closest_marker("on_request"):
+            item.add_marker(pytest.mark.skip(reason = "on request: -m 'slow or not slow'"))
+
+
 @pytest.hookimpl(trylast = True)
 def pytest_collection_modifyitems(config, items):
+    skip_on_request_runs(config, items)
     from shard_split import select
     from xdist_group_check import check
 
@@ -535,6 +569,16 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 
 
 _apply_upstream_import_fixes_for_tests()
+
+
+def _avx2_gets_its_own_compile_cache() -> None:
+    """Loops cached for AVX512 skip elements on AVX2. Only Unsloth's CPU path asks for this; the tests load the GPU path."""
+    fixes = sys.modules.get("unsloth.import_fixes")
+    if fixes is not None:
+        fixes.separate_avx2_compile_cache()
+
+
+_avx2_gets_its_own_compile_cache()
 
 
 def _torchao_lost_a_class_of_peft() -> bool:

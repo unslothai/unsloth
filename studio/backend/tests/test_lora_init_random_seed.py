@@ -122,6 +122,66 @@ def test_vision_lora_targets(peft_calls, kwargs, expected):
     assert call["finetune_mlp_modules"] is False
 
 
+@pytest.fixture
+def audio_calls(peft_calls):
+    import torch
+    def run(**switches):
+        t = tmod.UnslothTrainer()
+        t.is_audio_vlm = True
+        t.model = torch.nn.ModuleDict(
+            {
+                name: torch.nn.ModuleDict({"q_proj": torch.nn.Linear(2, 2)})
+                for name in ("vision_tower", "audio_tower", "language_model")
+            }
+        )
+        t.model.config = types.SimpleNamespace()
+        assert t.prepare_model_for_training(**switches), t.training_progress.error
+        return peft_calls[-1]
+
+    return run
+
+
+def test_audio_run_without_the_switch_keeps_its_target_modules(audio_calls):
+    call = audio_calls(target_modules = ["all-linear"], finetune_vision_layers = False)
+    assert call["target_modules"] == "all-linear"
+    assert audio_calls()["target_modules"] == _DEFAULT_TARGETS
+    assert not {"finetune_audio_layers", "exclude_modules"} & set(call)
+
+
+def test_audio_switches_all_on_change_nothing(audio_calls):
+    for targets in (["all-linear"], ["q_proj"]):
+        old = audio_calls(target_modules = targets)
+        assert audio_calls(target_modules = targets, finetune_audio_layers = True) == old
+
+
+@pytest.mark.parametrize("part", ["vision", "audio", "language"])
+def test_an_audio_run_leaves_out_the_part_that_is_off(audio_calls, part):
+    import re
+
+    call = audio_calls(
+        target_modules = [],
+        **{"finetune_audio_layers": True, f"finetune_{part}_layers": False},
+    )
+    assert call["target_modules"] is None and call["finetune_audio_layers"] is True
+    left_out = {
+        name
+        for name in ("vision_tower.q_proj", "audio_tower.q_proj", "language_model.q_proj")
+        if re.fullmatch(call["exclude_modules"], name)
+    }
+    assert [name.split("_")[0] for name in left_out] == [part]
+
+
+def test_an_audio_run_with_a_list_drops_the_modules_that_are_off(audio_calls):
+    call = audio_calls(
+        target_modules = ["q_proj", "up_proj"],
+        finetune_audio_layers = True,
+        finetune_mlp_modules = False,
+    )
+    assert call["target_modules"] == ["q_proj"] and call["exclude_modules"] is None
+    # The list picks by name in every part, so the family filters of core stay out of it.
+    assert call["finetune_audio_layers"] is False and call["finetune_mlp_modules"] is True
+
+
 @pytest.mark.parametrize("checkpointing", ["none", "unsloth"])
 @pytest.mark.parametrize("language", [True, False])
 def test_vision_only_lora_keeps_a_gradient_for_chats_without_pictures(

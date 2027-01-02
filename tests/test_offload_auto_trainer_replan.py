@@ -206,6 +206,9 @@ class _Layer:
     def modules(self):
         return [self, self.base]
 
+    def parameters(self):
+        return []
+
 
 class _Model:
     config = None
@@ -216,6 +219,9 @@ class _Model:
 
     def parameters(self):
         return []
+
+    def named_parameters(self):
+        return [(f"p{i}", p) for i, p in enumerate(self.parameters())]
 
     def modules(self):
         return [self]
@@ -543,7 +549,7 @@ def test_layer_devices_counts_layers_whose_gguf_blocks_are_in_host_ram():
     import torch
     from torch import nn
 
-    ns = {}
+    ns = {"__name__": "unsloth.models._utils", "__package__": "unsloth.models"}
     node = next(
         n
         for n in ast.parse(SRC).body

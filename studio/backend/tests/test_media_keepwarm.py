@@ -67,6 +67,7 @@ def media(monkeypatch):
         monkeypatch.setattr(tracker, "seen", None)
         monkeypatch.setattr(tracker, "was_busy", False, raising = False)
         monkeypatch.setattr(tracker, "completed", None, raising = False)
+        monkeypatch.setattr(tracker, "pool_used", False, raising = False)
     monkeypatch.setattr(mk, "_LOAD_ORIGINS", {})
     return engines
 
@@ -441,6 +442,175 @@ def test_a_failing_unload_does_not_stop_the_other_backend(media, monkeypatch):
     _step()
     _step(*_BOTH)
     assert media[arb.VIDEO].unloads == 1
+
+
+@pytest.fixture
+def mac(media, monkeypatch):
+    """A Mac whose pool keeps 10 GiB; the step itself is the real one."""
+    import types
+
+    import core.inference.diffusion_gc_settle as settle
+
+    pool = types.SimpleNamespace(kept = 10 << 30, emptied = 0, busy = False, available = True)
+
+    def _empty():
+        pool.emptied += 1
+        pool.kept = 0
+
+    torch = types.SimpleNamespace(
+        backends = types.SimpleNamespace(
+            mps = types.SimpleNamespace(is_available = lambda: pool.available)
+        ),
+        mps = types.SimpleNamespace(
+            empty_cache = _empty, driver_allocated_memory = lambda: pool.kept + (17 << 30)
+        ),
+        device = lambda kind: types.SimpleNamespace(type = kind),
+        zeros = lambda *_a, **_k: types.SimpleNamespace(cpu = lambda: None),
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(settle, "_BUSY", [lambda: lambda: pool.busy])
+    monkeypatch.delitem(sys.modules, "core.inference.diffusion_gguf_dense_cache", raising = False)
+    monkeypatch.delitem(sys.modules, "core.inference.diffusion_segment", raising = False)
+    monkeypatch.setattr(settings, "get_media_auto_unload_idle_seconds", lambda: 0)
+    return pool
+
+
+def _draw(owner = arb.DIFFUSION):
+    asyncio.run(mk.begin_request(owner))
+    mk.end_request(owner)
+
+
+def test_the_kept_mac_memory_goes_back_once_per_pause(mac):
+    _step(*_BOTH)
+    assert mac.emptied == 0  # nothing was drawn: PyTorch is not touched
+    _draw()
+    _step()
+    assert mac.emptied == 0
+    _step(*_BOTH)
+    _step(*_BOTH)
+    assert mac.emptied == 1
+    _draw(arb.VIDEO)
+    _step(*_BOTH)
+    assert mac.emptied == 2
+
+
+def test_pictures_in_a_row_keep_the_mac_memory(mac):
+    for _ in range(5):
+        _draw()
+        _step()
+    assert mac.emptied == 0
+
+
+def test_the_mac_memory_stays_while_something_runs(mac):
+    _draw(arb.VIDEO)
+    mac.busy = True  # a clip or a load, after its request has ended
+    _step(*_BOTH)
+    mac.busy = False
+    _step()
+    assert mac.emptied == 0  # the minute starts when it was last seen busy
+
+    asyncio.run(mk.begin_request(arb.DIFFUSION))
+    _step(*_BOTH)
+    assert mac.emptied == 0
+    mk.end_request(arb.DIFFUSION)
+
+    with mk._TRACKERS[arb.VIDEO].gate:  # a model swap
+        _step(*_BOTH)
+    assert mac.emptied == 0
+    _step(*_BOTH)
+    assert mac.emptied == 1
+
+
+def test_the_mac_memory_stays_while_the_mask_finder_runs(mac, monkeypatch):
+    import threading
+    import types
+
+    lock = threading.Lock()
+    segment = types.SimpleNamespace(_segmenter = types.SimpleNamespace(_run_lock = lock))
+    monkeypatch.setitem(sys.modules, "core.inference.diffusion_segment", segment)
+    _draw()
+    with lock:
+        _step(*_BOTH)
+        assert mac.emptied == 0
+    _step(*_BOTH)
+    assert mac.emptied == 1 and not lock.locked()
+
+
+def test_a_background_copy_and_the_mac_memory_step_exclude_each_other(mac, monkeypatch):
+    import threading
+
+    import core.inference.diffusion_gc_settle as settle
+
+    class _Backend:
+        def __init__(self):
+            self._generate_lock = threading.Lock()
+
+        def busy(self):
+            return self._generate_lock.locked()
+
+    backend, seen = _Backend(), []
+    monkeypatch.setattr(settle, "_BUSY", [])
+    settle.register_busy(backend.busy)
+    real = sys.modules["torch"].mps.empty_cache
+
+    def _empty():
+        seen.append(backend._generate_lock.locked())
+        real()
+
+    monkeypatch.setattr(sys.modules["torch"].mps, "empty_cache", _empty)
+    _draw()
+    # The copy takes its turn right after the busy check.
+    with monkeypatch.context() as patch:
+        patch.setattr(settle, "_busy", lambda: False)
+        with backend._generate_lock:
+            _step(*_BOTH)
+    assert seen == []
+    _step(*_BOTH)
+    assert seen == [True]
+    assert not backend._generate_lock.locked()
+
+
+def test_the_low_memory_step_does_not_empty_the_mac_memory_twice(mac, monkeypatch):
+    import types
+
+    freed = [3 << 30]
+    dense = types.SimpleNamespace(release_if_tight = lambda _reason: freed[0])
+    monkeypatch.setitem(sys.modules, "core.inference.diffusion_gguf_dense_cache", dense)
+    _draw()
+    _step(*_BOTH)
+    freed[0] = 0
+    _step(*_BOTH)
+    assert mac.emptied == 0
+    _draw()
+    _step(*_BOTH)
+    assert mac.emptied == 1
+
+
+@pytest.mark.parametrize(
+    "platform, available", [("linux", True), ("win32", True), ("darwin", False)]
+)
+def test_only_a_mac_with_a_gpu_empties_the_pool(mac, monkeypatch, platform, available):
+    monkeypatch.setattr(sys, "platform", platform)
+    mac.available = available
+    _draw()
+    _step(*_BOTH)
+    assert mac.emptied == 0
+
+
+def test_a_request_waits_for_the_mac_memory_to_go_back(mac, monkeypatch):
+    seen = []
+    real = sys.modules["torch"].mps.empty_cache
+
+    def _empty():
+        seen.append([tracker.gate.locked() for tracker in mk._TRACKERS.values()])
+        real()
+
+    monkeypatch.setattr(sys.modules["torch"].mps, "empty_cache", _empty)
+    _draw()
+    _step(*_BOTH)
+    assert seen == [[True, True]]
+    assert not any(tracker.gate.locked() for tracker in mk._TRACKERS.values())
 
 
 def test_an_unimported_backend_is_not_imported_to_check_it(monkeypatch):

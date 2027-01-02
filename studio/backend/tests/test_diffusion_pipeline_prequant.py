@@ -392,6 +392,52 @@ def test_a_baked_lora_keeps_the_dense_path(monkeypatch):
     assert _settle(backend, loras = [("adapter", 0.0)]) == "fp8"
 
 
+@pytest.mark.parametrize("asked", [None, "int8"])
+@pytest.mark.parametrize(
+    "free_gib, on_disk, seeded", [(8, False, True), (8, True, False), (40, False, True)]
+)
+def test_a_small_disk_never_swaps_the_hosted_file_for_the_larger_release(
+    monkeypatch, asked, free_gib, on_disk, seeded
+):
+    import core.inference.diffusion_auto_policy as policy
+    import core.inference.diffusion_transformer_quant as quant
+
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", policy.resolve_dense_quant_candidate)
+    monkeypatch.setattr(quant, "dense_transformer_supported", lambda _t: True)
+    monkeypatch.setattr(quant, "select_transformer_quant_scheme", lambda *_a, **_k: "int8")
+    monkeypatch.setattr(pqmod, "usable_prequant_source", lambda *_a, **_k: object())
+    monkeypatch.setattr(pqmod, "prequant_checkpoint_cached", lambda *_a, **_k: False)
+    monkeypatch.setattr(policy, "_hf_cache_free_mib", lambda: free_gib * 1024)
+    monkeypatch.setattr(backend, "_released_transformer_on_disk", lambda *_a: on_disk)
+    assert _settle(backend, transformer_quant = asked) == ("int8" if seeded else None)
+
+
+@pytest.mark.parametrize("cached, picked", [("fp8", "fp8"), (None, "int8")])
+def test_a_small_disk_loads_the_hosted_file_it_already_has(monkeypatch, cached, picked):
+    import core.inference.diffusion_auto_policy as policy
+    import core.inference.diffusion_transformer_quant as quant
+
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", policy.resolve_dense_quant_candidate)
+    monkeypatch.setattr(quant, "dense_transformer_supported", lambda _t: True)
+    monkeypatch.setattr(
+        quant, "select_transformer_quant_scheme", lambda _target, requested, **_k: requested
+    )
+    monkeypatch.setattr(quant, "auto_scheme_candidates", lambda *_a, **_k: ("int8", "fp8"))
+    monkeypatch.setattr(
+        pqmod,
+        "usable_prequant_source",
+        lambda _fam, scheme, **_k: types.SimpleNamespace(kind = "repo", scheme = scheme),
+    )
+    monkeypatch.setattr(
+        pqmod, "prequant_checkpoint_cached", lambda source, **_k: source.scheme == cached
+    )
+    monkeypatch.setattr(policy, "_hf_cache_free_mib", lambda: 8 * 1024)
+    monkeypatch.setattr(backend, "_released_transformer_on_disk", lambda *_a: False)
+    assert _settle(backend) == picked
+
+
 LORA = [("adapter", 0.8)]
 
 
@@ -1695,6 +1741,19 @@ def test_an_offline_uncompilable_pick_keeps_a_cached_seed_without_released_shard
         DiffusionBackend, "_released_transformer_cached", staticmethod(lambda _base: True)
     )
     assert _settle(backend, local_files_only = True) is None
+
+
+def test_released_transformer_cached_knows_the_flux3_manifest(tmp_path, monkeypatch):
+    snapshot = tmp_path / "models--unsloth--flux-3-image-klein" / "snapshots" / ("a" * 40)
+    (snapshot / "transformer").mkdir(parents = True)
+    (snapshot / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
+    monkeypatch.setattr(
+        DiffusionBackend, "_hub_cache_repo_dirs", staticmethod(lambda _r: [tmp_path])
+    )
+    monkeypatch.setattr(DiffusionBackend, "_live_snapshot_dir", staticmethod(lambda _d: snapshot))
+    assert not DiffusionBackend._released_transformer_cached("unsloth/flux-3-image-klein")
+    (snapshot / "modular_model_index.json").write_text("{}")
+    assert DiffusionBackend._released_transformer_cached("unsloth/flux-3-image-klein")
 
 
 def test_released_transformer_cached_reads_the_transformer_folder(tmp_path):

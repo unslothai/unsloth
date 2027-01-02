@@ -85,6 +85,11 @@ export const nl = {
     lensMagnify: "Vergroten",
     lensShrink: "Verkleinen",
   },
+  savedFile: {
+    copy: "Kopie opgeslagen in {folder}",
+    named: "{name} opgeslagen in {folder}",
+    many: "{count} bestanden opgeslagen in {folder}",
+  },
   linkMenu: {
     openInBrowser: "Openen in Unsloth-browser",
     openExternal: "Openen in externe browser",
@@ -228,6 +233,7 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    pickGone: "{model} is nu niet beschikbaar. Kies een ander model voor deze bewerking.",
     notExtended: "Afbeelding kon niet worden uitgebreid",
     notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
     notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",
@@ -501,9 +507,15 @@ export const nl = {
       "Als je een link in een nieuw tabblad opent met ⌘ of Ctrl, wordt deze weergegeven in plaats van op de achtergrond geopend.",
     switchToNewTabsNative:
       "In de desktopapp worden nieuwe tabbladen altijd op de voorgrond geopend.",
-    blockAdsSetting: "Advertenties blokkeren",
+    blockAdsSetting: "Advertenties en trackers blokkeren",
     blockAdsSettingDescription:
-      "Pagina's slaan bekende advertentie-, pop-up- en omleidingsservers over (EasyList). Zet dit uit als een site niet werkt.",
+      "Pagina's in de ingebouwde browser slaan bekende advertentie-, tracking- en pop-upservers over. Zet dit uit als een site niet werkt.",
+    blockHarmfulSetting: "Schadelijke sites blokkeren",
+    blockHarmfulSettingDescription:
+      "Pagina's in de ingebouwde browser kunnen geen servers bereiken die bekendstaan om malware of valse inlogpagina's.",
+    blockHarmfulOffTitle: "Blokkeren van schadelijke sites uitzetten?",
+    blockHarmfulOffDescription:
+      "Pagina's in de ingebouwde browser kunnen dan laden van servers die bekendstaan om malware of valse inlogpagina's.",
     defaultZoomSetting: "Standaardzoom",
     defaultZoomSettingDescription:
       "Hoe groot pagina's worden weergegeven als ze openen. Als je de zoom van een pagina opnieuw instelt, wordt deze waarde weer gebruikt.",
@@ -1254,6 +1266,13 @@ export const nl = {
       "Een ander Unsloth-model, zoals het spraakmodel, gebruikt het geheugen van de videokaart. Haal het uit het geheugen of voer het uit op de CPU en laad daarna het chatmodel opnieuw.",
     reloadDescription:
       "Het geheugen van de videokaart is weer vrij, maar een deel van het model staat nog in het werkgeheugen. Laad het model opnieuw om de volle snelheid terug te krijgen.",
+    pictureTitle: "Afbeeldingen zijn nu traag",
+    pictureDescription:
+      "Een ander programma gebruikt het geheugen van de videokaart, waardoor er {mib} MiB ontbreekt om daar afbeeldingen te lezen. Sluit het en de volgende afbeelding gaat weer snel.",
+    pictureOwnDescription:
+      "Een ander Unsloth-model gebruikt het geheugen van de videokaart, waardoor er {mib} MiB ontbreekt om daar afbeeldingen te lezen. Haal het uit het geheugen en de volgende afbeelding gaat weer snel.",
+    pictureNoRoomDescription:
+      "Het deel van dit model dat afbeeldingen leest, past niet naast het model op de videokaart: er ontbreekt {mib} MiB. De processor leest ze nu.",
   },
   chatMenu: {
     more: "Chatopties",
@@ -1420,6 +1439,7 @@ export const nl = {
     cancel: "Annuleren",
     close: "Sluiten",
     delete: "Verwijderen",
+    remove: "Verwijderen",
     discard: "Verwerpen",
     done: "Gereed",
     error: "Fout",
@@ -2710,6 +2730,7 @@ export const nl = {
     },
     sandbox: {
       title: "Beveiliging",
+      turnOff: "Uitzetten",
       description:
         "Of toolaanroepen voor Python en Terminal op deze computer in een OS-sandbox worden uitgevoerd.",
       docs: "Documentatie",
@@ -2818,6 +2839,23 @@ export const nl = {
       trustedFoldersAdd: "Map toevoegen",
       trustedFoldersChooseTitle: "Kies een vertrouwde map",
       trustedFoldersInvalidPathError: "Mappen waarvan het pad regeleinden of voorloop- of volgspaties bevat, kunnen niet worden toegevoegd.",
+      modelChecks: {
+        title: "Modelcontroles",
+        gguf: {
+          label: "GGUF-chatsjablonen controleren",
+          description: "Zoekt voordat een GGUF laadt naar opdrachten die in de chatsjabloon verborgen zijn en naar bestanden die achter de gewichten verborgen zijn.",
+          offTitle: "GGUF-controle uitzetten?",
+          offDescription: "Verdachte GGUF-bestanden worden dan zonder waarschuwing geladen. Een schadelijke chatsjabloon kan een model opdrachten laten uitvoeren via zijn tools.",
+        },
+        remoteCode: {
+          label: "Eigen modelcode controleren",
+          description: "Scant de Python-code die sommige safetensors-modellen nodig hebben (trust_remote_code) voordat die kan draaien.",
+          offTitle: "Controle van eigen code uitzetten?",
+          offDescription: "Schadelijke code wordt dan niet meer gemeld of geblokkeerd en kan op deze computer alles doen wat u kunt. Unsloth vraagt het nog steeds voordat het de code van een model uitvoert.",
+        },
+        loadError: "Kon de modelcontroles niet laden.",
+        saveError: "Kon de modelcontroles niet opslaan.",
+      },
       network: {
         title: "Netwerk",
         modeLabel: "Wat het model mag bereiken",
@@ -2893,9 +2931,7 @@ export const nl = {
       downloadingAllLogs: "Logboeken inpakken...",
       exportMaskedNote:
         "Inloggegevens worden in de geëxporteerde bestanden gemaskeerd. Van zeer grote logboeken worden alleen de recentste regels bewaard en sommige logboeken kunnen volledig worden weggelaten; zie EXPORT_WARNINGS.txt in het archief.",
-      downloadedTo: "Opgeslagen in {path}",
       downloadedToBrowser: "Download gestart.",
-      showInFolder: "Weergeven in map",
       openLogsFolder: "Logboekmap openen",
       openLogsFolderFailed: "Kan de logboekmap niet openen.",
       exportFailed: "Kan de logboeken niet downloaden.",
@@ -3283,7 +3319,7 @@ export const nl = {
           "Een GGUF ophalen die in een API-verzoek wordt genoemd en nog niet is gedownload. Iedereen met een API-sleutel kan dan schijfruimte en bandbreedte gebruiken.",
         idleUnload: "Automatisch ontladen bij inactiviteit",
         idleUnloadDescription:
-          "VRAM vrijmaken na dit aantal seconden inactiviteit. 0 houdt het model geladen, minimaal 60.",
+          "VRAM vrijmaken na dit aantal seconden inactiviteit. Het volgende bericht laadt het model opnieuw. 0 houdt het model geladen, minimaal 60.",
         idleSecondsAriaLabel:
           "Seconden tot automatisch ontladen bij inactiviteit",
         mediaEnable: "Afbeeldings- en videomodel wisselen per verzoek",
@@ -3297,8 +3333,6 @@ export const nl = {
           "Seconden tot automatisch ontladen bij inactiviteit voor afbeelding en video",
         mediaIdlePaused:
           "Gepauzeerd zolang Model in GPU-geheugen houden aan staat.",
-        idleNeedsEnable: "Schakel eerst Model wisselen per verzoek in.",
-        idleActiveViaEnv: "Actief via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Kan de instellingen voor automatisch van model wisselen niet laden.",
         saveError:
@@ -3646,18 +3680,20 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
+        enableFast: "Snelle generatie inschakelen",
         confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
           "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
         modelTitle: "Dit model heeft PyTorch nodig",
-        modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
+        modelDescription:
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. De GGUF-versie werkt zonder.",
         modelDescriptionNoGguf:
-          "PyTorch neemt 5 GB schijfruimte in. Dit model heeft geen GGUF-versie.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. Dit model heeft geen GGUF-versie.",
         useGguf: "GGUF gebruiken",
-        installPyTorch: "PyTorch installeren",
+        install: "Installeren",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
       },
@@ -4298,7 +4334,7 @@ export const nl = {
         keepResident: "Model in GPU-geheugen houden",
         keepResidentDescription: "Tussen prompts in VRAM blijven.",
         keepResidentHint:
-          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden.",
+          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden. Windows kan het model nog steeds naar het RAM verplaatsen als de pc in slaapstand gaat.",
         noRamReserve: "Geen systeem-RAM reserveren voor het model",
         noRamReserveDescription:
           "Minder host-RAM vasthouden voor modelgewichten.",
@@ -6020,13 +6056,13 @@ export const nl = {
       streaming: {
         label: "Streamen inschakelen",
         description:
-          "Hugging Face-tekstdatasets streamen in plaats van ze te downloaden.",
+          "Lees tekstdatasets van Hugging Face of uit lokale bestanden tijdens het trainen, in plaats van eerst alle gegevens te downloaden of voor te bereiden.",
         unavailable: "Streamen niet beschikbaar. Zo schakel je het in:",
         completionsUnavailable:
           "Niet beschikbaar terwijl het streamen van datasets is ingeschakeld.",
         blockers: {
           source:
-            "Gebruik een Hugging Face-dataset (geen lokale upload of S3-bron).",
+            "Gebruik een Hugging Face-dataset of een lokale dataset (geen S3-bron).",
           maxSteps:
             "Stel Max. stappen > 0 in — gestreamde datasets hebben geen bekende lengte.",
           trainOnCompletions: "Schakel “Alleen assistentaanvullingen” uit.",
@@ -6069,6 +6105,17 @@ export const nl = {
       endPlaceholder: "Einde",
       clear: "Wissen",
       dropFileOrClick: "Sleep een bestand hierheen of klik om te uploaden",
+      addLocalLabel: "Lokaal bestand of lokale map gebruiken",
+      dropOrChoose: "Sleep of kies een bestand of map",
+      inPlaceDetails:
+        "Wordt gebruikt waar het staat, zonder kopie en ongeacht de grootte. PDF, DOCX en TXT zijn geen datasets die klaar zijn voor training; zet ze eerst om in Learning Recipes.",
+      chooseFolder: "Map kiezen",
+      chooseTitle: "Kies een dataset",
+      chooseConfirm: "Kiezen",
+      chooseEvalFile: "Evaluatiebestand kiezen",
+      chooseLargeFile: "Kies {file} hier om het zonder kopie te gebruiken.",
+      datasetAdded: "Dataset toegevoegd",
+      usedInPlace: "{file} wordt gebruikt waar het staat. Er is niets gekopieerd.",
       uploadDetails: "Uploaddetails",
       uploadDetailsTooltip:
         "Maximaal {limit} per bestand. PDF, DOCX en TXT zijn geen datasets die klaar zijn voor training, dus converteer ze eerst in Learning Recipes.",
@@ -6277,6 +6324,7 @@ export const nl = {
         "Dropout-kans voor LoRA-lagen om overfitting te verminderen.",
       visionLayers: "Visielagen",
       languageLayers: "Taallagen",
+      audioLayers: "Audiolagen",
       attentionModules: "Attention-modules",
       mlpModules: "MLP-modules",
       targetModules: "Doelmodules",
@@ -6444,6 +6492,10 @@ export const nl = {
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        audioLoraTargetRequired:
+          "Niets om te trainen. Zet taal- of audiolagen aan, en attention- of MLP-modules.",
+        imageLoraTargetRequired:
+          "Niets om te trainen. Zet visie- of taallagen aan, en attention- of MLP-modules.",
         cptLoraTargetRequired:
           "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:
@@ -7146,6 +7198,7 @@ export const nl = {
       descriptionPlaceholder: "{{char}} is een gepensioneerde vuurtorenwachter die...",
       greetings: "Begroetingen",
       greetingsHint: "Hoe een nieuwe chat begint.",
+      greetingsOpenWith: "Nieuwe chats beginnen met ‘{greeting}’. Met de pijlen eronder wissel je naar de andere.",
       mainGreeting: "Hoofd",
       alternateGreeting: "Alt {number}",
       addGreeting: "Begroeting toevoegen",
@@ -8015,6 +8068,7 @@ export const nl = {
         "{count} wordt toegevoegd zodra een model is geladen dat ze kan lezen.",
       openFilesFailed: "Kan de bestanden niet openen",
       editImageFailed: "Kan de afbeelding niet openen om te bewerken",
+      notChatModel: "{name} is geen chatmodel",
       speechModel: "{name} is een spraakmodel",
       speechModelDescription: "Kies het in het modelmenu op de pagina Audio.",
       noMediaLink:
@@ -8327,6 +8381,7 @@ export const nl = {
     filesIntro: "Python-bestanden die op je computer kunnen worden uitgevoerd als je doorgaat:",
     nothingFlagged:
       "Onze automatische scanner heeft geen verdachte bestanden gevonden, maar controleer het zelf nog even.",
+    notChecked: "Deze code is niet gecontroleerd, omdat de controle van eigen code uit staat in Instellingen > Beveiliging.",
     unscannedTitle: "Modelbestanden konden niet worden gescand",
     unscannedBody: "{model} bevat pickle-gewichten, die bij het laden code kunnen uitvoeren, en er is geen malwarescan voor beschikbaar. Het kan daarom niet worden geladen. {note}",
     unscannedIntro: "Bestanden die niet konden worden gescand:",
@@ -9023,7 +9078,7 @@ export const nl = {
       mtpPartialOffload:
         "Met MTP aan zou een deel van dit model op de CPU moeten draaien, waar de extra status van MTP meer kost dan het draften oplevert. Daarom heeft Auto het voor deze laadbeurt uitgeschakeld. Maak op de GPU ruimte voor alle lagen om het terug te krijgen, of kies MTP in Instellingen om het af te dwingen.",
       drafterNoVram:
-        "Dit model past in het VRAM, maar de bijbehorende {drafter}-drafter niet. Daarom heeft Auto je contextvenster behouden en {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen, met een kleinere context.",
+        "Het VRAM heeft naast dit model en de context geen ruimte voor de {drafter}-drafter. Daarom heeft Auto je contextvenster behouden en {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen, met een kleinere context.",
       drafterMoeSpill:
         "Een deel van de experts van dit model draait al vanuit het systeem-RAM, en het VRAM van de {drafter}-drafter zou er nog meer daarheen verplaatsen, waardoor decoderen trager wordt dan zonder. Auto heeft {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen.",
       runtimeError:
@@ -10124,6 +10179,10 @@ export const nl = {
       localCounting: "Controleren welke bestanden bij dit model horen…",
       localFiles: "Bestanden die worden verwijderd: {count} ({size})",
       localKept: "Hoort niet bij dit model en blijft in de map: {names}",
+      foreign: "Deze map bevat ook bestanden die niet van Unsloth komen: {names}. Die worden ook verwijderd.",
+      foreignMore: "{names} en nog {count}",
+      foreignFolder: "{name} (map, {count} bestanden)",
+      foreignFolderOne: "{name} (map, 1 bestand)",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",
@@ -10132,8 +10191,11 @@ export const nl = {
       deleteAll: "Alle {count} verwijderen",
       folder: "Map: {path}",
       reclaimed: "Maakt {size} schijfruimte vrij.",
+      ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
+      unread: "Unsloth kan {path} nu niet lezen. Een model daar heeft deze bestanden misschien nodig.",
+      ownFiles: "{names} staat in een van je eigen mappen. Unsloth telt het ook niet meer mee als je die map uit de modelmappen verwijdert.",
     },
     transport: {
       title: "Andere overdrachtsmodus",

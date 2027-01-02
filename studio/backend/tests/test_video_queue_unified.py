@@ -861,3 +861,156 @@ def test_another_account_clearing_its_gallery_keeps_this_accounts_outcome(client
     mine = client.get(progress, params = {"video_id": first["video_id"]}).json()
     assert mine["phase"] == "completed" and mine["video"]["id"] == first["video_id"]
     backend.gate.set()
+
+
+def _ltx(
+    backend,
+    repo = "unsloth/LTX-2.3-GGUF",
+    family = "Lightricks/LTX-2",
+    adapters = (),
+    **extra,
+):
+    from core.inference import video_lora
+    from core.inference.video_families import detect_video_family
+
+    pipe = SimpleNamespace()
+    setattr(pipe, video_lora.LORAS_BAKED_ATTR, bool(adapters))
+    setattr(pipe, video_lora.BAKED_SPECS_ATTR, tuple(adapters))
+    fields = {"h3_task": None, "engine": "diffusers", **extra}
+    backend._state = SimpleNamespace(
+        family = detect_video_family(family), repo_id = repo, pipe = pipe, **fields
+    )
+
+
+def _queue_chat(prompt) -> str:
+    from models.inference import VideoJobCreateRequest
+
+    body = VideoJobCreateRequest(prompt = prompt)
+    job = asyncio.run(video_routes._create_or_queue_chat_video(body, "test-user"))
+    assert job.status == "queued"
+    return job.id
+
+
+def test_a_clip_queued_from_chat_or_an_app_never_renders_on_a_model_loaded_since(
+    client, backend, prompts
+):
+    _ltx(backend)
+    running = _busy(client, backend)
+    waiting = [_queue(client, "from an app")["id"], _queue_chat("from the chat")]
+    page = client.post(PAGE, json = {"prompt": "from the page"}).json()["video_id"]
+    _finish_running(client, backend, running)
+    wan = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+    _ltx(backend, wan, wan)
+    for _ in range(3):
+        assert _drain() is True
+    assert [row["prompt"] for row in prompts] == ["running"]
+    settled = [client.get(f"/v1/videos/{video_id}").json() for video_id in waiting]
+    [message] = {job["error"]["message"] for job in settled}
+    assert "The video model changed while this clip was queued" in message
+    assert f"It was queued for unsloth/LTX-2.3-GGUF, and {wan} is loaded now." in message
+    assert {(job["status"], job["error"]["code"]) for job in settled} == {
+        ("failed", "queued_model_changed")
+    }
+    shown = {job["video_id"]: job["error"] for job in client.get(QUEUE).json()["jobs"]}
+    assert shown == dict.fromkeys([*waiting, page], message)
+
+    running = _busy(client, backend, "on the new model")
+    after = _queue(client, "queued for the new model")
+    _finish_running(client, backend, running)
+    _drain()
+    assert _wait_terminal(client, after["id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "named"),
+    [
+        (
+            {"adapters": [("org/style", 1.0)]},
+            {"adapters": [("org/style", 0.5)]},
+            ("LoRA org/style at 1,", "LoRA org/style at 0.5 is loaded"),
+        ),
+        ({"adapters": [("org/style", 1.0)]}, {}, ("LoRA org/style at 1,", "no LoRA is loaded")),
+        (
+            {"kind": "gguf", "gguf_filename": "ltx-dev-Q4_K_M.gguf"},
+            {"kind": "gguf", "gguf_filename": "distilled/ltx-distilled-Q4_K_M.gguf"},
+            ("ltx-dev-Q4_K_M,", "ltx-distilled-Q4_K_M is loaded"),
+        ),
+        (
+            {"transformer_quant": "fp8"},
+            {"transformer_quant": "int8"},
+            ("fp8,", "int8 is loaded"),
+        ),
+        (
+            {"family": "MiniMaxAI/MiniMax-H3", "h3_task": "fl2va"},
+            {"family": "MiniMaxAI/MiniMax-H3", "h3_task": "ref2va"},
+            ("text / frames to video,", "reference to video is loaded"),
+        ),
+    ],
+    ids = ["strength", "lora removed", "checkpoint", "precision", "h3 mode"],
+)
+def test_a_queued_app_clip_never_renders_on_another_build_of_its_model(
+    client, backend, prompts, before, after, named
+):
+    _ltx(backend, **before)
+    running = _busy(client, backend)
+    queued = _queue(client, "made for the first build")
+    _finish_running(client, backend, running)
+    _ltx(backend, **after)
+    _drain()
+    assert [row["prompt"] for row in prompts] == ["running"]
+    error = client.get(f"/v1/videos/{queued['id']}").json()["error"]["message"]
+    assert all(part in error for part in named), error
+
+
+def test_a_queued_app_clip_renders_when_its_model_was_unloaded_and_loaded_again(
+    client, backend, prompts
+):
+    build = {"adapters": [("org/style", 1.0)], "transformer_quant": "fp8"}
+    _ltx(backend, **build)
+    running = _busy(client, backend)
+    queued = _queue(client, "same model")
+    _finish_running(client, backend, running)
+    backend._state = None
+    _ltx(backend, **build)
+    _drain()
+    assert _wait_terminal(client, queued["id"])["status"] == "completed"
+
+
+def test_a_clip_asked_for_while_another_model_loads_waits_for_that_model(
+    client, backend, prompts, monkeypatch
+):
+    _ltx(backend)
+    loading = ["Wan-AI/Wan2.2-TI2V-5B-Diffusers"]
+    monkeypatch.setattr(backend, "loading_repo_ids", lambda: tuple(loading))
+    queued = _queue(client, "for the model that loads")
+    _ltx(backend, loading[0], loading.pop())
+    _drain()
+    assert _wait_terminal(client, queued["id"])["status"] == "completed"
+
+
+def test_a_queued_clip_that_names_its_model_is_switched_back_to_it(
+    client, backend, prompts, monkeypatch
+):
+    import utils.openai_auto_switch_settings as auto_switch_settings
+    from core.inference import media_auto_switch
+
+    repo = "unsloth/LTX-2.3-GGUF"
+
+    async def switch(requested, **_kwargs):
+        if requested == repo and backend._state.repo_id != repo:
+            _ltx(backend, transformer_quant = "int8")
+
+    monkeypatch.setattr(auto_switch_settings, "get_media_auto_switch_enabled", lambda: True)
+    monkeypatch.setattr(media_auto_switch, "maybe_auto_switch_media_model", switch)
+    monkeypatch.setattr(
+        media_auto_switch,
+        "resident_answers_media_request",
+        lambda status, requested, *, owner: status.get("repo_id") == requested,
+    )
+    _ltx(backend, transformer_quant = "fp8")
+    running = _busy(client, backend)
+    queued = _queue(client, "by name", model = repo)
+    _finish_running(client, backend, running)
+    _ltx(backend, "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    _drain()
+    assert _wait_terminal(client, queued["id"])["status"] == "completed"

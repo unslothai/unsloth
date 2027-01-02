@@ -290,7 +290,6 @@
 /scripts/diffusion_quality.py @danielhanchen
 /scripts/video_quality.py @danielhanchen
 /scripts/image_speedmem_bench.py @danielhanchen
-/scripts/fbcache_flux_probe.py @danielhanchen
 /scripts/notebook_to_python.py @danielhanchen
 /scripts/notebook_validator.py @danielhanchen
 

@@ -86,6 +86,11 @@ export const zhCN = {
     lensShrink: "缩小",
   },
 
+  savedFile: {
+    copy: "已将副本保存到 {folder}",
+    named: "已将 {name} 保存到 {folder}",
+    many: "已将 {count} 个文件保存到 {folder}",
+  },
   linkMenu: {
     openInBrowser: "在 Unsloth 浏览器中打开",
     openExternal: "在外部浏览器中打开",
@@ -228,6 +233,7 @@ export const zhCN = {
     noResult: "模型没有返回图片。请重试。",
     loadFailed: "无法加载 {model}。请先在图像页面打开一次，然后重试。",
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
+    pickGone: "{model} 目前不可用。请为这次编辑选择其他模型。",
     notExtended: "无法扩展图片",
     notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
     notExtendedPaid: "模型没有填充新的边缘。提供商仍会对此订单收费。图片会在几分钟后出现在图库中，并标记为“{mark}”。",
@@ -477,9 +483,15 @@ export const zhCN = {
     switchToNewTabsSetting: "立即切换到新标签页",
     switchToNewTabsSettingDescription: "使用 ⌘ 或 Ctrl 在新标签页中打开链接时，直接显示该标签页，而不是在后台打开。",
     switchToNewTabsNative: "在桌面应用中，页面打开的新标签页始终显示在前台。",
-    blockAdsSetting: "拦截广告",
+    blockAdsSetting: "拦截广告和跟踪器",
     blockAdsSettingDescription:
-      "页面会跳过已知的广告、弹窗和重定向服务器 (EasyList)。如果某个网站无法正常使用，请关闭此项。",
+      "内置浏览器中的页面会跳过已知的广告、跟踪器和弹窗服务器。如果某个网站无法正常使用，请关闭此项。",
+    blockHarmfulSetting: "拦截有害网站",
+    blockHarmfulSettingDescription:
+      "内置浏览器中的页面无法访问已知的恶意软件或虚假登录页面服务器。",
+    blockHarmfulOffTitle: "要关闭有害网站拦截吗？",
+    blockHarmfulOffDescription:
+      "内置浏览器中的页面将可能从已知的恶意软件或虚假登录页面服务器加载内容。",
     defaultZoomSetting: "默认缩放",
     defaultZoomSettingDescription: "页面打开时的显示大小。重置页面缩放时会恢复为此值。",
     newTabPageTitle: "新标签页",
@@ -1146,6 +1158,13 @@ export const zhCN = {
       "另一个 Unsloth 模型（例如语音模型）正在使用显卡内存。请卸载它或让它在 CPU 上运行，然后重新加载聊天模型。",
     reloadDescription:
       "显卡内存已重新空出，但模型的一部分仍在系统内存中。重新加载模型即可恢复全速。",
+    pictureTitle: "现在读取图片较慢",
+    pictureDescription:
+      "另一个程序正在占用显卡内存，在显卡上读取图片还缺 {mib} MiB。关闭该程序后，下一张图片就会恢复正常速度。",
+    pictureOwnDescription:
+      "另一个 Unsloth 模型正在占用显卡内存，在显卡上读取图片还缺 {mib} MiB。卸载它后，下一张图片就会恢复正常速度。",
+    pictureNoRoomDescription:
+      "该模型读取图片的部分无法与模型一起放入显卡：还缺 {mib} MiB。图片改由处理器读取。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1304,6 +1323,7 @@ export const zhCN = {
     cancel: "取消",
     close: "关闭",
     delete: "删除",
+    remove: "移除",
     discard: "放弃",
     done: "完成",
     error: "错误",
@@ -2532,6 +2552,7 @@ export const zhCN = {
     },
     sandbox: {
       title: "安全",
+      turnOff: "关闭",
       description: "Python 和终端工具调用是否在此计算机上的系统沙箱中运行。",
       docs: "文档",
       docsLabel: "打开沙盒文档",
@@ -2620,6 +2641,23 @@ export const zhCN = {
       trustedFoldersAdd: "添加文件夹",
       trustedFoldersChooseTitle: "选择受信任的文件夹",
       trustedFoldersInvalidPathError: "无法添加路径中包含换行符或首尾空格的文件夹。",
+      modelChecks: {
+        title: "模型检查",
+        gguf: {
+          label: "检查 GGUF 聊天模板",
+          description: "在加载 GGUF 之前，查找其聊天模板中隐藏的命令以及权重之后隐藏的文件。",
+          offTitle: "要关闭 GGUF 检查吗？",
+          offDescription: "被标记的 GGUF 文件将会直接加载而不发出警告。有害的聊天模板可能让模型通过其工具运行命令。",
+        },
+        remoteCode: {
+          label: "检查模型的自定义代码",
+          description: "在部分 safetensors 模型所需的 Python 代码（trust_remote_code）运行之前对其进行扫描。",
+          offTitle: "要关闭自定义代码检查吗？",
+          offDescription: "有害代码将不再被标记或阻止，而它可以在这台电脑上做任何您能做的事。Unsloth 在运行模型的代码之前仍会询问。",
+        },
+        loadError: "无法加载模型检查设置。",
+        saveError: "无法保存模型检查设置。",
+      },
       network: {
         title: "网络",
         modeLabel: "模型可以访问的范围",
@@ -2687,9 +2725,7 @@ export const zhCN = {
       downloadAllLogs: "下载全部日志 (.zip)",
       downloadingAllLogs: "正在打包日志...",
       exportMaskedNote: "导出的文件中已遮蔽凭据。超大日志仅保留最近的行，部分日志可能被完全略去；请查看压缩包中的 EXPORT_WARNINGS.txt。",
-      downloadedTo: "已保存到 {path}",
       downloadedToBrowser: "已开始下载。",
-      showInFolder: "在文件夹中显示",
       openLogsFolder: "打开日志文件夹",
       openLogsFolderFailed: "无法打开日志文件夹。",
       exportFailed: "无法下载日志。",
@@ -3035,7 +3071,7 @@ export const zhCN = {
           "在提供服务前，加载 API 请求中指定的已下载模型。默认关闭。",
         idleUnload: "空闲自动卸载",
         idleUnloadDescription:
-          "空闲达到该秒数后释放 VRAM。设为 0 则保持加载，最小值为 60 秒。",
+          "空闲达到该秒数后释放 VRAM。下一条消息会重新加载模型。设为 0 则保持加载，最小值为 60 秒。",
         idleSecondsAriaLabel: "空闲自动卸载秒数",
         mediaEnable: "按请求切换图像和视频模型",
         mediaEnableDescription:
@@ -3046,8 +3082,6 @@ export const zhCN = {
         mediaIdleSecondsAriaLabel: "图像和视频空闲自动卸载秒数",
         mediaIdlePaused:
           "当“将模型保留在 GPU 内存中”开启时暂停。",
-        idleNeedsEnable: "请先开启“按请求切换模型”。",
-        idleActiveViaEnv: "已通过 UNSLOTH_MODEL_IDLE_TTL 启用。",
         loadError: "加载模型自动切换设置失败。",
         saveError: "保存模型自动切换设置失败。",
         idleError: "输入 0 保持模型加载，或输入至少 60 秒。",
@@ -3352,15 +3386,16 @@ export const zhCN = {
         descriptionCpu:
           "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
+        enableFast: "启用快速生成",
         confirmTitle: "需要安装 PyTorch",
-        confirmDescription: "训练、导出、视频和快速图像生成需要 PyTorch，它需要 5 GB 磁盘空间。",
+        confirmDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。",
         confirmDescriptionCpu: "在这台电脑的 CPU 上训练需要 PyTorch，它需要 5 GB 磁盘空间。速度比显卡慢得多。",
         runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
         modelTitle: "此模型需要 PyTorch",
-        modelDescription: "PyTorch 占用 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
-        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁盘空间。此模型没有 GGUF 版本。",
+        modelDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
+        modelDescriptionNoGguf: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。此模型没有 GGUF 版本。",
         useGguf: "使用 GGUF",
-        installPyTorch: "安装 PyTorch",
+        install: "安装",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
       },
@@ -3985,7 +4020,7 @@ export const zhCN = {
         title: "模型加载",
         keepResident: "将模型保留在显存中",
         keepResidentDescription: "在两次提问之间保持驻留显存。",
-        keepResidentHint: "模型保持加载期间，不把权重交还给系统内存。关闭空闲自动卸载；当权重确实位于主机内存中时（统一内存，或部分卸载到 GPU），还会传入 --mlock，使操作系统无法将其换出、并在你下次提问时重新上传。",
+        keepResidentHint: "模型保持加载期间，不把权重交还给系统内存。关闭空闲自动卸载；当权重确实位于主机内存中时（统一内存，或部分卸载到 GPU），还会传入 --mlock，使操作系统无法将其换出、并在你下次提问时重新上传。但电脑进入睡眠时，Windows 仍可能把模型移到内存中。",
         noRamReserve: "不为模型预留系统内存",
         noRamReserveDescription: "减少模型权重占用的内存。",
         noRamReserveHint: "当模型完全卸载到 GPU 时，在受支持的 Windows 版本上跳过内存映射加载，使其页面不再常驻；否则保持内存映射加载。必要的 CPU 缓冲区仍可能占用内存。移除 --no-mmap 和 --mlock。",
@@ -5565,12 +5600,12 @@ export const zhCN = {
       streaming: {
         label: "启用流式传输",
         description:
-          "以流式方式读取 Hugging Face 文本数据集，而不是先将其下载。",
+          "在训练时读取 Hugging Face 或本地文件中的文本数据集，而不是先下载或准备全部数据。",
         unavailable: "无法使用流式传输。若要启用：",
         completionsUnavailable: "启用数据集流式传输时不可用。",
         blockers: {
           source:
-            "请使用 Hugging Face 数据集（不能是本地上传或 S3 来源）。",
+            "请使用 Hugging Face 或本地数据集（不能是 S3 来源）。",
           maxSteps: "将最大步数设为大于 0——流式数据集的长度未知。",
           trainOnCompletions: "关闭“仅助手回复”。",
           evalSplit:
@@ -5610,6 +5645,16 @@ export const zhCN = {
       endPlaceholder: "结束",
       clear: "清除",
       dropFileOrClick: "拖放 1 个文件到此处，或点击上传",
+      addLocalLabel: "使用本地文件或文件夹",
+      dropOrChoose: "拖放或选择文件或文件夹",
+      inPlaceDetails: "直接在原位置使用，不复制，大小不限。PDF、DOCX 和 TXT 不是可直接训练的数据集，请先在 Learning Recipes 中转换。",
+      chooseFolder: "选择文件夹",
+      chooseTitle: "选择数据集",
+      chooseConfirm: "选择",
+      chooseEvalFile: "选择评估文件",
+      chooseLargeFile: "在此选择 {file}，无需复制即可使用。",
+      datasetAdded: "已添加数据集",
+      usedInPlace: "{file} 将在原位置使用，没有复制任何内容。",
       uploadDetails: "上传详情",
       uploadDetailsTooltip:
         "每个文件最大 {limit}。PDF、DOCX 和 TXT 不是可直接用于训练的数据集，请先在配方中进行转换。",
@@ -5801,6 +5846,7 @@ export const zhCN = {
       dropoutTooltip: "LoRA 层的 dropout 概率，用于减少过拟合。",
       visionLayers: "视觉层",
       languageLayers: "语言层",
+      audioLayers: "音频层",
       attentionModules: "注意力模块",
       mlpModules: "MLP 模块",
       targetModules: "目标模块",
@@ -5979,6 +6025,10 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        audioLoraTargetRequired:
+          "没有可训练的内容。请开启语言层或音频层，以及注意力模块或 MLP 模块。",
+        imageLoraTargetRequired:
+          "没有可训练的内容。请开启视觉层或语言层，以及注意力模块或 MLP 模块。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:
@@ -6633,6 +6683,7 @@ export const zhCN = {
       descriptionPlaceholder: "{{char}} 是一位退休的灯塔看守人，他...",
       greetings: "开场白",
       greetingsHint: "新聊天的开场方式。",
+      greetingsOpenWith: "新聊天以“{greeting}”开场。使用其下方的箭头可切换到其他开场白。",
       mainGreeting: "主要",
       alternateGreeting: "备选 {number}",
       addGreeting: "添加开场白",
@@ -7452,6 +7503,7 @@ export const zhCN = {
       chatFilesWaiting: "{count} 个文件将在加载可读取它们的模型后附加。",
       openFilesFailed: "无法打开这些文件",
       editImageFailed: "无法打开图片进行编辑",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是语音模型",
       speechModelDescription: "请在音频页面的模型菜单中选择它。",
       noMediaLink: "服务器未返回用于播放此文件的链接。",
@@ -7745,6 +7797,7 @@ export const zhCN = {
     filesIntro: "继续后可能在您的计算机上运行的 Python 文件：",
     nothingFlagged:
       "我们的自动扫描器未标记任何可疑文件，但请再次确认。",
+    notChecked: "此代码未经检查，因为自定义代码检查已在“设置 > 安全”中关闭。",
     unscannedTitle: "无法扫描模型文件",
     unscannedBody: "{model} 包含 pickle 权重,这类文件在加载时可能运行代码,而且没有可用的恶意软件扫描结果,因此无法加载。{note}",
     unscannedIntro: "无法扫描的文件:",
@@ -8407,7 +8460,7 @@ export const zhCN = {
       mtpPartialOffload:
         "开启 MTP 后，此模型有一部分只能在 CPU 上运行，而 MTP 额外状态的开销会超过草稿带来的收益，因此“自动”在本次加载中将其关闭。请为 GPU 腾出容纳所有层的空间来恢复它，或在设置中选择 MTP 强制启用。",
       drafterNoVram:
-        "此模型能放进 VRAM，但它的 {drafter} 草稿模型放不下，因此“自动”保留了你的上下文窗口，并在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}，但上下文会变小。",
+        "VRAM 在容纳此模型及其上下文后，已放不下 {drafter} 草稿模型，因此“自动”保留了你的上下文窗口，并在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}，但上下文会变小。",
       drafterMoeSpill:
         "此模型的部分专家已在系统 RAM 中运行，而 {drafter} 草稿模型占用的 VRAM 会把更多专家挤到那里，解码反而比不用它更慢。“自动”在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}。",
       runtimeError: "{drafter} 无法为此模型启动，因此当前未使用推测解码。降低上下文长度或并行槽位数可以为它腾出空间。",
@@ -9477,6 +9530,10 @@ export const zhCN = {
       localCounting: "正在检查哪些文件属于此模型…",
       localFiles: "将删除的文件：{count} 个（{size}）",
       localKept: "不属于此模型，会留在文件夹中：{names}",
+      foreign: "此文件夹中还有不是由 Unsloth 创建的文件：{names}。它们也会被删除。",
+      foreignMore: "{names} 以及另外 {count} 项",
+      foreignFolder: "{name}（文件夹，{count} 个文件）",
+      foreignFolderOne: "{name}（文件夹，1 个文件）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",
@@ -9485,8 +9542,11 @@ export const zhCN = {
       deleteAll: "删除全部 {count} 个",
       folder: "文件夹：{path}",
       reclaimed: "将释放 {size} 磁盘空间。",
+      ownParts: "其中包括此模型在 {assets} 中的文件（{size}）。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",
       freeable: "这还会留下 {size} 不再被其他内容需要的共享资源（{assets}）。可在“本机”标签页中使用“释放空间”将其删除。",
+      unread: "Unsloth 目前无法读取 {path}。其中的模型可能需要这些文件。",
+      ownFiles: "{names} 位于您自己的文件夹中。将该文件夹从模型文件夹中移除后，Unsloth 也不再计入它。",
     },
     transport: {
       title: "传输模式不同",

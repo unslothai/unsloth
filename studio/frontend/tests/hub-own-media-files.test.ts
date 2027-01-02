@@ -104,7 +104,7 @@ test("Run keeps the path of an own file out of the address", () => {
   assert.match(branch, /navigate\(\{ to: `\/\$\{mediaPage\}`, search: \{\} \}\)/);
   assert.ok(
     hub.indexOf("if (isOwnFileModel(selectedModel)") <
-      hub.indexOf("diffusionRouteSearch(selectedModel.hubRepoId"),
+      hub.indexOf("diffusionRouteSearch(selection.repoId ?? selectedModel.hubRepoId"),
   );
   for (const [file, page] of [
     ["features/images/images-page.tsx", "images"],

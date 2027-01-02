@@ -39,7 +39,7 @@ const standIns = (own: object) =>
           : () => undefined,
   });
 
-function studio() {
+function studio(filesApi: object = {}) {
   const asked: string[] = [];
   const drawn: string[] = [];
   const boxes = new Map<string, Props>();
@@ -60,6 +60,9 @@ function studio() {
       zustand: { create },
       "zustand/shallow": { shallow },
       "@/i18n": { useT: () => t, useLocale: () => "en" },
+      "@/components/segmented-control": {
+        SegmentedControl: (props: Props) => (inputs.set("view", props), null),
+      },
       "@/components/ui/checkbox": {
         Checkbox: (props: Props) => (boxes.set(String(props["data-tick"]), props), null),
       },
@@ -87,6 +90,7 @@ function studio() {
           return { root: "/repo", chosen: true, path, entries, truncated: false };
         },
         searchProjectFiles: async () => ({ results: paths.map((path) => ({ path })), truncated: false }),
+        ...filesApi,
       },
       "../api/project-git-api": {
         getGitState: async () => {
@@ -129,7 +133,8 @@ function studio() {
   });
   const load = <T>(name: string) =>
     loadWithStubs<T>(new URL(`../src/features/chat/components/${name}.tsx`, import.meta.url), stubs, { relativePassthrough: true });
-  const root = createRoot(createContainer() as never);
+  const container = createContainer();
+  const root = createRoot(container as never);
   opened.push(root);
   const settle = async (change: () => void = () => {}) => {
     for (const run of [change, () => {}, () => {}])
@@ -139,7 +144,7 @@ function studio() {
       });
   };
   return {
-    asked, drawn, boxes, inputs, near, failing, stamps, load, settle,
+    container, asked, drawn, boxes, inputs, near, failing, stamps, load, settle,
     show: (page: react.ReactNode) => settle(() => root.render(page)),
     reread: () => settle(() => project.setState((state) => ({ turns: state.turns + 1 }))),
     poll: () => settle(() => {
@@ -251,4 +256,59 @@ test("a key in the search field and an opened folder draw no other row of the pr
   assert.equal(page.inputs.get("dir")?.["aria-expanded"], true);
   assert.ok(page.asked.includes("list:dir"));
   assert.deepEqual(page.drawn, []);
+});
+
+test("Changes searches Git rows and opens their diffs even while a folder search is pending", async () => {
+  const changes = [
+    { path: "docs/README.md", status: "modified" },
+    { path: "guide.md", status: "deleted" },
+  ];
+  type SearchResult = { results: { path: string }[]; truncated: boolean };
+  let finishSearch!: (result: SearchResult) => void;
+  const folder = new Promise<SearchResult>((resolve) => {
+    finishSearch = resolve;
+  });
+  const page = studio({
+    getProjectChanges: async () => ({ repo: true, changes, truncated: true }),
+    searchProjectFiles: () => folder,
+  });
+  const { ProjectFilesPanel } = page.load<{ ProjectFilesPanel: react.FC<Props> }>("project-files-panel");
+  const opened: string[] = [];
+  await page.show(react.createElement(ProjectFilesPanel, {
+    projectId: "p",
+    onOpenFile: (path: string) => opened.push(path),
+    onOpenChange: (path: string, status: string) => opened.push(`${status}:${path}`),
+  }));
+  const type = (value: string) => page.settle(() => (page.inputs.get("input")?.onChange as (event: object) => void)({ target: { value } }));
+  const view = (value: string) => page.settle(() => (page.inputs.get("view")?.onValueChange as (value: string) => void)(value));
+  const list = page.container.lastChild!.lastChild!;
+  const enter = (first: string) => {
+    Object.assign(list, { querySelectorAll: () => [{ click: page.inputs.get(first)?.onClick }] });
+    (page.inputs.get("input")?.onKeyDown as (event: object) => void)({ key: "Enter", nativeEvent: {} });
+  };
+
+  await type("README");
+  await react.act(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+  await view("changes");
+  assert.match(list.textContent, /modified.*README/);
+  assert.doesNotMatch(list.textContent, /guide/);
+  enter("docs/README.md");
+  assert.deepEqual(opened, ["modified:docs/README.md"]);
+
+  await page.settle(() => finishSearch({ results: [{ path: "README.md" }, changes[0]], truncated: false }));
+  assert.match(list.textContent, /modified.*README/);
+  await type("guide");
+  assert.match(list.textContent, /deleted.*guide/);
+  (page.inputs.get("guide.md")?.onClick as () => void)();
+  assert.equal(opened.at(-1), "deleted:guide.md");
+  await type("missing");
+  assert.match(list.textContent, /noMatch.*firstChanges/);
+
+  await type("README");
+  await view("all");
+  assert.match(list.textContent, /searching/);
+  await react.act(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+  assert.match(list.textContent, /README.*README/);
+  enter("README.md");
+  assert.equal(opened.at(-1), "README.md");
 });

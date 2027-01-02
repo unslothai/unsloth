@@ -60,6 +60,8 @@ class _Pipe(_FakePipe):
         callback_on_step_end = None,
         snapback = False,
         output_resolution = 1024,
+        max_area = None,
+        _auto_resize = True,
     ):
         self.last_kwargs = {"width": width, "height": height}
         size = (width, height) if width and height else reference_images[0][0].size
@@ -163,6 +165,63 @@ def test_pytorch_edit_without_a_size_keeps_the_first_photos_shape(
         assert (expected[0] < expected[1]) == (shape is PORTRAIT)
         assert _answer(app, init_image = _photo(shape), **named) == (expected, "reference")
         assert _answer(app, init_image = _photo(shape), **second, **named) == (expected, "reference")
+
+
+def test_a_reference_may_have_any_size(studio, fake_runtime, tmp_path):
+    app = studio(_pytorch(tmp_path, PYTORCH["flux.2-klein"]))
+    assert _answer(app, init_image = _photo((1000, 750))) == ((1184, 880), "reference")
+
+
+@pytest.mark.parametrize("workflow", [None, "outpaint"])
+@pytest.mark.parametrize("size", [(1000, 750), (270, 260)])
+@pytest.mark.parametrize("engine", ["diffusers", "sd_cpp"])
+def test_the_saved_recipe_of_a_masked_picture_can_be_sent_back(
+    studio, fake_runtime, tmp_path, monkeypatch, engine, size, workflow
+):
+    import diffusers
+
+    from .test_diffusion_inpaint_mask import _PilInpaintPipeline
+    from .test_sd_cpp_backend import _redraw_backend
+
+    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
+    native = engine == "sd_cpp"
+    client = TestClient(studio(_redraw_backend()[0] if native else _loaded_backend(tmp_path)))
+    url = "/api/inference/images/"
+    mask = Image.new("L", size, 0)
+    mask.paste(255, (40, 40, 120, 100))
+    out = io.BytesIO()
+    mask.save(out, format = "PNG")
+    body = {"init_image": _photo(size), "mask_image": base64.b64encode(out.getvalue()).decode()}
+    body.update(prompt = "a kite", steps = 4, guidance = 0.0, seed = 3, workflow = workflow)
+    first = client.post(url + "generate", json = body)
+    assert first.status_code == 200, first.text
+    saved = first.json()["images"][0]
+    assert (saved["width"], saved["height"]) == size
+    recipe = {k: saved[k] for k in ("prompt", "width", "height", "steps", "guidance", "seed")}
+    again = client.post(url + "generate", json = {**body, **recipe})
+    assert again.status_code == 200, again.text
+    again = again.json()["images"][0]
+    assert (again["width"], again["height"]) == size
+    pixels = [
+        Image.open(io.BytesIO(client.get(url + f"gallery/{i['id']}/file").content)).tobytes()
+        for i in (saved, again)
+    ]
+    assert pixels[0] == pixels[1]
+    # Where the size counts it is still checked.
+    for other in ({}, {"init_image": body["init_image"]}, {"mask_image": body["mask_image"]}):
+        sent = {"prompt": "a kite", "width": 1000, "height": 750, **other}
+        assert client.post(url + "generate", json = sent).status_code == 422
+
+
+def test_an_upscale_ignores_the_size_it_is_sent():
+    from models.inference import DiffusionGenerateRequest
+
+    sent = {"prompt": "p", "init_image": "x", "width": 1000, "height": 750}
+    asked = DiffusionGenerateRequest(**sent, upscale = 2)
+    assert (asked.width, asked.height) == (992, 752)
+    for other in ({"upscale": 1}, {"upscale": 2, "provider_id": "cloud"}):
+        with pytest.raises(ValueError, match = "multiple of 16"):
+            DiffusionGenerateRequest(**sent, **other)
 
 
 @pytest.mark.parametrize("workflow", ["reference", "edit"])
@@ -293,9 +352,13 @@ def test_a_given_size_and_a_picture_from_text_stay_as_they_were(
 
 
 def test_only_a_photo_the_model_reads_counts_as_a_reference():
-    def reads(workflows, **fields):
+    def reads(
+        workflows,
+        native = False,
+        **fields,
+    ):
         body = routes.DiffusionGenerateRequest(prompt = "p", **{"init_image": "x", **fields})
-        return routes._photo_is_a_reference(body, workflows)
+        return routes._photo_is_a_reference(body, workflows, native)
 
     klein = ["txt2img", "reference", "inpaint", "outpaint"]
     assert reads(klein)
@@ -304,6 +367,11 @@ def test_only_a_photo_the_model_reads_counts_as_a_reference():
     assert not reads(klein, upscale = 2.0)
     assert not reads(["txt2img", "img2img", "upscale", "inpaint"])
     assert reads(["edit"])
+    both = [*klein, "img2img", "upscale"]
+    assert reads(both) and not reads(both, strength = 0.6)
+    assert not reads(both, native = True)
+    assert reads(both, native = True, reference_images = ["y"])
+    assert reads(both, strength = 0.6, reference_images = ["y"])
 
 
 def test_the_mcp_tool_keeps_the_shape_and_names_the_size(monkeypatch, studio, tmp_path):

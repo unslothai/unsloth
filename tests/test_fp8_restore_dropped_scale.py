@@ -512,6 +512,43 @@ def test_offloaded_orphans_are_restored_through_weights_map():
                 )
 
 
+def test_a_restored_layer_on_disk_without_an_offload_folder_stays_on_disk(tmp_path, monkeypatch):
+    import gc
+
+    import pytest
+    from unsloth.models import loader_utils
+
+    pytest.importorskip("accelerate")
+    if _FP8 is None:
+        pytest.skip("needs float8")
+    torch.manual_seed(0)
+    model, raw_fp8, scale = _offloaded_case(torch.randn(4, 4) * 100, _FP8)
+    checkpoint, temp = tmp_path / "checkpoint", tmp_path / "temp"
+    checkpoint.mkdir(), temp.mkdir()
+    key = "model.gate_proj.weight"
+    scale_key = "model.language_model.gate_proj.weight_scale_inv"
+    _write_checkpoint(str(checkpoint), {key: raw_fp8, scale_key: scale})
+    store = _offload(model, "model.gate_proj")
+    store.state_dict.clear()
+    store.index[key] = {
+        "safetensors_file": str(checkpoint / _SHARD),
+        "weight_name": key,
+        "dtype": str(_FP8).removeprefix("torch."),
+    }
+    monkeypatch.setattr(loader_utils, "_offload_disk", lambda: (str(temp), 10**9), raising = False)
+    restored, _ = _restore_dropped_fp8_scales(
+        model, str(checkpoint), local_files_only = True, dtype = torch.bfloat16
+    )
+    assert restored == 1
+    assert not store.state_dict and any(temp.glob("*/*.dat"))
+    expected = (raw_fp8.to(torch.float32) * _expand(scale, (2, 2), (4, 4))).to(torch.bfloat16)
+    x = torch.randn(3, 4, dtype = torch.bfloat16)
+    assert torch.equal(model.model.gate_proj(x), torch.nn.functional.linear(x, expected))
+    del model, store
+    gc.collect()
+    assert not list(temp.iterdir())
+
+
 def test_offloaded_fp8_module_with_scale_is_skipped_not_counted_offloaded():
     if _FP8 is None:
         return

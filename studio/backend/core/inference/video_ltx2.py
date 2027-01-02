@@ -243,15 +243,15 @@ def read_checkpoint_header(checkpoint_path: Path | str) -> dict[str, tuple[int, 
         for tensor in GGUFReader(path).tensors:
             names_shapes[str(tensor.name)] = tuple(int(x) for x in tensor.shape)
     else:
-        from safetensors import safe_open
-        with safe_open(path, framework = "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(path) as handle:
             for name in handle.keys():
                 names_shapes[name] = tuple(handle.get_slice(name).get_shape())
     return names_shapes
 
 
 # Keyed by file identity and stamps, so an edited or replaced file is re-read.
-_LTX23_VERDICTS: dict[tuple, bool] = {}
+_LTX23_VERDICTS: dict[tuple, int] = {}
 _LTX23_VERDICTS_LOCK = threading.Lock()
 _LTX23_VERDICTS_MAX = 256
 
@@ -272,30 +272,34 @@ def _checkpoint_stamp(checkpoint_path: Path | str) -> Optional[tuple]:
         return None
 
 
-def is_ltx23_checkpoint(checkpoint_path: Path | str) -> bool:
-    """True for 9-row LTX-2.3 modulation tables (2.0 has 6 rows); an unreadable header gives False."""
+def ltx_table_rows(checkpoint_path: Path | str) -> int:
+    """Rows of the modulation table: 9 in LTX-2.3 and 2.5, 6 in LTX-2; 0 where the header does not tell."""
     stamp = _checkpoint_stamp(checkpoint_path)
     if stamp is not None:
         with _LTX23_VERDICTS_LOCK:
-            verdict = _LTX23_VERDICTS.get(stamp)
-        if verdict is not None:
-            return verdict
+            rows = _LTX23_VERDICTS.get(stamp)
+        if rows is not None:
+            return rows
     try:
         header = read_checkpoint_header(checkpoint_path)
     except Exception as exc:  # noqa: BLE001
         logger.warning("video.ltx2_header_probe_failed: %s", exc)
-        return False
-    verdict = False
+        return 0
+    rows = 0
     for name, shape in header.items():
         if name.endswith("transformer_blocks.0.scale_shift_table"):
-            verdict = 9 in shape
+            rows = next((n for n in (9, 6) if n in shape), 0)
             break
     if stamp is not None:
         with _LTX23_VERDICTS_LOCK:
             if len(_LTX23_VERDICTS) >= _LTX23_VERDICTS_MAX:
                 _LTX23_VERDICTS.clear()
-            _LTX23_VERDICTS[stamp] = verdict
-    return verdict
+            _LTX23_VERDICTS[stamp] = rows
+    return rows
+
+
+def is_ltx23_checkpoint(checkpoint_path: Path | str) -> bool:
+    return ltx_table_rows(checkpoint_path) == 9
 
 
 def assert_not_ltx25_checkpoint(checkpoint_path: Path | str) -> None:
@@ -365,8 +369,8 @@ def _checkpoint_group(key: str) -> tuple[str, str]:
 def _load_checkpoint_without_dit(checkpoint_path: Path | str) -> Optional[dict[str, Any]]:
     if not str(checkpoint_path).lower().endswith(".safetensors"):
         return None
-    from safetensors import safe_open
-    with safe_open(str(checkpoint_path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(checkpoint_path)) as handle:
         return {
             key: handle.get_tensor(key)
             for key in handle.keys()
@@ -721,6 +725,19 @@ def ltx23_variant_identifier(checkpoint_path: Path | str | None) -> Optional[str
     """Put this first in the id lists, so the file's weights outrank its name."""
     variant = ltx23_checkpoint_variant(checkpoint_path)
     return f"ltx-2.3-22b-{variant}" if variant else None
+
+
+def ltx23_pipeline_identifier(pipe: Any, *names: Optional[str]) -> Optional[str]:
+    from .video_families import ltx_named_version
+
+    if ltx_named_version(*names) is not None or ltx2_distilled_ids(*names):
+        return None
+    transformer = getattr(getattr(pipe, "transformer", None), "config", None) or {}
+    scheduler = getattr(getattr(pipe, "scheduler", None), "config", None) or {}
+    if not transformer.get("gated_attn"):
+        return None
+    distilled = scheduler.get("use_dynamic_shifting") is False
+    return f"ltx-2.3-22b-{'distilled' if distilled else 'dev'}"
 
 
 def checkpoint_variant(checkpoint_path: Path | str) -> str:
@@ -1740,11 +1757,11 @@ def load_ltx23_comfy_transformer(
 ) -> Any:
     from diffusers import LTX2VideoTransformer3DModel
 
-    from .diffusion_comfy_quant import load_comfy_quant_transformer
+    from .diffusion_comfy_quant import load_comfy_quant_transformer, scan_part
     return load_comfy_quant_transformer(
         LTX2VideoTransformer3DModel,
         str(checkpoint_path),
-        scan,
+        scan_part(scan, ltx23_is_dit_key),
         {
             "torch_dtype": torch_dtype,
             "config": base_repo,
@@ -2256,6 +2273,8 @@ def _uncached_bytes(
 
     if not sys.platform.startswith("linux"):
         return 0
+    from utils.large_file_maps import private_view
+
     size = os.path.getsize(path)
     if size == 0:
         return 0
@@ -2263,7 +2282,7 @@ def _uncached_bytes(
     window = max(page, window - window % page)
     stride = max(window, stride - stride % page)
     with open(path, "rb") as handle:
-        mapped = mmap.mmap(handle.fileno(), size, access = mmap.ACCESS_COPY)
+        mapped = private_view(handle.fileno(), size)
     try:
         anchor = ctypes.c_char.from_buffer(mapped)
         try:
@@ -2396,6 +2415,7 @@ def _assemble_ltx23_pipeline(
     transformer_override: Optional[Any] = None,
     device: Optional[Any] = None,
     text_encoder_device: Optional[Any] = None,
+    comfy_scan: Any = None,
     revision: Optional[str] = None,
 ) -> Any:
     """Bypasses from_pretrained, so local_files_only must be passed explicitly."""
@@ -2444,6 +2464,17 @@ def _assemble_ltx23_pipeline(
             install_exact_dequant()
             install_gguf_mmap()
         state = load_single_file_checkpoint(str(checkpoint_path))
+    if comfy_scan is not None:
+        # The DiT is the override; connectors run once per prompt, so they stay plain weights.
+        from .diffusion_comfy_quant import widen_component
+        widen_component(
+            state,
+            checkpoint_path,
+            comfy_scan,
+            lambda key: not ltx23_is_dit_key(key),
+            torch_dtype,
+            logger,
+        )
     groups = _split_checkpoint(state)
     del state
 

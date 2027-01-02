@@ -63,6 +63,7 @@ def plans(tmp_path_factory):
         for cid, (row, *_rest) in rows.items():
             out[(arm, cid)] = _readable(row, models_dir)
     # The tight limit is a constant of the module, so it needs its own process.
+    H.materialize(str(models_dir), [H.cell_from_id(c) for c in cells])
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")
     wrapper = root / "tight_cut.py"
     wrapper.write_text(
@@ -134,8 +135,10 @@ def test_rocm_plans_muse_like_cuda(plans, profile):
         (_a, cuda), (_b, rocm) = (
             _plan(plans, arm, g, profile) for g in ("cuda-linux", "rocm-linux")
         )
-        for key in ("spec", "mmproj", "np", "c", "kv", "fit"):
+        for key in ("spec", "mmproj", "np", "kv", "fit"):
             assert rocm[key] == cuda[key], (arm, key)
+        # Only CUDA has a measured drafter graph, which leaves it a little more context.
+        assert int(rocm["c"]) <= int(cuda["c"]) <= 1.05 * int(rocm["c"]), arm
 
 
 def _measured_cost_tokens(ctx):

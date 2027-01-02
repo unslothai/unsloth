@@ -93,7 +93,7 @@ async function readiness(health: unknown, usable = false) {
       new URL("../src/features/native-intents/use-native-readiness.ts", import.meta.url),
       {
         react,
-        "@/lib/api-base": { isTauri: true, apiUrl: (path: string) => path },
+        "@/lib/api-base": { isTauri: true, apiUrl: (path: string) => path, getApiPort: () => 8888 },
         "@tauri-apps/api/core": { invoke: async () => usable },
       },
     );
@@ -116,6 +116,12 @@ test("a path is used only once the backend answers that it takes one and cannot 
     supported: true,
     byPath: false,
   });
+  const attached = { native_path_leases_supported: false, desktop_path_key_supported: true };
+  assert.deepEqual(await readiness({ ...attached, ...paths }, true), {
+    supported: true,
+    byPath: false,
+  });
+  assert.deepEqual(await readiness({ ...attached, ...paths }, false), byPath);
   // A server from before paths were taken at create would leave a refused project behind.
   assert.deepEqual(await readiness({ native_path_leases_supported: false }), none);
   assert.deepEqual(await readiness({ native_path_leases_supported: true }, false), none);

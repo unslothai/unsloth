@@ -122,6 +122,32 @@ def test_an_array_under_the_split_count_key_is_not_a_count(tmp_path):
     assert gm.read_gguf_split_count(path) == 0
 
 
+def test_integers_are_read_again_only_after_the_file_changed(tmp_path, monkeypatch):
+    path = _file(tmp_path, _gguf(ARCH, (b"split.count", ARRAY, _u32_array(2, 3))))
+    want = {"split.count"}
+    first = gm.read_gguf_ints(path, want)
+    assert first == {"split.count": [2, 3]}
+    first["split.count"].append(4)
+    with monkeypatch.context() as m:
+        m.setattr(gm, "read_gguf_counts", lambda _f: pytest.fail("read twice"))
+        assert gm.read_gguf_ints(path, want) == {"split.count": [2, 3]}
+    assert gm.read_gguf_ints(path, {"split.no"}) == {}
+    _file(tmp_path, _gguf(ARCH, (b"split.count", ARRAY, _u32_array(5, 6, 7))))
+    assert gm.read_gguf_ints(path, want) == {"split.count": [5, 6, 7]}
+
+
+def test_a_file_that_could_not_be_opened_is_tried_again(tmp_path, monkeypatch):
+    path = _file(tmp_path, _gguf(ARCH, (b"split.count", ARRAY, _u32_array(2, 3))))
+
+    def busy(*_a, **_k):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as m:
+        m.setattr(gm, "open", busy, raising = False)
+        assert gm.read_gguf_ints(path, {"split.count"}) == {}
+    assert gm.read_gguf_ints(path, {"split.count"}) == {"split.count": [2, 3]}
+
+
 def test_a_damaged_length_reads_as_unreadable(tmp_path):
     """The length must not size a read: Python raises MemoryError for this one."""
     huge = struct.pack("<Q", 1 << 60)

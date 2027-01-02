@@ -261,7 +261,9 @@ def test_folder_identities_wait_within_the_listing_deadline(monkeypatch):
 
     started = time.monotonic()
     try:
-        assert contextvars.copy_context().run(resolve) == ["/mnt/nas1", "/mnt/nas2", "/mnt/nas3"]
+        assert contextvars.copy_context().run(resolve) == [
+            os.path.normcase(p) for p in ("/mnt/nas1", "/mnt/nas2", "/mnt/nas3")
+        ]
         assert time.monotonic() - started < 2.5
     finally:
         release.set()

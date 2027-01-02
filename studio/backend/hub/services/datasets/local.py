@@ -9,6 +9,9 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
+import shutil
+import sys
 import threading
 import time
 import uuid
@@ -22,7 +25,13 @@ from hub.schemas.datasets import (
     LocalDatasetsResponse,
     UploadDatasetResponse,
 )
-from hub.utils.paths import dataset_uploads_root, ensure_dir, recipe_datasets_root
+from hub.utils.paths import (
+    dataset_uploads_root,
+    ensure_dir,
+    path_is_same_or_child,
+    recipe_datasets_root,
+)
+from utils.account_context import is_owner_context
 from utils.upload_limits import get_upload_limit_mb, upload_limit_bytes, upload_limit_label
 from utils.paths.lazy import LazyPath
 from utils.paths.storage_roots import own_entry, within_account
@@ -211,8 +220,30 @@ def _build_uploaded_dataset_items() -> list[LocalDatasetItem]:
     return items
 
 
+def _build_linked_dataset_items() -> list[LocalDatasetItem]:
+    from storage.studio_db import list_linked_datasets
+    if not is_owner_context():
+        return []
+    # One whose drive is not connected is hidden, not forgotten.
+    return [
+        LocalDatasetItem(
+            id = row["id"],
+            label = Path(row["path"]).name,
+            path = row["path"],
+            source = "linked",
+            updated_at = row["created_at"],
+        )
+        for row in list_linked_datasets()
+        if os.path.exists(row["path"])
+    ]
+
+
 def _build_local_dataset_items() -> list[LocalDatasetItem]:
-    items = _build_recipe_dataset_items() + _build_uploaded_dataset_items()
+    items = (
+        _build_recipe_dataset_items()
+        + _build_uploaded_dataset_items()
+        + _build_linked_dataset_items()
+    )
     items.sort(key = lambda item: item.updated_at or 0, reverse = True)
     return items
 
@@ -270,7 +301,12 @@ def _jsonl_rows_dataset(
     import pyarrow.json as paj
     from datasets import Dataset
 
-    from utils.datasets.json_rows import has_timestamp, timestamps_as_strings
+    from utils.datasets.json_rows import (
+        has_timestamp,
+        text_as_parts,
+        text_beside_parts,
+        timestamps_as_strings,
+    )
 
     try:
         # The loader's reader types as training does; one block, no threads: #15681 segfaults only threaded.
@@ -284,9 +320,53 @@ def _jsonl_rows_dataset(
     except pa.ArrowException as error:
         # A field that is a string in one row and an object in another (#15681): show the rows as written.
         try:
+            lines = (json.loads(line) for line in window.splitlines() if line.strip())
+            text_as_parts(rows, text_beside_parts([lines]))
             return Dataset.from_list(rows)
         except (TypeError, ValueError, OverflowError):
             raise error from None
+
+
+def _holds_json_text(rows, path: Path) -> bool:
+    from utils.datasets.json_rows import head_rows, turn_texts
+
+    texts = [text for row in rows for text in turn_texts(row)]
+    if not any(text[:1] in ('"', "[") for text in texts):
+        return False
+    try:
+        return texts != [text for row in head_rows(path, len(rows)) for text in turn_texts(row)]
+    except (OSError, ValueError):
+        return False
+
+
+def _text_as_parts_preview(path: Path, preview_size: int):
+    from datasets import Dataset
+
+    from utils.datasets.json_rows import file_text_beside_parts, head_rows, text_as_parts
+
+    places = file_text_beside_parts([path])
+    if not places:
+        return None
+    rows = text_as_parts(head_rows(path, preview_size), places)
+    keys = dict.fromkeys(key for row in rows for key in row)
+    return Dataset.from_list([{key: row.get(key) for key in keys} for row in rows])
+
+
+_JSON_ARRAY_LOAD_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _large_json_array_preview(path: Path, preview_size: int):
+    from itertools import islice
+
+    from datasets import Dataset
+
+    from utils.datasets.json_rows import text_as_parts, text_beside_parts
+    from utils.datasets.local_stream import array_rows
+
+    rows = [row for _, row in islice(array_rows(path), preview_size)]
+    text_as_parts(rows, text_beside_parts([rows]))
+    keys = dict.fromkeys(key for row in rows for key in row)
+    return Dataset.from_list([{key: row.get(key) for key in keys} for row in rows])
 
 
 def _stream_file_preview_slice(
@@ -307,6 +387,11 @@ def _stream_file_preview_slice(
             head = _jsonl_head(path, preview_size)
             if head is not None:
                 return (_jsonl_rows_dataset(*head, dates_as_written), None) if head[0] else None
+            from utils.datasets.local_stream import is_array
+
+            if path.stat().st_size > _JSON_ARRAY_LOAD_MAX_BYTES and is_array(path):
+                preview = _large_json_array_preview(path, preview_size)
+                return (preview, None) if len(preview) else None
         loader = "json"
     elif name.endswith((".csv", ".tsv")):
         loader = "csv"
@@ -319,16 +404,31 @@ def _stream_file_preview_slice(
     else:
         return None
 
-    streamed = load_dataset(
-        loader,
-        data_files = str(path),
-        split = "train",
-        streaming = True,
-        **load_kwargs,
-    )
-    rows = list(islice(streamed, preview_size))
+    try:
+        streamed = load_dataset(
+            loader,
+            data_files = str(path),
+            split = "train",
+            streaming = True,
+            **load_kwargs,
+        )
+        rows = list(islice(streamed, preview_size))
+    except Exception as error:
+        if loader != "json":
+            raise
+        preview = _text_as_parts_preview(path, preview_size)
+        if preview is None:
+            from utils.datasets.json_rows import invalid_json_line
+            if line := invalid_json_line([path]):
+                raise ValueError(line) from error
+            raise
+        return preview, None
     if not rows:
         return None
+    if loader == "json" and _holds_json_text(rows, path):
+        written = _text_as_parts_preview(path, preview_size)
+        if written is not None:
+            return written, None
     preview = Dataset.from_list(rows, features = load_kwargs.get("features"))
     if dates_as_written and loader == "json" and not load_kwargs:
         import pyarrow as pa
@@ -359,6 +459,7 @@ def _stream_file_preview_slice(
 
 # Digest of the file versions -> rows; written only after every page of them decoded in this process.
 _DECODED_PARQUET_MAX = 256
+_PARQUET_DECODE_MAX_BYTES = 1 << 30
 _decoded_parquet: "OrderedDict[bytes, int]" = OrderedDict()
 _decoded_parquet_lock = threading.Lock()
 
@@ -379,6 +480,8 @@ def _parquet_files_key(files: list[Path]) -> bytes | None:
 
 def _parquet_preview_slice(files: list[Path], preview_size: int):
     """``_read_parquet_preview``, which decodes files already found sound only as far as the preview rows."""
+    if sum(path.stat().st_size for path in files) > _PARQUET_DECODE_MAX_BYTES:
+        return _large_parquet_preview(files, preview_size)
     key = _parquet_files_key(files)
     decoded_total = None
     if key is not None:
@@ -400,6 +503,18 @@ def _parquet_preview_slice(files: list[Path], preview_size: int):
             while len(_decoded_parquet) > _DECODED_PARQUET_MAX:
                 _decoded_parquet.popitem(last = False)
     return preview
+
+
+def _large_parquet_preview(files: list[Path], preview_size: int):
+    import pyarrow.parquet as pq
+
+    total = sum(pq.read_metadata(path).num_rows for path in files)
+    for path in files:
+        # Only the first file with rows is shown: later files may carry other pandas metadata.
+        if rows := pq.read_metadata(path).num_rows:
+            preview = _read_parquet_preview([path], preview_size, rows)
+            return None if preview is None else (preview[0], total)
+    return None
 
 
 def _read_parquet_preview(
@@ -472,7 +587,13 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
 
     single_file = True
     if dataset_path.is_dir():
+        from utils.datasets.saved import preview_saved_dataset
         from utils.paths import dataset_files_in_dir
+
+        # save_to_disk folders hold JSON manifests, which would otherwise be shown as the rows.
+        saved = preview_saved_dataset(dataset_path, preview_size)
+        if saved is not None:
+            return saved
 
         try:
             files = dataset_files_in_dir(dataset_path)
@@ -547,15 +668,18 @@ def _upload_too_large(limit_label: str) -> HTTPException:
     )
 
 
+def _unsupported_file_type(ext: str) -> HTTPException:
+    allowed = ", ".join(sorted(LOCAL_UPLOAD_EXTS))
+    return HTTPException(
+        status_code = 400, detail = f"Unsupported file type: {ext}. Allowed: {allowed}"
+    )
+
+
 def _upload_destination(filename: str) -> tuple[str, Path, int, str]:
     filename = _sanitize_filename(filename)
     ext = Path(filename).suffix.lower()
     if ext not in LOCAL_UPLOAD_EXTS:
-        allowed = ", ".join(sorted(LOCAL_UPLOAD_EXTS))
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Unsupported file type: {ext}. Allowed: {allowed}",
-        )
+        raise _unsupported_file_type(ext)
 
     limit_mb = get_upload_limit_mb()
     max_bytes = upload_limit_bytes(limit_mb)
@@ -576,53 +700,154 @@ def _native_upload_dataset_response(
 
     try:
         grant = verify_native_path_lease(
-            native_path_lease,
-            operation = "dataset-import",
-            expected_kind = "dataset",
-            expected_path_type = "file",
-            allowed_suffixes = sorted(LOCAL_UPLOAD_EXTS),
+            native_path_lease, operation = "dataset-import", expected_kind = "dataset"
         )
     except NativePathLeaseError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
     # A managed account may only import files inside its own workspace, as the RAG/seed/library drops check.
     account_path(grant.canonical_path)
-    filename, stored_path, max_bytes, max_label = _upload_destination(grant.canonical_path.name)
-    _validate_csv_delimiter(stored_path, csv_delimiter)
-    _validate_json_columns_upload(stored_path, json_columns)
-    input_bytes, input_label = _json_columns_input_limit(max_bytes, max_label, json_columns)
-    if grant.size_bytes is not None and grant.size_bytes > input_bytes:
-        raise _upload_too_large(input_label)
+    return _add_local_dataset(grant.canonical_path, json_columns, csv_delimiter)
 
-    partial_path = _partial_upload_path(stored_path)
-    written = 0
-    upload_complete = False
-    try:
-        with open(grant.canonical_path, "rb") as source, open(partial_path, "wb") as target:
-            while chunk := source.read(LOCAL_UPLOAD_CHUNK_BYTES):
-                written += len(chunk)
-                if written > input_bytes:
-                    raise _upload_too_large(input_label)
-                target.write(chunk)
-        upload_complete = True
-    except OSError as exc:
+
+def add_local_dataset_response(
+    server_path: str,
+    json_columns: bool = False,
+    csv_delimiter: str = ",",
+) -> UploadDatasetResponse:
+    return _add_local_dataset(_server_dataset_path(server_path), json_columns, csv_delimiter)
+
+
+def find_local_dataset(name: str, size: int, modified_ms: int) -> str | None:
+    _require_server_path_permitted()
+    if Path(name).name != name or Path(name).suffix.lower() not in LOCAL_UPLOAD_EXTS:
+        return None
+    from storage.studio_db import list_linked_datasets
+
+    home = Path.home()
+    folders = [home / folder for folder in ("Downloads", "Desktop", "Documents", "")]
+    folders += [Path(row["path"]).parent for row in list_linked_datasets()]
+    for path in dict.fromkeys(folder / name for folder in folders):
+        try:
+            found = path.stat()
+        except OSError:
+            continue
+        if found.st_size == size and found.st_mtime_ns // 1_000_000 == modified_ms:
+            return str(path)
+    return None
+
+
+def _require_server_path_permitted() -> None:
+    from auth import policy
+    if not policy.server_folder_pick_permitted():
         raise HTTPException(
-            status_code = 400,
-            detail = "Dropped dataset could not be read.",
-        ) from exc
-    finally:
-        if not upload_complete:
-            with suppress(OSError):
-                partial_path.unlink(missing_ok = True)
+            status_code = 403,
+            detail = (
+                "This server only reads a dataset from its own disk while it is reachable from this "
+                "computer alone. Turn off LAN and remote access, or upload the file."
+            ),
+        )
 
-    if written == 0:
-        partial_path.unlink(missing_ok = True)
-        raise HTTPException(status_code = 400, detail = "Dropped dataset is empty")
 
-    published = _finish_upload(
-        partial_path, stored_path, max_bytes, max_label, json_columns, csv_delimiter
+def _server_dataset_path(server_path: str) -> Path:
+    from routes.models import (
+        _build_browse_allowlist,
+        _is_path_inside_allowlist,
+        _normalize_browse_request_path,
+        _resolve_browse_target,
     )
+    from storage.studio_db import contains_sensitive_path_component, is_denied_system_path
+    from utils.paths.path_utils import is_network_or_device_path
+
+    _require_server_path_permitted()
+    if not server_path.strip() or "\x00" in server_path or is_network_or_device_path(server_path):
+        raise HTTPException(status_code = 400, detail = "Choose a file or folder on this computer.")
+    requested = _normalize_browse_request_path(server_path, exact = True)
+    allowed = _build_browse_allowlist()
+    if os.path.isdir(requested):
+        return _resolve_browse_target(server_path, allowed, exact = True)
+    folder = _resolve_browse_target(os.path.dirname(requested), allowed, exact = True)
+    path = os.path.realpath(folder / os.path.basename(requested))
+    if (
+        not _is_path_inside_allowlist(Path(path), allowed)
+        or contains_sensitive_path_component(path)
+        or is_denied_system_path(path)
+    ):
+        raise HTTPException(status_code = 403, detail = "That file cannot be used as a dataset.")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code = 404, detail = "The dataset was not found.")
+    return Path(path)
+
+
+def _add_local_dataset(path: Path, json_columns: bool, csv_delimiter: str) -> UploadDatasetResponse:
+    owner = is_owner_context()
+    converts = json_columns or csv_delimiter != ","
+    try:
+        if owner and not converts:
+            return _link_dataset(path)
+        filename, stored_path, max_bytes, max_label = _upload_destination(path.name)
+        if owner:
+            max_bytes = sys.maxsize
+        _validate_csv_delimiter(stored_path, csv_delimiter)
+        _validate_json_columns_upload(stored_path, json_columns)
+        input_bytes, input_label = _json_columns_input_limit(max_bytes, max_label, json_columns)
+        size = path.stat().st_size
+        if size > input_bytes:
+            raise _upload_too_large(input_label)
+        if size == 0:
+            raise HTTPException(status_code = 400, detail = "The dataset is empty.")
+        partial_path = _partial_upload_path(stored_path)
+        if not converts:
+            try:
+                shutil.copyfile(path, partial_path)
+            except OSError:
+                partial_path.unlink(missing_ok = True)
+                raise
+        published = _finish_upload(
+            partial_path,
+            stored_path,
+            max_bytes,
+            max_label,
+            json_columns,
+            csv_delimiter,
+            source = path if converts else None,
+        )
+    except OSError as exc:
+        raise HTTPException(status_code = 400, detail = "The dataset could not be read.") from exc
     return UploadDatasetResponse(filename = filename, stored_path = str(published))
+
+
+def _link_dataset(path: Path) -> UploadDatasetResponse:
+    from storage.studio_db import link_dataset
+    from utils.datasets.saved import saved_split_folder
+    from utils.paths import dataset_files_in_dir
+    from utils.paths.external_media import is_local_filesystem_root
+    from utils.paths.storage_roots import studio_root
+
+    # Windows desktop paths carry a \\?\ prefix, which Arrow and datasets reject.
+    path = Path(str(path).removeprefix("\\\\?\\"))
+    if path.is_dir():
+        if is_local_filesystem_root(str(path)) or path_is_same_or_child(studio_root(), path):
+            raise HTTPException(status_code = 400, detail = "Choose the folder the dataset is in.")
+        try:
+            if saved_split_folder(path) is None:
+                dataset_files_in_dir(path)
+        except ValueError:
+            raise HTTPException(
+                status_code = 400,
+                detail = "There is no .parquet, .jsonl, .json or .csv file in this folder.",
+            ) from None
+    elif path.suffix.lower() not in LOCAL_UPLOAD_EXTS:
+        raise _unsupported_file_type(path.suffix.lower())
+    elif path.stat().st_size == 0:
+        raise HTTPException(status_code = 400, detail = "The dataset is empty.")
+    else:
+        path.open("rb").close()
+    if not any(
+        path_is_same_or_child(path, root) for root in (DATASET_UPLOAD_DIR, LOCAL_DATASETS_ROOT)
+    ):
+        link_dataset(str(path))
+    return UploadDatasetResponse(filename = path.name, stored_path = str(path))
 
 
 async def upload_dataset_response(
@@ -718,25 +943,31 @@ def _finish_upload(
     max_label: str,
     json_columns: bool,
     csv_delimiter: str,
+    source: Path | None = None,
 ) -> Path:
     if json_columns:
-        return _finish_pandas_json_upload(partial_path, stored_path, max_bytes, max_label)
+        return _finish_pandas_json_upload(partial_path, stored_path, max_bytes, max_label, source)
     if csv_delimiter != ",":
         return _finish_semicolon_csv_upload(
-            partial_path, stored_path, max_bytes, max_label, csv_delimiter
+            partial_path, stored_path, max_bytes, max_label, csv_delimiter, source
         )
     return _publish_upload(partial_path, stored_path)
 
 
 def _finish_semicolon_csv_upload(
-    partial_path: Path, stored_path: Path, max_bytes: int, max_label: str, csv_delimiter: str
+    partial_path: Path,
+    stored_path: Path,
+    max_bytes: int,
+    max_label: str,
+    csv_delimiter: str,
+    source: Path | None = None,
 ) -> Path:
     converted_path = partial_path.with_suffix(".csv.part")
     try:
         with _CSV_CONVERSION_LOCK:
             field_limit = csv.field_size_limit()
             try:
-                source_bytes = partial_path.stat().st_size
+                source_bytes = (source or partial_path).stat().st_size
                 if source_bytes > field_limit:
                     try:
                         csv.field_size_limit(source_bytes)
@@ -744,7 +975,7 @@ def _finish_semicolon_csv_upload(
                         # Python versions that store this as C long cap it at 2 GiB on Windows.
                         csv.field_size_limit(2**31 - 1)
                 _convert_semicolon_csv(
-                    partial_path, converted_path, max_bytes, max_label, csv_delimiter
+                    source or partial_path, converted_path, max_bytes, max_label, csv_delimiter
                 )
             finally:
                 csv.field_size_limit(field_limit)
@@ -765,12 +996,16 @@ def _finish_semicolon_csv_upload(
 
 
 def _finish_pandas_json_upload(
-    partial_path: Path, stored_path: Path, max_bytes: int, max_label: str
+    partial_path: Path,
+    stored_path: Path,
+    max_bytes: int,
+    max_label: str,
+    source: Path | None = None,
 ) -> Path:
     converted_path = partial_path.with_suffix(".rows.part")
     try:
         with _PANDAS_JSON_CONVERSION_LOCK:
-            _write_pandas_json_rows(partial_path, converted_path, max_bytes, max_label)
+            _write_pandas_json_rows(source or partial_path, converted_path, max_bytes, max_label)
         destination = stored_path.with_suffix(".jsonl")
         if len(destination.name.encode("utf-8")) > 255:
             destination = destination.with_name(f"{destination.stem[:-1]}.jsonl")
@@ -920,6 +1155,12 @@ def _find_identical_upload(partial_path: Path, stored_path: Path) -> Path | None
 
 
 def delete_uploaded_dataset_response(dataset_id: str) -> dict:
+    """A linked dataset is only forgotten: the file is the user's."""
+    if (dataset_id or "").startswith("linked:"):
+        from storage.studio_db import unlink_dataset
+        if not is_owner_context() or not unlink_dataset(dataset_id):
+            raise HTTPException(status_code = 404, detail = "Dataset not found")
+        return {"status": "deleted", "id": dataset_id}
     name = Path(dataset_id or "").name
     if not name or name != dataset_id or Path(name).suffix.lower() not in LOCAL_UPLOAD_EXTS:
         raise HTTPException(status_code = 400, detail = "Invalid uploaded dataset id")

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { UnfinishedWork } from "../unfinished";
+
 export type RecipePayload = {
   recipe: {
     model_providers: Record<string, unknown>[];
@@ -43,6 +45,7 @@ export type RecipePayload = {
       target_handle?: string;
     }[];
     layout_direction?: "LR" | "TB";
+    unfinished?: UnfinishedWork;
     seed_source_type?: "hf" | "local" | "unstructured" | "github_repo";
     aux_nodes?: Array<{
       llm: string;

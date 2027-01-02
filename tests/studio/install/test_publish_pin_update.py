@@ -24,8 +24,14 @@ import json, sys
 from pathlib import Path
 store, args = Path({store!r}), sys.argv[1:]
 issues = json.loads(store.read_text())
+state = json.loads(store.with_name("branch.json").read_text())
 def value(flag): return args[args.index(flag) + 1]
-if args[0] == "api" and "--method" not in args:
+if args[0] == "api" and "/compare/" in args[1]:
+    print(state["compare"])
+elif args[:2] == ["pr", "list"]:
+    if state["pulls"] is None: sys.exit("HTTP 502")
+    print("\\n".join(state["pulls"]))
+elif args[0] == "api" and "--method" not in args:
     print("\\n".join("\\t".join((str(n), i["state"], i["title"])) for n, i in reversed(issues.items())))
 elif args[0] == "api":
     title, body = (a.split("=", 1)[1] for a in args if a.startswith(("title=", "body=")))
@@ -43,6 +49,8 @@ store.write_text(json.dumps(issues))
 def job(tmp_path):
     remote, work, store = tmp_path / "remote.git", tmp_path / "work", tmp_path / "issues.json"
     store.write_text("{}")
+    branch = {"compare": "1 pins.json", "pulls": []}
+    store.with_name("branch.json").write_text(json.dumps(branch))
     fake = tmp_path / "bin" / "gh"
     fake.parent.mkdir()
     fake.write_text(FAKE_GH.format(python = sys.executable, store = str(store)))
@@ -73,20 +81,29 @@ def job(tmp_path):
     git("commit", "-qm", "pins")
     git("push", "-q", "origin", "HEAD:main")
 
-    def run(version):
+    def run(version, said = None):
         git("checkout", "-qf", "--detach", "origin/main")
         old = (work / "pins.json").read_text()
         (work / "pins.json").write_text(version)
-        Path(env["CHANGES"]).write_text(f"node: {old} -> {version}\n" if old != version else "")
-        subprocess.run(
+        said = said or (f"node: {old} -> {version}\n" if old != version else "")
+        Path(env["CHANGES"]).write_text(said)
+        done = subprocess.run(
             ["bash", str(SCRIPT), SUBJECT, str(tmp_path / "notes.md")],
             cwd = work,
             env = env,
             check = True,
+            stdout = subprocess.PIPE,
+            text = True,
         )
+        run.reused = "already pins" in done.stdout
         return json.loads(store.read_text())
 
-    run.store = store
+    def github(**changes):
+        branch.update(changes)
+        store.with_name("branch.json").write_text(json.dumps(branch))
+
+    run.store, run.github = store, github
+    run.tip = lambda: git("rev-parse", "ci/node-pins", cwd = remote)
     run.pinned = lambda: git("show", "ci/node-pins:pins.json", cwd = remote)
     run.merge = lambda: git("push", "-q", "origin", "ci/node-pins:main")
     return run
@@ -115,6 +132,42 @@ def test_an_issue_a_maintainer_closed_is_not_opened_again(job):
     job.store.write_text(json.dumps(issues))
     assert job("2") == issues
     assert [i["state"] for i in job("3").values()] == ["closed", "open"]
+
+
+def test_a_release_that_waits_keeps_its_issue_open(job):
+    job("2")
+    assert (
+        job("1", "Nothing to move yet, x v2 waits until it is 3 days old.\n")["1"]["state"]
+        == "open"
+    )
+
+
+def test_the_branch_stays_as_it_is_while_its_pull_request_is_open(job):
+    first, tip = job("2"), job.tip()
+    job.github(pulls = ["{}"])
+    assert job("3") == first and job.tip() == tip
+    job.github(pulls = [])
+    job("3")
+    assert job.pinned() == "3"
+
+
+def test_the_branch_stays_as_it_is_when_the_pull_requests_cannot_be_read(job):
+    job("2")
+    tip = job.tip()
+    job.github(pulls = None)
+    with pytest.raises(subprocess.CalledProcessError):
+        job("3")
+    assert job.tip() == tip
+
+
+@pytest.mark.parametrize("compare", ["2 pins.json", "1 pins.json setup.sh", "1 other.json", ""])
+def test_a_branch_that_holds_anything_else_is_made_again(job, compare):
+    job("2")
+    job("2")
+    assert job.reused
+    job.github(compare = compare)
+    job("2")
+    assert not job.reused and job.pinned() == "2"
 
 
 @pytest.mark.parametrize("name", ["node", "lemonade"])

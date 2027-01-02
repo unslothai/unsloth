@@ -71,6 +71,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   finetune_language_layers: "extra",
   finetune_attention_modules: "extra",
   finetune_mlp_modules: "extra",
+  finetune_audio_layers: "extra",
   is_dataset_image: "extra",
   is_dataset_audio: "extra",
   is_embedding: "extra",
@@ -146,6 +147,7 @@ const EXTRA_DEFAULTS = {
   "finetune_language_layers": true,
   "finetune_attention_modules": true,
   "finetune_mlp_modules": true,
+  "finetune_audio_layers": null,
 } as const;
 
 function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> {

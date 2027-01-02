@@ -57,7 +57,7 @@ def pc(studio, monkeypatch):  # noqa: F811
         monkeypatch.setattr(
             sd_cpp_backend, "_unmeasured_card_free_mib", lambda *_a, **_k: (free, free)
         )
-        monkeypatch.setattr(sd_cpp_backend, "_vulkan_card_row", lambda _binary: vulkan)
+        monkeypatch.setattr(sd_cpp_backend, "_vulkan_card_row", lambda *_a: vulkan)
         return studio
 
     return made_up
