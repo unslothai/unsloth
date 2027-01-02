@@ -77,7 +77,7 @@ _VALIDATED_MARKER = "npu_validated.json"
 
 # Not servable: no chat endpoint, or plain `flm serve` refuses them.
 _EXCLUDED_LABELS = frozenset(
-    {"embeddings", "transcription", "reranking", "single-turn", "decision"}
+    {"embeddings", "transcription", "tts", "reranking", "single-turn", "decision"}
 )
 # FastFlowLM 1.0.13 *-oga-hipep models run on the GPU, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"

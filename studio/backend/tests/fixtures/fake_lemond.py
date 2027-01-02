@@ -64,6 +64,13 @@ CATALOG = [
         "size": 5.98,
     },
     {
+        # FastFlowLM 1.0.18 adds text-to-speech.
+        "id": "qwen3-tts-1.7b-base-FLM",
+        "checkpoint": "qwen3-tts:1.7b-base",
+        "labels": ["tts", "chat"],
+        "size": 3.5,
+    },
+    {
         "id": "embed-gemma-300m-FLM",
         "checkpoint": "embed-gemma:300m",
         "labels": ["embeddings"],
