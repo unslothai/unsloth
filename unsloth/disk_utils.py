@@ -19,8 +19,8 @@ __all__ = [
     "gguf_folder_name",
 ]
 
-_WINDOWS_DEVICES = ("CON", "PRN", "AUX", "NUL") + tuple(
-    f"{port}{number}" for port in ("COM", "LPT") for number in range(1, 10)
+_WINDOWS_DEVICES = ("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$") + tuple(
+    f"{port}{number}" for port in ("COM", "LPT") for number in "123456789¹²³"
 )
 
 
