@@ -36,24 +36,6 @@ def _row_allowed(
     return allow_inactive_hf_cache and row.source == "hf_cache" and row.active_cache is False
 
 
-def _row_id_matches(row: LocalModelInfo, row_id: str | None) -> bool:
-    if row_id is None:
-        return True
-    if row_id in (row.id, row.load_id, row.inventory_id):
-        return True
-    if row.source == "ollama":
-        return False
-    try:
-        if not Path(row_id).expanduser().is_absolute():
-            return False
-        wanted = _identity(row_id)
-        return any(
-            candidate and _identity(candidate) == wanted for candidate in (row.id, row.load_id)
-        )
-    except (OSError, RuntimeError, ValueError):
-        return False
-
-
 async def _listed_rows(
     path: str,
     sources: frozenset[str],
@@ -73,7 +55,7 @@ async def _listed_rows(
         and row.path
         and _identity(row.path) == wanted
         # Ollama tags over one blob share a path; the formats of one folder share path and id, not inventory_id.
-        and _row_id_matches(row, row_id)
+        and (row_id is None or row_id in (row.id, row.load_id, row.inventory_id))
     ]
     targets = {(row.load_id or row.id) if row.source == "ollama" else None for row in matches}
     if len(targets) > 1:

@@ -380,15 +380,8 @@ def test_reveal_accepts_inactive_custom_hf_cache_snapshot_while_delete_rejects_i
 
     seen.clear()
     alt_spelling = f"{snapshot.parent.as_posix()}/./{snapshot.name}/"
-    assert asyncio.run(actions.reveal_local_model_response(alt_spelling, alt_spelling)) == {
-        "status": "ok"
-    }
+    assert asyncio.run(actions.reveal_local_model_response(alt_spelling)) == {"status": "ok"}
     assert seen == [snapshot]
-
-    for other in (str(tmp_path / "elsewhere"), "~no-such-user/x", f"{snapshot}\x00"):
-        with pytest.raises(HTTPException) as caught:
-            asyncio.run(actions.reveal_local_model_response(str(snapshot), other))
-        assert caught.value.status_code == 404
 
     with pytest.raises(HTTPException) as caught:
         asyncio.run(actions.local_delete_plan_response(str(snapshot), str(snapshot)))
@@ -470,6 +463,23 @@ def _listing_of(monkeypatch, *rows):
         return LocalModelListResponse(models_dir = "", hf_cache_dir = "", models = list(rows))
 
     monkeypatch.setattr(local_inventory, "list_local_models_response", listing)
+
+
+def test_deleting_an_alias_keeps_the_listed_model_it_links_to(lm_root, monkeypatch):
+    _, model, folder = lm_root
+    alias = folder / "alias"
+    try:
+        alias.symlink_to(model, target_is_directory = True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    async def listing(models_dir: str = "./models"):
+        rows = [_row(model, "lmstudio"), _row(alias, "custom")]
+        return LocalModelListResponse(models_dir = "", hf_cache_dir = "", models = rows)
+
+    monkeypatch.setattr(local_inventory, "list_local_models_response", listing)
+    asyncio.run(actions.delete_local_model_response(str(alias), str(alias)))
+    assert not alias.is_symlink() and any(model.iterdir())
 
 
 def test_symlink_alias_into_an_hf_cache_unlinks_only_the_alias(lm_root, tmp_path, monkeypatch):

@@ -5034,7 +5034,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
     const snapshotPath = row.lora?.snapshotPath;
     if (snapshotPath) {
-      return () => revealLocalModel(snapshotPath, row.id);
+      return () => revealLocalModel(snapshotPath);
     }
     const local =
       row.lora?.source === "local" ? localInfo.get(row.id) : undefined;
