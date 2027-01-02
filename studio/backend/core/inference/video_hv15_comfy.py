@@ -90,6 +90,9 @@ _DIFFUSERS_PREFIXES = (
 
 
 def hv15_comfy_key_map(key: str, shape: Any) -> list:
+    from .diffusion_comfy_quant import without_container_prefix
+
+    key = without_container_prefix(key)
     if key.startswith(_DIFFUSERS_PREFIXES):
         return [(key, None)]
     rows = int(shape[0]) if shape else 0

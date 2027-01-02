@@ -7805,12 +7805,13 @@ def patch_trainer_resume_converted_weights():
         # PEFT's default upcast replaces BF16 LoRA params on resume, stranding a caller's optimizer.
         peft = trainer.model if model is None else model
         is_peft = isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ()))
+        skip_old_ref = getattr(trainer, "_unsloth_skip_old_ref", False)
         # Some Trainer versions load only subdirectories if any exist (TRL's ref/), skipping the root default adapter.
         root_policy = (
             is_peft
             and original is load_from_checkpoint
             and isinstance(checkpoint_dir, (str, os.PathLike))
-            and len(peft.peft_config) > 1
+            and (len(peft.peft_config) > 1 or skip_old_ref)
             and peft.active_adapters == ["default"]
             and any(
                 os.path.isfile(os.path.join(checkpoint_dir, name))
@@ -7833,6 +7834,9 @@ def patch_trainer_resume_converted_weights():
                 previous = vars(peft).get("load_adapter")
 
                 def load_adapter(model_id, adapter_name, *args, **kwargs):
+                    if skip_old_ref and root_policy and adapter_name == "ref":
+                        loaded.add(adapter_name)  # seen, so the root policy still loads below
+                        return None
                     if adapter_name in bf16:
                         kwargs.setdefault("autocast_adapter_dtype", False)
                     result = original_load(model_id, adapter_name, *args, **kwargs)

@@ -1361,9 +1361,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_output_side = 6272,
         max_output_pixels = 4096 * 4096,
         aliases = ("ideogram-4.6", "ideogram4.6", "ideogram-v4.6", "ideogram-4.6-dev"),
-        pipeline_only = True,
-        gguf_loadable = False,
-        single_file_loadable = False,
         pipeline_cuda_only = True,
     ),
     # The encoder needs transformers >= 5.3.
@@ -1518,6 +1515,7 @@ def trainable_family_names() -> tuple[str, ...]:
 
 
 IDEOGRAM4_FAMILY_NAME = "ideogram-4"
+IDEOGRAM_VERSIONS = frozenset({IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME})
 
 LUMINA2_FAMILY_NAME = "lumina-2"
 
@@ -1702,9 +1700,32 @@ def detect_family_for_pick(
         fam = detect_family(f"{repo_id}/{gguf_filename}", override)
     if fam is None and not override:
         fam = _family_from_hub_evidence(repo_id, gguf_filename)
+    fam = _ideogram_version(fam, repo_id, gguf_filename, bool(override))
     if not override:
         fam = _family_from_content(fam, repo_id, gguf_filename)
     return fam
+
+
+def _ideogram_version(
+    fam: Optional[DiffusionFamily],
+    repo_id: str,
+    filename: Optional[str],
+    requested: bool = False,
+) -> Optional[DiffusionFamily]:
+    if fam is None or not filename or fam.name not in IDEOGRAM_VERSIONS:
+        return fam
+    from .diffusion_content import inspect_checkpoint, local_pick_file
+    from .diffusion_hub_evidence import cached_family
+
+    path = local_pick_file(repo_id, filename)
+    name = inspect_checkpoint(path).family if path else cached_family(repo_id, filename)
+    if name not in IDEOGRAM_VERSIONS:
+        if requested:
+            return fam
+        named = detect_family(re.split(r"[/\\]+", str(filename))[-1])
+        # "ideogram" alone in a file name also reads as 4, so only 4.6 outranks the repository's name.
+        name = IDEOGRAM46_FAMILY_NAME if named and named.name == IDEOGRAM46_FAMILY_NAME else None
+    return detect_family("", override = name) if name else fam
 
 
 def _family_from_hub_evidence(

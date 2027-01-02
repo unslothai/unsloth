@@ -547,7 +547,9 @@ def _radeon_cannot_load(model: _Model, target: Any, *, gguf: bool) -> bool:
     refusal = rocm_ram.table_refusal(
         model.family, model.base, target, gguf = gguf, total_mib = total, room_mib = room
     )
-    return refusal is not None
+    return refusal is not None and not (
+        gguf and rocm_ram.engine_draws(model.family, model.base, target)
+    )
 
 
 def _only_the_gguf_loads(model: _Model, target: Any, auto: Optional[str]) -> bool:

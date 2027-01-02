@@ -4072,20 +4072,27 @@ def _memory_policy(memory_mode: Optional[str], cpu_offload: bool) -> str:
     return OFFLOAD_NONE
 
 
+def _nvidia_smi_card_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optional[int]]":
+    from core.inference.diffusion_device import smi_free_total_mib
+    try:
+        free, total = smi_free_total_mib(0 if ordinal is None else int(ordinal))
+        # A CPU torch lists no CUDA devices; a sole unmasked card is unambiguous.
+        if free is None and not ordinal and os.environ.get("CUDA_VISIBLE_DEVICES") is None:
+            free, total = _sole_nvidia_card_mib()
+        if free is None and ordinal is not None:
+            free, total = _torchless_card_mib(int(ordinal))
+        return free, total
+    except Exception:  # noqa: BLE001 -- a size of "[N/A]" is no reading
+        return None, None
+
+
 def _unmeasured_card_free_mib(
     klass: Optional[str], description: Optional[str], ordinal: Optional[int]
 ) -> "tuple[Optional[int], Optional[int]]":
     try:
         if klass == "cuda":
-            from core.inference.diffusion_device import smi_free_total_mib
-
-            free, total = smi_free_total_mib(0 if ordinal is None else int(ordinal))
-            # A CPU torch lists no CUDA devices; a sole unmasked card is unambiguous.
-            if free is None and not ordinal and os.environ.get("CUDA_VISIBLE_DEVICES") is None:
-                free, total = _sole_nvidia_card_mib()
-            if free is None and ordinal is not None:
-                free, total = _torchless_card_mib(int(ordinal))
-            return free, total
+            free, total = _nvidia_smi_card_mib(ordinal)
+            return (free, total) if free is not None else _ram_of_a_shared_card_mib()
         from core.inference.video_minimax_h3 import amdgpu_vram_reading, vulkan_device_is_amd
         if klass == "vulkan" and vulkan_device_is_amd(description):
             free, total = amdgpu_vram_reading()
@@ -4094,6 +4101,22 @@ def _unmeasured_card_free_mib(
     except Exception:  # noqa: BLE001 -- an unreadable card keeps the offload
         pass
     return None, None
+
+
+def _ram_of_a_shared_card_mib() -> "tuple[Optional[int], Optional[int]]":
+    """(free, total) MiB of a card whose memory is the RAM (DGX Spark): nvidia-smi has no size for it."""
+    from core.inference.diffusion_small_host import host_commit_mib, host_ram_mib
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    if not LlamaCppBackend._integrated_cuda_selection_is_all_shared(None):
+        return None, None
+    total, available = host_ram_mib()
+    readings = [free for free in (available, host_commit_mib()) if free is not None]
+    if not total or not readings:
+        return None, None
+    # CUDA may say more than the computer has.
+    pool = max(LlamaCppBackend._integrated_cuda_pool_total_mib().values(), default = total)
+    return min(*readings, pool, total), min(pool, total)
 
 
 def _torchless_card_mib(ordinal: int) -> "tuple[Optional[int], Optional[int]]":
@@ -4897,6 +4920,16 @@ def _offload_vae_flags(
             limit = _offload_card_limit_mib(
                 klass, description, ordinal, _radeon_of_several_mib(row)
             )
+            if (
+                limit is not None
+                and klass == "cuda"
+                # A size from nvidia-smi is memory of the card's own, also on an RTX Spark.
+                and _nvidia_smi_card_mib(ordinal)[0] is None
+                and _ram_of_a_shared_card_mib()[0] is not None
+            ):
+                # The weights wait in the same memory.
+                spare = _offload_host_spare_mib(files)
+                limit = limit if spare is None else min(limit, spare)
         # An integrated card reports the little it reserves, but renders from the RAM: read below.
         if limit is None and off_torch_vulkan:
             limit = _offload_card_limit_mib(

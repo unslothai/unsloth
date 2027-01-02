@@ -13096,6 +13096,7 @@ _LOOP_SLOT_ARCHS = frozenset({"inkling2_loop"})
 # block_count counts visits; the file stores only the physical layers.
 _LOOP_VISIT_ARCHS = frozenset({"inkling2"})
 _INKLING2_ARCHS = frozenset({"inkling2", "inkling2_loop"})
+_INKLING2_MINI_ARCHS = frozenset({"inkling2_loop"})
 
 
 # Inkling-2-Mini UD-Q4_K_XL with both DSpark sidecars on one RX 7900 XTX (Linux ROCm): the mainline head
@@ -25867,6 +25868,21 @@ _QWEN4_VK_PROMPT_PINS = tuple(
     )
 )
 
+_METAL_ATTENTION_RUNS_ENV = "GGML_METAL_FA_SPARSE_TENSOR_RUNS"
+_METAL_ATTENTION_RUNS_SWITCH = "UNSLOTH_METAL_ATTENTION_RUNS"
+
+
+def _metal_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """One bit per cell for the attention kernel that reads runs of cells; older Metal libraries cannot read bits."""
+    kernels = (
+        ("GGML_METAL_FA_SPARSE_TENSOR", "UNSLOTH_METAL_SPARSE_ATTENTION"),
+        (_METAL_ATTENTION_RUNS_ENV, _METAL_ATTENTION_RUNS_SWITCH),
+    )
+    return all(
+        env.get(kernel, "1") == "1" and _moe_switch(switch) != "off" for kernel, switch in kernels
+    ) and _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_METAL_LIB_GLOBS, _METAL_ATTENTION_RUNS_ENV)
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -28293,6 +28309,16 @@ _PIN_OPT_INS = (
         free_mib = (20 * 1024, 24 * 1024),
         markers = (_IDLE_SAVE_REPAIR_MARKER,),
     ),
+    # A Mac with about 4 GB free wrote 19 GB to swap for the saved chats of the server, 0.7 GB with this: the oldest go at macOS's
+    # first memory warning and are read again when they come back.
+    _PinOptIn(
+        "LLAMA_SERVER_RAM_GUARD_MAC",
+        "UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY",
+        ("llama-server", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"metal"}),
+        host = lambda: sys.platform == "darwin",
+    ),
     # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one.
     _PinOptIn(
         "LLAMA_SERVER_PROMPT_SHARE",
@@ -28741,11 +28767,150 @@ _PIN_OPT_INS = (
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER,),
     ),
+    # M5 Max on top of those. Prompts: attention 1.05x-1.08x, 254 MiB less at 262,144 tokens of context.
+    # Writing with the MTP drafter: 1.10x-1.12x, the same words.
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            globs,
+            _QWEN4_ARCHS,
+            backends = frozenset({"metal"}),
+            requires = requires,
+            when = when,
+            host = lambda: _apple_m5_runs_metal_tensors(),
+            sets = sets,
+        )
+        for name, switch, globs, requires, when, sets in (
+            (
+                _METAL_ATTENTION_RUNS_ENV,
+                _METAL_ATTENTION_RUNS_SWITCH,
+                _GGML_METAL_LIB_GLOBS,
+                ("GGML_METAL_FA_SPARSE_TENSOR",),
+                None,
+                (),
+            ),
+            (
+                _QSA_BIT_MASK_ENV,
+                _QSA_BIT_MASK_SWITCH,
+                _LLAMA_LIB_GLOBS,
+                (),
+                _metal_bit_mask_ok,
+                (("LLAMA_QSA_PROMPT_RANGE", "1"),),
+            ),
+            (
+                "GGML_METAL_MMA_ROWS_MORE",
+                "UNSLOTH_METAL_SHORT_STEPS",
+                _GGML_METAL_LIB_GLOBS,
+                (),
+                None,
+                (),
+            ),
+            (
+                "GGML_METAL_FUSION_WIDE",
+                "UNSLOTH_METAL_STEP_KERNELS",
+                _GGML_METAL_LIB_GLOBS,
+                (),
+                _extra_args_requests_mtp,
+                (("GGML_METAL_GDN_REPLAY", "1"),),
+            ),
+            (
+                "GGML_METAL_TOP_K_BLOCKS",
+                "UNSLOTH_METAL_TOP_K_BLOCKS",
+                _GGML_METAL_LIB_GLOBS,
+                (),
+                _extra_args_requests_mtp,
+                (("GGML_METAL_FILL_FLAT", "1"),),
+            ),
+            (
+                "LLAMA_MTP_CHAIN",
+                "UNSLOTH_MTP_CHAIN",
+                _LLAMA_COMMON_LIB_GLOBS,
+                (),
+                _extra_args_requests_mtp,
+                (),
+            ),
+        )
+    ),
+    # Kernels of the llama.cpp release after b13749. Qwen4 prompts at 8K, 32K and 96K: experts 1.03x, 1.04x, hyper-connections
+    # 1.04x, 1.05x, 1.04x (8 MiB more), search for the cells 1.01x, 1.03x, 1.07x. Inkling 2 Mini prompts: experts 1.03x,
+    # joined kernels 1.12x. GGML_METAL_MV_FEW_ROWS and GGML_METAL_MV_LANES stay off: with them KLD is over 1.10x of before.
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            _GGML_METAL_LIB_GLOBS,
+            archs,
+            backends = frozenset({"metal"}),
+            requires = requires,
+            host = lambda: _apple_m5_runs_metal_tensors(),
+            sets = tuple((extra, "1") for extra in sets),
+            markers = (marker,),
+        )
+        for name, switch, archs, requires, sets, marker in (
+            (
+                "GGML_METAL_MM_ID_NAX",
+                "UNSLOTH_METAL_EXPERT_UNITS",
+                _QWEN4_ARCHS,
+                ("GGML_METAL_MM_ID_MAP_CHUNKS",),
+                (),
+                # b13749 has the switch too, but slows prompts under 512 tokens with it
+                b"GGML_METAL_HC_BRANCH",
+            ),
+            (
+                "GGML_METAL_MM_ID_NAX",
+                "UNSLOTH_METAL_EXPERT_UNITS",
+                _INKLING2_MINI_ARCHS,
+                (),
+                ("GGML_METAL_MM_ID_MAP_CHUNKS", "GGML_METAL_MM_ID_NAX_FP4"),
+                b"GGML_METAL_MM_ID_NAX_FP4",
+            ),
+            (
+                "GGML_METAL_HC_BRANCH",
+                "UNSLOTH_METAL_HYPER_CONNECTIONS",
+                _QWEN4_ARCHS,
+                ("GGML_METAL_FA_SPARSE_TENSOR",),
+                (),
+                b"GGML_METAL_HC_BRANCH",
+            ),
+            (
+                "GGML_METAL_QSA_SCORES",
+                "UNSLOTH_METAL_CELL_SEARCH",
+                _QWEN4_ARCHS,
+                ("GGML_METAL_FA_SPARSE_TENSOR",),
+                (),
+                b"GGML_METAL_QSA_SCORES",
+            ),
+            (
+                "GGML_METAL_SITU",
+                "UNSLOTH_METAL_JOINED_KERNELS",
+                _INKLING2_MINI_ARCHS,
+                (),
+                ("GGML_METAL_OUT_PROD",),
+                b"GGML_METAL_OUT_PROD",
+            ),
+        )
+    ),
+    # M5 Max, Qwen3.5-9B and Qwen3.8-27B at 512 tokens a step: prompts 1.04x-1.17x, writing the same.
+    _PinOptIn(
+        "GGML_METAL_MM_F16_ACT",
+        "UNSLOTH_METAL_F16_INPUTS",
+        _GGML_METAL_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset({"metal"}),
+        when = lambda cmd, env: _extra_args_n_ubatch(cmd, env) in (None, _DEFAULT_LLAMA_N_UBATCH),
+        host = lambda: _apple_m5_runs_metal_tensors(),
+    ),
 )
 
-_QWEN4_ONLY_ENVS = frozenset(
-    {"LLAMA_SERVER_IDLE_SAVE", *(kernel for kernel, _ in _METAL_PROMPT_KERNELS)}
-)
+_QWEN4_ONLY_ENVS = frozenset({"LLAMA_SERVER_IDLE_SAVE"})
+
+
+def _qwen4_only(row: _PinOptIn) -> bool:
+    """Not for Flash Next: it has the architecture of Qwen4 and was not measured."""
+    return row.env in _QWEN4_ONLY_ENVS or (
+        row.backends == frozenset({"metal"}) and row.archs == _QWEN4_ARCHS
+    )
 
 
 def _qwen4_8gb_64k_adds_others(cmd: Sequence[str]) -> bool:
@@ -33623,14 +33788,7 @@ class LlamaCppBackend:
                 else:
                     intent_draft = intent.mtp_draft_path
                 requested_draft = Path(intent_draft).resolve() if intent_draft else None
-                # A drafter dropped on purpose counts as launched, else this reloads forever.
-                _loaded = self._mtp_draft_path or self._mtp_draft_suppressed_path
-                # The W1 launch runs the mainline sidecar for a request naming _Old.
-                if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
-                    _loaded = self._inkling_hip_w1_old_path
-                _small_for = getattr(self, "_dflash_small_for", None)
-                if _small_for and _loaded == _small_for[0]:
-                    _loaded = _small_for[1]
+                _loaded = self._asked_draft_path()
                 if is_built_mtp_head(_loaded):
                     _loaded = None
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
@@ -33646,6 +33804,16 @@ class LlamaCppBackend:
             ):
                 return False
         return True
+
+    def _asked_draft_path(self) -> Optional[str]:
+        """The drafter file the load asked for, which is not always the one that runs."""
+        # A drafter dropped on purpose counts as launched, else the same request reloads forever.
+        asked = self._mtp_draft_path or self._mtp_draft_suppressed_path
+        # The W1 launch runs the mainline sidecar for a request naming _Old.
+        if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
+            asked = self._inkling_hip_w1_old_path
+        small_for = getattr(self, "_dflash_small_for", None)
+        return small_for[1] if small_for and asked == small_for[0] else asked
 
     @property
     def n_layers(self) -> Optional[int]:
@@ -52673,7 +52841,11 @@ class LlamaCppBackend:
                 detect_family_for_pick,
                 family_gguf_loadable,
             )
+            from hub.services.models.catalog_classification import _ideogram_gguf_task
 
+            task = _ideogram_gguf_task(gguf_path) if gguf_path else None
+            if task is not None:
+                return task == "text-to-image"
             for needle in (model_identifier, os.path.basename(gguf_path or "")):
                 if not needle:
                     continue
@@ -56019,10 +56191,7 @@ class LlamaCppBackend:
         if _arch in _QWEN4_ARCHS and not self._is_qwen4_model(
             _last_flag_value(cmd, frozenset({"-m", "--model"}))
         ):
-            # Flash Next has the same architecture and was not measured.
-            rows = tuple(
-                r for r in rows if r.env not in _QWEN4_ONLY_ENVS or _moe_switch(r.switch) == "on"
-            )
+            rows = tuple(r for r in rows if not _qwen4_only(r) or _moe_switch(r.switch) == "on")
         # Auto names no card for the child, so count the detected ones.
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
@@ -86356,6 +86525,7 @@ class LlamaCppBackend:
                     _oom_recovery = None
                     _oom_notice = None
                     _without_drafter = None
+                    _draft_ask = None
                     if self._died_of_gpu_oom(proc):
                         if not self._gpu_oom_respawn_allowed(intent):
                             fallback = (
@@ -86371,6 +86541,8 @@ class LlamaCppBackend:
                                     "projector or draft model."
                                 )
                                 return False
+                            if fallback[0].speculative_type != intent.speculative_type:
+                                _draft_ask = self._draft_ask_to_keep(intent)
                             intent, _oom_notice = fallback
                             logger.warning(_oom_notice)
                         elif self._mtp_runtime_fallback_active:
@@ -86446,6 +86618,8 @@ class LlamaCppBackend:
                         self.unload_model()
                         return False
                     if started:
+                        if _draft_ask:
+                            self._crash_pin = _draft_ask
                         pin = getattr(self, "_crash_pin", None)
                         if pin:
                             with self._lock:
@@ -86835,6 +87009,19 @@ class LlamaCppBackend:
         self._gpu_oom_respawns = count
         cap = _gpu_oom_max_respawns()
         return not (cap and count > cap)
+
+    def _draft_ask_to_keep(self, intent) -> Optional[dict]:
+        """What the user asked for, when Studio drops the drafter after repeated memory crashes.
+
+        Without it the same settings look like new ones: Apply would restart a healthy model and bring the drafter back."""
+        if _extra_args_set_spec_type(intent.extra_args):
+            return None
+        return {
+            "_requested_spec_mode": _canonicalize_spec_mode(intent.speculative_type) or "auto",
+            "_spec_fallback_reason": "runtime_error",
+            "_spec_drafter_kind": self._spec_drafter_kind,
+            "_mtp_draft_suppressed_path": self._asked_draft_path(),
+        }
 
     def _gpu_oom_fallback(self, intent):
         stage = int(getattr(self, "_gpu_oom_fallback_stage", None) or 0)

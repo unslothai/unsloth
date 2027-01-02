@@ -13,6 +13,8 @@ from os.path import commonprefix
 from typing import Any, Iterable, Optional
 
 from .grpo import (
+    _OPTION_CONTEXTS,
+    _READING_COLUMNS,
     _TOOL_FIELDS,
     _content_text,
     _finite,
@@ -553,15 +555,64 @@ def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]
     return found.pop() or None if len(found) == 1 else None
 
 
+def _is_reading_text(dataset, column: str) -> bool:
+    for batch in dataset.select_columns([column]).iter(100):
+        for cell in batch[column]:
+            if cell is not None and not isinstance(cell, str):
+                return False
+            # Languages without spaces between words are not ASCII.
+            if cell and (len(cell.split()) > 1 or not cell.isascii()):
+                return True
+    return False
+
+
+def _reading_column(dataset, used: Iterable[Optional[str]]) -> Optional[str]:
+    by_name = {c.lower(): c for c in dataset.column_names}
+    context = by_name.get("context")
+    if context is not None and context in used:
+        return None
+    if context is not None and _is_reading_text(dataset, context):
+        return context
+    older = any(
+        name in by_name for name in _OPTION_CONTEXTS if name not in ("paragraph", "context")
+    )
+    found = [
+        by_name[name]
+        for name in _READING_COLUMNS
+        if name in by_name and by_name[name] not in used and not (older and name == "paragraph")
+    ]
+    return found[0] if len(found) == 1 and _is_reading_text(dataset, found[0]) else None
+
+
+def _asks_question(cols: dict) -> bool:
+    return str(cols["prompt"]).lower() == "question"
+
+
 def _prompt_cell(example: dict, cols: dict) -> Any:
     value, context = example[cols["prompt"]], example.get(cols.get("context"))
     if isinstance(context, str) and context.strip() and isinstance(value, (str, type(None))):
-        return f"{(value or '').strip()}\n\n{context.strip()}".strip()
+        value_text, context = (value or "").strip(), context.strip()
+        if not _asks_question(cols):
+            return f"{value_text}\n\n{context}".strip()
+        if value_text and context not in value_text:
+            return f"{context}\n\n{value_text}"
     return value
 
 
+def _prompt_turns(
+    example: dict, cols: dict, responses: tuple, system_prompt: Optional[str]
+) -> tuple[list[dict], list[list[dict]]]:
+    raw = _prompt_cell(example, cols)
+    prompts = _prompt_prefixes(example, cols, raw)
+    system_prompt = system_prompt or _responses_system(responses, prompts)
+    if cols.get("context") and _asks_question(cols) and system_prompt:
+        if (example[cols["context"]] or "").strip() in system_prompt:
+            raw = example[cols["prompt"]]
+    return _prompt_messages(raw, system_prompt), prompts
+
+
 def _prompt_prefixes(example: dict, cols: dict, raw: Any) -> list[list[dict]]:
-    """Prompt turns a response may repeat: the training prompt, and the bare instruction if an input was joined."""
+    """Prompt turns a response may repeat: the training prompt, and the bare cell if a text was joined."""
     prefixes = [_prompt_messages(raw, None)]
     value = example[cols["prompt"]]
     if value != raw and isinstance(value, str) and value.strip():
@@ -571,12 +622,10 @@ def _prompt_prefixes(example: dict, cols: dict, raw: Any) -> list[list[dict]]:
 
 def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
     if cols.get("prompt") is not None:
-        raw = _prompt_cell(example, cols)
-        prompts = _prompt_prefixes(example, cols, raw)
         chosen, rejected = example[cols["chosen"]], example[cols["rejected"]]
-        system_prompt = system_prompt or _responses_system((chosen, rejected), prompts)
+        prompt, prompts = _prompt_turns(example, cols, (chosen, rejected), system_prompt)
         return {
-            "prompt": _prompt_messages(raw, system_prompt),
+            "prompt": prompt,
             "chosen": _completion_after_prompt(chosen, prompts),
             "rejected": _completion_after_prompt(rejected, prompts),
         }
@@ -601,9 +650,8 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
 
 def _kto_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
     if cols.get("prompt") is not None:
-        raw = _prompt_cell(example, cols)
-        prompts, value = _prompt_prefixes(example, cols, raw), example[cols["completion"]]
-        prompt = _prompt_messages(raw, system_prompt or _responses_system((value,), prompts))
+        value = example[cols["completion"]]
+        prompt, prompts = _prompt_turns(example, cols, (value,), system_prompt)
         completion = _completion_after_prompt(value, prompts)
     else:
         turns, completion = _split_conversation(example[cols["completion"]])
@@ -653,6 +701,11 @@ def build_preference_dataset(
         )
         if context is not None and context not in cols.values() and text_pair:
             cols["context"] = context
+    elif not settings.get("prompt_column") and _asks_question(cols) and len(dataset):
+        text = _reading_column(dataset, cols.values())
+        question = dataset.select_columns([cols["prompt"]])[0][cols["prompt"]]
+        if text is not None and isinstance(question, (str, type(None))):
+            cols["context"] = text
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
@@ -726,6 +779,34 @@ def fit_rows_with_tools(
             config[key] = max(config[key], tokens)
     dropped = len(dataset) - len(kept)
     return (dataset.select(kept) if dropped else dataset), dropped
+
+
+def long_prompt_warning(given: int, dataset, config: dict) -> Optional[str]:
+    """Warns about long prompts TRL dropped or cut; `dataset` must be the trainer's own."""
+    if not hasattr(dataset, "__len__"):
+        return None
+    dropped = given - len(dataset)
+    if dropped > 0:
+        return (
+            f"Left out {dropped:,} of {given:,} rows: the prompt alone fills the context length "
+            f"({config['max_length']:,} tokens). Raise the context length to train on them."
+        )
+    limit, column = config.get("max_prompt_length"), "prompt_input_ids"
+    if not limit or column not in (getattr(dataset, "column_names", None) or ()):
+        return None
+    import pyarrow.compute as pc
+
+    cut = 0
+    for table in dataset.select_columns([column]).with_format("arrow").iter(1000):
+        lengths = pc.list_value_length(table[column])
+        # A cut prompt has the limit as its length, and one more where TRL adds a BOS.
+        cut += sum(limit <= length <= limit + 1 for length in lengths.to_pylist())
+    if not cut:
+        return None
+    return (
+        f"The start of {cut:,} of {given:,} prompts is cut off: they are longer than the {limit:,} tokens kept "
+        "for a prompt. Raise the context length, or max_prompt_length if you set it, to train on whole prompts."
+    )
 
 
 def skipped_rows(dataset, mapped, method: str, columns: dict) -> int:

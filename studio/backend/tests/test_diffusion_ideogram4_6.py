@@ -55,7 +55,7 @@ def test_ideogram46_family_entry():
     # one reference token per 32 x 32 px against one output token per 16 x 16 px
     assert fam.condition_pixel_weight == 0.25
     assert fam.max_condition_images == 20
-    assert fam.pipeline_only and not fam.gguf_loadable and not fam.single_file_loadable
+    assert not fam.pipeline_only and fam.gguf_loadable and fam.single_file_loadable
     # The negative prompt is read only above guidance 1.
     assert fam.uses_negative_prompt and fam.cfg_kwarg == "guidance_scale"
     i4 = fams.detect_family("ideogram-ai/ideogram-4-fp8")
