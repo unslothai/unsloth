@@ -2041,22 +2041,44 @@ export function ImagesPage({
       setPromptFor(useImageWorkflowStore.getState().workflow, next),
     [setPromptFor],
   );
+  const promptUndo = useRef<Partial<Record<WorkflowId, { seq: number; toastId?: string | number }>>>({});
   const replacePrompt = useCallback(
-    (id: WorkflowId, next: string, alsoUndo?: () => void) => {
+    (id: WorkflowId, next: string, alsoUndo?: () => void, offerUndo = true) => {
       const before = latestPrompts.current[id];
       setPromptFor(id, next);
-      if (!before.trim() || before === next) return;
-      toast("Your text was replaced", {
+      if (before === next) return;
+      const prev = promptUndo.current[id];
+      const seq = (prev?.seq ?? 0) + 1;
+      if (prev?.toastId != null) toast.dismiss?.(prev.toastId);
+      promptUndo.current[id] = { seq };
+      if (!offerUndo || !before.trim()) return;
+      const toastId = toast("Your text was replaced", {
         action: {
           label: "Undo",
           onClick: () => {
+            if (promptUndo.current[id]?.seq !== seq || latestPrompts.current[id] !== next) return;
+            promptUndo.current[id] = { seq: seq + 1 };
             setPromptFor(id, (now) => (now === next ? before : now));
             alsoUndo?.();
           },
         },
       });
+      promptUndo.current[id] = { seq, toastId };
     },
     [setPromptFor],
+  );
+  const takePrompt = useCallback(
+    (tool: WorkflowId, next: string, sent = true) => {
+      const used = usedPrompts.current[tool];
+      const keepUsed = (text: string) => {
+        usedPrompts.current = { ...usedPrompts.current, [tool]: text };
+        saveLastPrompt(`images:${tool}`, text);
+      };
+      const unsent = latestPrompts.current[tool].trim() !== used.trim();
+      replacePrompt(tool, next, () => keepUsed(used), unsent);
+      if (sent && next.trim()) keepUsed(next);
+    },
+    [replacePrompt],
   );
   const [negativeChoice, setNegativeChoice] = useState<NegativeChoice>(null);
   const [negativeOpen, setNegativeOpen] = useState(false);
@@ -3613,9 +3635,6 @@ export function ImagesPage({
     showComposer();
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
-    setPromptFor(reopened, enhanceRestore.prompt);
-    usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
-    saveLastPrompt(`images:${reopened}`, enhanceRestore.prompt);
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     dropArriving();
     sourceLanding.current = Promise.resolve();
@@ -3655,7 +3674,10 @@ export function ImagesPage({
         : undefined;
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
-    if (via === "vary") return true;
+    if (via === "vary") {
+      takePrompt(reopened, enhanceRestore.prompt);
+      return true;
+    }
     if (via === "import" && image.model_kind === "connection" && !connection) {
       toast.warning("The original connection is unavailable. Check where the image will run.");
     }
@@ -3689,8 +3711,10 @@ export function ImagesPage({
       restoredRecipe.current = { recipe: image, step: "waiting", shown };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
+    // After the settings notices, so Undo stays on top. An import adds its own notices first.
+    if (via === "restore") takePrompt(reopened, enhanceRestore.prompt);
     return true;
-  }, [connectedImageModels, dropArriving, external, externalModelId, handleInitChange, restoreInputs, setDraftFirst, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
+  }, [connectedImageModels, dropArriving, external, externalModelId, handleInitChange, restoreInputs, setDraftFirst, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, takePrompt, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3876,9 +3900,11 @@ export function ImagesPage({
           description: notAppliedNote(notApplied, newerRecipeSchema(recipe)),
         });
       }
+      // When no prompt could be read, completeImport kept the user's unsent text.
+      takePrompt(recipeWorkflowTab(settings.workflow), settings.prompt, settings.prompt === recipe.prompt);
       return true;
     },
-    [restoreSettings, width, height, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, supported, steps, takePrompt, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {

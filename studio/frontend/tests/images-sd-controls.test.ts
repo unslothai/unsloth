@@ -286,7 +286,7 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.doesNotMatch(vary.slice(0, vary.indexOf("[busy, lora")), /void handleGenerate\(\)/);
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
   assert.match(src, /canVaryImage\(image, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
-  assert.match(src, /if \(via === "vary"\) return true;/);
+  assert.match(src, /if \(via === "vary"\) \{[^}]*return true;/);
   assert.match(src, /false,\n\s+"import",\n\s+\);/);
 });
 

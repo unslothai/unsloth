@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
+import { handler } from "./helpers/page-code.ts";
+import * as metadata from "../src/features/images/lib/image-metadata.ts";
 import { enhanceRestoreFor } from "../src/features/images/lib/prompt-enhance.ts";
 import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-options.ts";
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
@@ -76,7 +78,10 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     status: undefined,
     recipeModelToReload,
     restoredFrom: { current: null },
-    usedPrompts: (state.usedPrompts = { current: {} }),
+    takePrompt: (tool: string, next: string) => {
+      state.setPromptFor = [tool, next];
+      state.usedPrompts = { current: { [tool]: next } };
+    },
     offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
@@ -101,7 +106,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
   const restore = new Function("scope", `with (scope) { ${outputText} }`)(
     scope,
   );
-  return { restore, state };
+  return { restore, state, known };
 }
 
 test("restoring an image keeps its negative prompt while a model that ignores one is loaded", () => {
@@ -221,4 +226,170 @@ test("a restored draft takes the full size back, a variation keeps the size it w
   const varied = restoreSettingsWith(true);
   varied.restore(draft, true, "vary");
   assert.deepEqual([varied.state.setWidth, varied.state.setSteps, "setDraftFirst" in varied.state], [768, 14, false]);
+});
+
+function importForm() {
+  const { restore, state, known } = restoreSettingsWith(true);
+  const words: Record<string, string> = { create: "my sketch", edit: "add a hat" };
+  const used = { current: { create: "old sketch", edit: "remove a hat" } };
+  const saved: Record<string, string> = {};
+  const actions: (() => void)[] = [];
+  const notices: string[] = [];
+  const dismissed: Array<string | number> = [];
+  let nextToastId = 1;
+  const block = "a lighthouse\nNegative prompt: blur\nSteps: 20, Seed: 381, Size: 768x512, Model: Example";
+  const record = (title: string, options?: { action?: { onClick: () => void } }) => {
+    const id = nextToastId++;
+    notices.push(title);
+    if (options?.action) actions.push(options.action.onClick);
+    return id;
+  };
+  Object.assign(known, metadata, {
+    restoreSettings: restore,
+    latestPrompts: { current: words },
+    usedPrompts: used,
+    promptUndo: { current: {} },
+    saveLastPrompt: (key: string, text: string) => { saved[key] = text; },
+    useImageWorkflowStore: { getState: () => ({ workflow: "create" }) },
+    setPromptFor: (id: string, next: string | ((now: string) => string)) => {
+      words[id] = typeof next === "function" ? next(words[id]) : next;
+    },
+    toast: Object.assign(record, {
+      success: record,
+      warning: record,
+      dismiss: (id?: string | number) => {
+        if (id != null) dismissed.push(id);
+      },
+    }),
+    importSeq: { current: 0 },
+    statusRef: { current: undefined },
+    loadedModelKey: () => null,
+    isCloudRun: () => false,
+    shiftNotApplied: () => [],
+    hiresNotApplied: () => [],
+    readEmbeddedRecipe: () => ({ recipe: JSON.stringify({ prompt: "a fox", workflow: "edit", schema_version: 1 }) }),
+  });
+  const page = "features/images/images-page.tsx";
+  known.replacePrompt = handler(page, "replacePrompt", known);
+  known.takePrompt = handler(page, "takePrompt", known);
+  known.applyImportedRecipe = handler(page, "applyImportedRecipe", known);
+  const paste = handler<(text: string) => Promise<boolean>>(page, "importSettingsFromText", known);
+  const file = handler<(bytes: Uint8Array) => Promise<void>>(page, "importSettingsFromFile", known);
+
+  return { words, used, saved, actions, notices, dismissed, state, known, paste, file, block, restore };
+}
+
+test("pasting parameters offers Undo after the model notice and keeps the size and seed", async () => {
+  const { words, used, actions, notices, state, known, paste, block } = importForm();
+  const pending = paste(block);
+  words.create = "my sketch with clouds";
+  assert.equal(await pending, true);
+  assert.equal(words.create, "a lighthouse");
+  assert.equal(used.current.create, words.create);
+  assert.ok(notices.includes("Made with Example"));
+  assert.equal(notices.at(-1), "Your text was replaced");
+  actions.pop()!();
+  assert.equal(words.create, "my sketch with clouds");
+  assert.equal(used.current.create, "old sketch");
+  assert.deepEqual([state.setWidth, state.setHeight, state.setSeed], [768, 512, "381"]);
+
+  let workflow = "create";
+  const addPicture = handler<(open: () => void) => void>("features/images/images-page.tsx", "withTypedWords", {
+    ...known,
+    latestIdeas: { current: {} },
+    useImageWorkflowStore: { getState: () => ({ workflow }) },
+    setPrompts: (update: (prev: typeof words) => typeof words) => Object.assign(words, update(words)),
+  });
+  addPicture(() => { workflow = "edit"; });
+  assert.equal(words.edit, "my sketch with clouds");
+});
+
+test("a file import recovers only the reopened tool's draft", async () => {
+  const { words, used, actions, file } = importForm();
+  await file(new Uint8Array());
+  assert.equal(words.edit, "a fox");
+  actions.pop()!();
+  assert.deepEqual(words, { create: "my sketch", edit: "add a hat" });
+  assert.equal(used.current.edit, "remove a hat");
+});
+
+test("Undo for a previous import leaves later typing and subsequent imports alone", async () => {
+  const { words, used, actions, paste, block } = importForm();
+  await paste(block);
+  words.create = "later typing";
+  actions.pop()!();
+  assert.equal(words.create, "later typing");
+  assert.equal(used.current.create, "a lighthouse");
+
+  await paste(block.replace("a lighthouse", "a ship"));
+  await paste(block.replace("a lighthouse", "a boat"));
+  assert.equal(actions.length, 1);
+  actions.pop()!();
+  assert.deepEqual([words.create, used.current.create], ["a boat", "a boat"]);
+});
+
+test("empty, identical, already used and unreadable text do not offer Undo", async () => {
+  const { words, used, actions, paste, block } = importForm();
+  for (const before of ["  ", "a lighthouse", "a boat "]) {
+    words.create = before;
+    used.current.create = "a boat";
+    await paste(block);
+    assert.equal(words.create, "a lighthouse");
+    assert.equal(actions.length, 0);
+  }
+  words.create = "keep these words";
+  assert.equal(await paste("Steps: 20, Seed: 7, Size: 768x512"), true);
+  assert.deepEqual([words.create, used.current.create], ["keep these words", "a lighthouse"]);
+  assert.equal(actions.length, 0);
+
+  words.create = "";
+  assert.equal(await paste("Steps: 20, Seed: 7, Size: 768x512"), true);
+  assert.deepEqual([words.create, used.current.create], ["", "a lighthouse"]);
+  assert.equal(actions.length, 0);
+});
+
+test("a superseded Undo notice is dismissed and cannot overwrite a newer draft or resurrect a cleared one", async () => {
+  const { words, used, actions, dismissed, paste, restore, block } = importForm();
+  await paste(block);
+  assert.equal(actions.length, 1);
+  words.create = "second draft";
+  await paste(block);
+  assert.equal(actions.length, 2);
+  assert.equal(dismissed.length, 1);
+  actions[0]();
+  assert.deepEqual([words.create, used.current.create], ["a lighthouse", "a lighthouse"]);
+  actions[1]();
+  assert.deepEqual([words.create, used.current.create], ["second draft", "a lighthouse"]);
+
+  const picture = { prompt: "a lighthouse", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "txt2img" };
+  restore(picture, false, "restore");
+  const priorUndo = actions.at(-1)!;
+  words.create = "";
+  restore(picture, false, "restore");
+  priorUndo();
+  assert.equal(words.create, "a lighthouse");
+
+  words.create = "third draft";
+  restore(picture, false, "restore");
+  const beforeSwitch = dismissed.length;
+  restore({ ...picture, prompt: "a canyon" }, false, "restore");
+  assert.equal(dismissed.length, beforeSwitch + 1);
+});
+
+test("Restore and Vary offer Undo for unsent words, not for words that were already sent", async () => {
+  const picture = { prompt: "a lighthouse", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "txt2img" };
+  for (const via of ["restore", "vary"]) {
+    const { words, used, saved, actions, notices, state, restore } = importForm();
+    assert.equal(restore(picture, false, via), true);
+    assert.deepEqual([words.create, used.current.create, saved["images:create"]], ["a lighthouse", "a lighthouse", "a lighthouse"]);
+    assert.equal(notices.at(-1), "Your text was replaced");
+    actions.pop()!();
+    assert.deepEqual([words.create, used.current.create, state.setSteps], ["my sketch", "old sketch", 14]);
+    assert.equal(saved["images:create"], "old sketch", "a reload still sees unsent words");
+
+    words.create = "old sketch";
+    restore(picture, false, via);
+    assert.equal(words.create, "a lighthouse");
+    assert.equal(actions.length, 0);
+  }
 });
