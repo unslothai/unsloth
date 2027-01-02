@@ -335,3 +335,20 @@ def test_unrelated_mode_attribute_does_not_stop_the_sync():
     assert sorted(trainer.engine.state) == sorted(want)
     for name, tensor in want.items():
         assert torch.equal(trainer.engine.state[name], tensor), name
+
+
+def test_one_sync_walks_the_model_once_per_question(monkeypatch):
+    from unsloth.models import rl_replacements
+
+    model = _tiny_lora()
+    trainer = _TrlGeneration(model)
+    walks, modules = [], model.modules
+    monkeypatch.setattr(model, "modules", lambda: walks.append(1) or modules(), raising = False)
+    for sync in (1, 2):
+        rl_replacements._unsloth_vllm_sync_peft_merged(trainer)
+        assert len(walks) == 5 * sync  # nothing is kept for the next sync
+    assert rl_replacements._unsloth_vllm_sync_walks is None
+    monkeypatch.setattr(trainer.engine, "load_weights", lambda weights: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        rl_replacements._unsloth_vllm_sync_peft_merged(trainer)
+    assert rl_replacements._unsloth_vllm_sync_walks is None
