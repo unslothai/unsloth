@@ -220,6 +220,17 @@ class _Rotary(torch.nn.Module):
         self.register_buffer("inv_freq", torch.ones(4), persistent = False)
 
 
+def test_a_part_without_weights_that_feeds_the_attention_from_another_card_keeps_every_hook(
+    frames, old_dynamo
+):
+    model = _split_model("past_key_values")
+    layer = model.layers[0]
+    layer.rotary_emb = hooks.add_hook_to_module(_Rotary(), hooks.AlignDevicesHook())
+    layer.rotary_emb._hf_hook.execution_device = "cuda:1"
+    _install(model)
+    assert M._take_idle_hooks_out(layer) == []
+
+
 def test_every_layer_of_both_cards_steps_aside_as_dispatch_model_hooks_it(
     frames, old_dynamo, monkeypatch
 ):
@@ -244,14 +255,20 @@ def test_every_layer_of_both_cards_steps_aside_as_dispatch_model_hooks_it(
         assert _forwards(layer) == before
 
 
-def test_a_shared_rotary_module_on_another_card_keeps_one_graph(frames, old_dynamo):
+def test_the_rotary_embedding_every_attention_shares_keeps_no_layer_from_it(frames, old_dynamo):
     model = _split_model("past_key_values")
-    rotary = hooks.add_hook_to_module(_Rotary(), hooks.AlignDevicesHook())
-    rotary._hf_hook.execution_device = "cuda:1"
+    shared = torch.nn.Identity()
+    hook = hooks.AlignDevicesHook(execution_device = "cpu")
+    hooks.add_hook_to_module(shared, hook)
+    hook.execution_device = "cuda:1"
     for layer in model.layers:
-        layer.self_attn.rotary_emb = rotary
+        layer.self_attn.rotary_emb = shared
     _install(model)
-    for length in (12, 16, 9):
+    for layer in model.layers:
+        taken = M._take_idle_hooks_out(layer)
+        assert taken and shared.__dict__["_hf_hook"] is hook
+        M._put_idle_hooks_back(taken)
+    for length in (4, 6):
         for layer in model.layers:
             _plain_step(layer, 2, length)
     assert frames.frame_count == 1
