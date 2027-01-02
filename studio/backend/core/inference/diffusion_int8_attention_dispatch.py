@@ -127,6 +127,9 @@ ROCM_AUTO_DITS: dict = {
         }
     ),
 }
+# Measured on Linux only: without a Windows row of their own these cards take the Linux one, and the race on the card decides.
+ROCM_WINDOWS_CARD_ARCHS = frozenset({"gfx1100", "gfx1200", "gfx1201"})
+ROCM_WINDOWS_CARDS_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_WINDOWS_CARDS"
 # The CUDA kernel's 8-bit P and V hurt LTX-2.5's sound; the ROCm kernel multiplies them in 16 bits.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
@@ -880,14 +883,30 @@ def rocm_consumer_klein_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+def rocm_windows_cards_enabled() -> bool:
+    raw = (os.environ.get(ROCM_WINDOWS_CARDS_ENV) or "1").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_arch_auto_dits(arch: str) -> frozenset:
+    row = (arch, sys.platform)
+    if (
+        sys.platform == "win32"
+        and row not in ROCM_AUTO_DITS
+        and arch in ROCM_WINDOWS_CARD_ARCHS
+        and rocm_windows_cards_enabled()
+    ):
+        row = (arch, "linux")
+    dits = ROCM_AUTO_DITS.get(row, frozenset())
+    if arch in _ROCM_CONSUMER_ARCHS and not rocm_consumer_klein_enabled():
+        return dits - {_ROCM_CONSUMER_KLEIN}
+    return dits
+
+
 def rocm_auto_dits(index: int) -> frozenset:
     from . import diffusion_int8_attention as I8
     try:
-        arch = I8._gfx_arch(index)
-        dits = ROCM_AUTO_DITS.get((arch, sys.platform), frozenset())
-        if arch in _ROCM_CONSUMER_ARCHS and not rocm_consumer_klein_enabled():
-            return dits - {_ROCM_CONSUMER_KLEIN}
-        return dits
+        return rocm_arch_auto_dits(I8._gfx_arch(index))
     except Exception:  # noqa: BLE001 -- an unreadable arch keeps the incumbent
         return frozenset()
 
