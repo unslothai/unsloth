@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import struct
+import threading
 import types
 from dataclasses import replace
 
@@ -270,11 +271,12 @@ def test_the_picked_card_decides(pc, engine_of, monkeypatch, cards, picked, engi
     from core.inference import rocm_bf16
 
     pc(16)
-    current = [0]
+    # Per thread, as in PyTorch: one that an earlier test left running must not change the card here.
+    local = threading.local()
 
     def index(device = None):
         if device is None or isinstance(device, int):
-            return current[0] if device is None else device
+            return getattr(local, "card", 0) if device is None else device
         return torch.device(device).index
 
     def properties(device = None):
@@ -285,15 +287,15 @@ def test_the_picked_card_decides(pc, engine_of, monkeypatch, cards, picked, engi
 
     @contextmanager
     def on(device):
-        before, current[0] = current[0], index(device)
+        before, local.card = index(), index(device)
         try:
             yield
         finally:
-            current[0] = before
+            local.card = before
 
     monkeypatch.setattr(torch.cuda, "device", on)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(torch.cuda, "current_device", index)
     monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
     monkeypatch.setattr(
         torch.cuda, "mem_get_info", lambda device = None: (cards[index(device)][1] << 30,) * 2
