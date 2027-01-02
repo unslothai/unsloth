@@ -624,7 +624,42 @@ test("the setting is a searchable switch in Chat settings that reverts when refu
   );
 });
 
+test("re-enabling reply sound during audio wake keeps only the latest preview", async () => {
+  const { audio, store } = await load(ALERTS_OFF);
+  const chime = await import(
+    new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
+  );
+  let wake = () => {};
+  audio.wake = new Promise((resolve) => { wake = resolve; });
+  const { setChimeWhenReplyFinishes } = store.getState();
+  setChimeWhenReplyFinishes(true);
+  const first = chime.playReplyChime();
+  setChimeWhenReplyFinishes(false);
+  setChimeWhenReplyFinishes(true);
+  const second = chime.playReplyChime();
+  wake();
+  await Promise.all([first, second]);
+  assert.deepEqual(audio.notes, REPLY_CHIME);
+});
+
 for (const first of ["approval", "reply"]) {
+  test(`both previews play during audio wake, ${first} first`, async () => {
+    const { audio } = await load(ALERTS_OFF);
+    const chime = await import(
+      new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
+    );
+    let wake = () => {};
+    audio.wake = new Promise((resolve) => { wake = resolve; });
+    const previews = first === "reply"
+      ? [chime.playReplyChime(), chime.playApprovalChime()]
+      : [chime.playApprovalChime(), chime.playReplyChime()];
+    wake();
+    await Promise.all(previews);
+    const up = [880, 1318.51];
+    assert.deepEqual(audio.notes, first === "reply" ? [...REPLY_CHIME, ...up] : [...up, ...REPLY_CHIME]);
+    assert.ok(audio.starts[2] > audio.starts[1]);
+  });
+
   for (const cancel of ["neither", "reply", "approval", "both"]) {
     test(`mixed wake, ${first} first, cancel ${cancel}`, async () => {
       const { mod, audio, store } = await load({ ...ALERTS_OFF, chime: true });

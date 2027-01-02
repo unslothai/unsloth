@@ -386,15 +386,29 @@ test("a call answered while the audio wakes plays nothing, and one still waiting
 test("separate approvals that are both still waiting each chime after audio wakes", async () => {
   const { chimeModule, audio } = await load({});
   const unblock = blockPlayback(audio);
-  const first = chimeModule.playApprovalChime();
+  const first = chimeModule.playApprovalChime(() => true);
   mock.timers.tick(100);
-  const second = chimeModule.playApprovalChime();
+  const second = chimeModule.playApprovalChime(() => true);
   unblock();
   await Promise.all([first, second]);
   assert.equal(audio.notes, 4);
   audio.ends[1]?.();
   assert.equal(audio.suspends, 0);
   audio.ends[3]?.();
+  assert.equal(audio.suspends, 1);
+});
+
+test("turning sound back on while a preview wakes only plays the latest preview", async () => {
+  const { chimeModule, audio } = await load({});
+  const unblock = blockPlayback(audio);
+  const first = chimeModule.playApprovalChime();
+  mock.timers.tick(100);
+  const latest = chimeModule.playApprovalChime();
+  unblock();
+  await Promise.all([first, latest]);
+  assert.equal(audio.notes, 2);
+  assert.equal(audio.suspends, 0);
+  audio.ends[1]?.();
   assert.equal(audio.suspends, 1);
 });
 

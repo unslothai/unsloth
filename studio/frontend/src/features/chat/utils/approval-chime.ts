@@ -23,6 +23,7 @@ const MAX_UNLOCK_DELAY_MS = 500;
 let audio: AudioContext | null = null;
 let chimes = 0;
 let pendingWakes = 0;
+const previewVersion = { approval: 0, reply: 0 };
 let unlocked = false;
 let lastNotes: Notes | null = null;
 let lastStart = 0;
@@ -38,13 +39,24 @@ function audioContextConstructor(): AudioContextConstructor | null {
   return scope.AudioContext ?? scope.webkitAudioContext ?? null;
 }
 
+// Turning a switch back on replaces only its own pending preview.
+// Actual alerts each supply their own independent pending check.
+function latestPreview(kind: keyof typeof previewVersion): () => boolean {
+  const version = ++previewVersion[kind];
+  return () => version === previewVersion[kind];
+}
+
 /** Play the approval chime. Also the preview when its switch turns on. */
-export function playApprovalChime(stillWanted = () => true): Promise<void> {
+export function playApprovalChime(
+  stillWanted = latestPreview("approval"),
+): Promise<void> {
   return playChime(APPROVAL_NOTES, stillWanted);
 }
 
 /** Play the finished reply's chime. Also the preview when its switch turns on. */
-export function playReplyChime(stillWanted = () => true): Promise<void> {
+export function playReplyChime(
+  stillWanted = latestPreview("reply"),
+): Promise<void> {
   return playChime(REPLY_NOTES, stillWanted);
 }
 
