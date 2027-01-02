@@ -8695,6 +8695,8 @@ export const it = {
         "Nella VRAM non c'è spazio per il drafter {drafter} accanto a questo modello e al suo contesto, quindi Auto ha mantenuto la tua finestra di contesto e ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo, con un contesto più piccolo.",
       drafterOffCard:
         "Il modello di bozza {drafter} è disattivato: con un contesto di {tokens} token non entra nella scheda accanto al modello e la scrittura sarebbe più lenta che senza. Fino a {limit} token entrano entrambi.",
+      drafterOffCardNoLimit:
+        "Il modello di bozza {drafter} è disattivato: con un contesto di {tokens} token non entra nella scheda accanto al modello e la scrittura sarebbe più lenta che senza.",
       drafterMoeSpill:
         "Una parte degli expert di questo modello viene già eseguita dalla RAM di sistema, e la VRAM richiesta dal drafter {drafter} ne sposterebbe lì altri, rendendo la decodifica più lenta che senza. Auto ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo.",
       runtimeError:

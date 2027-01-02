@@ -7528,7 +7528,12 @@ class _NoDrafterPlan(Exception):
         self.both_ctx = both_ctx
 
     def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
-        if self.on and (spilled or plan.ctx < self.today.ctx):
+        if self.on and (
+            spilled
+            or plan.ctx < self.today.ctx
+            or plan.full_kv < self.today.full_kv
+            or plan.slots * 2 < self.today.slots
+        ):
             raise _NoDrafterPlan(self.today, on = False)
 
 
@@ -7536,22 +7541,6 @@ _NO_DRAFTER_PLAN = threading.local()
 # 0 keeps the drafter although layers of the model then run on the processor.
 _NO_DRAFTER_PLAN_ENV = "UNSLOTH_DRAFTER_GIVES_WAY"
 _PICKED_DRAFTER_MODES = frozenset({"mtp", "mtp+ngram", "dspark", "dflash"})
-
-
-def _largest_step(
-    holds: Callable[[int], bool],
-    below: int,
-    step: int = 256,
-) -> int:
-    """Largest multiple of ``step`` below ``below`` that holds, 0 if none does."""
-    low, high = 0, max(0, below - 1) // step
-    while low < high:
-        mid = (low + high + 1) // 2
-        if holds(mid * step):
-            low = mid
-        else:
-            high = mid - 1
-    return low * step
 
 
 def _plan_again_without_drafter(load: Callable):
@@ -10808,6 +10797,9 @@ _KV_STEP_TYPES = ("q8_0",)
 
 
 def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    _gives_way = getattr(_NO_DRAFTER_PLAN, "plan", None)
+    if _gives_way is not None and _gives_way.on and _gives_way.today.full_kv:
+        return False
     if getattr(_GPU_OOM_REPLAN, "keeps_full_kv", False):
         return False
     e = os.environ if env is None else env
@@ -57317,7 +57309,10 @@ class LlamaCppBackend:
         _no_drafter_plan = getattr(_NO_DRAFTER_PLAN, "plan", None)
         _drafter_gave_way = _no_drafter_plan is not None and _no_drafter_plan.on
         if _drafter_gave_way:
-            speculative_type = "off"
+            # Drafts from the text need no memory of the card, so a picked "+ngram" stays.
+            speculative_type = (
+                "ngram" if _canonicalize_spec_mode(speculative_type) == "mtp+ngram" else "off"
+            )
         spec_draft_n_max = intent.spec_draft_n_max
         # Auto's trial plans without the user's draft count, but must not launch or compare another one.
         self._draft_count_set = (
@@ -73355,6 +73350,11 @@ class LlamaCppBackend:
                         and _this_plan.drafter
                         and _canonicalize_spec_mode(intent.speculative_type)
                         in _PICKED_DRAFTER_MODES
+                        # A model that lacks the picked drafter keeps its own notice.
+                        and {
+                            "dspark": intent.dspark_draft_path,
+                            "dflash": intent.dflash_draft_path,
+                        }.get(_canonicalize_spec_mode(intent.speculative_type), True)
                         and self._architecture is not None
                         and (self._n_experts or 0) <= 1
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
@@ -73394,12 +73394,13 @@ class LlamaCppBackend:
                                 include_requested = True,
                             )[1]
 
-                        raise _NoDrafterPlan(
-                            _this_plan,
-                            both_ctx = _largest_step(_holds_both, _this_plan.ctx)
+                        _both = (
+                            _largest_step((_this_plan.ctx - 1) // 256 * 256, _holds_both)
                             if self._can_estimate_kv()
-                            else 0,
+                            else 0
                         )
+                        # A few hundred tokens are no advice.
+                        raise _NoDrafterPlan(_this_plan, both_ctx = _both if _both >= 4096 else 0)
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
@@ -73839,31 +73840,6 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
-                elif _drafter_gave_way:
-                    # Repeat Apply must match the request and the drafter we chose not to run.
-                    self._requested_spec_mode = _canonicalize_spec_mode(intent.speculative_type)
-                    self._spec_drafter_kind = self._requested_spec_mode.split("+")[0]
-                    self._spec_fallback_context = _no_drafter_plan.both_ctx or None
-                    self._spec_fallback_reason = (
-                        "drafter_off_card" if self._spec_fallback_context else "drafter_no_vram"
-                    )
-                    self._spec_mtp_dropped_for_cache = True
-                    self._spec_draft_n_max = (
-                        int(spec_draft_n_max) if spec_draft_n_max is not None else None
-                    )
-                    _suppressed_draft_path = {
-                        "dspark": intent.dspark_draft_path,
-                        "dflash": intent.dflash_draft_path,
-                    }.get(self._spec_drafter_kind, intent.mtp_draft_path)
-                    launch_mtp_draft_path = None
-                    logger.warning(
-                        "The draft model is off: with %d tokens it does not fit on the card beside "
-                        "the model, and layers on the processor cost more speed than drafts win. Up "
-                        "to %d tokens both fit (%s=0 keeps it).",
-                        effective_ctx,
-                        _no_drafter_plan.both_ctx,
-                        _NO_DRAFTER_PLAN_ENV,
-                    )
                 elif _floor_spec:
                     # Repeat Apply must match the Auto request and the sidecar we chose not to run.
                     self._requested_spec_mode = "auto"
@@ -73893,6 +73869,31 @@ class LlamaCppBackend:
                     # "off" returns before the kind is set, and the reuse check compares by it.
                     self._spec_drafter_kind = (
                         _spec_canon if _spec_canon in ("dspark", "dflash") else "mtp"
+                    )
+                if _drafter_gave_way:
+                    # Repeat Apply must match the request and the drafter we chose not to run.
+                    self._requested_spec_mode = _canonicalize_spec_mode(intent.speculative_type)
+                    self._spec_drafter_kind = self._requested_spec_mode.split("+")[0]
+                    self._spec_fallback_context = _no_drafter_plan.both_ctx or None
+                    self._spec_fallback_reason = "drafter_off_card"
+                    self._spec_mtp_dropped_for_cache = True
+                    self._spec_draft_n_max = (
+                        int(spec_draft_n_max) if spec_draft_n_max is not None else None
+                    )
+                    _suppressed_draft_path = {
+                        "dspark": intent.dspark_draft_path,
+                        "dflash": intent.dflash_draft_path,
+                    }.get(self._spec_drafter_kind, intent.mtp_draft_path)
+                    launch_mtp_draft_path = None
+                    logger.warning(
+                        "The draft model is off: with %d tokens it does not fit on the card beside "
+                        "the model, and layers on the processor cost more speed than drafts win.%s "
+                        "(%s=0 keeps it)",
+                        effective_ctx,
+                        f" Up to {_no_drafter_plan.both_ctx} tokens both fit."
+                        if _no_drafter_plan.both_ctx
+                        else "",
+                        _NO_DRAFTER_PLAN_ENV,
                     )
                 self._settle_spec_drafter_kind()
                 # Unknown values are dropped since llama-server exits on them.

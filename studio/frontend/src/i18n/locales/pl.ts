@@ -9065,6 +9065,8 @@ export const pl = {
         "W VRAM nie ma miejsca na model szkicujący {drafter} obok tego modelu i jego kontekstu, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
       drafterOffCard:
         "Model szkicujący {drafter} jest wyłączony: przy kontekście {tokens} tokenów nie mieści się na karcie obok modelu, a pisanie byłoby wolniejsze niż bez niego. Do {limit} tokenów mieszczą się oba.",
+      drafterOffCardNoLimit:
+        "Model szkicujący {drafter} jest wyłączony: przy kontekście {tokens} tokenów nie mieści się na karcie obok modelu, a pisanie byłoby wolniejsze niż bez niego.",
       drafterMoeSpill:
         "Część ekspertów tego modelu działa już z systemowej pamięci RAM, a VRAM potrzebny na model szkicujący {drafter} przeniósłby tam kolejnych, przez co dekodowanie byłoby wolniejsze niż bez niego. Tryb automatyczny wyłączył {drafter} dla tego wczytania. Aby wymusić działanie, wybierz {drafter} w Ustawieniach.",
       runtimeError:

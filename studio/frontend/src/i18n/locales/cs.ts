@@ -9032,6 +9032,8 @@ export const cs = {
         "Ve VRAM není vedle tohoto modelu a jeho kontextu místo pro návrhový model {drafter}. Automatický režim proto zachoval kontextové okno a {drafter} pro toto načtení vypnul. Chcete-li ho vynutit za cenu menšího kontextu, zvolte {drafter} v Nastavení.",
       drafterOffCard:
         "Návrhový model {drafter} je vypnutý: s kontextem {tokens} tokenů se na kartu vedle modelu nevejde a psaní by bylo pomalejší než bez něj. Do {limit} tokenů se vejdou oba.",
+      drafterOffCardNoLimit:
+        "Návrhový model {drafter} je vypnutý: s kontextem {tokens} tokenů se na kartu vedle modelu nevejde a psaní by bylo pomalejší než bez něj.",
       drafterMoeSpill:
         "Část expertů tohoto modelu už běží ze systémové RAM a VRAM pro návrhový model {drafter} by jich tam přesunula ještě víc, takže by dekódování bylo pomalejší než bez něj. Automatický režim {drafter} pro toto načtení vypnul. Chcete-li ho vynutit, zvolte {drafter} v Nastavení.",
       runtimeError:

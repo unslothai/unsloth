@@ -8675,6 +8675,8 @@ export const en = {
         "VRAM has no room for the {drafter} drafter beside this model and its context, so Auto kept your context window and turned {drafter} off for this load. Choose {drafter} in Settings to force it, at a smaller context.",
       drafterOffCard:
         "The {drafter} draft model is off: with a context of {tokens} tokens it does not fit on the card beside the model, and writing would be slower than without it. Up to {limit} tokens, both fit.",
+      drafterOffCardNoLimit:
+        "The {drafter} draft model is off: with a context of {tokens} tokens it does not fit on the card beside the model, and writing would be slower than without it.",
       drafterMoeSpill:
         "Part of this model's experts already run from system RAM, and the {drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned {drafter} off for this load. Choose {drafter} in Settings to force it.",
       runtimeError:

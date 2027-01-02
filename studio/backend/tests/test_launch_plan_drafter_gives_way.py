@@ -24,6 +24,7 @@ from core.inference import llama_cpp as L  # noqa: E402
 ENV = L._NO_DRAFTER_PLAN_ENV
 QWEN, MUSE, G12 = "qwen38_27b_q4kxl", "muse_glimmer_q4kxl", "gemma4_12b_q4kxl"
 MOE = "qwen36_35b_a3b_mtp_q4kxl"
+QWEN4 = "qwen4_35b_a3b_iq3xxs"
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 FREE = {24: 22800, 16: 15400, 12: 11400}
 
@@ -60,6 +61,7 @@ BESIDE = {
     "_q8": {"kv": "q8_0"},
     "_novis": {"disable_vision": True},
     "_wsl": {"wsl": True},
+    "_one": {"gpu_ids": [0]},
 }
 OOM = {"_oom": {"gpu_oom_restarts": 1, "gpu_oom_named": 1}}
 EXTRAS = {**BY_HAND, **BESIDE, **OOM}
@@ -131,6 +133,54 @@ def test_the_named_context_holds_both(tmp_path):
 
 
 @linux_only
+def test_16_bit_kv_stays(tmp_path):
+    cids = [
+        _cell(MUSE, "dflash", 32768, 15900, "cuda-linux", vram = 16),
+        _cell(MUSE, "dflash", 4096, 15900, "cuda-linux", vram = 16),
+    ]
+    for cid, (row, summ, argv) in H.plan_variants(
+        tmp_path, [(cids, {})], profiles = _profiles(*cids)
+    )[0].items():
+        assert _facts(argv)[1:] == ("off", "-1", None), summ
+        assert "q8_0" not in argv and "q8_0" not in str(row["env_added"]), summ
+
+
+@linux_only
+def test_drafts_from_the_text_stay(tmp_path):
+    both, ngram = _cell(QWEN, "mtp+ngram", 131072), _cell(QWEN, "ngram", 131072)
+    profiles = _profiles(both, ngram)
+    del profiles[ngram.rsplit("|", 1)[1]]["depth"]
+    plans = H.plan_variants(tmp_path, [([both, ngram], {})], profiles = profiles)[0]
+    assert plans[both][2] == plans[ngram][2], (plans[both][1], plans[ngram][1])
+    assert _facts(plans[both][2]) == ("131072", "off", "-1", "ngram-mod")
+
+
+@linux_only
+def test_a_second_start_reuses_the_server(tmp_path):
+    cids = [
+        _cell(QWEN, "mtp", 131072),
+        _cell(MUSE, "dflash", 524288),
+        _cell(QWEN, "mtp", 163840, 24100, "cuda-linux"),
+    ]
+    profiles = {name: {**p, "server_runs": 1} for name, p in _profiles(*cids).items()}
+    for cid, (row, summ, argv) in H.plan_variants(tmp_path, [(cids, {})], profiles = profiles)[
+        0
+    ].items():
+        assert _facts(argv)[3] is None, summ
+        assert row["started"]["reused"] is True, cid
+
+
+@linux_only
+def test_no_context_is_named_when_none_holds_both(tmp_path):
+    cid = _cell(MUSE, "dflash", 4096, 15900, "cuda-linux", vram = 16)
+    row, summ, argv = H.plan_variants(tmp_path, [([cid], {})], profiles = _profiles(cid))[0][cid]
+    assert _facts(argv) == ("4096", "off", "-1", None), summ
+    assert row["spec_fallback_reason"] == "drafter_off_card"
+    logs = "".join(p.read_text(errors = "ignore") for p in tmp_path.rglob("*.log"))
+    assert "The draft model is off: " in logs and "tokens both fit" not in logs
+
+
+@linux_only
 def test_every_other_plan_stays(tmp_path):
     cids = [
         # Both fit, or the context is Auto's.
@@ -144,8 +194,16 @@ def test_every_other_plan_stays(tmp_path):
         _cell(QWEN, "mtp", 262144),
         _cell(MUSE, "dflash", 1048576),
         _cell(MUSE, "dflash", 65536, vram = 16),
+        # The model has no such drafter.
+        _cell(QWEN, "dspark", 131072),
+        # Without the drafter it fits with 8-bit K/V or one chat only.
+        _cell(G12, "mtp", 32768, 9400, vram = 10),
         # Experts in RAM cost less than layers.
         _cell(MOE, "mtp", 262144),
+        # An Auto launch of experts that searches its context in steps.
+        _cell(QWEN4, "auto", 0, 17360, "cuda-linux"),
+        # Too few chats would stay.
+        _cell(QWEN, "mtp", 180224, 24100, "cuda-linux"),
         # Auto decides by itself.
         _cell(QWEN, "auto", 131072),
         _cell(MUSE, "auto", 524288),
@@ -172,13 +230,6 @@ def test_a_restart_after_a_memory_crash_keeps_the_model_whole(tmp_path):
     assert _facts(old[cid][0]["restarts"][0][0])[:3] == ("131072", "on", None)
 
 
-@pytest.mark.parametrize("limit", [0, 1, 255, 256, 65536, 131072, 200000])
-def test_largest_step(limit):
-    asked = []
-    got = L._largest_step(lambda c: asked.append(c) or c <= limit, 131072)
-    assert got == min(limit // 256 * 256, 131072 - 256) and len(asked) <= 10
-
-
 def _backend():
     return SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
 
@@ -192,6 +243,9 @@ TODAY = L._one_card.Plan(131072, 4, True, False, False)
         (TODAY._replace(slots = 3, drafter = False), False, True),
         (TODAY._replace(drafter = False), True, False),
         (TODAY._replace(ctx = 65536, drafter = False), False, False),
+        (TODAY._replace(drafter = False, full_kv = True), False, True),
+        (TODAY._replace(drafter = False, slots = 2), False, True),
+        (TODAY._replace(drafter = False, slots = 1), False, False),
     ],
 )
 def test_the_plan_without_the_drafter_must_keep_the_context_on_the_card(plan, spilled, kept):

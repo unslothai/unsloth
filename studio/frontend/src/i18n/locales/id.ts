@@ -9015,6 +9015,8 @@ export const id = {
         "VRAM tidak punya ruang untuk drafter {drafter} di samping model ini dan konteksnya, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
       drafterOffCard:
         "Model draf {drafter} dimatikan: dengan konteks {tokens} token, model ini tidak muat di kartu bersama model utama, dan penulisan akan lebih lambat daripada tanpanya. Hingga {limit} token, keduanya muat.",
+      drafterOffCardNoLimit:
+        "Model draf {drafter} dimatikan: dengan konteks {tokens} token, model ini tidak muat di kartu bersama model utama, dan penulisan akan lebih lambat daripada tanpanya.",
       drafterMoeSpill:
         "Sebagian expert model ini sudah berjalan dari RAM sistem, dan VRAM untuk drafter {drafter} akan memindahkan lebih banyak expert ke sana, sehingga decoding menjadi lebih lambat daripada tanpa drafter. Otomatis menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya.",
       runtimeError:

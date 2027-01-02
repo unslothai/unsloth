@@ -8857,6 +8857,8 @@ export const sv = {
         "VRAM har inte plats för {drafter}-draftern bredvid modellen och dess kontext, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
       drafterOffCard:
         "Utkastmodellen {drafter} är avstängd: med en kontext på {tokens} token får den inte plats på kortet bredvid modellen, och skrivandet skulle gå långsammare än utan den. Upp till {limit} token får båda plats.",
+      drafterOffCardNoLimit:
+        "Utkastmodellen {drafter} är avstängd: med en kontext på {tokens} token får den inte plats på kortet bredvid modellen, och skrivandet skulle gå långsammare än utan den.",
       drafterMoeSpill:
         "En del av modellens experter körs redan från systemets RAM, och {drafter}-drafterns VRAM skulle flytta dit ännu fler, vilket gör avkodningen långsammare än utan den. Auto stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det.",
       runtimeError:

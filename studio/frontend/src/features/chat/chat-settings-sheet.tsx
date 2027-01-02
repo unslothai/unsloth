@@ -335,10 +335,16 @@ function specFallbackMessage({
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
       return translate("runSettings.specFallback.drafterNoVram", { drafter });
     case "drafter_off_card":
+      if (!drafterContextTokens) {
+        return translate("runSettings.specFallback.drafterOffCardNoLimit", {
+          drafter,
+          tokens: (contextTokens ?? 0).toLocaleString(),
+        });
+      }
       return translate("runSettings.specFallback.drafterOffCard", {
         drafter,
         tokens: (contextTokens ?? 0).toLocaleString(),
-        limit: (drafterContextTokens ?? 0).toLocaleString(),
+        limit: drafterContextTokens.toLocaleString(),
       });
     case "drafter_moe_spill":
       return translate("runSettings.specFallback.drafterMoeSpill", { drafter });

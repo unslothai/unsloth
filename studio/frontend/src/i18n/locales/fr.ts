@@ -8719,6 +8719,8 @@ export const fr = {
         "La VRAM n'a pas de place pour le drafter {drafter} à côté de ce modèle et de son contexte. Auto a donc conservé votre fenêtre de contexte et désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer, avec un contexte plus petit.",
       drafterOffCard:
         "Le modèle brouillon {drafter} est désactivé : avec un contexte de {tokens} tokens, il ne tient pas sur la carte à côté du modèle, et l'écriture serait plus lente que sans lui. Jusqu'à {limit} tokens, les deux tiennent.",
+      drafterOffCardNoLimit:
+        "Le modèle brouillon {drafter} est désactivé : avec un contexte de {tokens} tokens, il ne tient pas sur la carte à côté du modèle, et l'écriture serait plus lente que sans lui.",
       drafterMoeSpill:
         "Une partie des experts de ce modèle s'exécute déjà depuis la RAM système, et la VRAM du drafter {drafter} en déplacerait davantage, ce qui rendrait le décodage plus lent que sans lui. Auto a désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer.",
       runtimeError:

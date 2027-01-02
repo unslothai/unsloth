@@ -12,7 +12,7 @@ const KEY = "runSettings.specFallback.drafterOffCard";
 
 test("a drafter that pushed layers off the card names both contexts", () => {
   const settings = readSrc("features/chat/chat-settings-sheet.tsx");
-  const branch = settings.match(/case "drafter_off_card":[\s\S]*?\}\);/);
+  const branch = settings.match(/case "drafter_off_card":[\s\S]*?(?=\n    case )/);
   assert.ok(branch, "specFallbackMessage has no drafter_off_card case");
   assert.ok(branch[0].includes(KEY));
   for (const name of ["drafter", "tokens", "limit"]) {
@@ -20,6 +20,15 @@ test("a drafter that pushed layers off the card names both contexts", () => {
     assert.ok(enText(KEY).includes(`{${name}}`));
   }
   assert.doesNotMatch(enText(KEY), /llama\.cpp|force|update/i);
+});
+
+test("no limit is named when no context holds both", () => {
+  const settings = readSrc("features/chat/chat-settings-sheet.tsx");
+  assert.match(
+    settings,
+    /if \(!drafterContextTokens\) \{\s*return translate\("runSettings\.specFallback\.drafterOffCardNoLimit"/,
+  );
+  assert.ok(!enText(`${KEY}NoLimit`).includes("{limit}"));
 });
 
 test("every language has the notice with its three values", () => {
@@ -32,5 +41,10 @@ test("every language has the notice with its three values", () => {
     for (const name of ["drafter", "tokens", "limit"]) {
       assert.ok(text[1].includes(`{${name}}`), `${file}: ${name}`);
     }
+    const short = readFileSync(new URL(file, dir), "utf8").match(
+      /drafterOffCardNoLimit:\s*"([^"]+)"/,
+    );
+    assert.ok(short, file);
+    assert.ok(text[1].startsWith(short[1]) && !short[1].includes("{limit}"), file);
   }
 });

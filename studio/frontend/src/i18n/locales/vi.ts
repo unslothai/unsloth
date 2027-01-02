@@ -9010,6 +9010,8 @@ export const vi = {
         "VRAM không còn chỗ cho mô hình nháp {drafter} bên cạnh mô hình này và ngữ cảnh của nó, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
       drafterOffCard:
         "Mô hình nháp {drafter} đang tắt: với ngữ cảnh {tokens} token, nó không vừa trên card cùng với mô hình, và việc viết sẽ chậm hơn khi không có nó. Tối đa {limit} token thì cả hai đều vừa.",
+      drafterOffCardNoLimit:
+        "Mô hình nháp {drafter} đang tắt: với ngữ cảnh {tokens} token, nó không vừa trên card cùng với mô hình, và việc viết sẽ chậm hơn khi không có nó.",
       drafterMoeSpill:
         "Một phần các expert của mô hình này đã chạy từ RAM hệ thống, và VRAM dành cho mô hình nháp {drafter} sẽ đẩy thêm expert sang đó, khiến việc giải mã chậm hơn so với khi không dùng. Chế độ Tự động đã tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật.",
       runtimeError:
