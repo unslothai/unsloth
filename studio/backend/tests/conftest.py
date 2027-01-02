@@ -764,7 +764,7 @@ _modules_seen: dict[str, object] = {}
 
 
 def _give_back_the_real_device_reader():
-    """A module first imported while a test replaces this function would keep the replacement for good."""
+    """A module first imported while a test replaces resolve_diffusion_device_target would keep the replacement for good."""
     real = getattr(sys.modules.get(_DEVICE_MODULE), "resolve_diffusion_device_target", None)
     if getattr(real, "__module__", None) != _DEVICE_MODULE or hasattr(real, "__wrapped__"):
         return
