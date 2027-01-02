@@ -51,18 +51,48 @@ LONGER = {
     "desktop": _card(free = 7250),
     "more_ram": _card(ram = 60000),
     "sampling": _card(extra_args = ["--temp", "0.7"]),
-    "windows": _card(RTX5060, 8151, 7300, os = "win", gen = 5, width = 8),
-    "windows_empty": _card(os = "win"),
-    "windows_desktop": _card(free = 7200, os = "win"),
-    "windows_more_ram": _card(ram = 60000, os = "win"),
+}
+# CUDA counts the memory of other programs as free, nvidia-smi does not: (nvidia-smi, CUDA, --fit-target).
+WINDOWS = {
+    "windows_empty": (7700, 7078, None),
+    "windows": (7300, 7078, "1058"),
+    "windows_desktop": (6600, 7078, "1758"),
+    "windows_busy": (6309, 7078, "2305"),  # Studio's own reserve, from 512 MiB of other programs on
+}
+# Two cards, one chosen: what CUDA reports for the other one must not count.
+BUSY = {"os": "win", "gen": 5, "env": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}, "width": 8}
+LARGE = "NVIDIA GeForce RTX 3060|12288|12020|8.6"
+WINDOWS_TWO = {
+    "windows_first": _card(
+        RTX5060, 8151, 6600, **BUSY, cuda_free_mib = 7078, second_gpu = LARGE, gpu_ids = [0]
+    ),
+    "windows_second": _card(
+        ("NVIDIA GeForce RTX 3060", "8.6"),
+        12288,
+        12020,
+        **BUSY,
+        second_gpu = "NVIDIA GeForce RTX 5060|8151|6600|12.0",
+        cuda_free2_mib = 7078,
+        gpu_ids = [1],
+    ),
 }
 SAME = {
+    "windows_unread": _card(os = "win", free = 6600, cuda_free_mib = None),
+    "windows_order": _card(
+        RTX5060,
+        8151,
+        6600,
+        **{**BUSY, "env": {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}},
+        cuda_free_mib = 7078,
+        second_gpu = LARGE,
+        gpu_ids = [0],
+    ),
     "less_free": _card(free = 7100),
     "rtx20": _card(("NVIDIA GeForce RTX 2070 SUPER", "7.5")),
     "slow_link": _card(width = 8, gen = 3),
     "larger_card": _card(("NVIDIA GeForce RTX 3080", "8.6"), 10240),
     "wsl": _card(wsl = True),
-    "windows_less_free": _card(free = 7100, os = "win"),
+    "windows_less_free": _card(free = 5700, os = "win", cuda_free_mib = 7078),
     "windows_iq3": _card(os = "win", model = "qwen4_35b_a3b_iq3xxs_v35"),
     "windows_args": _card(os = "win", extra_args = ["-c", "32768"]),
     "windows_lent_by_hand": _card(os = "win", env = {"LLAMA_KV_LEND": "4096"}),
@@ -96,12 +126,14 @@ OWN = {
     "kv": _card(kv = "q8_0"),
     "ubatch": _card(n_ubatch = 1024),
     "ctx_kv": _card(ctx = 65536, kv = "q8_0"),
-    "windows_chats": _card(n_parallel = 1, os = "win"),
+    "windows_chats": _card(
+        RTX5060, 8151, 7700, gen = 5, width = 8, os = "win", cuda_free_mib = 7078, n_parallel = 1
+    ),
 }
 STARTS = {
     "lent": _card(RTX5060, 8151, ram = 60000, gen = 5, width = 8),
     "typed": _card(ctx = 65536),
-    "windows_typed": _card(ctx = 65536, os = "win", free = 7200),
+    "windows_typed": _card(ctx = 65536, os = "win", free = 6600, cuda_free_mib = 7078),
     "windows_failed": _card(first_start_exits = True, os = "win"),
     "windows_crashed": _card(gpu_oom_restarts = 2, os = "win"),
     "failed": _card(first_start_exits = True),
@@ -114,7 +146,11 @@ STARTS = {
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     H.needs_fork()
-    cards = {**LONGER, **SAME, **OWN, **STARTS}
+    windows = {
+        k: _card(RTX5060, 8151, smi, gen = 5, width = 8, os = "win", cuda_free_mib = cuda)
+        for k, (smi, cuda, _) in WINDOWS.items()
+    }
+    cards = {**LONGER, **SAME, **OWN, **STARTS, **windows, **WINDOWS_TWO}
     ids = {
         k: f"cuda-{os}|{model}|v8|g{gen}|{'r64' if p['avail_mib'] > 40000 else 'r32'}|{k}"
         for k, (gen, os, model, p) in cards.items()
@@ -191,6 +227,56 @@ def test_the_context_doubles_and_lends(plans, name):
     assert (H.flag(off[2], "-c"), H.flag(on[2], "-c")) == ("32768", "65536")
     assert _other_ctx(on[2]) == _other_ctx(off[2])
     assert on[0]["env_added"] == {**off[0]["env_added"], **LENDS}
+
+
+@pytest.mark.parametrize("name", WINDOWS)
+def test_windows_keeps_what_cuda_counts_too_much(plans, name):
+    """With 6,600 MiB free in nvidia-smi the launch before left 12 MiB of the card, this one 634."""
+    on, off = plans[name]
+    assert (H.flag(off[2], "-c"), H.flag(on[2], "-c")) == ("32768", "65536")
+    assert H.flag(on[2], "--fit-target") == WINDOWS[name][2]
+    flags = ("--fit-target", "-c")
+    rest = [[a for i, a in enumerate(x[2]) if not {a, x[2][i - 1]} & {*flags}] for x in (on, off)]
+    assert rest[0] == rest[1]
+    assert on[0]["env_added"] == {**off[0]["env_added"], **LENDS}
+
+
+@pytest.mark.parametrize("name", WINDOWS_TWO)
+def test_windows_reads_the_chosen_card(plans, name):
+    (on, off), (alone, _) = plans[name], plans["windows_desktop"]
+    assert (H.flag(off[2], "-c"), H.flag(on[2], "-c")) == ("32768", "65536")
+    assert H.flag(on[2], "--fit-target") == H.flag(alone[2], "--fit-target") == "1758"
+
+
+@pytest.mark.parametrize(
+    "mask, reading, card, others",
+    [
+        (None, [7078], 0, 478),
+        (None, [12020, 7078], 1, 478),
+        (None, [7078, 12020], 0, 478),
+        ("1", [7078], 1, 478),
+        ("1,0", [7078, 12020], 1, 478),
+        ("0", [6000], 0, -600),
+        ("1", [7078], 0, None),
+        (None, [7078], 1, None),
+        ("0,1", [7078], 1, None),
+        ("0,1", [7078], 0, None),
+        ("GPU-unknown", [7078], 0, None),
+        (None, [None, 12020], 0, None),
+        (None, [0], 0, None),
+        (None, [], 0, None),
+        (None, None, 0, None),
+    ],
+)
+def test_the_reading_is_of_the_chosen_card_or_none(mask, reading, card, others, monkeypatch):
+    from utils.hardware import nvidia
+
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setattr(nvidia, "get_cuda_free_mib", lambda: reading)
+    b = L.LlamaCppBackend
+    monkeypatch.setattr(b, "_active_gpu_visibility_mask", staticmethod(lambda: mask))
+    monkeypatch.setattr(b, "_GPU_IDS_ARE_PCI_INDICES", True)
+    assert b._cuda_counts_too_much_mib((card, 6600)) == others
 
 
 @pytest.mark.parametrize("name", SAME)

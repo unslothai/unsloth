@@ -149,7 +149,8 @@ def test_the_context_is_four_times_as_long_and_the_rest_stays(plans, name):
 def test_other_8gb_launches_double_it(plans, name):
     on, off = plans[0][name]
     assert (H.flag(off[2], "-c"), H.flag(on[2], "-c")) == ("32768", "65536")
-    assert _other_ctx(on[2]) == _other_ctx(off[2])
+    # Windows keeps more free too: test_qwen4_8gb_64k_context.py.
+    assert name == "win" or _other_ctx(on[2]) == _other_ctx(off[2])
 
 
 @pytest.mark.parametrize("name", [*SAME, "iq3"])

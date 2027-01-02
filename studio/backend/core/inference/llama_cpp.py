@@ -28497,16 +28497,30 @@ _QWEN4_ONLY_ENVS = frozenset(
 )
 
 
-def _qwen4_8gb_64k_argv(cmd: Sequence[str]) -> list[str]:
+def _qwen4_8gb_64k_adds_others(cmd: Sequence[str]) -> bool:
+    return sys.platform == "win32" and _single_device_fit_margin(cmd, None) is None
+
+
+def _qwen4_8gb_64k_argv(cmd: Sequence[str], others_mib: int = 0) -> list[str]:
+    """``others_mib``: what CUDA counts as free and nvidia-smi does not."""
     out = _with_flag_value(cmd, "-c", str(_QWEN4_8GB_64K_CTX))
+    if _qwen4_8gb_64k_adds_others(out):
+        # llama.cpp fits to what CUDA reports. Studio adds the memory of other programs to the reserve only from
+        # 512 MiB on.
+        more = max(0, others_mib + _QWEN4_8GB_64K_WINDOWS_ROOM_MIB)
+        return (
+            [*out, "--fit-target", str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB) + more)] if more else out
+        )
     # With less than this, the last prompt group of a full context had to take idle buffers back first, and without a
     # drafter a full card had only 128 MiB left.
     drafts = "draft-mtp" in _accumulated_spec_types(out, {})
     room = _QWEN4_LEND_ANY_FIT_TARGET_MIB if drafts else 704
-    now = _single_device_fit_margin(out, None)  # None: the default of 1,024, which Windows keeps
+    now = _single_device_fit_margin(out, None)
     return _fit_target_lowered_argv(out, now - room) if now is not None and now < room else out
 
 
+_QWEN4_8GB_64K_WINDOWS_ROOM_MIB = 256
+_QWEN4_8GB_64K_WINDOWS_FREE_MIB = (5760, 8192)
 _QWEN4_8GB_64K_NO_DRAFTER = (("LLAMA_MOE_PROMPT_CHAIN", "1"), ("LLAMA_MOE_EXPERTS_AT", "1"))
 
 # Not in the table above: only the first start of a launch that Auto planned alone gets one of these, and then twice the
@@ -28520,7 +28534,7 @@ _QWEN4_8GB_64K_ROWS = tuple(
         when = functools.partial(_qwen4_8gb_short_ctx, drafts = drafts),
         host = host,
         value = str(_KV_LEND_KEEP_CELLS),
-        free_mib = _QWEN4_8GB_LONG_CTX_FREE_MIB,
+        free_mib = free_mib,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"), *sets),
         cuda_sms = frozenset({86, 89, 120}),
@@ -28534,15 +28548,17 @@ _QWEN4_8GB_64K_ROWS = tuple(
             *markers,
         ),
     )
-    for host, drafts, sets, markers in (
+    for host, free_mib, drafts, sets, markers in (
         (
             lambda: _x86_64_linux() and not _is_wsl(),
+            _QWEN4_8GB_LONG_CTX_FREE_MIB,
             True,
             tuple(_QWEN4_LEND_ANY_ROOM.items()),
             (),
         ),
         (
             lambda: _x86_64_linux() and not _is_wsl(),
+            _QWEN4_8GB_LONG_CTX_FREE_MIB,
             False,
             # UD-Q4_K_XL already has 416 and 416.
             (*_QWEN4_8GB_64K_NO_DRAFTER, *_QWEN4_LEND_ANY_ROOM.items()),
@@ -28551,6 +28567,7 @@ _QWEN4_8GB_64K_ROWS = tuple(
         # Auto starts no drafter on these cards under Windows.
         (
             _x86_64_windows,
+            _QWEN4_8GB_64K_WINDOWS_FREE_MIB,
             False,
             _QWEN4_8GB_64K_NO_DRAFTER,
             (b"LLAMA_MOE_PROMPT_CHAIN", _MOE_CACHE_PLACED_MARKER),
@@ -38321,6 +38338,29 @@ class LlamaCppBackend:
                 continue
             out[idx] = max(out[idx], int(free_mib) - commit_free)
         return out
+
+    @staticmethod
+    def _cuda_counts_too_much_mib(gpu: tuple[int, int]) -> Optional[int]:
+        """CUDA's free memory of this card less nvidia-smi's, below 0 on an empty card; None when not clear."""
+        try:
+            from utils.hardware import nvidia
+
+            free = nvidia.get_cuda_free_mib() or []
+            seen = LlamaCppBackend._resolve_visible_physical_ids()
+            if seen is None and LlamaCppBackend._active_gpu_visibility_mask() is None:
+                seen = list(range(len(free)))
+            if (
+                seen is None
+                or len(seen) != len(free)
+                or LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is False
+                or (len(free) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID")
+            ):
+                return None
+            reading = free[seen.index(gpu[0])]
+            return int(reading) - int(gpu[1]) if reading else None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Windows CUDA free memory probe failed: %s", exc)
+            return None
 
     @staticmethod
     def _cap_windows_discrete_commit_rows(
@@ -78295,11 +78335,18 @@ class LlamaCppBackend:
                                     _detected_gpus[0][0]
                                 ),
                             )
+                            # Unread, a full card could have nothing left: the shorter context then.
+                            and (
+                                _others := self._cuda_counts_too_much_mib(_detected_gpus[0])
+                                if _qwen4_8gb_64k_adds_others(_spawn_argv)
+                                else 0
+                            )
+                            is not None
                         ):
                             _grow_plain, _grow_ctx, _plain_base = True, _QWEN4_8GB_64K_CTX, run_cmd
                             self._before_lent_64k = (effective_ctx, _spawn_argv, _attempt_env)
-                            run_cmd = _qwen4_8gb_64k_argv(run_cmd)
-                            _spawn_argv = _qwen4_8gb_64k_argv(_spawn_argv)
+                            run_cmd = _qwen4_8gb_64k_argv(run_cmd, _others)
+                            _spawn_argv = _qwen4_8gb_64k_argv(_spawn_argv, _others)
                             _attempt_env = _lent_env
                             logger.info(
                                 "Qwen4 on an 8 GB card: %d tokens of context instead of %d. The KV cache starts small "
