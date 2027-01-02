@@ -6,6 +6,7 @@ import collections
 import contextlib
 import json
 import time
+from typing import Optional
 
 from fastapi import HTTPException
 
@@ -19,7 +20,17 @@ async def stream_transcript(
     transcribe,
     title: str,
     persist: bool = True,
+    *,
+    save: Optional[bool] = None,
 ):
+    """Stream progress and the result as NDJSON.
+
+    ``persist`` (alias ``save``) keeps a completed transcript in the Audio gallery.
+    Dictation turns it off: its short segments would otherwise bury the recordings
+    the user chose to transcribe on the Audio page.
+    """
+    if save is not None:
+        persist = save
     loop = asyncio.get_running_loop()
     # Text progress is latest-wins; phase changes are never replaced, so "loading" is never lost.
     updates = collections.deque()

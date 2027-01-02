@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import queue
 import threading
 
@@ -255,6 +256,33 @@ def test_a_transcription_error_is_sanitized_before_it_reaches_the_client():
         sidecar._post_details("a.wav", None, None, {})
     assert "/home/alice" not in str(refused.value)
     stt.clear_runtime_inference_failure()
+
+
+def test_language_required_models_retry_with_an_allowed_language():
+    from core.inference.audio_cpp_server import AudioCppRequestError
+    from core.inference.stt_audiocpp_sidecar import AudioCppSttSidecar
+
+    seen = []
+
+    class _Server:
+        model_id = "studio-tinyasr"
+        model = type("M", (), {"family": "tinyasr"})()
+
+        def post_json(self, _path, request, **_kwargs):
+            seen.append(dict(request))
+            if "language" not in request:
+                raise AudioCppRequestError(
+                    400,
+                    "TinyASR does not detect the language; set language to one of: "
+                    'hi, Deva, mr, Devs, ur (got "")',
+                )
+            return 200, json.dumps({"text": "नमस्ते"}).encode("utf-8")
+
+    sidecar = AudioCppSttSidecar.__new__(AudioCppSttSidecar)
+    sidecar._server = _Server()
+    payload = sidecar._post_details("a.wav", None, None, {})
+    assert payload["text"] == "नमस्ते"
+    assert [r.get("language") for r in seen] == [None, "hi"]
 
 
 def test_a_runtime_that_dies_at_load_reports_its_last_line_sanitized(tmp_path):

@@ -152,11 +152,44 @@ export function sttModelName(model: SttModel): string {
   );
 }
 
+// TinyASR ships one model per language pack; its pinned variant names the allowed languages.
+export function tinyasrPackLanguages(model: string): string[] | null {
+  const variant = model.includes(":") ? model.slice(model.indexOf(":") + 1) : "";
+  const pack = /^tinyasr-([a-z]+(?:-[a-z]+)*)-(?:q4_0|q8_0|f16|f32)$/i.exec(variant)?.[1];
+  return pack ? pack.split("-") : null;
+}
+
+const TINYASR_LOCALES: Record<string, string> = {
+  hi: "hi-IN", mr: "mr-IN", ur: "ur-PK", en: "en-US", ru: "ru-RU",
+  uk: "uk-UA", es: "es-ES", fr: "fr-FR", de: "de-DE", it: "it-IT",
+  pt: "pt-BR", fa: "fa-IR", ar: "ar-SA", pl: "pl-PL", cs: "cs-CZ",
+  sk: "sk-SK", tr: "tr-TR", az: "az-AZ", id: "id-ID", ms: "ms-MY",
+  km: "km-KH", uz: "uz-UZ",
+};
+
+// TinyASR cannot detect language; Auto, Romanized and unsupported codes all
+// fall back to a language the loaded pack actually accepts.
+export function tinyasrPackLanguage(
+  pack: readonly string[],
+  requested = "",
+): string {
+  const current = requested
+    .trim()
+    .replaceAll("_", "-")
+    .toLowerCase()
+    .split("-", 1)[0];
+  if (current && pack.includes(current)) return requested;
+  const first = pack[0] ?? "en";
+  return TINYASR_LOCALES[first] ?? `${first}-${first.toUpperCase()}`;
+}
+
 export function sttModelVariant(
   model: SttModel,
   variant: string,
 ): string | null {
-  return variant && isAudioCppFolderId(model) ? variant : null;
+  return variant && (isAudioCppFolderId(model) || /-gguf$/i.test(model))
+    ? variant
+    : null;
 }
 
 export function withSttVariant(model: SttModel, variant: string): string {

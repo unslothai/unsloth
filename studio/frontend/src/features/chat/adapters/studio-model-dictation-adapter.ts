@@ -26,6 +26,7 @@ import {
   isModelDictationLanguage,
   recordRecentDictation,
   resolveModelDictationLanguage,
+  resolveTinyasrPackLanguage,
   sttContextBody,
   sttListedQuantDownloaded,
   sttModelVariant,
@@ -195,7 +196,11 @@ export async function transcribeAudioBlob(
     return data.text.trim();
   }
 
-  const language = resolveModelDictationLanguage(model, languageSetting);
+  const language = resolveModelDictationLanguage(
+    model,
+    languageSetting,
+    options.ggufVariant,
+  );
   const engine = options.engine ?? sttEngineFor(model);
   // Cold sidecars resolve bare rows to the default quant, so send `row:variant`.
   const variant =
@@ -361,12 +366,59 @@ export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
   return requestSttStatus(undefined, model, undefined, false);
 }
 
+/** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
+export function resolveSttEngine(
+  status: SttStatus,
+  model: string,
+  engineOverride?: SttEngine,
+): SttEngine {
+  const preferred = engineOverride ?? sttEngineFor(model);
+  if (preferred !== "gguf") return preferred;
+  const ggufHas =
+    status.gguf?.downloaded_models?.includes(model) ||
+    status.gguf?.loaded_model === model;
+  const transformersHas =
+    status.transformers?.downloaded_models?.includes(model) ||
+    status.transformers?.loaded_model === model;
+  if (status.transformers?.loaded_model === model) return "transformers";
+  if (status.gguf?.available && (ggufHas || !transformersHas)) return "gguf";
+  if (status.transformers?.available && transformersHas) return "transformers";
+  return status.gguf?.available ? "gguf" : "transformers";
+}
+
+/** Voice typing heartbeats this to keep an already loaded model from unloading. */
+export async function keepSttModelAlive(
+  engine?: SttEngine,
+  model?: string,
+  keepAliveSeconds?: number,
+): Promise<boolean> {
+  const params = new URLSearchParams();
+  if (engine) params.set("engine", engine);
+  if (model) params.set("model", model);
+  if (
+    typeof keepAliveSeconds === "number" &&
+    Number.isFinite(keepAliveSeconds)
+  ) {
+    params.set("keep_alive_seconds", String(keepAliveSeconds));
+  }
+  const query = params.size ? `?${params}` : "";
+  const response = await authFetch(
+    `/api/inference/audio/stt/keepalive${query}`,
+    { method: "POST" },
+  );
+  if (!response.ok) return false;
+  const body = (await response.json().catch(() => null)) as {
+    held?: boolean;
+  } | null;
+  return body?.held === true;
+}
+
 export function sttEngineStatusFor(
   status: SttStatus,
   model: string,
   engineOverride?: SttEngine,
 ): SttEngineStatus | undefined {
-  const engine = engineOverride ?? sttEngineFor(model);
+  const engine = resolveSttEngine(status, model, engineOverride);
   if (engine === "mtmd") return status.mtmd;
   if (engine === "audiocpp") return status.audiocpp;
   if (engine === "gguf" && status.gguf?.available) return status.gguf;
@@ -549,6 +601,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
   private readonly hasRecordingBar: boolean;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
+  private readonly microphone: MediaStream | null | undefined;
 
   constructor(
     options: {
@@ -556,12 +609,15 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       hasRecordingBar?: boolean;
       language?: string;
       detectLanguage?: boolean;
+      /** Pre-opened stream from system-wide voice typing's warm microphone. */
+      microphone?: MediaStream | null;
     } = {},
   ) {
     this.chatId = options.chatId;
     this.hasRecordingBar = options.hasRecordingBar ?? options.chatId !== null;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
+    this.microphone = options.microphone;
   }
 
   private sessionLanguage(
@@ -569,19 +625,18 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     external: boolean,
     setting: string,
   ): string {
-    // "" lets the model detect the language.
-    if (this.detectLanguage) {
-      return "";
-    }
     if (external) {
       return this.language ?? setting;
     }
-    return resolveModelDictationLanguage(
-      model,
+    const requested =
       this.language && isModelDictationLanguage(model, this.language)
         ? this.language
-        : setting,
-    );
+        : setting;
+    // TinyASR cannot detect the language even when Auto / detect is requested.
+    const forced = resolveTinyasrPackLanguage(model, requested);
+    if (forced) return forced;
+    // "" lets the model detect the language.
+    return this.detectLanguage ? "" : requested;
   }
 
   static isSupported(): boolean {
@@ -965,9 +1020,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       opening += 1;
       const attempt = opening;
       try {
-        const opened = await openDictationMicrophone(
-          () => !ended && !finalizing && attempt === opening,
-        );
+        const opened =
+          this.microphone ??
+          (await openDictationMicrophone(
+            () => !ended && !finalizing && attempt === opening,
+          ));
         if (!opened) return;
         stream = opened;
         onMicrophoneLost(stream, () => {

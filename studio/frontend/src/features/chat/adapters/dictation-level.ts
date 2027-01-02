@@ -13,7 +13,8 @@ export function subscribeDictationLevel(listener: LevelListener): () => void {
   };
 }
 
-function publishLevel(level: number): void {
+/** Publish a level from any capture path (the analyser meter or raw PCM). */
+export function publishDictationLevel(level: number): void {
   for (const listener of levelListeners) {
     listener(level);
   }
@@ -40,7 +41,7 @@ export function startDictationLevelMeter(
       // Closing or closed: fine.
     });
     audioContext = null;
-    publishLevel(0);
+    publishDictationLevel(0);
   };
 
   try {
@@ -72,8 +73,8 @@ export function startDictationLevelMeter(
       }
       const rms = Math.sqrt(sum / data.length);
       onFrame?.(rms, performance.now());
-      // Boost to show normal speech.
-      publishLevel(Math.min(1, rms * 3.2));
+      // Perceptual boost so normal speech remains clearly visible.
+      publishDictationLevel(Math.min(1, rms * 3.2));
       levelRaf = requestAnimationFrame(tick);
     };
     levelRaf = requestAnimationFrame(tick);

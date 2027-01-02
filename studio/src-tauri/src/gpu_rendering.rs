@@ -200,6 +200,7 @@ pub fn old_webkit_warning(
         .then(|| format!("{major}.{minor}.{micro}"))
 }
 
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_main_browser_args(setting: GpuRendering) -> String {
     match setting {

@@ -231,7 +231,7 @@ test("lists that delete without asking ignore the second half of a double click"
   for (const [path, action] of [
     ["components/archived-chats-dialog.tsx", "requestDelete([item])"],
     ["components/learned-memory-section.tsx", "deleteMemories(entryKey)"],
-    ["components/dictation-dictionary-view.tsx", "removeDictionaryEntry(index)"],
+    ["components/dictation-dictionary-view.tsx", "removeWordFromCollection(collectionId, index)"],
     ["components/model-aliases-section.tsx", "setOpenRow(null)"],
     ["components/cors-origins-section.tsx", "save({ remove: [origin] })"],
     ["components/appearance-custom-controls.tsx", "removeImportedFont(font.name)"],

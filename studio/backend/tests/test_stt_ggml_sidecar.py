@@ -1367,6 +1367,28 @@ def test_both_unload_callables_accept_the_arguments_the_route_passes(monkeypatch
         inspect.signature(unload).bind(["whisper"], expected_model = "whisper-small")
 
 
+def test_keep_alive_rearms_the_timer_only_for_a_live_server():
+    """Voice typing heartbeats this; it must never spawn a server of its own."""
+
+    class _AliveProcess:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+    sidecar = GgmlSttSidecar(keep_alive_seconds = 300)
+    try:
+        assert sidecar.keep_alive() is False, "nothing was resident to hold"
+        sidecar._process = _AliveProcess()
+        assert sidecar.keep_alive() is True
+        assert sidecar._idle_timer is not None, "the idle unload was not pushed back"
+    finally:
+        with sidecar._lock:
+            sidecar._cancel_idle_unload_locked()
+        sidecar._process = None
+
+
 def test_whisper_cpp_hears_the_speech_and_not_the_long_silence(monkeypatch, fake_whisper_server):
     seen = _capturing_server(
         monkeypatch, {"text": " Hi.\n", "segments": [{"text": " Hi.", "start": 0.5, "end": 1.0}]}

@@ -87,6 +87,7 @@ const { StudioWebSpeechDictationAdapter } = loadWithStubs<{
     import.meta.url,
   ),
   {
+    "@/features/microphone": { ensureMicrophonePermission: async () => true },
     "@/features/library/audio-playback": { pausePlayback() {} },
     "@/features/settings/stores/settings-dialog-store": {
       useSettingsDialogStore: { getState: () => ({ openDialog() {} }) },

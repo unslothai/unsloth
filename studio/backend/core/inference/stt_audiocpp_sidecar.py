@@ -7,6 +7,7 @@ import bisect
 import functools
 import json
 import math
+import re
 import subprocess
 import tempfile
 import threading
@@ -191,6 +192,13 @@ def _runtime_language(family: str, language: Optional[str]) -> Optional[str]:
     if family == "cohere_asr2" and code not in _COHERE_ASR2_LANGUAGES:
         return None
     return code
+
+
+# Models like TinyASR cannot detect language and name the codes they accept.
+_LANGUAGE_REQUIRED = re.compile(
+    r"does not detect the language.*?set language to one of:\s*([^(\n]+)",
+    re.IGNORECASE,
+)
 
 
 class SttEngineUnavailableError(SttUnavailableError):
@@ -677,6 +685,11 @@ class AudioCppSttSidecar:
     def keep_alive_seconds(self) -> float:
         return self._keep_alive_seconds
 
+    def set_keep_alive_seconds(self, seconds: float) -> None:
+        with self._lock:
+            self._keep_alive_seconds = max(0.0, float(seconds))
+            self._schedule_idle_unload_locked()
+
     def _server_alive(self) -> bool:
         server = self._server
         return server is not None and server.alive()
@@ -687,9 +700,23 @@ class AudioCppSttSidecar:
             self._idle_timer.cancel()
             self._idle_timer = None
 
+    def keep_alive(self) -> bool:
+        """Push the idle unload back for a server that is already resident.
+
+        Voice typing heartbeats this while it is enabled so the first press after a
+        pause does not pay for a load. A model that has already gone is reported,
+        never reloaded: the heartbeat must stay cheap, and the next real press owns
+        the load.
+        """
+        with self._lock:
+            if not self._server_alive():
+                return False
+            self._schedule_idle_unload_locked()
+            return True
+
     def _schedule_idle_unload_locked(self) -> None:
         self._cancel_idle_unload_locked()
-        if not self._server_alive():
+        if not self._server_alive() or self._keep_alive_seconds <= 0:
             return
         generation = self._idle_generation
         timer = threading.Timer(self._keep_alive_seconds, self._idle_unload, args = (generation,))
@@ -1163,16 +1190,35 @@ class AudioCppSttSidecar:
             try:
                 data = post(body)
             except AudioCppRequestError as exc:
-                if "language" not in body or not 400 <= exc.status < 500:
+                if not 400 <= exc.status < 500:
                     raise
-                # A dictation language is a hint: transcribe without it rather than fail.
-                logger.info(
-                    "audio.cpp: %s rejected language %r (%s); retrying without it",
-                    server.model.family,
-                    body["language"],
-                    exc.detail,
-                )
-                data = post({k: v for k, v in body.items() if k != "language"})
+                required = _LANGUAGE_REQUIRED.search(exc.detail or "")
+                if required:
+                    choices = [c.strip() for c in required.group(1).split(",") if c.strip()]
+                    wanted = (lang or "").split("-", 1)[0].lower()
+                    pick = next(
+                        (c for c in choices if c.lower() == wanted),
+                        choices[0] if choices else None,
+                    )
+                    if pick:
+                        logger.info(
+                            "audio.cpp: %s requires an explicit language; retrying with %r",
+                            server.model.family,
+                            pick,
+                        )
+                        body["language"] = pick
+                        data = post(body)
+                elif "language" in body:
+                    # A dictation language is a hint: transcribe without it rather than fail.
+                    logger.info(
+                        "audio.cpp: %s rejected language %r (%s); retrying without it",
+                        server.model.family,
+                        body["language"],
+                        exc.detail,
+                    )
+                    data = post({k: v for k, v in body.items() if k != "language"})
+                else:
+                    raise
             payload = json.loads(data.decode("utf-8"))
         except AudioCppRequestCancelledError as exc:
             # The server keeps decoding an abandoned clip, so stop it; the caller holds self._lock.

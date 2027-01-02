@@ -17,7 +17,11 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const { store, fireWindowEvent } = installLocalStorageFake();
 const KEY = "unsloth_voice_settings";
 
-const { resetVoicePreferences, useVoiceSettingsStore } = loadWithStubs<
+const {
+  resetVoicePreferences,
+  useVoiceSettingsStore,
+  resolveModelDictationLanguage,
+} = loadWithStubs<
   typeof import("../src/features/settings/stores/voice-settings-store.ts")
 >(
   new URL("../src/features/settings/stores/voice-settings-store.ts", import.meta.url),
@@ -30,6 +34,7 @@ const { resetVoicePreferences, useVoiceSettingsStore } = loadWithStubs<
     "./stt-context": sttContext,
     "./stt-vocabulary": sttVocabulary,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },
+    "./default-dictation-dictionary": { DEFAULT_DICTATION_DICTIONARY_WORDS: [] },
     "../api/openai-model-catalog": openAIModelCatalog,
   },
 );
@@ -43,7 +48,10 @@ test("a save in this window keeps what another window added", () => {
     JSON.stringify({
       state: {
         ...saved(),
-        dictionary: ["Zephyrine"],
+        collections: saved().collections.map(
+          (c: { words: string[] }, i: number) =>
+            i === 0 ? { ...c, words: [...c.words, "Zephyrine"] } : c,
+        ),
         recentDictations: [{ id: "d1", text: "hello there", at: 1 }],
       },
       version: 1,
@@ -51,7 +59,7 @@ test("a save in this window keeps what another window added", () => {
   );
   fireWindowEvent("storage", { key: KEY });
   useVoiceSettingsStore.getState().setAutoReadAloud(true);
-  assert.deepEqual(saved().dictionary, ["Zephyrine"]);
+  assert.ok(saved().collections.some((c: { words: string[] }) => c.words.includes("Zephyrine")));
   assert.deepEqual(
     saved().recentDictations.map((d: { text: string }) => d.text),
     ["hello there"],
@@ -71,6 +79,19 @@ test("picking a built-in speaker remembers its model for a reload after an idle 
   useVoiceSettingsStore.getState().setTtsStudioBuiltinVoice("org/Qwen3-TTS-GGUF:Q8_0", "ryan");
   assert.equal(saved().ttsStudioLastModel, "org/Qwen3-TTS-GGUF:Q8_0");
   assert.deepEqual(saved().ttsStudioBuiltinVoices, { "org/qwen3-tts-gguf": "ryan" });
+});
+
+test("TinyASR Auto language resolves from the pinned quant in the store", () => {
+  useVoiceSettingsStore.getState().setSttGgufVariant("tinyasr-hi-mr-ur-q4_0");
+  assert.equal(
+    resolveModelDictationLanguage("amx-community/TinyASR-GGUF", "auto"),
+    "hi-IN",
+  );
+  assert.equal(
+    resolveModelDictationLanguage("amx-community/TinyASR-GGUF", "en-US"),
+    "hi-IN",
+  );
+  useVoiceSettingsStore.getState().setSttGgufVariant("");
 });
 
 test("reset keeps only saved dictations, including another window's latest entry", async () => {
