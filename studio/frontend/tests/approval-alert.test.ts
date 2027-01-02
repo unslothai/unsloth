@@ -368,10 +368,94 @@ test("a call answered while the audio wakes plays nothing, and one still waiting
   }
 });
 
+test("separate approvals that are both still waiting each chime after audio wakes", async () => {
+  const { chimeModule, audio } = await load({});
+  const unblock = blockPlayback(audio);
+  const first = chimeModule.playApprovalChime();
+  mock.timers.tick(100);
+  const second = chimeModule.playApprovalChime();
+  unblock();
+  await Promise.all([first, second]);
+  assert.equal(audio.notes, 4);
+  audio.ends[1]?.();
+  assert.equal(audio.suspends, 0);
+  audio.ends[3]?.();
+  assert.equal(audio.suspends, 1);
+});
+
+test("answering the newer approval during audio wake still chimes for the first", async () => {
+  const { waiting, audio } = await load({ chime: true });
+  let resumes = 0;
+  const unblock = blockPlayback(audio, "suspended", () => resumes++);
+  park(waiting, ["a"]);
+  mock.timers.tick(100);
+  park(waiting, ["a", "b"]);
+  mock.timers.tick(waiting.APPROVAL_SETTLE_MS - 100);
+  await until(() => resumes === 1);
+  mock.timers.tick(100);
+  await until(() => resumes === 2);
+  assert.equal(resumes, 2);
+  park(waiting, ["a"]);
+  unblock();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(audio.notes, 2);
+  assert.equal(audio.suspends, 0, "the first chime is still playing");
+  audio.ends[1]?.();
+  assert.equal(audio.suspends, 1);
+  waiting.syncApprovalWaiting({});
+});
+
+test("enabling or re-enabling sound while a notification loads plays only the preview", async () => {
+  for (const chime of [false, true]) {
+    const { waiting, store, control, chimeModule, audio } = await load({ notify: true, chime });
+    park(waiting, ["a"]);
+    mock.timers.tick(waiting.APPROVAL_SETTLE_MS);
+    const { setChimeWhenApprovalNeeded } = store.useChatPreferencesStore.getState();
+    if (chime) setChimeWhenApprovalNeeded(false);
+    setChimeWhenApprovalNeeded(true);
+    await chimeModule.playApprovalChime();
+    await until(() => control.sent.length === 1);
+    assert.equal(control.sent.length, 1);
+    assert.equal(audio.notes, 2, "only the preview, not an alert for an earlier approval");
+    waiting.syncApprovalWaiting({});
+  }
+});
+
+test("enabling or re-enabling notifications while a chime loads skips earlier approvals", async () => {
+  for (const notify of [false, true]) {
+    const { waiting, store, control, audio } = await load({ chime: true, notify });
+    park(waiting, ["a"]);
+    mock.timers.tick(waiting.APPROVAL_SETTLE_MS);
+    const { setNotifyWhenApprovalNeeded } = store.useChatPreferencesStore.getState();
+    if (notify) setNotifyWhenApprovalNeeded(false);
+    setNotifyWhenApprovalNeeded(true);
+    await until(() => audio.notes === 2);
+    assert.equal(audio.notes, 2);
+    await until(() => control.sent.length > 0, true);
+    assert.equal(control.sent.length, 0);
+    waiting.syncApprovalWaiting({});
+  }
+});
+
+test("leaving the window while a foreground chime loads does not add a notification", async () => {
+  const { waiting, audio, control, page } = await load({ chime: true, notify: true, hidden: false });
+  park(waiting, ["a"]);
+  mock.timers.tick(waiting.APPROVAL_SETTLE_MS);
+  page.hidden = true;
+  await until(() => audio.notes === 2);
+  assert.equal(audio.notes, 2);
+  await until(() => control.sent.length > 0, true);
+  assert.equal(control.sent.length, 0);
+  waiting.syncApprovalWaiting({});
+});
+
 test("switching an alert off while it is on its way stops it", async () => {
   const { store, control, audio } = await load({ notify: true, chime: true });
   const { alertApprovalNeeded } = await import(`${ALERT}?bust=${generation}`);
-  const alert = () => alertApprovalNeeded(() => true, () => true);
+  const alert = () => alertApprovalNeeded(
+    () => store.useChatPreferencesStore.getState().chimeWhenApprovalNeeded,
+    () => store.useChatPreferencesStore.getState().notifyWhenApprovalNeeded,
+  );
   const unblock = blockPlayback(audio);
   alert();
   store.useChatPreferencesStore.setState({ notifyWhenApprovalNeeded: false, chimeWhenApprovalNeeded: false });
