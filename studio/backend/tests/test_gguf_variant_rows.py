@@ -1031,6 +1031,7 @@ def test_a_tagged_build_lists_plans_and_loads_only_its_own_files():
     assert pick_best_gguf(names) == PLAIN[0]
     assert pick_best_gguf(["Q4_0-X\\m-Q4_0-X.gguf", "Q4_0/m-Q4_0.gguf"]) == "Q4_0/m-Q4_0.gguf"
     assert pick_best_gguf(["IQ2_S-X/m-IQ2_S-X.gguf", "Q4_0/m-Q4_0.gguf"]).startswith("IQ2_S-X/")
+    assert pick_best_gguf(["Q4_0-X/m-Q4_0-X.gguf", "distilled/m-Q4_0.gguf"]).startswith("Q4_0-X/")
     untagged = ["alpha-Q2_0.gguf", "beta-Q2_0.gguf", "alpha-Q2_0_G128.gguf"]
     assert pick_best_gguf(untagged) == "beta-Q2_0.gguf"
     keys = ["BF16", PAIRED_KEY, "distilled/m-Q4_K_M"]
