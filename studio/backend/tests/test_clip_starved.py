@@ -1,4 +1,4 @@
-import ctypes as C, hashlib, json, logging, os, subprocess, sys, threading, time, zipfile
+import ctypes as C, hashlib, json, socket, struct, logging, os, subprocess, sys, threading, time, zipfile
 from pathlib import Path
 
 import httpx
@@ -137,8 +137,8 @@ while True:
         if how == "ram" and now()[1] < 40: full = True; break
     if full and not said and how == "thrash":      # the page file has grown to its full size: give 700 MB of commit back, so that the client can hold a clip
         back = 0
-        while held and back < 700 << 20: q, n = held.pop(); K.VirtualFree(q, 0, 0x8000); back += n; got -= n >> 20
-        left = 700
+        while held and back < 1600 << 20: q, n = held.pop(); K.VirtualFree(q, 0, 0x8000); back += n; got -= n >> 20
+        left = 1600
     if full and not said: said = True; print("FULL", got, "MB taken, commit and RAM free", *now(), flush = True)
     if how == "thrash" and said and not workers:      # four writers, so that the page file is always busy
         def write(k):
@@ -168,6 +168,28 @@ def filler(how):
     return f, said
 
 
+def relay(port, cut):
+    """Between Studio and the engine: a whole download is cut with a real reset (RST) after about 1 MB, everything else passes."""
+    L = socket.socket(); L.bind(("127.0.0.1", 0)); L.listen(16)
+    def serve(c):
+        head = b""
+        try:
+            while b"\r\n\r\n" not in head:
+                d = c.recv(65536)
+                if not d: return c.close()
+                head += d
+            e = socket.create_connection(("127.0.0.1", port)); e.sendall(head); whole = b"/media" in head.split(b"\r\n")[0] and b"\r\nrange:" not in head.lower(); n = 0
+            while d := e.recv(65536):
+                c.sendall(d); n += len(d)
+                if whole and n > 1 << 20: cut.append(n); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0)); break
+            e.close()
+        except OSError: pass
+        c.close()
+    def loop():
+        while True: threading.Thread(target = serve, args = (L.accept()[0],), daemon = True).start()
+    threading.Thread(target = loop, daemon = True).start(); return L.getsockname()[1]
+
+
 @pytest.mark.timeout(5700, func_only = True)
 def test_fetches_while_the_pc_has_no_ram(kit, capfd):
     """Studio with and without asking again, in turn, against the same engine and clip."""
@@ -176,7 +198,7 @@ def test_fetches_while_the_pc_has_no_ram(kit, capfd):
     assert hasattr(new.SdCppServer, "_fetch_lost_video") and not hasattr(old.SdCppServer, "_fetch_lost_video")
     e = f = None; rows = []
     try:
-        for port, size, frames, limit in ((18480, (832, 480), 49, 1500), (18481, (640, 384), 33, 900)):
+        for port, size, frames, limit in ((18480, (640, 384), 33, 900), (18481, (480, 272), 33, 600)):
             e = Engine(kit, port); ok = e.ready(); job = e.clip(limit, size, frames) if ok else {}; show(capfd, "clip", size, frames, ok, job, "engine", gb(memory(e.p)), "pc", pc())
             if job.get("media_url"): break
             e.close()
@@ -184,9 +206,9 @@ def test_fetches_while_the_pc_has_no_ram(kit, capfd):
         K.GetCurrentProcess.restype = WT.HANDLE; K.K32EmptyWorkingSet.argtypes = [WT.HANDLE]
         show(capfd, "own RAM kept", bool(K.SetProcessWorkingSetSizeEx(K.GetCurrentProcess(), 500 << 20, 1000 << 20, 0x1 | 0x8)))
         whole = e.c.get(e.url + job["media_url"]).content; sha = hashlib.sha256(whole).hexdigest(); assert len(whole) == job["media_size"]; del whole
-        sides = {}
+        sides = {}; cut = []
         for name, m in (("before", old), ("again", new)):
-            s = sides[name] = studio(m.SdCppServer, e, kit[1]); s.seen = []
+            s = sides[name] = studio(m.SdCppServer, e, kit[1]); s.seen = []; s.port = relay(port, cut)
             def spy(s = s, get = s._client.get):
                 def g(u, **k):
                     t = time.time()
@@ -201,13 +223,13 @@ def test_fetches_while_the_pc_has_no_ram(kit, capfd):
         f, said = filler("thrash"); t = time.time()
         while time.time() - t < 120 or (not said and time.time() - t < 500): time.sleep(2)
         show(capfd, "RAM taken", said, pc(), f"{time.time() - t:.0f} s"); assert said; start = time.time(); n = 0
-        while n < 40 and time.time() - start < 2400 and e.p.poll() is None:
+        while n < 24 and time.time() - start < 2400 and e.p.poll() is None:
             if f.poll() is not None: f, said = filler("thrash"); show(capfd, "RAM taken again", said, pc())
-            name = ("before", "again", "again", "before")[n % 4]; s = sides[name]; s.seen.clear(); s.pieces = []; n += 1
+            name = ("before", "again", "again", "before")[n % 4]; s = sides[name]; s.seen.clear(); s.pieces = []; cut.clear(); n += 1
             K.K32EmptyWorkingSet(int(e.p._handle)); time.sleep(6); free = pc(); t = time.time()
             try: b = s._fetch_video({"result": job}); end = "home" if hashlib.sha256(b).hexdigest() == sha else "WRONG BYTES"; del b
             except Exception as x: end = f"LOST {type(x).__name__}: {x}"[:170]      # noqa: BLE001
-            row = dict(n = n, side = name, end = end, s = round(time.time() - t, 1), first = s.seen[:1], second_way = bool(s.pieces) or len(s.seen) > 1, pieces = len(s.pieces), empty = sum(not k for k, _ in s.pieces), slowest = max([x for _, x in s.pieces], default = 0), ram_free = free["ram_free"], alive = e.p.poll() is None)
+            row = dict(n = n, side = name, cut = len(cut), end = end, s = round(time.time() - t, 1), first = s.seen[:1], second_way = bool(s.pieces) or len(s.seen) > 1, pieces = len(s.pieces), empty = sum(not k for k, _ in s.pieces), slowest = max([x for _, x in s.pieces], default = 0), ram_free = free["ram_free"], commit_free = free["commit_free"], alive = e.p.poll() is None)
             rows.append(row); show(capfd, row)
     finally:
         if f: f.kill(); f.wait()
