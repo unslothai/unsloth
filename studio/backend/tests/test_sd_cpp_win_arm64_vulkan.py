@@ -216,6 +216,40 @@ def test_an_integrated_gpu_needs_an_explicit_vulkan_request(spark):
     assert r.image_install_accelerator("cpu") == "vulkan"
 
 
+def test_an_integrated_gpu_honours_a_saved_vulkan_setting(spark):
+    from core.inference import sd_cpp_engine
+    from utils import llama_cpp_freshness
+
+    spark.setattr(r, "_physical_inventory", lambda: _host())
+    spark.setattr(r, "_nvidia_adapter_present", lambda: False)
+    spark.setattr(sd_cpp_engine, "_llama_server_binary", lambda: "/opt/llama/llama-server")
+    spark.setattr(
+        llama_cpp_freshness,
+        "read_install_marker",
+        lambda _b: {"backend_request": "vulkan"},
+    )
+    assert r.image_install_accelerator("cpu") == "vulkan"
+    spark.setattr(
+        llama_cpp_freshness,
+        "read_install_marker",
+        lambda _b: {"backend_request": "vulkan", "backend_request_unsatisfied": True},
+    )
+    assert r.image_install_accelerator("cpu") == "auto"
+    spark.setattr(
+        llama_cpp_freshness,
+        "read_install_marker",
+        lambda _b: {"backend_request": "vulkan", "backend": "cpu"},
+    )
+    assert r.image_install_accelerator("cpu") == "auto"
+    spark.setattr(
+        llama_cpp_freshness,
+        "read_install_marker",
+        lambda _b: {"backend_request": "vulkan"},
+    )
+    spark.setenv("UNSLOTH_LLAMA_CPP_BACKEND", "cpu")
+    assert r.image_install_accelerator("cpu") == "auto"
+
+
 @pytest.mark.parametrize(
     "system,machine", [("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")]
 )

@@ -11,6 +11,7 @@ import {
   ggufVariantPickerLabel,
   groupGgufVariantsForPicker,
   h3PickerHasOnlyPrunedBuilds,
+  h3TaskOfFile,
   preferredGgufVariantByGroup,
   quantDisplayCase,
 } from "../src/features/model-picker/components/model-selector/variant-presentation.ts";
@@ -82,6 +83,30 @@ test("MiniMax H3 rows show only their quantization", () => {
     }),
     "Q4_K_M · Full",
   );
+});
+
+test("MiniMax H3 files named the way other publishers do are read alike", () => {
+  const names = {
+    "MiniMax-H3-FL2VA-Pruned-Q4_K_M.gguf": ["fl2va", "Q4_K_M · Pruned"],
+    "minimax-h3-ref2va-Q8_0.gguf": ["ref2va", "Q8_0 · Full"],
+    "Name-MiniMax-H3-Ref2VA-Pruned-Q6_K.gguf": ["ref2va", "Q6_K · Pruned"],
+    "minimax_h3_ref2va_pruned-Q4_K.gguf": ["ref2va", "Q4_K · Pruned"],
+  };
+  for (const [name, [task, label]] of Object.entries(names)) {
+    assert.equal(h3TaskOfFile(name), task);
+    assert.equal(
+      ggufVariantPickerLabel(variant(name, 9), {
+        h3Grouped: true,
+        hideH3PrunedBuild: false,
+      }),
+      label,
+    );
+  }
+  assert.equal(
+    h3TaskOfFile("MiniMax-H3-Prompt-Rewriter-Qwen3.8-27B-FL2VA-Q4_K_M.gguf"),
+    undefined,
+  );
+  assert.equal(h3TaskOfFile("MiniMax-H3-FL2VA-Ref2VA-merged-Q4_0.gguf"), undefined);
 });
 
 test("MiniMax H3 rows omit shard suffixes from quantization labels", () => {

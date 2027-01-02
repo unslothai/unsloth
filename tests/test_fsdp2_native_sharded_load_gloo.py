@@ -84,7 +84,7 @@ def _save(
                 vocab_size = 128,
                 hidden_size = 16,
                 intermediate_size = 32,
-                layers_block_type = ["moe", "full_attention"],
+                layers_block_type = ["moe", "attention"],
                 num_attention_heads = 2,
                 num_key_value_heads = 2,
                 head_dim = 8,

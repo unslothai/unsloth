@@ -4136,6 +4136,11 @@ RL_PRE_ITEMS["online_dpo_trainer"].append(_ROW_TOOLS_IMPORT)
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name == "_generate_and_score_completions":
+        return function.replace(
+            'maybe_apply_chat_template(example, self.processing_class)["prompt"] for example in inputs',
+            'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+        )
     if function_name != "_generate_single_turn":
         return function
     return function.replace(
@@ -4401,6 +4406,18 @@ def grpo_trainer__generate(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate)
+
+
+def grpo_trainer_rollout_func_lora(function_name, function):
+    if function_name == "__init__":
+        return function
+    return re.sub(r"\bself\.rollout_func\(", "_unsloth_call_rollout_func(self, ", function)
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_rollout_func_lora)
+RL_PRE_ITEMS["grpo_trainer"].append(
+    "from unsloth.models._rollout_lora import call_rollout_func as _unsloth_call_rollout_func\n"
+)
 
 
 def rloo_trainer_truncation_check(function_name, function):
@@ -7049,6 +7066,15 @@ def _unsloth_bind_adapter_request(model):
     if getattr(model, "peft_config", None) and not hasattr(model, "load_lora"):
         from ._utils import patch_peft_fast_inference
         patch_peft_fast_inference(model)
+
+
+def _unsloth_vllm_keeps_expanded_prompts():
+    """TRL-built engines need this too: TRL's token ids already hold every picture token."""
+    try:
+        from unsloth_zoo.vllm_utils import patch_vllm_expanded_prompts
+    except Exception:
+        return False  # older or broken unsloth_zoo: the engine must still start
+    return patch_vllm_expanded_prompts()
 
 
 def _unsloth_trl_vllm_engine_check(generation, model):
@@ -11189,6 +11215,16 @@ def openenv_vllm_reload_weights():
         # Older TRL versions may keep sleep/wake logic in the public dispatcher.
         patch_target_name = "generate_rollout_completions"
         patch_target = getattr(openenv_utils, patch_target_name)
+    if getattr(patch_target, "_unsloth_rollout_lora", False):
+        return
+
+    def install(function):
+        from ._rollout_lora import openenv_with_lora
+
+        function = openenv_with_lora(function)
+        setattr(openenv_utils, patch_target_name, function)
+        if patch_target_name == "generate_rollout_completions":
+            openenv.generate_rollout_completions = function
 
     # TRL 0.29.1+ ships some openenv helpers without source, so inspect.getsource raises OSError.
     try:
@@ -11202,6 +11238,7 @@ def openenv_vllm_reload_weights():
             f"issue if you see redundant reload_weights or partial wake_up "
             f"on openenv GRPO with this TRL build."
         )
+        install(patch_target)
         return
     src = textwrap.dedent(src)
     original_src = src
@@ -11226,16 +11263,12 @@ def openenv_vllm_reload_weights():
 
     if original_src == src:
         logger.warning("Unsloth: Warning - regex did not match, patch may have failed")
+        install(patch_target)
         return
 
     local_ns = {}
     exec(compile(src, "<unsloth>", "exec"), openenv_utils.__dict__, local_ns)
-    patched_func = local_ns[patch_target_name]
-
-    # The parent module holds its own alias of the dispatcher, so update it too.
-    setattr(openenv_utils, patch_target_name, patched_func)
-    if patch_target_name == "generate_rollout_completions":
-        openenv.generate_rollout_completions = patched_func
+    install(local_ns[patch_target_name])
     logger.info(f"Unsloth: Patched trl openenv {patch_target_name}")
 
 
@@ -11428,6 +11461,7 @@ def vllm_generation_init_patch():
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
                 f"{indent}        self.return_sampling_mask = False\n"
                 f"{indent}else:\n"
+                f"{indent}    _unsloth_vllm_keeps_expanded_prompts()\n"
                 f"{indent}    try:\n"
                 + textwrap.indent(llm_block, indent + "        ")
                 + "\n"
@@ -11449,6 +11483,7 @@ def vllm_generation_init_patch():
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
         vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
+        vllm_generation._unsloth_vllm_keeps_expanded_prompts = _unsloth_vllm_keeps_expanded_prompts
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 
@@ -11505,11 +11540,6 @@ def vllm_generation_init_patch():
     # generate is deliberately not source-patched: its anchors drifted, which silently dropped the LoRA.
     _UNSLOTH_GENERATE_WRAPPED = "_unsloth_vllm_generation_lora_wrapped"
 
-    # Per-device name, as in rl.py, so two ranks on one node do not race on one adapter directory.
-    lora_name = "vllm_gen_lora"
-    if "CUDA_VISIBLE_DEVICES" in os.environ:
-        lora_name += "_" + os.environ.get("CUDA_VISIBLE_DEVICES", "0").replace(",", "")
-
     def _accepts_detokenize(sampling_params_cls):
         try:
             return "detokenize" in inspect.signature(sampling_params_cls).parameters
@@ -11517,6 +11547,8 @@ def vllm_generation_init_patch():
             return False
 
     def install_generate_wrapper():
+        from ._rollout_lora import engine_methods, with_lora, without_reload
+
         original_generate = getattr(vllm_generation.VLLMGeneration, "generate", None)
         if original_generate is None:
             logger.info("Unsloth: Could not find VLLMGeneration.generate")
@@ -11534,51 +11566,6 @@ def vllm_generation_init_patch():
                 return original_generate(self, *args, **kwargs)
 
             load_lora = getattr(self, "_unsloth_load_lora", None)
-            saved = []
-
-            def override(name, make_replacement):
-                bound = getattr(llm, name, None)
-                if bound is None:
-                    return
-                had_own = name in getattr(llm, "__dict__", {})
-                try:
-                    setattr(llm, name, make_replacement(bound))
-                except (AttributeError, TypeError):
-                    return
-                saved.append((name, had_own, bound))
-
-            def caller_already_bound_lora(bound, args, kwargs):
-                """A keyword lora_request = None does not count: on a shared engine it means base-model rollouts."""
-                if kwargs.get("lora_request", None) is not None:
-                    return True
-                try:
-                    positional = inspect.signature(bound).bind_partial(*args).arguments
-                except (TypeError, ValueError):
-                    # The callable cannot be introspected, so injecting the adapter is the safe default.
-                    return False
-                return "lora_request" in positional
-
-            def wrap_generation_call(bound):
-                def unsloth_generation_call(*args, **kwargs):
-                    # The shared engine holds the base weights and sync_weights is a no-op, so pass the adapter explicitly.
-                    if load_lora is not None and not caller_already_bound_lora(bound, args, kwargs):
-                        kwargs["lora_request"] = load_lora(lora_name, load_tensors = True)
-                    return bound(*args, **kwargs)
-
-                return unsloth_generation_call
-
-            def wrap_collective_rpc(bound):
-                def unsloth_collective_rpc(method, *args, **kwargs):
-                    # The engine shares the live training weights; reload_weights would restore the original checkpoint.
-                    if method == "reload_weights":
-                        return None
-                    return bound(method, *args, **kwargs)
-
-                return unsloth_collective_rpc
-
-            override("generate", wrap_generation_call)
-            override("chat", wrap_generation_call)
-            override("collective_rpc", wrap_collective_rpc)
             # TRL >= 0.28 builds SamplingParams inside this call, so swap the class for this call only.
             user_sampling_params = getattr(self, "_unsloth_vllm_sampling_params", None)
             original_sampling_params = vllm_generation.__dict__.get("SamplingParams", None)
@@ -11606,19 +11593,17 @@ def vllm_generation_init_patch():
                 vllm_generation.SamplingParams = unsloth_sampling_params
             else:
                 original_sampling_params = None
+            add_lora = functools.partial(with_lora, load_lora = load_lora)
             try:
-                return original_generate(self, *args, **kwargs)
+                # sync_weights is a no-op on a shared engine, so pass the adapter explicitly.
+                with engine_methods(
+                    llm,
+                    {"generate": add_lora, "chat": add_lora, "collective_rpc": without_reload},
+                ):
+                    return original_generate(self, *args, **kwargs)
             finally:
                 if original_sampling_params is not None:
                     vllm_generation.SamplingParams = original_sampling_params
-                for name, had_own, bound in reversed(saved):
-                    try:
-                        if had_own:
-                            setattr(llm, name, bound)
-                        else:
-                            delattr(llm, name)
-                    except AttributeError:
-                        pass
 
         generate.__name__ = getattr(original_generate, "__name__", "generate")
         generate.__qualname__ = getattr(

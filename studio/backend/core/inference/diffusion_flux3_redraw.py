@@ -15,6 +15,13 @@ EXTEND_TASK = (
     "seen more of it. "
 )
 
+
+def extend_prompt_around(words: str) -> str:
+    """The words inside the sentence: behind it, FLUX.3 leaves out more of what they ask for."""
+    words = words.rstrip(" .\n")
+    return f"{EXTEND_TASK.rstrip(' .')}, and show there: {words}." if words else EXTEND_TASK
+
+
 TOKEN = 16
 
 _REDRAW = contextvars.ContextVar("unsloth_flux3_redraw", default = None)
@@ -76,7 +83,7 @@ class Flux3Redraw:
         return self.image.resize(extend_reference_size(*self.image.size), Image.LANCZOS)
 
     def prompts(self, prompts: Any) -> list[str]:
-        return [EXTEND_TASK + text for text in prompts] if self.extending else list(prompts)
+        return [extend_prompt_around(text) if self.extending else text for text in prompts]
 
     def _crop(self, padding: int) -> None:
         width, height = self.image.size

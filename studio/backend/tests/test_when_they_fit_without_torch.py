@@ -190,7 +190,8 @@ def test_a_status_poll_during_the_unload_keeps_the_load_of_a_dead_server(
             backend._generate_server(backend._state, **_gen_kwargs())
         assert not events
     assert backend._replacing_server is None
-    assert backend.status()["loaded"] is unloads
+    # After the first crash the model stays loaded: its engine starts again with the next picture (#29593).
+    assert backend.status()["loaded"]
 
 
 def test_the_one_picture_program_also_starts_again(both, monkeypatch):
