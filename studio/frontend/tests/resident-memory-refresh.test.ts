@@ -47,6 +47,7 @@ test("resident estimates wait for fresh probes and discard obsolete refreshes", 
         },
       },
       "../api/memory-estimate": { fetchMemoryEstimate: async () => estimate },
+      "@/features/auth/session-events": {},
       "@/hooks/use-system": {
         fetchSystemInfo: (options: unknown) => {
           assert.deepEqual(options, { refreshMemory: true });
@@ -118,6 +119,7 @@ test("implicit layer placement tracks free memory and shares one probe across sl
         },
       },
       "../api/memory-estimate": { fetchMemoryEstimate: async () => { calls++; return {}; } },
+      "@/features/auth/session-events": {},
       "@/hooks/use-system": { fetchSystemInfo: (opts: { force: boolean; gpuMaxAgeMs: number }) => {
         assert.ok(opts.force && opts.gpuMaxAgeMs < 10_000);
         return new Promise((resolve) => refreshes.push(resolve));

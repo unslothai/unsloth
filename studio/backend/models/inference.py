@@ -1297,6 +1297,11 @@ class EstimateMemoryRequest(BaseModel):
         "carrying its own quantization is priced at its shards, and asking for 4 "
         "bits on top can make it unsizable, because the real load refuses that.",
     )
+    loaded: bool = Field(
+        False,
+        description = "These are the settings of the GGUF that is running now, so price what its "
+        "launch settled on (context, slots, batches, drafter). Ignored if it is not loaded.",
+    )
     cache_type_kv: Optional[str] = Field(
         None,
         description = "KV cache dtype to price. The biggest lever on this estimate at "

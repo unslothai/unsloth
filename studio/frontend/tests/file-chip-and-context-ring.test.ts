@@ -73,6 +73,11 @@ test("the memory estimate for the loaded model prices its real context and slots
   assert.match(page, /runtimeConfig\.nParallel \?\? \(activeLoadedContext != null \? loadedParallelSlots : null\)/);
 });
 
+test("only the unchanged loaded GGUF is priced as the one that is running", () => {
+  const page = readSrc("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /loaded: pricingResident && target\.isGguf && !residentModelLoading,/);
+});
+
 test("the loaded-weights line is gone and a loaded model's estimate does not wait for the header probe", () => {
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.doesNotMatch(page, /LoadedPlacementRow/);

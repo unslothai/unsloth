@@ -16570,6 +16570,73 @@ class _GgufRuntimeBytes(NamedTuple):
 _GGUF_RUNTIME_UNKNOWN = _GgufRuntimeBytes(0, 0, False, 0, None, 1)
 
 
+class _ResidentGguf(NamedTuple):
+    settings: dict[str, Any]
+    rows_ids: Any
+    compact: bool
+    cards: tuple[int, ...]
+    flash_attn: bool
+    # A retry can move the KV cache to RAM without changing the requested extras.
+    kv_on_gpu: bool
+    draft_ubatch: Optional[int]
+
+
+def _resident_gguf(gguf_path: str, lora_path: Optional[str]) -> Optional[_ResidentGguf]:
+    from core.inference.llama_cpp import _child_spec_env, _draft_n_ubatch, _kv_offload_from_args
+
+    backends = [(slot.last_used, slot.llama) for slot in model_slots.visible()]
+    # Another account's model stays hidden, else its launch settings show in the estimate.
+    if not account_access.resident_hidden("chat", _loaded_slot_ident()):
+        backends.insert(0, (model_slots.primary_last_used, get_llama_cpp_backend()))
+    running = [
+        (used, b)
+        for used, b in backends
+        if b.is_loaded
+        and not b.is_diffusion
+        and (b.gguf_path, b._gguf_lora_path) == (gguf_path, lora_path)
+    ]
+    # One file can run twice: take the copy that chats use, as model_slots.serving_slot does.
+    _used, backend = max(running, key = lambda row: row[0], default = (0.0, None))
+    if backend is None:
+        return None
+    settings = {
+        # The whole cache: context_length can be one slot's share of it.
+        "n_ctx": backend._kv_cache_context_total or backend.context_length,
+        "n_parallel": backend.effective_parallel_slots,
+        "n_batch": backend.effective_n_batch,
+        "n_ubatch": backend.effective_n_ubatch,
+        "cache_type_kv": backend.effective_cache_type_kv or backend.cache_type_kv,
+    }
+    if (backend.requested_spec_mode or "auto") == "auto":
+        running = {"draft-mtp": "mtp", "draft-dflash": "dflash", "draft-dspark": "dspark"}
+        running.update(dict.fromkeys((None, *backend._NGRAM_SPECULATIVE_TYPES), "off"))
+        settings["speculative_type"] = running.get(backend.speculative_type)
+    argv = backend._launched_argv
+    kv_on_gpu = _kv_offload_from_args(argv)
+    cards = tuple(backend._child_gpu_physical_ids or ())
+    whole = backend.offloaded_layers and backend.offloaded_layers == backend.offload_total_layers
+    if len(cards) != 1 or not whole or not kv_on_gpu:
+        cards = ()
+    draft_ubatch = _draft_n_ubatch(argv, _child_spec_env(backend.requested_extra_args))
+    if draft_ubatch and backend.effective_n_batch:
+        draft_ubatch = min(draft_ubatch, backend.effective_n_batch)
+    return _ResidentGguf(
+        settings = {name: value for name, value in settings.items() if value is not None},
+        rows_ids = backend._qsa_kv_rows_ids,
+        compact = backend._qsa_compact,
+        cards = cards,
+        flash_attn = backend._flash_attn_enabled,
+        kv_on_gpu = kv_on_gpu,
+        draft_ubatch = draft_ubatch,
+    )
+
+
+def _adopt_resident_sizing(probe: LlamaCppBackend, resident: Optional[_ResidentGguf]) -> None:
+    if resident is not None:
+        probe._qsa_kv_rows_ids = resident.rows_ids
+        probe._qsa_compact = resident.compact
+
+
 def _inherited_ctx_size() -> int:
     """The launch keeps a positive LLAMA_ARG_CTX_SIZE, so the estimate uses it."""
     raw = (os.environ.get("LLAMA_ARG_CTX_SIZE") or "").strip()
@@ -16732,6 +16799,7 @@ def _gguf_runtime_bytes(
     launch_required_ubatch: int = 0,
     # True also reserves for a flash-attention-off respawn (guard use).
     reserve_no_flash_respawn: bool = False,
+    resident: Optional[_ResidentGguf] = None,
 ) -> _GgufRuntimeBytes:
     """ctx_last_wins uses the -c the launch runs, not the guard's max of max_seq_length and -c."""
     try:
@@ -16751,6 +16819,7 @@ def _gguf_runtime_bytes(
         )
 
         probe = _probe_backend()
+        _adopt_resident_sizing(probe, resident)
         probe._model_identifier = model_identifier
         probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
             llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
@@ -16866,7 +16935,7 @@ def _gguf_runtime_bytes(
             tensor_parallel = bool(tensor_parallel),
             architecture = getattr(probe, "_architecture", None),
             env = os.environ,
-        )
+        ) and (resident is None or resident.flash_attn)
         if reserve_no_flash_respawn:
             # The guard reserves for a flash-attention-off respawn; the panel keeps the plan.
             flash_attn = _reserved_flash_attn_state(
@@ -16968,6 +17037,7 @@ def _gguf_runtime_bytes(
                     effective_ubatch,
                     cache_type_for_scratch,
                     layer_split = devices > 1 and not pipeline_parallel_off,
+                    rows_gpu_ids = resident.cards if resident else None,
                     flash_attn = flash_attn,
                     n_parallel = slots,
                     swa_full = swa_full,
@@ -18482,6 +18552,7 @@ def _gguf_memory_breakdown(
     n_cpu_moe: Optional[int] = None,
     layer_split: Optional[_ManualLayerSplit] = None,
     load_mode: Optional[str] = None,
+    resident: Optional[_ResidentGguf] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     from core.inference.llama_server_args import (
         _effective_tensor_parallel,
@@ -18518,6 +18589,7 @@ def _gguf_memory_breakdown(
     runtime = _gguf_runtime_bytes(
         gguf_path,
         n_ctx,
+        resident = resident,
         llama_extra_args = llama_extra_args,
         n_parallel = n_parallel,
         cache_type_kv = cache_type_kv,
@@ -18611,6 +18683,7 @@ def _gguf_memory_breakdown(
         config, host_drafter_bytes or gpu_drafter_bytes, extras = extras
     )
     probe = _probe_backend()
+    _adopt_resident_sizing(probe, resident)
     probe._read_gguf_metadata(gguf_path)
 
     def _small_mtp_keeps() -> bool:
@@ -18726,6 +18799,10 @@ def _gguf_memory_breakdown(
             n_ubatch = runtime.n_ubatch,
             flash_attn = bool(_draft_v_type) and _draft_v_type not in {"f16", "bf16", "f32"},
         )
+        if resident is not None:
+            # The draft context inherits the target's --flash-attn.
+            layout["flash_attn"] = runtime.flash_attn
+            layout["n_ubatch"] = resident.draft_ubatch or runtime.n_ubatch
         # Charge the draft decode graph floor on top; the helper prices only the graph's growth past it.
         drafter_runtime_bytes = getattr(probe, "_MTP_DRAFT_COMPUTE_BYTES", 0) + (
             probe._estimate_mtp_overhead_bytes(
@@ -18739,6 +18816,9 @@ def _gguf_memory_breakdown(
                 n_parallel = runtime.n_parallel,
                 mtp_keeps_target_ctx = keeps_target_ctx,
                 target_rollback = target_rollback,
+                rows_gpu_ids = resident.cards if resident else None,
+                # DFlash2 keeps the target's extracted layers for a whole logical batch.
+                n_batch = n_batch if resident else None,
                 **layout,
             )
             or 0
@@ -19164,7 +19244,8 @@ def _gguf_memory_breakdown(
         runtime.kv_bytes + compute_bytes + drafter_runtime_bytes + projector_runtime_bytes
     )
 
-    kv_on_gpu = _kv_offload_from_args(llama_extra_args) and gpu_fraction > 0.0
+    kv_offload = resident.kv_on_gpu if resident else _kv_offload_from_args(llama_extra_args)
+    kv_on_gpu = kv_offload and gpu_fraction > 0.0
     # Context checkpoints are host heap (--cache-ram); excluded from the GPU figure.
     gpu_kv_bytes = max(0, runtime.kv_bytes - runtime.kv_checkpoint_bytes)
     per_gpu = None
@@ -26709,7 +26790,7 @@ async def estimate_memory(
     # Blank slots means the default (4), as in /load; clamp in the worker, as it may run `llama-server --help`.
     requested_slots = _resolve_parallel_slots(request, fastapi_request)
 
-    def _estimate() -> EstimateMemoryResponse:
+    def _estimate(request: EstimateMemoryRequest = request) -> EstimateMemoryResponse:
         config = _cached_estimate_config(
             model_identifier,
             request.gguf_variant,
@@ -26740,6 +26821,15 @@ async def estimate_memory(
             requested_slots,
             diffusion_kind = False,
         )
+        resident = (
+            _resident_gguf(gguf_path, getattr(config, "gguf_lora_file", None))
+            if request.loaded
+            else None
+        )
+        if resident is not None:
+            # Not validated again: a running -b can exceed what a load may ask for.
+            request = request.model_copy(update = resident.settings)
+            resolved_slots = request.n_parallel
         config = _localized_estimate_config(config, gguf_path)
 
         # A CPU-only launch drops split flags, so a pin charges no per-device buffers.
@@ -26806,6 +26896,7 @@ async def estimate_memory(
             selected_gpu_ids = pinned_gpu_ids,
             layer_split = _manual_estimate_split(request, gguf_path),
             load_mode = request.load_mode,
+            resident = resident,
         )
         breakdown = price(n_ctx = request.n_ctx or 0)
         if breakdown is None:
