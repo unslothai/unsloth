@@ -365,15 +365,16 @@ export async function libraryExampleFile(example: LibraryExample, budget: number
   if (!response.ok) throw new Error(translate("library.toast.downloadFailed", { name: example.name }));
   const blob = await readLimitedBlob(response, budget);
   if (!blob) throw new LibraryFileTooLarge(example.name);
-  return new File([blob], `${example.id}.webp`, { type: blob.type });
+  return new File([blob], `${example.id}.webp`, { type: "image/webp" });
 }
 
 export async function fetchLibraryBlob(
   item: LibraryItem,
   type: string,
   maxBytes = Infinity,
+  signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await ensureOk(await authFetch(item.fileUrl));
+  const response = await ensureOk(await authFetch(item.fileUrl, { signal }));
   const blob = await readLimitedBlob(response, maxBytes);
   if (!blob) {
     throw new LibraryFileTooLarge(item.name);

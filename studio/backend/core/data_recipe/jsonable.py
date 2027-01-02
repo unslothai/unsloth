@@ -8,6 +8,7 @@ import binascii
 import io
 import math
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -193,7 +194,25 @@ def image_column_names(recipe: Any) -> list[str]:
     ]
 
 
-def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
+class _NoImage(Exception):
+    """Raised, not returned: the cache below keeps only pictures."""
+
+
+def _thumbnail_payload(raw_bytes: bytes) -> dict[str, Any]:
+    try:
+        image = _open_pil_image_from_bytes(raw_bytes)
+    except Exception as exc:  # Bombs, truncated files and non-images stay as text.
+        raise _NoImage from exc
+    image.thumbnail(_IMAGE_THUMBNAIL_SIZE)
+    return _pil_to_preview_payload(image)
+
+
+@lru_cache(maxsize = 128)
+def _file_thumbnail(path: str, mtime_ns: int, size: int) -> dict[str, Any]:
+    return _thumbnail_payload(Path(path).read_bytes())
+
+
+def _generated_image_payload(item: str, dataset_dir: Path | None) -> dict[str, Any] | None:
     relative = Path(item)
     if (
         dataset_dir is not None
@@ -210,8 +229,9 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
 
         try:
             account_path(str(target))
-            raw_bytes = target.read_bytes()
-        except (HTTPException, OSError, RuntimeError, ValueError, TypeError):
+            info = target.stat()
+            return dict(_file_thumbnail(str(target), info.st_mtime_ns, info.st_size))
+        except (_NoImage, HTTPException, OSError, RuntimeError, ValueError, TypeError):
             return None
     else:
         try:
@@ -219,8 +239,8 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
         except (binascii.Error, ValueError):
             return None
     try:
-        return _open_pil_image_from_bytes(raw_bytes)
-    except Exception:  # Bombs, truncated files and non-images stay as text.
+        return _thumbnail_payload(raw_bytes)
+    except _NoImage:
         return None
 
 
@@ -229,11 +249,9 @@ def image_cell_to_preview(value: Any, *, dataset_dir: Path | None = None) -> Any
     items = [item for item in items if isinstance(item, str) and item]
     if not items:
         return value
-    image = _open_generated_image(items[0], dataset_dir)
-    if image is None:
+    payload = _generated_image_payload(items[0], dataset_dir)
+    if payload is None:
         return value
-    image.thumbnail(_IMAGE_THUMBNAIL_SIZE)
-    payload = _pil_to_preview_payload(image)
     if len(items) > 1:
         payload["count"] = len(items)
     return payload

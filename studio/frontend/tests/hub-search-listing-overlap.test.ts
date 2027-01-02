@@ -132,7 +132,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
         getHfEndpoint: () => "https://huggingface.co",
         useHfEndpoint: () => "https://huggingface.co",
       },
-      "@huggingface/hub": { listModels: hub.listModels, modelInfo: hub.modelInfo },
+      "@/lib/hf-hub-client": { listModels: hub.listModels, modelInfo: hub.modelInfo },
       "../lib/hf-cache": {
         // The real cache runs several lookups at a time; one at a time here keeps the test simple.
         cachedModelInfo: hub.modelInfo,

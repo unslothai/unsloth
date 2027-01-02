@@ -3722,6 +3722,14 @@ def test_every_umbrella_row_carries_the_load_checks_estimate(hub, monkeypatch):
         assert expected != estimate_resident_gb(variant.size_bytes)
 
 
+def test_a_load_on_another_vendors_card_lists_zero(hub, monkeypatch):
+    _sized_host(monkeypatch)
+    monkeypatch.setattr("core.inference.audio_cpp_server.runs_off_torch_gpu", lambda: True)
+    _online(monkeypatch, "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", size = 189_000_000)
+    rows = _rows(f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF")
+    assert [row.estimated_resident_gb for row in rows.values()] == [0.0]
+
+
 @pytest.mark.parametrize("cpu_runtime", [False, True])
 def test_a_load_that_runs_on_the_cpu_lists_no_gpu_estimate(hub, monkeypatch, cpu_runtime):
     _sized_host(monkeypatch, cpu_runtime = cpu_runtime)

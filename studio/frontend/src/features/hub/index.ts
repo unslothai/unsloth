@@ -4,6 +4,7 @@
 export {
   assetLabel,
   formatDownloadBytes,
+  sharedFilesNote,
   clearDownloadTransportCapabilitiesCache,
   DOWNLOAD_KIND,
   DownloadProgressBar,
@@ -166,7 +167,7 @@ export {
   ownerOf,
   repoOf,
 } from "./lib/format";
-export { ggufVariantDisplayLabel } from "./lib/gguf-variant-sort";
+export { ggufVariantDisplayLabel, ggufVariantTransferBytes } from "./lib/gguf-variant-sort";
 export { EMBEDDING_TAGS, isGgufLike } from "./lib/hf-model-meta";
 export {
   matchTokens,

@@ -133,7 +133,11 @@ def test_a_card_that_a_screen_uses_keeps_vram_free_while_a_prompt_is_read(tmp_pa
         assert not {POOL, GRAPHS} & set(old[0]["env_added"]), name
     for name in ROOMY:
         assert on[cell[name]][2] == off[cell[name]][2], name
-        assert on[cell[name]][0]["env_added"] == off[cell[name]][0]["env_added"], name
+    new, old = (rows[cell["low_8gb"]][0]["env_added"] for rows in (on, off))
+    assert new == old
+    # The floor of the timed launch, which needs no larger --fit-target.
+    env = on[cell["roomy_iq3"]][0]["env_added"]
+    assert (env[POOL], env[GRAPHS]) == ("296", "384")
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,7 @@
 import { usePlatformStore } from "@/config/env";
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
 import type { PipelineType } from "@huggingface/hub";
-import { listModels, modelInfo } from "@huggingface/hub";
+import { listModels, modelInfo } from "@/lib/hf-hub-client";
 import {
   startTransition,
   useCallback,
@@ -63,6 +63,7 @@ const ALL_FIELDS = [
   "config",
   "createdAt",
   "downloadsAllTime",
+  "sha",
   "gguf",
   "trendingScore",
 ] as unknown as (
@@ -72,6 +73,7 @@ const ALL_FIELDS = [
   | "config"
   | "createdAt"
   | "downloadsAllTime"
+  | "sha"
 )[];
 
 export { classifyUnslothSupport };
@@ -131,6 +133,7 @@ export interface HfModelResult {
   downloadsAllTime?: number;
   libraryName?: string;
   quantMethod?: string;
+  revision?: string;
 }
 
 const DESC_ONLY_SORTS = new Set<HfSortKey>(["trendingScore"]);
@@ -234,6 +237,7 @@ function makeMapModel(
       gguf?: { total?: number; architecture?: string };
       tags?: string[];
       config?: { quantization_config?: { quant_method?: string } };
+      sha?: string;
     };
     if (suffixLower && !m.name?.toLowerCase().endsWith(suffixLower)) {
       return null;
@@ -297,6 +301,7 @@ function makeMapModel(
       downloadsAllTime: m.downloadsAllTime,
       libraryName: m.library_name,
       quantMethod,
+      ...(typeof m.sha === "string" && m.sha ? { revision: m.sha } : {}),
     };
   };
 }

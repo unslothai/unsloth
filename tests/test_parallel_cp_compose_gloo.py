@@ -1228,7 +1228,11 @@ def _close(
         for key, value in got[kind].items():
             atol = state_atol if kind == "state" else 1e-6
             torch.testing.assert_close(
-                value, want[kind][key], rtol = rel * 10, atol = atol, msg = f"{what} {kind} {key}"
+                value,
+                want[kind][key],
+                rtol = rel * 10,
+                atol = atol,
+                msg = lambda found, at = f"{what} {kind} {key}": f"{at}\n{found}",
             )
 
 
@@ -1626,6 +1630,17 @@ def test_dense_qwen3_under_cp_matches_one_process():
         _close(res, ref, what = ("qwen3", rank))
 
 
+def _needs_expert_lora(ref):
+    """target_modules = "all-linear" reaches fused experts from PEFT 0.20 on: these tests compare their gradients."""
+    from packaging.version import Version
+
+    if any(".experts." in k and "lora_" in k for k in ref["grads"]):
+        return
+    peft = importlib.metadata.version("peft")
+    assert Version(peft) < Version("0.20"), sorted(ref["grads"])
+    pytest.skip(f"PEFT {peft} puts no LoRA on fused experts here")
+
+
 # transformers 4.x per-expert MoE modules are refused under cp.
 _TRANSFORMERS_MAJOR = int(importlib.metadata.version("transformers").split(".")[0])
 _cp_moe_needs_fused_experts = pytest.mark.skipif(
@@ -1649,6 +1664,8 @@ _cp_moe_needs_fused_experts = pytest.mark.skipif(
 def test_moe_under_data_and_context_parallel_matches_one_process(mode, world, env, cp):
     ref = _ref(2 * world // cp, arch = "qwen3_moe", mode = mode)
     assert not ref["output_router_logits"]
+    if mode == "lora" and _TRANSFORMERS_MAJOR >= 5:
+        _needs_expert_lora(ref)
     results = _spawn("train", world, env, bs = 2, cp = cp, arch = "qwen3_moe", mode = mode)
     _same_rows(results, ref, what = (mode, world, env, cp))
     for rank, res in enumerate(results):
@@ -1676,7 +1693,8 @@ def test_moe_with_router_aux_loss_under_ddp_matches_per_micro_batch(env):
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("trace"))
         assert res["output_router_logits"]
-        _close(res, ref, what = (env, rank))
+        # Losses and gradients keep their limits. Adam turns a gradient noise of 2e-9 into 1e-6 of a weight here (lr 1e-2).
+        _close(res, ref, what = (env, rank), state_atol = 1e-5)
 
 
 # LoRA experts under cp are eager only: compiled, they recompile more than one process.
@@ -1700,6 +1718,12 @@ def test_moe_block_compile_under_cp_is_compile_clean(mode):
         _close(res, ref, what = ("qwen3_moe cp2 compiled", mode, rank), state_atol = atol)
 
 
+def _trl_sets_the_router_loss():
+    """TRL < 1.6 adds the loss only when the model's config has output_router_logits."""
+    from trl import SFTConfig
+    return "router_aux_loss_coef" in SFTConfig.__dataclass_fields__
+
+
 @pytest.mark.parametrize(
     "config_flag", [True, False], ids = ["output_router_logits", "trl_default_coef"]
 )
@@ -1719,6 +1743,11 @@ def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
             assert (
                 "per-expert modules" in error and "pip install -U transformers, or drop cp" in error
             ), error or res["losses"]
+            continue
+        if not config_flag and not _trl_sets_the_router_loss():
+            assert (
+                not error and res["losses"]
+            ), error  # nobody asked for the loss: nothing to refuse
             continue
         assert "MoE x pp / cp" in error and "router_aux_loss_coef = 0.0" in error, (
             error or res["losses"]
@@ -1851,6 +1880,8 @@ def test_cp_with_native_fsdp2_and_unsloth_checkpointing_matches_one_process(env,
 )
 def test_moe_under_cp_with_unsloth_checkpointing_matches_one_process(mode, world, env, gc):
     ref = _ref(2 * world // 2, arch = "qwen3_moe", mode = mode)
+    if mode == "lora":
+        _needs_expert_lora(ref)
     results = _spawn("train", world, env, bs = 2, cp = 2, arch = "qwen3_moe", mode = mode, gc = gc)
     _same_rows(results, ref, what = (mode, world, env, gc))
     for rank, res in enumerate(results):

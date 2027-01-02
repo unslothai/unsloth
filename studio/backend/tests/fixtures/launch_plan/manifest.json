@@ -4,6 +4,10 @@
    "header_bytes": 2460128,
    "size": 8486237632
   },
+  "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q3_K_XL.gguf": {
+   "header_bytes": 2460160,
+   "size": 13631779296
+  },
   "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q4_K_XL.gguf": {
    "header_bytes": 2460160,
    "size": 17629760736
@@ -388,6 +392,10 @@
    "header_bytes": 4280224,
    "size": 461766816
   },
+  "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf": {
+   "header_bytes": 4337312,
+   "size": 11416548832
+  },
   "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf": {
    "header_bytes": 4337312,
    "size": 17010980576
@@ -441,6 +449,13 @@
     "unsloth__gemma-4-12b-it-GGUF/gemma-4-12b-it-UD-Q4_K_XL.gguf"
    ]
   },
+  "gemma4_26b_a4b_iq3xxs": {
+   "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+   "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+   "weights": [
+    "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf"
+   ]
+  },
   "gemma4_26b_a4b_q4kxl": {
    "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
    "revision": "c099eb48e663fd284577b04978a94ffccb261841",
@@ -460,6 +475,13 @@
    "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
    "weights": [
     "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-IQ2_XXS.gguf"
+   ]
+  },
+  "inkling2_mini_q3kxl": {
+   "repo": "unsloth/Inkling-2-Mini-GGUF",
+   "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+   "weights": [
+    "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q3_K_XL.gguf"
    ]
   },
   "inkling2_mini_q4kxl": {

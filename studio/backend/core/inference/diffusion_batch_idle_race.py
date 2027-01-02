@@ -98,6 +98,19 @@ def step_ended() -> None:
             raise Preempted()
 
 
+def decoding() -> bool:
+    left = _STEPS_LEFT.get()
+    return left is not None and len(left) > 1
+
+
+def picture_decoded() -> None:
+    """Ends an idle render at its decode: the picture is neither counted nor kept."""
+    left = _STEPS_LEFT.get()
+    if left is not None:
+        left[0] = 0
+        raise Preempted()
+
+
 @contextlib.contextmanager
 def idle_render(steps: Optional[list] = None):
     with _COND:

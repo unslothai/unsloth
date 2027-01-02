@@ -99,6 +99,14 @@ _BLUE_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
 )
 
+OPENAI_USAGE_FIELDS = [
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+]
+
 
 # Generous bound: the worker starts on a pool thread, so tight waits measure the scheduler.
 _DRAIN_BUDGET_S = 30.0
@@ -3454,16 +3462,20 @@ class TestOpenAICompatibilityHelpers:
 
         single = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
         line = _openai_stream_usage_chunk(payload, "c", 1, "m", single, None)
-        assert "context_tokens" not in json.loads(line.removeprefix("data: "))["usage"]
+        assert list(json.loads(line.removeprefix("data: "))["usage"]) == OPENAI_USAGE_FIELDS
 
     def test_non_streaming_usage_omits_unset_context_tokens(self):
         from models.inference import CompletionUsage
 
-        assert "context_tokens" not in json.loads(CompletionUsage(total_tokens = 5).model_dump_json())
-        assert "context_tokens" not in CompletionUsage(total_tokens = 5).model_dump()
+        unset = CompletionUsage(total_tokens = 5)
+        assert list(json.loads(unset.model_dump_json())) == OPENAI_USAGE_FIELDS
+        assert list(unset.model_dump()) == OPENAI_USAGE_FIELDS
         assert (
             json.loads(CompletionUsage(context_tokens = 4).model_dump_json())["context_tokens"] == 4
         )
+        prior = {"input": 100, "cached": 50}
+        kept = CompletionUsage(prior_tool_prompts = prior).model_dump()
+        assert kept["prior_tool_prompts"] == prior
 
     def test_completion_stream_monitor_reads_usage_before_client_strip(self, monkeypatch):
         import routes.inference as inf_mod

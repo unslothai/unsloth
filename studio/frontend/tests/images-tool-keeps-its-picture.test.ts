@@ -217,7 +217,7 @@ test("Upscale takes a fresh result, and a tool the new model cannot do hands its
 test("the Images page remembers what was picked, and puts it back however the tool is opened", () => {
   const src = readSrc("features/images/images-page.tsx");
   const putBack = src.slice(src.indexOf("const putBack ="), src.indexOf("const watched ="));
-  assert.match(putBack, /if \(own\.image !== initImage\) showInit\(own\.image, own\.galleryId \?\? undefined\);/);
+  assert.match(putBack, /if \(own !== input\) showInit\(own\);/);
   assert.match(putBack, /if \(tool === "reference" \|\| busy === "generating"\) return;\s*if \(own\.galleryId\) showSource\(own\.galleryId\);/);
   const opened = src.slice(src.indexOf("sources.open(workflow)"), src.indexOf("const pickTool ="));
   assert.match(opened, /if \(own\) putBack\(own, workflow\);[\s\S]*?\}, \[workflow\]\);/);

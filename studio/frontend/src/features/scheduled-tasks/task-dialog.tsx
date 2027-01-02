@@ -99,6 +99,7 @@ import { useScheduledTasksStore } from "./store";
 import { taskModelSelection } from "./task-model-pick";
 import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
 import { ZonePicker } from "./zone-picker";
+import { isImeKey } from "@/lib/ime-key";
 
 const REPEAT_LABELS: Record<RepeatKind, TranslationKey> = {
   once: "scheduledTasks.form.once",
@@ -780,7 +781,7 @@ export function TaskDialog({
           }
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !isImeKey(event.nativeEvent)) {
             event.preventDefault();
             void save();
           }

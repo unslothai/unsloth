@@ -3,11 +3,15 @@
 
 import json
 import math
+import subprocess
 import sys
 import textwrap
+import threading
+import wave
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from core.inference import audio_cpp_backend
@@ -310,7 +314,7 @@ def test_other_families_keep_the_bare_code(fake, side, source):
     assert [body["language"] for body in fake.bodies] == ["ja", "en", "en"]
 
 
-@pytest.mark.parametrize("duration, timeout", [(2.0, 600.0), (300.0, 600.0), (7200.0, 14400.0)])
+@pytest.mark.parametrize("duration, timeout", [(2.0, 600.0), (100.0, 600.0), (7200.0, 43200.0)])
 def test_the_transcribe_timeout_grows_with_long_audio(
     fake, side, source, monkeypatch, duration, timeout
 ):
@@ -727,6 +731,16 @@ def test_dictation_starts_on_the_cpu_when_the_vulkan_build_finds_no_gpu(fake, si
     assert [s["backend"] for s in fake.starts] == ["cpu"] and side.device == "cpu"
 
 
+@pytest.mark.parametrize("off_torch_gpu", [False, True])
+def test_a_chat_model_moves_dictation_to_the_cpu_only_on_the_same_vendors_card(
+    fake, side, monkeypatch, off_torch_gpu
+):
+    monkeypatch.setattr("core.inference.audio_device.stt_auto_yields_gpu", lambda *a, **k: True)
+    monkeypatch.setattr(stt, "runs_off_torch_gpu", lambda: off_torch_gpu)
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    assert [s["backend"] for s in fake.starts] == ["cuda" if off_torch_gpu else "cpu"]
+
+
 def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypatch, tmp_path):
     from storage import studio_db
 
@@ -818,3 +832,121 @@ def test_a_start_that_fails_for_another_reason_is_not_retried(fake, side, source
     with pytest.raises(stt.SttEngineUnavailableError, match = "did not start in time"):
         side.transcribe_path(source, QWEN3, "en")
     assert starts == [False]
+
+
+def test_edit_does_not_reload_over_a_new_selection_during_decode(fake, side, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from core.inference import stt_registry
+    from routes import inference
+
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("audiocpp",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda _: side)
+    decode = stt.plain_wav
+
+    def switch(audio):
+        assert side.loaded_model == QWEN3
+        stt_registry.load(MOSS, "audiocpp")
+        return decode(audio)
+
+    monkeypatch.setattr(stt, "plain_wav", switch)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            inference._transcribe_audio_result(
+                wav_bytes(), QWEN3, "en", False, "audiocpp", temporary = True
+            )
+        )
+    assert error.value.status_code == 409
+    assert side.loaded_model == MOSS
+    assert len(fake.log("starts.jsonl")) == 2
+    assert not fake.bodies
+
+
+def test_the_server_outlives_the_thread_that_started_it(fake, side):
+    """Linux ends a child with the thread that forked it; asyncio.run() above ends its worker threads."""
+    starter = threading.Thread(target = side.load, args = (QWEN3,))
+    starter.start()
+    starter.join()
+    with pytest.raises(subprocess.TimeoutExpired):
+        side._server.process.wait(1)
+    assert side.loaded_model == QWEN3
+
+
+def test_a_silent_recording_is_not_sent_to_the_model(fake, side, tmp_path):
+    path = tmp_path / "silent.wav"
+    with wave.open(str(path), "wb") as clip:
+        clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        clip.writeframes(bytes(5 * 32000))
+    result = side.transcribe_path(path, MOSS, "en", timestamps = True)
+    assert (result["text"], result["duration"], result["language"]) == ("", 5.0, "en")
+    assert not side._server
+
+
+def test_a_long_silence_is_cut_out_and_the_times_stay_those_of_the_file(fake, side, tmp_path):
+    path = tmp_path / "late.wav"
+    pcm = np.zeros(60 * 16000, dtype = np.int16)
+    pcm[40 * 16000 : 41 * 16000] = pcm[55 * 16000 : 56 * 16000] = 100
+    with wave.open(str(path), "wb") as clip:
+        clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        clip.writeframes(pcm.tobytes())
+    sent = []
+    post = side._post_details
+
+    def spy(audio, *args, **kwargs):
+        with wave.open(str(audio)) as clip:
+            sent.append(np.frombuffer(clip.readframes(clip.getnframes()), dtype = np.int16))
+        return post(audio, *args, **kwargs)
+
+    side._post_details = spy
+    result = side.transcribe_path(path, MOSS, None, timestamps = True)
+    assert [(s["start"], s["end"]) for s in result["segments"]] == [(40.12, 41.0), (41.1, 42.0)]
+    assert result["text"] == "Hello there. General Kenobi." and result["duration"] == 60.0
+    (heard,) = sent
+    assert len(heard) == 7 * 16000 and heard[:16000].all() and heard[32000:48000].all()
+    assert not heard[16000:32000].any() and not list(stt._stt_tmp_dir().glob("stt-*"))
+
+
+_CUT = [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)]
+
+
+@pytest.mark.parametrize(
+    "key, heard, meant",
+    [
+        ("words", (2.0, 2.5), (55.0, 55.5)),
+        ("words", (2.0, 2.0), (55.0, 55.0)),
+        ("words", (1.92, 2.5), (55.0, 55.5)),
+        ("words", (0.5, 1.1), (40.5, 41.0)),
+        ("words", (0.5, 2.16), (40.5, 41.0)),
+        ("words", (2.5, 3.2), (55.5, 56.0)),
+        ("segments", (0.5, 2.16), (40.5, 41.0)),
+        ("segments", (0.5, 2.9), (40.5, 55.9)),
+        ("speaker_turns", (0.0, 3.0), (40.0, 56.0)),
+    ],
+)
+def test_times_beside_a_cut_go_to_the_part_that_was_heard(key, heard, meant):
+    spans = {key: [dict(zip(("start", "end"), heard))]}
+    stt._back_on_the_clock(spans, _CUT, 16000)
+    assert tuple(spans[key][0].values()) == meant
+
+
+def test_a_line_across_a_cut_is_split_at_the_silence():
+    words = [("ask", 0.2, 0.6), ("not", 0.6, 2.1), ("what", 2.1, 2.5), ("your", 2.5, 2.8)]
+    result = {
+        "segments": [{"start": 0.2, "end": 2.8, "text": "ask not what your"}],
+        "words": [{"word": word, "start": start, "end": end} for word, start, end in words],
+    }
+    stt._back_on_the_clock(result, _CUT, 16000)
+    assert result["segments"] == [
+        {"start": 40.2, "end": 41.0, "text": "ask not"},
+        {"start": 55.1, "end": 55.8, "text": "what your"},
+    ]
+
+
+def test_the_first_word_of_every_part_keeps_its_time_after_many_cuts():
+    parts = [(n * 20 * 16000, n * 20 * 16000 + 160 * (20 + 7 * n)) for n in range(1, 200)]
+    begin, words = 0, []
+    for start, end in parts:
+        words.append({"start": round(begin / 16000, 3), "end": round(begin / 16000 + 0.1, 3)})
+        begin += end - start + 16000
+    stt._back_on_the_clock({"words": words}, parts, 16000)
+    assert [word["start"] for word in words] == [start / 16000 for start, _ in parts]

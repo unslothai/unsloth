@@ -45,6 +45,8 @@ export function DownloadSection({
   showMemoryBar = true,
   mediaPage,
   assetRuntime,
+  untagged,
+  revision,
   isMlx = false,
   foldersOnly = false,
   onRunPrecision,
@@ -87,6 +89,8 @@ export function DownloadSection({
   showMemoryBar?: boolean;
   mediaPage?: MediaStudioPage;
   assetRuntime?: AssetRuntime;
+  untagged?: boolean;
+  revision?: string;
   isMlx?: boolean;
   /** Only precision folders download, not the repo card's root checkpoint. */
   foldersOnly?: boolean;
@@ -126,6 +130,8 @@ export function DownloadSection({
   const repoCard = (
     <SafetensorsDownloadCard
       assetRuntime={assetRuntime}
+      untagged={untagged}
+      revision={revision}
       repoId={repoId}
       isDownloaded={isDownloaded && !foldersOnly}
       holdsFolders={foldersOnly}

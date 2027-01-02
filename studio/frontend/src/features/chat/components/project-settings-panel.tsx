@@ -72,6 +72,7 @@ function ProjectName({ name, onSave }: { name: string; onSave: (name: string) =>
       }}
       onCompositionStart={() => inputImeHandlers(ime.current).onCompositionStart()}
       onCompositionEnd={(event) => inputImeHandlers(ime.current).onCompositionEnd(event)}
+      onKeyUp={(event) => inputImeHandlers(ime.current).onKeyUp(event)}
       onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
         if (imeOwnsInputKeydown(event, ime.current, { modifiedEnterSubmits: true })) return;
         if (event.key === "Enter") event.currentTarget.blur();

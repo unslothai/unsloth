@@ -1926,3 +1926,67 @@ class TestOneWiredReadingPerLoad:
         assert spawned.count("sysctl") == 1
         LlamaCppBackend._apple_metal_wired_headroom_bytes()
         assert spawned.count("sysctl") == 2
+
+
+def _nemochonk(
+    tmp_path,
+    monkeypatch,
+    n_ctx,
+    architecture = "nemochonk",
+):
+    backend = LlamaCppBackend()
+    backend._architecture = architecture
+    return _ctx_values(
+        _launch(
+            tmp_path,
+            monkeypatch,
+            n_ctx = n_ctx,
+            backend = backend,
+            real_fit = True,
+            budget_bytes = 13 * 1024**3 // 2,
+            native = 1048576,
+        )["cmd"]
+    )[-1]
+
+
+def test_a_long_nemochonk_context_counts_the_scores_of_the_indexer(tmp_path, monkeypatch):
+    """At 1,048,576 tokens: 1 GiB of chat memory and 2 GiB of scores, of which the reserves of the plan hold 1."""
+    assert _nemochonk(tmp_path, monkeypatch, 1048576, "llama") == "1048576"
+    assert _nemochonk(tmp_path, monkeypatch, 524288) == "524288"
+    with pytest.raises(RuntimeError, match = "does not fit in this Mac's unified memory"):
+        _nemochonk(tmp_path, monkeypatch, 1048576)
+    monkeypatch.setenv("UNSLOTH_SHARED_MEMORY_MASKS", "off")
+    assert _nemochonk(tmp_path, monkeypatch, 1048576) == "1048576"
+
+
+def test_a_saved_chat_does_not_hold_the_scores_of_the_drafter(tmp_path, monkeypatch):
+    probe = LlamaCppBackend.probe_server_capabilities.__func__
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: {**probe(cls, binary), "supports_cache_ram": True}),
+    )
+
+    def sized(switch):
+        monkeypatch.setenv("UNSLOTH_SHARED_MEMORY_MASKS", switch)
+        backend = LlamaCppBackend()
+        backend._architecture, backend._nextn_predict_layers = "nemochonk", 1
+        backend._mtp_draft_kv_bytes = lambda *a, **k: 0
+        backend._estimate_mtp_overhead_bytes = lambda *a, **k: 1024**2
+        seen = []
+        backend._sized_cache_ram_mib = lambda fit, state, **k: seen.append((fit, state))
+        _launch(
+            tmp_path,
+            monkeypatch,
+            n_ctx = 1048576,
+            backend = backend,
+            real_fit = True,
+            budget_bytes = 64 * 1024**3,
+            native = 1048576,
+            extra_args = ["--spec-type", "draft-mtp"],
+        )
+        return seen[0]
+
+    (fit, state), (fit_off, state_off) = sized("on"), sized("off")
+    assert fit["mtp_bytes"] - fit_off["mtp_bytes"] == 1024**3
+    assert state == state_off

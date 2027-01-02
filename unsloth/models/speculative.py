@@ -208,10 +208,15 @@ def _fresh_adapter_dirs(
 
 
 def _drop_stale_head(folder):
+    from .._adapter_side_files import MTP_HEAD_FILES
     from ..save import _is_main_rank
-    stale = os.path.join(folder, "mtp_head.safetensors")
-    if _is_main_rank() and os.path.isfile(stale):
-        os.remove(stale)
+
+    if not _is_main_rank():
+        return
+    for name in MTP_HEAD_FILES:
+        stale = os.path.join(folder, name)
+        if os.path.isfile(stale):
+            os.remove(stale)
 
 
 def _save_head_beside_fresh_adapters(

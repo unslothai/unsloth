@@ -1410,6 +1410,7 @@ _REPO_INFO_HELPERS = frozenset(
         "_total_size_fields",
         "catalog_classification._repo_gguf_audio_type",
         "getattr",
+        "repo_holds_denoiser",
     }
 )
 # Only the shared ordering key may read a snapshot dir's mtime; _blob_mtime orders nothing.

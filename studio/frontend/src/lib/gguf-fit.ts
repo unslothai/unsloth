@@ -100,7 +100,8 @@ export function audioCppResidentFit(
   residentGb: number | null | undefined,
   gpuGb: number,
 ): GgufFitClass | null {
-  if (residentGb == null || !(residentGb > 0) || !(gpuGb > 0)) return null;
+  // 0: it runs on a card PyTorch does not use, so this card's size says nothing.
+  if (residentGb == null || !(residentGb >= 0) || !(gpuGb > 0)) return null;
   return residentGb <= gpuGb ? "fits" : "oom";
 }
 

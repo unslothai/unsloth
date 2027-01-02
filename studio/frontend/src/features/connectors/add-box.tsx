@@ -33,6 +33,7 @@ import { isLocalServer } from "./connector-model";
 import { DraftCard } from "./draft-card";
 import { DraftList } from "./draft-list";
 import { type ServerPick, pickConfig, firstPrompts, pickForProject, pickForUrl } from "./server-picks";
+import { isImeKey } from "@/lib/ime-key";
 
 type Found =
   | { kind: "apps"; text: string; drafts: McpPasteServer[]; errors: string[]; project?: string }
@@ -469,7 +470,7 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onTyped, onAd
               submit(pasted);
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter" && !event.shiftKey && !isImeKey(event.nativeEvent)) {
                 event.preventDefault();
                 submit();
               }

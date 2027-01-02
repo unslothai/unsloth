@@ -287,24 +287,25 @@ def metal_cmd(
         kwargs.setdefault("speculative_type", mode)
         real_init(self, *args, **kwargs)
 
-    monkeypatch.setattr(GgufLoadIntent, "__init__", init)
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "probe_server_capabilities",
-        classmethod(lambda cls, binary = None: dict(CAPS)),
-    )
-    backend = LlamaCppBackend()
-    wired_gib = budget_gib if wired_gib is None else wired_gib
-    cmd = metal_guard._launch(
-        sub,
-        monkeypatch,
-        n_ctx = n_ctx,
-        backend = backend,
-        real_fit = True,
-        budget_bytes = int(budget_gib * GIB),
-        wired_bytes = int(wired_gib * GIB),
-        weights_bytes = 4 * GIB,
-        **kw,
-    )["cmd"]
-    monkeypatch.undo()
+    # Scoped, not monkeypatch.undo(): that also drops conftest's bare-metal stub, and CI Macs are virtual.
+    with monkeypatch.context() as patch:
+        patch.setattr(GgufLoadIntent, "__init__", init)
+        patch.setattr(
+            LlamaCppBackend,
+            "probe_server_capabilities",
+            classmethod(lambda cls, binary = None: dict(CAPS)),
+        )
+        backend = LlamaCppBackend()
+        wired_gib = budget_gib if wired_gib is None else wired_gib
+        cmd = metal_guard._launch(
+            sub,
+            patch,
+            n_ctx = n_ctx,
+            backend = backend,
+            real_fit = True,
+            budget_bytes = int(budget_gib * GIB),
+            wired_bytes = int(wired_gib * GIB),
+            weights_bytes = 4 * GIB,
+            **kw,
+        )["cmd"]
     return cmd, backend, path

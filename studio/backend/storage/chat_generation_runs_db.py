@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -11,13 +12,15 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections import deque
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Optional, Union
 
 from storage.studio_db import (
     get_connection,
     insert_server_chat_message,
+    json_text,
     on_wal_keeper_closed,
     reclaim_free_space,
 )
@@ -307,7 +310,7 @@ def _execute_splice(
 
 
 def _dumps_payload(payload: Any) -> str:
-    return json.dumps(payload, ensure_ascii = False, separators = (",", ":"))
+    return json_text(payload, separators = (",", ":"))
 
 
 def _loads(value: str | None, fallback: Any) -> Any:
@@ -334,7 +337,7 @@ def canonical_request(
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
-    request_json = json.dumps(request_payload, separators = (",", ":"), ensure_ascii = False)
+    request_json = _dumps_payload(request_payload)
     identity = {
         "threadId": thread_id,
         "userMessageId": user_message_id,
@@ -348,12 +351,7 @@ def canonical_request(
     # Omitted when unset, so requests without it hash as before.
     if roleplay:
         identity["replyMetadata"] = {"roleplay": roleplay}
-    identity = json.dumps(
-        identity,
-        sort_keys = True,
-        separators = (",", ":"),
-        ensure_ascii = False,
-    )
+    identity = json_text(identity, sort_keys = True, separators = (",", ":"))
     return request_json, hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
@@ -375,6 +373,17 @@ def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "startedAt": row["started_at"],
         "completedAt": row["completed_at"],
     }
+
+
+def _shown_seq(conn: sqlite3.Connection, run_id: str, stored: int) -> int:
+    live = _live_run(conn, run_id)
+    return stored if live is None else max(stored, live.last_seq)
+
+
+def _shown_run(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    run = _run_from_row(row)
+    run["lastEventSeq"] = _shown_seq(conn, run["id"], run["lastEventSeq"])
+    return run
 
 
 # Older runs hold the whole request in their own row.
@@ -427,6 +436,197 @@ def _apply_anthropic_workspace_event(
         )
 
 
+class _EventRow(NamedTuple):
+    seq: int
+    type: str
+    # Spliced into SSE frames as is: must stay _dumps_payload output.
+    payload_json: str
+    created: int
+    workspace_event: Optional[dict[str, Any]]
+
+
+def _event_rows(events: Iterable[ChatGenerationEventInput], after: int) -> list[_EventRow]:
+    batch_created = now_ms()
+    rows = []
+    for seq, event in enumerate(events, after + 1):
+        event_type, payload = event[:2]
+        tool_event = payload.get("_toolEvent") if event_type == "chunk" else None
+        if not (isinstance(tool_event, dict) and tool_event.get("provider_type") == "anthropic"):
+            tool_event = None
+        rows.append(
+            _EventRow(
+                seq,
+                event_type,
+                _dumps_payload(payload),
+                event[2] if len(event) == 3 else batch_created,
+                tool_event,
+            )
+        )
+    return rows
+
+
+class LiveRun:
+    """Lock order: the database's write lock, then ``lock``; publish() never waits."""
+
+    __slots__ = ("run_id", "path", "lock", "rows", "last_seq", "closed")
+
+    def __init__(self, run_id: str, path: Path, last_seq: int) -> None:
+        self.run_id = run_id
+        self.path = path
+        self.lock = threading.RLock()
+        self.rows: deque[_EventRow] = deque()
+        self.last_seq = last_seq
+        self.closed = False
+
+    def publish(self, events: Iterable[ChatGenerationEventInput]) -> bool:
+        if not self.lock.acquire(blocking = False):
+            return False
+        try:
+            if not self.closed:
+                rows = _event_rows(events, self.last_seq)
+                if rows:
+                    self.rows.extend(rows)
+                    self.last_seq = rows[-1].seq
+        finally:
+            self.lock.release()
+        _wake_followers(self.run_id)
+        return True
+
+    def after(self, seq: int) -> list[_EventRow]:
+        with self.lock:
+            return [row for row in self.rows if row.seq > seq]
+
+    def written(self, seq: int) -> None:
+        with self.lock:
+            while self.rows and self.rows[0].seq <= seq:
+                self.rows.popleft()
+            self.last_seq = max(self.last_seq, seq)
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            self.rows.clear()
+        with _LIVE_LOCK:
+            runs = _LIVE.get(self.run_id, {})
+            if runs.get(self.path) is self:
+                del runs[self.path]
+            if not runs:
+                _LIVE.pop(self.run_id, None)
+
+
+_LIVE: dict[str, dict[Path, LiveRun]] = {}
+_LIVE_LOCK = threading.Lock()
+# Another server may share the database, but only the one running a reply numbers its events.
+_RUNNING_HERE: set[tuple[Path, str]] = set()
+
+
+def _live_run(conn: sqlite3.Connection, run_id: str) -> Optional[LiveRun]:
+    if run_id not in _LIVE:
+        return None
+    path = _database_path(conn)
+    with _LIVE_LOCK:
+        return _LIVE.get(run_id, {}).get(path)
+
+
+def open_live_run(run_id: str, worker_token: str) -> Optional[LiveRun]:
+    conn = _connect()
+    try:
+        # Held until registered: a stop committing meanwhile would take the first chunk's number.
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT last_event_seq FROM chat_generation_runs WHERE id=? AND worker_token=?",
+            (run_id, worker_token),
+        ).fetchone()
+        if row is None:
+            return None
+        path = _database_path(conn)
+        live = LiveRun(run_id, path, int(row["last_event_seq"]))
+        with _LIVE_LOCK:
+            _LIVE.setdefault(run_id, {})[path] = live
+        return live
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+@contextlib.contextmanager
+def _holding_live(conn: sqlite3.Connection, run_id: str) -> Iterator[Optional[LiveRun]]:
+    live = _live_run(conn, run_id)
+    if live is None:
+        yield None
+        return
+    with live.lock:
+        yield live
+
+
+def _sync_commits(conn: sqlite3.Connection, level: Any = "FULL") -> int:
+    """FULL by default: WAL's NORMAL can lose all since the last checkpoint on power loss."""
+    before = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+    conn.execute(f"PRAGMA synchronous={level}")
+    return before
+
+
+def flush_events(run_id: str) -> None:
+    conn = _connect()
+    try:
+        live = _live_run(conn, run_id)
+        if live is None:
+            return
+        sync = _sync_commits(conn)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status, last_event_seq FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            if row["status"] not in ACTIVE_STATUSES:
+                conn.commit()
+                live.close()
+                return
+            # Not all of live.rows: another flush may have just committed some.
+            rows = live.after(int(row["last_event_seq"]))
+            if rows:
+                _write_events_locked(conn, run_id, rows)
+                _touch_progress_locked(conn, run_id, sum(row.type == "chunk" for row in rows))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            _sync_commits(conn, sync)
+        if rows:
+            live.written(rows[-1].seq)
+    finally:
+        conn.close()
+
+
+def flush_shown_text(messages: Iterable[dict[str, Any]]) -> None:
+    for message in messages:
+        metadata = message.get("metadata")
+        run_id = metadata.get("generationRunId") if isinstance(metadata, dict) else None
+        if isinstance(run_id, str) and run_id in _LIVE:
+            with contextlib.suppress(KeyError, sqlite3.Error):
+                flush_events(run_id)
+
+
+def _write_events_locked(conn: sqlite3.Connection, run_id: str, rows: list[_EventRow]) -> None:
+    for row in rows:
+        conn.execute(
+            """INSERT INTO chat_generation_events
+               (run_id, seq, event_type, payload_json, created_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (run_id, row.seq, row.type, row.payload_json, row.created),
+        )
+        if row.workspace_event is not None:
+            _apply_anthropic_workspace_event(conn, run_id, row.workspace_event)
+    if rows:
+        conn.execute(
+            "UPDATE chat_generation_runs SET last_event_seq=?, updated_at=? WHERE id=?",
+            (rows[-1].seq, now_ms(), run_id),
+        )
+
+
 def _append_events_locked(
     conn: sqlite3.Connection, run_id: str, events: Iterable[ChatGenerationEventInput]
 ) -> list[int]:
@@ -436,36 +636,14 @@ def _append_events_locked(
     ).fetchone()
     if row is None:
         raise KeyError(run_id)
-    seq = int(row["last_event_seq"])
-    batch_created = now_ms()
-    sequences: list[int] = []
-    for event in events:
-        event_type, payload = event[:2]
-        created = event[2] if len(event) == 3 else batch_created
-        seq += 1
-        conn.execute(
-            """INSERT INTO chat_generation_events
-               (run_id, seq, event_type, payload_json, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (
-                run_id,
-                seq,
-                event_type,
-                # The events route splices this text into SSE frames as is, so it must stay _dumps_payload output.
-                _dumps_payload(payload),
-                created,
-            ),
-        )
-        sequences.append(seq)
-        tool_event = payload.get("_toolEvent") if event_type == "chunk" else None
-        if isinstance(tool_event, dict) and tool_event.get("provider_type") == "anthropic":
-            _apply_anthropic_workspace_event(conn, run_id, tool_event)
-    if sequences:
-        conn.execute(
-            "UPDATE chat_generation_runs SET last_event_seq=?, updated_at=? WHERE id=?",
-            (seq, batch_created, run_id),
-        )
-    return sequences
+    stored = int(row["last_event_seq"])
+    live = _live_run(conn, run_id)
+    unwritten = live.after(stored) if live is not None else []
+    added = _event_rows(events, unwritten[-1].seq if unwritten else stored)
+    _write_events_locked(conn, run_id, [*unwritten, *added])
+    if unwritten:
+        _touch_progress_locked(conn, run_id, sum(row.type == "chunk" for row in unwritten))
+    return [row.seq for row in added]
 
 
 def _missing_lease_columns(exc: sqlite3.OperationalError) -> bool:
@@ -497,19 +675,30 @@ def _commit(
     *,
     notify: bool = False,
     run_id: str | None = None,
+    live: Optional[LiveRun] = None,
 ) -> None:
-    """run_id=None wakes every waiter."""
+    written = None
+    if live is not None:
+        written = conn.execute(
+            "SELECT last_event_seq FROM chat_generation_runs WHERE id=?", (live.run_id,)
+        ).fetchone()
     conn.commit()
+    if written is not None:
+        live.written(int(written["last_event_seq"]))
     if notify:
-        with _EVENTS_LOCK:
-            if run_id is None:
-                slots = list(_RUN_WAITERS.values())
-            else:
-                slot = _RUN_WAITERS.get(run_id)
-                slots = [slot] if slot is not None else []
-            for slot in slots:
-                slot.commits += 1
-                slot.changed.notify_all()
+        _wake_followers(run_id)
+
+
+def _wake_followers(run_id: str | None) -> None:
+    with _EVENTS_LOCK:
+        if run_id is None:
+            slots = list(_RUN_WAITERS.values())
+        else:
+            slot = _RUN_WAITERS.get(run_id)
+            slots = [slot] if slot is not None else []
+        for slot in slots:
+            slot.commits += 1
+            slot.changed.notify_all()
 
 
 def _sync_assistant_status_locked(
@@ -594,7 +783,7 @@ def create_run(
             ):
                 raise ChatGenerationConflictError("Run ID is already bound to another request")
             conn.commit()
-            return _run_from_row(existing), False
+            return _shown_run(conn, existing), False
         tombstone = conn.execute(
             "SELECT 1 FROM app_settings WHERE key=?",
             (f"{_RUN_TOMBSTONE_PREFIX}{run_id}",),
@@ -743,7 +932,7 @@ def get_run(run_id: str, owner_subject: str | None = None) -> dict[str, Any] | N
                 f"{_SELECT_RUN} WHERE id=? AND owner_subject=?",
                 (run_id, owner_subject),
             ).fetchone()
-        return _run_from_row(row) if row is not None else None
+        return _shown_run(conn, row) if row is not None else None
     finally:
         conn.close()
 
@@ -759,7 +948,7 @@ def get_run_state(run_id: str) -> dict[str, Any] | None:
             return None
         return {
             "status": row["status"],
-            "lastEventSeq": int(row["last_event_seq"]),
+            "lastEventSeq": _shown_seq(conn, run_id, int(row["last_event_seq"])),
             "updatedAt": int(row["updated_at"]),
         }
     finally:
@@ -847,7 +1036,7 @@ def list_active(thread_id: str) -> list[dict[str, Any]]:
                ORDER BY created_at, id""",
             (thread_id,),
         ).fetchall()
-        return [_run_from_row(row) for row in rows]
+        return [_shown_run(conn, row) for row in rows]
     finally:
         conn.close()
 
@@ -870,10 +1059,10 @@ def append_events(
         if row["status"] not in ACTIVE_STATUSES:
             conn.commit()
             return []
-        sequences = _append_events_locked(conn, run_id, batch)
-        # Also renews the lease: output reaching the db counts as progress.
-        _touch_progress_locked(conn, run_id, sum(1 for event in batch if event[0] == "chunk"))
-        _commit(conn, notify = True, run_id = run_id)
+        with _holding_live(conn, run_id) as live:
+            sequences = _append_events_locked(conn, run_id, batch)
+            _touch_progress_locked(conn, run_id, sum(1 for event in batch if event[0] == "chunk"))
+            _commit(conn, notify = True, run_id = run_id, live = live)
         return sequences
     except Exception:
         conn.rollback()
@@ -909,6 +1098,7 @@ def mark_running(run_id: str, worker_token: str) -> bool:
         _sync_assistant_status_locked(conn, run_id, "running")
         _append_events_locked(conn, run_id, [("run.started", {"status": "running"})])
         _touch_progress_locked(conn, run_id, 0)
+        _RUNNING_HERE.add((_database_path(conn), run_id))
         _commit(conn, notify = True, run_id = run_id)
         return True
     except Exception:
@@ -945,7 +1135,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
-            return _run_from_row(row)
+            return _shown_run(conn, row)
         updated = now_ms()
         if status == "queued":
             conn.execute(
@@ -966,8 +1156,15 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
                    SET status='cancelling', cancel_requested=1, updated_at=? WHERE id=?""",
                 (updated, run_id),
             )
-            _append_events_locked(conn, run_id, [("run.cancelling", {"status": "cancelling"})])
-            _sync_assistant_status_locked(conn, run_id, "cancelling")
+            with _holding_live(conn, run_id) as live:
+                if (_database_path(conn), run_id) in _RUNNING_HERE:
+                    _append_events_locked(
+                        conn, run_id, [("run.cancelling", {"status": "cancelling"})]
+                    )
+                _sync_assistant_status_locked(conn, run_id, "cancelling")
+                updated_row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
+                _commit(conn, notify = True, run_id = run_id, live = live)
+            return _run_from_row(updated_row)
         updated_row = conn.execute(
             f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
@@ -996,7 +1193,9 @@ def finish_run(
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
     conn = _connect()
+    sync = None
     try:
+        sync = _sync_commits(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
@@ -1012,32 +1211,38 @@ def finish_run(
             status = "cancelled"
             finish_reason = "cancelled"
             error = None
-        _append_events_locked(conn, run_id, list(pending_events))
-        terminal_payload: dict[str, Any] = {
-            "status": status,
-            "finishReason": finish_reason,
-        }
-        if error:
-            terminal_payload["error"] = error
-        _append_events_locked(conn, run_id, [(f"run.{status}", terminal_payload)])
-        completed = now_ms()
-        conn.execute(
-            """UPDATE chat_generation_runs
-               SET status=?, finish_reason=?, error_message=?, updated_at=?, completed_at=?
-               WHERE id=?""",
-            (status, finish_reason, error, completed, completed, run_id),
-        )
-        _sync_assistant_status_locked(conn, run_id, status, quote_cut, repeating, token_limit)
-        updated = conn.execute(
-            f"{_SELECT_RUN} WHERE id=?",
-            (run_id,),
-        ).fetchone()
-        _commit(conn, notify = True, run_id = run_id)
+        with _holding_live(conn, run_id) as live:
+            _append_events_locked(conn, run_id, list(pending_events))
+            terminal_payload: dict[str, Any] = {
+                "status": status,
+                "finishReason": finish_reason,
+            }
+            if error:
+                terminal_payload["error"] = error
+            _append_events_locked(conn, run_id, [(f"run.{status}", terminal_payload)])
+            completed = now_ms()
+            conn.execute(
+                """UPDATE chat_generation_runs
+                   SET status=?, finish_reason=?, error_message=?, updated_at=?, completed_at=?
+                   WHERE id=?""",
+                (status, finish_reason, error, completed, completed, run_id),
+            )
+            _sync_assistant_status_locked(conn, run_id, status, quote_cut, repeating, token_limit)
+            updated = conn.execute(
+                f"{_SELECT_RUN} WHERE id=?",
+                (run_id,),
+            ).fetchone()
+            _commit(conn, notify = True, run_id = run_id, live = live)
+        if live is not None:
+            live.close()
         return _run_from_row(updated)
     except Exception:
         conn.rollback()
         raise
     finally:
+        if sync is not None:
+            _sync_commits(conn, sync)
+        _RUNNING_HERE.discard((_database_path(conn), run_id))
         conn.close()
 
 
@@ -1051,39 +1256,61 @@ def list_events(
     """raw=True returns stored "payloadJson"; rows unsafe to splice into SSE are re-encoded."""
     conn = _connect()
     try:
-        if raw:
-            query = """SELECT seq, event_type, payload_json, created_at, {} AS splice_ok
-                       FROM chat_generation_events
-                       WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?"""
-            rows = _execute_splice(conn, query, "payload_json", (run_id, after, limit)).fetchall()
-            return [
-                {
-                    "seq": int(row["seq"]),
-                    "type": row["event_type"],
-                    "payloadJson": row["payload_json"]
-                    if row["splice_ok"]
-                    else _dumps_payload(_loads(row["payload_json"], {})),
-                    "createdAt": int(row["created_at"]),
-                }
-                for row in rows
-            ]
-        rows = conn.execute(
-            """SELECT seq, event_type, payload_json, created_at
-               FROM chat_generation_events
-               WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?""",
-            (run_id, after, limit),
-        ).fetchall()
+        # Read before the database, so an event written in between is found there.
+        live = _live_run(conn, run_id)
+        shown = live.after(after) if live is not None else []
+        if shown and shown[0].seq == after + 1:
+            return [_shown_event(row, raw) for row in shown[:limit]]
+        events = _stored_events(conn, run_id, after, limit, raw)
+        if len(events) < limit:
+            last = events[-1]["seq"] if events else after
+            events += [_shown_event(row, raw) for row in shown if row.seq > last]
+        return events[:limit]
+    finally:
+        conn.close()
+
+
+def _shown_event(row: _EventRow, raw: bool) -> dict[str, Any]:
+    payload = (
+        {"payloadJson": row.payload_json} if raw else {"payload": _loads(row.payload_json, {})}
+    )
+    return {"seq": row.seq, "type": row.type, **payload, "createdAt": row.created}
+
+
+def _stored_events(
+    conn: sqlite3.Connection, run_id: str, after: int, limit: int, raw: bool
+) -> list[dict[str, Any]]:
+    if raw:
+        query = """SELECT seq, event_type, payload_json, created_at, {} AS splice_ok
+                   FROM chat_generation_events
+                   WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?"""
+        rows = _execute_splice(conn, query, "payload_json", (run_id, after, limit)).fetchall()
         return [
             {
                 "seq": int(row["seq"]),
                 "type": row["event_type"],
-                "payload": _loads(row["payload_json"], {}),
+                "payloadJson": row["payload_json"]
+                if row["splice_ok"]
+                else _dumps_payload(_loads(row["payload_json"], {})),
                 "createdAt": int(row["created_at"]),
             }
             for row in rows
         ]
-    finally:
-        conn.close()
+    rows = conn.execute(
+        """SELECT seq, event_type, payload_json, created_at
+           FROM chat_generation_events
+           WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?""",
+        (run_id, after, limit),
+    ).fetchall()
+    return [
+        {
+            "seq": int(row["seq"]),
+            "type": row["event_type"],
+            "payload": _loads(row["payload_json"], {}),
+            "createdAt": int(row["created_at"]),
+        }
+        for row in rows
+    ]
 
 
 def wait_for_events(
@@ -1100,17 +1327,18 @@ def wait_for_events(
         slot.parked += 1
         # Unchanged under the lock after the unlocked read = no missed wakeup.
         seen = slot.commits
+    deadline = time.monotonic() + timeout
     try:
-        events = read(run_id, after)
-        if events:
-            return events
-        with _EVENTS_LOCK:
-            if slot.commits != seen:
-                events = read(run_id, after)
-                if events:
-                    return events
-            slot.changed.wait(timeout)
-        return read(run_id, after)
+        while True:
+            events = read(run_id, after)
+            left = deadline - time.monotonic()
+            if events or left <= 0:
+                return events
+            # Never read under this lock: a writer may hold a live run's lock while it wakes followers.
+            with _EVENTS_LOCK:
+                if slot.commits == seen:
+                    slot.changed.wait(left)
+                seen = slot.commits
     finally:
         with _EVENTS_LOCK:
             slot.parked -= 1
@@ -1125,6 +1353,16 @@ def reconcile_runs(
     conn = _connect()
     settled: list[str] = []
     try:
+        # Usually nothing to settle: look before taking the writer lock.
+        if (
+            stale_after_ms is not None
+            and conn.execute(
+                "SELECT 1 FROM chat_generation_runs "
+                "WHERE status IN ('queued','running','cancelling') LIMIT 1"
+            ).fetchone()
+            is None
+        ):
+            return []
         conn.execute("BEGIN IMMEDIATE")
         completed = now_ms()
         sql = """SELECT id, status, cancel_requested FROM chat_generation_runs
@@ -1147,25 +1385,34 @@ def reconcile_runs(
                 + " ORDER BY created_at, id",
                 (),
             ).fetchall()
-        for row in rows:
-            run_id = row["id"]
-            if str(row["status"]) == "cancelling" or bool(row["cancel_requested"]):
-                status, finish_reason, message = "cancelled", "cancelled", None
-                terminal = ("run.cancelled", {"status": status, "finishReason": finish_reason})
-            else:
-                status, finish_reason, message = "failed", "interrupted", error
-                terminal = ("run.failed", {"status": status, "error": error, "interrupted": True})
-            _append_events_locked(conn, run_id, [terminal])
-            conn.execute(
-                """UPDATE chat_generation_runs
-                   SET status=?, finish_reason=?, error_message=?,
-                       updated_at=?, completed_at=? WHERE id=?""",
-                (status, finish_reason, message, completed, completed, run_id),
-            )
-            # This releases the frontend's generating state.
-            _sync_assistant_status_locked(conn, run_id, status)
-            settled.append(str(run_id))
-        _commit(conn, notify = bool(settled))
+        live_runs: list[Optional[LiveRun]] = []
+        with contextlib.ExitStack() as held:
+            for row in rows:
+                run_id = row["id"]
+                live_runs.append(held.enter_context(_holding_live(conn, run_id)))
+                if str(row["status"]) == "cancelling" or bool(row["cancel_requested"]):
+                    status, finish_reason, message = "cancelled", "cancelled", None
+                    terminal = ("run.cancelled", {"status": status, "finishReason": finish_reason})
+                else:
+                    status, finish_reason, message = "failed", "interrupted", error
+                    terminal = (
+                        "run.failed",
+                        {"status": status, "error": error, "interrupted": True},
+                    )
+                _append_events_locked(conn, run_id, [terminal])
+                conn.execute(
+                    """UPDATE chat_generation_runs
+                       SET status=?, finish_reason=?, error_message=?,
+                           updated_at=?, completed_at=? WHERE id=?""",
+                    (status, finish_reason, message, completed, completed, run_id),
+                )
+                _sync_assistant_status_locked(conn, run_id, status)
+                settled.append(str(run_id))
+            _commit(conn, notify = bool(settled))
+        for live in filter(None, live_runs):
+            live.close()
+        path = _database_path(conn)
+        _RUNNING_HERE.difference_update((path, run_id) for run_id in settled)
         return settled
     except Exception:
         conn.rollback()

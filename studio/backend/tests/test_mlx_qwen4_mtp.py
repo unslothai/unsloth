@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
@@ -112,7 +113,7 @@ def test_drafter_registered_for_qwen4_moe(monkeypatch, fused):
     drafter = sys.modules[_DRAFTER + ".qwen4_exp_mtp"]
     assert drafter.QSAKVCache is stock.language.QSAKVCache
     assert (
-        sys.modules[_DRAFTER + ".split"].convert_qwen4_exp_fp8_weights.__module__
+        importlib.import_module(_DRAFTER + ".split").convert_qwen4_exp_fp8_weights.__module__
         == _PACKAGE + ".fp8"
     )
 
@@ -161,8 +162,6 @@ def _greedy(
     draft = None,
     tokens = 40,
 ):
-    import importlib
-
     from unsloth_zoo.mlx.generate import SamplingParams
 
     kwargs = {}
@@ -296,6 +295,25 @@ def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
     assert weight_bytes > 0 and plan
 
 
+@pytest.mark.parametrize("settled", [(), (True,), (False,)])
+def test_drafter_sizing_passes_fast_verify_and_the_checkpoint_format(monkeypatch, packs, settled):
+    from core.inference import mlx_memory
+    from unsloth_zoo.mlx import speculative
+
+    _serve(monkeypatch, True)
+    config = json.loads((packs / "vlm" / "config.json").read_text())
+    built, native = [], speculative.native_mtp_drafter
+
+    def record(path, target, **kwargs):
+        built.append((target._config, kwargs))
+        return native(path, target, **kwargs)
+
+    monkeypatch.setattr(speculative, "native_mtp_drafter", record)
+    mlx_memory._drafter_sizing(config, mx.float32, (str(packs / "vlm"), True, *settled))
+    decision = {"fast_verify": settled[0]} if settled else {}
+    assert built == [(config, {"lazy": True, **decision})]
+
+
 @pytest.mark.parametrize("fused", [True, False])
 def test_drafter_sizing_materializes_no_target_weights(monkeypatch, packs, fused):
     """The fused runtime's async_eval would materialize the target outside weightless_forward."""
@@ -421,6 +439,7 @@ def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
         monkeypatch.setattr(MI, "mlx_memory_budget", lambda **_: 64 * 2**30)
 
     def load(mode):
+        mlx_memory._clear_sizing_cache()  # else a cached size skips the probes under test
         backend = MI.MLXInferenceBackend()
         _, peak = _peak_of(
             lambda: backend.load_model(
@@ -436,10 +455,12 @@ def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
         return peak, kind
 
     load("off")
-    off, plain = load("off")
-    on, kind = load("auto")
-    assert (plain, kind) == (None, "mtp")
-    assert on <= 1.25 * off, (on, off)
+    # Min of three: a busy macOS load once spiked 1.33x; a real weight copy shows in all three.
+    offs = [load("off") for _ in range(3)]
+    ons = [load("auto") for _ in range(3)]
+    assert {kind for _, kind in offs} == {None} and {kind for _, kind in ons} == {"mtp"}
+    off, on = min(peak for peak, _ in offs), min(peak for peak, _ in ons)
+    assert on <= 1.25 * off, (ons, offs)
 
 
 def test_mtp_quantization_entries_are_drafter_relative():
@@ -459,8 +480,6 @@ def test_mtp_quantization_entries_are_drafter_relative():
 
 @pytest.mark.parametrize("fused", [True, False])
 def test_a_head_quantized_apart_from_the_pack_default_loads(monkeypatch, packs, fused):
-    import importlib
-
     from mlx_vlm.speculative.drafters.mtp_split import MTP_SPLITTERS
 
     _serve(monkeypatch, fused)

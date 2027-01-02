@@ -446,7 +446,12 @@ def test_training_method_select(page) -> None:
 
     trigger.focus()
     trigger.press("ArrowDown")
+    # Radix moves the focus after the key press: a key sent earlier reaches the option before.
+    expect(lora).to_be_focused(timeout = TIMEOUT_MS)
     page.keyboard.press("q")
+    expect(page.get_by_role("option", name = "QLoRA", exact = True)).to_be_focused(
+        timeout = TIMEOUT_MS,
+    )
     page.keyboard.press("Enter")
     wait_for_training_value(page, "trainingMethod", "qlora")
     expect(trigger).to_contain_text("QLoRA")

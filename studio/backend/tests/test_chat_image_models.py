@@ -406,6 +406,59 @@ def test_a_checkpoint_only_pytorch_runs_is_not_listed_without_it(library, monkey
     assert _files() == [(str(gguf), "flux1-merge-Q4_K_M.gguf")]
 
 
+KLEIN_2 = "flux-2-klein-4b-Q4_K_M.gguf"
+KLEIN_3 = "flux-3-image-klein-Q4_K_M.gguf"
+
+
+@pytest.mark.parametrize(
+    "engine, installed, gguf_native_only, listed",
+    [
+        ("sd_cpp", True, False, {KLEIN_3}),
+        ("sd_cpp", False, False, {KLEIN_2, KLEIN_3}),
+        ("sd_cpp", False, True, {KLEIN_3}),
+        ("diffusers", True, True, {KLEIN_2, KLEIN_3}),
+        ("mlx", True, False, {KLEIN_2, KLEIN_3}),
+    ],
+)
+def test_the_edit_list_goes_by_the_engine_that_opens_the_file(
+    library, monkeypatch, engine, installed, gguf_native_only, listed
+):
+    from core.inference import diffusion_engine_router as router, media_locality, torch_free
+
+    library("klein", KLEIN_2, KLEIN_3)
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(router, "native_binary_installed", lambda **_: installed)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: gguf_native_only)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
+    files = lambda workflows: {
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    }
+    assert files(chat_models.EDITS) == listed
+    everything = {KLEIN_2, KLEIN_3}
+    assert files(chat_models.DRAWS) == everything
+    assert files(chat_models.DRAWS | chat_models.EDITS) == everything
+
+
+def test_the_edit_list_says_how_many_pictures_each_model_takes(library, monkeypatch):
+    from core.inference import media_locality
+
+    most = {
+        "flux1-kontext-dev-Q4_K_M.gguf": 1,
+        "qwen-image-edit-Q4_K_M.gguf": 1,
+        "qwen-image-edit-2511-Q4_K_M.gguf": 3,
+        KLEIN_2: 4,
+        KLEIN_3: 10,
+    }
+    library("editors", *most)
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: "diffusers")
+    counts = lambda workflows: {
+        m.pick.gguf_filename: m.max_condition_images
+        for m in chat_models.chat_image_models(workflows)
+    }
+    assert counts(chat_models.EDITS) == most
+    assert set(counts(chat_models.DRAWS).values()) == {None}
+
+
 def test_the_edit_list_leaves_out_models_that_split_a_picture_into_layers(library):
     library("layers", "Qwen-Image-Layered-Q4_K_M.gguf")
     listed = lambda workflows: [

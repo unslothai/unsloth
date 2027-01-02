@@ -171,6 +171,7 @@ test("a viewer edit follows the picture into the supported workflow and offers g
       isWorkflowEnabled: (id: string) => id === tool,
       PICTURE_TOOLS,
       latestPrompts: { current: { [tool]: OLD } },
+      latestReferences: { current: [] },
       setPromptFor: (id: string, value: string | ((before: string) => string)) => {
         assert.equal(id, tool);
         text = typeof value === "function" ? value(text) : value;
@@ -193,9 +194,11 @@ test("a viewer edit follows the picture into the supported workflow and offers g
     assert.equal(text, "New typing");
     const select = passed<Run>("features/create/wall-viewer.tsx", "DropdownMenuItem", "onClick", {
       id: tool,
-      editPrompt: { current: draft },
-      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, prompt: unknown) =>
-        apply("data:,x", undefined, requested, prompt),
+      editDraft: { current: { prompt: draft, references: ["blue"] } },
+      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, prompt: unknown, refs: unknown) => {
+        assert.deepEqual(refs, tool === "transform" ? undefined : ["blue"]);
+        apply("data:,x", undefined, requested, prompt);
+      },
     });
     select();
     assert.equal(text, draft);
@@ -212,6 +215,8 @@ test("a picture and its words follow to a tool that the loaded model has", () =>
       supported,
       pageMode: "create",
       autoPicked,
+      pickInFlight: false,
+      useImageWorkflowStore: { getState: () => ({ supported }) },
       toolForModel,
       toolForPicture,
       autoPickWorkflow: (next: string) => (tool = next),
@@ -225,4 +230,38 @@ test("a picture and its words follow to a tool that the loaded model has", () =>
   assert.deepEqual(run("edit", null, ["create", "reference"], true), ["create", "wear a hat", OLD]);
   assert.deepEqual(run("create", null, ["edit"]), ["edit", "wear a hat", OLD]);
   assert.deepEqual(run("edit", "photo", ["create", "edit"]), ["edit", "wear a hat", OLD]);
+});
+
+test("the full editor takes ordered references, clears stale ones and guards Undo", () => {
+  let pictures = ["green"];
+  const undo: (() => void)[] = [];
+  const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", {
+    isWorkflowEnabled: (id: string) => id === "edit" || id === "transform",
+    PICTURE_TOOLS,
+    latestPrompts: { current: { edit: "", transform: "" } },
+    latestReferences: { get current() { return pictures; } },
+    setPromptFor: () => {},
+    setReferenceImages: (next: string[] | ((before: string[]) => string[])) => {
+      pictures = typeof next === "function" ? next(pictures) : next;
+    },
+    toast: (_said: string, { action }: { action: { onClick: () => void } }) => undo.push(action.onClick),
+  });
+  const draft = { prompt: "Match picture two", references: ["blue", "yellow"] };
+  apply("red", undefined, undefined, draft.prompt, draft.references);
+  assert.deepEqual(pictures, ["blue", "yellow"]);
+  undo.pop()?.();
+  assert.deepEqual(pictures, ["green"]);
+  const waiting = undo.length;
+  apply("red", undefined, undefined, "", []);
+  assert.deepEqual(pictures, ["green"]);
+  assert.equal(undo.length, waiting);
+  apply("red", undefined, undefined, "Make it darker", []);
+  assert.deepEqual(pictures, []);
+  pictures = ["added later"];
+  undo.pop()?.();
+  assert.deepEqual(pictures, ["added later"]);
+  apply("red");
+  apply("red", undefined, "transform", draft.prompt, draft.references);
+  assert.deepEqual(pictures, ["added later"]);
+  assert.equal(undo.length, 0);
 });

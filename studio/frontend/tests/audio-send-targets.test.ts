@@ -94,7 +94,7 @@ test("the Audio page wires every send, and waits out a running task first", () =
   assert.match(host, /if \(!runBusy\(\)\) handlers\[id\]\?\.\(\)/);
   assert.match(
     host,
-    /if \(transitionWorkflow\("edit"\)\) adoptEditSource\(reference\(\)\)/,
+    /if \(transitionWorkflow\("edit"\)\)\s*replaceEditDraft\(\(\) => adoptEditSource\(reference\(\)\)\)/,
   );
   assert.match(host, /useAudioSeparateStore\.getState\(\)\.setSource\(\{/);
   assert.match(host, /source: \{ clip_id: voiceClip\.id \}/);
@@ -110,7 +110,7 @@ test("the Audio page wires every send, and waits out a running task first", () =
   assert.doesNotMatch(transcriptSend, /runTranscription|handleTranscribe/);
   assert.match(
     transcriptSend,
-    /adoptEditSource\(selection\);\s*useAudioEditStore\s*\.getState\(\)\s*\.setTranscript\(text\.trim\(\), selection\.id\);/,
+    /replaceEditDraft\(\(\) => \{\s*adoptEditSource\(selection\);\s*useAudioEditStore\s*\.getState\(\)\s*\.setTranscript\(text\.trim\(\), selection\.id\);/,
   );
   assert.match(
     transcriptSend,

@@ -8,12 +8,17 @@ from __future__ import annotations
 import json
 import os
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4, tiled_scale_numel
 from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled, prewarm_triton
-from .diffusion_grouped_int8 import GROUPED_BITS, grouped_conf, grouped_layer_problem
+from .diffusion_grouped_int8 import (
+    GROUPED_BITS,
+    grouped_conf,
+    grouped_layer_problem,
+    plain_int4_group,
+)
 from .diffusion_init_buffers import is_fp32_init_table
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_checkpoint_disabled_message
@@ -64,6 +69,14 @@ _LEGACY_RENAME = {".scale_weight": ".weight_scale", ".scale_input": ".input_scal
 # Container prefixes a declaration may omit while its weight carries one.
 _DECLARATION_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
+
+def without_container_prefix(key: str) -> str:
+    for prefix in _DECLARATION_PREFIXES:
+        if key.startswith(prefix):
+            return key[len(prefix) :]
+    return key
+
+
 # Row tag: key index * 2**24 + row, exact in float64 for any real checkpoint.
 _TAG = float(1 << 24)
 # Fast-pass tag width: enough columns to see a splice, none of the real width.
@@ -77,7 +90,6 @@ class ComfyQuantLayer:
     format: str
     convrot: bool = False
     group: int = 0
-    # .weight holds packed int4 (K / 2 columns), unpacked on load.
     packed_int4: bool = False
     # Grouped packed codes, decoded to int8 ConvRot unless kept packed.
     packed_bits: int = 0
@@ -97,6 +109,7 @@ class ComfyQuantScan:
     unmarked_scaled_fp8: bool = False
     # fp8 weights without scales, read as scale 1.0 (only with plain_fp8 = True).
     plain_fp8: bool = False
+    unquantized: list = field(default_factory = list)
     problems: list = field(default_factory = list)
 
     def counts(self) -> dict:
@@ -122,13 +135,40 @@ def _read_header(path: str) -> tuple[dict, int]:
 _MAX_COMFY_QUANT_BYTES = 1 << 20
 
 
-def _read_json_tensor(path: str, entry: dict, base: int) -> Any:
+def _read_small_tensor(path: str, entry: dict, base: int) -> bytes:
     start, end = entry["data_offsets"]
     if int(start) < 0 or not 0 <= int(end) - int(start) <= _MAX_COMFY_QUANT_BYTES:
         raise ValueError(f"comfy_quant declaration spans {int(end) - int(start)} bytes")
     with open(path, "rb") as handle:
         handle.seek(base + int(start))
-        return json.loads(handle.read(int(end) - int(start)).decode("utf-8"))
+        return handle.read(int(end) - int(start))
+
+
+def _floats(raw: bytes, dtype: Any) -> Optional[list]:
+    if dtype == "BF16":
+        raw = b"".join(b"\0\0" + raw[i : i + 2] for i in range(0, len(raw), 2))
+    code = {"BF16": "f", "F32": "f", "F16": "e", "F64": "d"}.get(dtype)
+    if code is None or len(raw) % struct.calcsize("<" + code):
+        return None
+    return [value for (value,) in struct.iter_unpack("<" + code, raw)]
+
+
+def _read_json_tensor(path: str, entry: dict, base: int) -> Any:
+    raw = _read_small_tensor(path, entry, base)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except ValueError:
+        # A converter that casts every tensor turned the text's bytes into numbers.
+        numbers = _floats(raw, entry.get("dtype"))
+        if numbers is None:
+            raise
+        return json.loads(bytes(map(_byte, numbers)).decode("utf-8"))
+
+
+def _byte(number: float) -> int:
+    if not number.is_integer():
+        raise ValueError("not a byte")
+    return int(number)
 
 
 def _w4a4_group(raw: Any) -> int:
@@ -193,6 +233,39 @@ def _full_precision_mm(raw: Any) -> bool:
     return isinstance(raw, dict) and bool(raw.get(FULL_PRECISION_MM_KEY, False))
 
 
+_UNQUANTIZED_DTYPES = ("BF16", "F16", "F32", "F64")
+
+
+def _stored_unquantized(path: str, name: str, header: dict, base: int) -> bool:
+    entry = header.get(name + ".weight") or header.get(name) or {}
+    if entry.get("dtype") not in _UNQUANTIZED_DTYPES:
+        return False
+    for suffix in _SCALE_SUFFIXES:
+        scale = header.get(name + suffix)
+        if scale is None or suffix in (".input_scale", ".scale_input"):
+            continue
+        if suffix not in (".weight_scale", ".scale_weight"):
+            return False
+        try:
+            values = _floats(_read_small_tensor(path, scale, base), scale.get("dtype"))
+        except Exception:  # noqa: BLE001
+            return False
+        if not values or any(value != 1.0 for value in values):
+            return False
+    return True
+
+
+def _formatless_int8(raw: Any, weight: Optional[dict]) -> Any:
+    if (
+        isinstance(raw, dict)
+        and raw.get("format") is None
+        and isinstance(raw.get("convrot"), bool)
+        and (weight or {}).get("dtype") == "I8"
+    ):
+        return {**raw, "format": INT8_TENSORWISE}
+    return raw
+
+
 def _layer_conf(raw: Any) -> tuple[Optional[str], bool, int]:
     """Uses ComfyUI's own defaults (params nesting, group 256)."""
     if not isinstance(raw, dict):
@@ -235,6 +308,71 @@ _LEGACY_MARKER_KEYS = (LEGACY_SCALED_FP8_KEY,) + tuple(
 
 def legacy_marker_key(keys: Any) -> Optional[str]:
     return next((k for k in _LEGACY_MARKER_KEYS if k in keys), None)
+
+
+def has_comfy_quant_marks(
+    keys: Any,
+    metadata: Any = None,
+    *,
+    plain_fp8: bool = False,
+) -> bool:
+    key_set = set(keys or ())
+    raw_meta = metadata.get(QUANT_METADATA_KEY) if isinstance(metadata, dict) else None
+    if raw_meta:
+        try:
+            if json.loads(raw_meta).get("layers"):
+                return True
+        except Exception:  # noqa: BLE001
+            return True
+    if not raw_meta and legacy_marker_key(key_set) is not None:
+        return True
+    if any(k.endswith(COMFY_QUANT_SUFFIX) or k.endswith(_SCALE_SUFFIXES) for k in key_set):
+        return True
+    if not plain_fp8 or not isinstance(keys, dict):
+        return False
+    dtypes: set[str] = set()
+    has_2d_weight = False
+    fp8_tags = (*FP8_FORMATS.values(), *FP8_FNUZ_TAGS)
+    for name, entry in keys.items():
+        if isinstance(entry, dict):
+            dtype, shape = entry.get("dtype"), entry.get("shape")
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            dtype, shape = entry[0], entry[1]
+        else:
+            continue
+        if dtype in fp8_tags:
+            dtypes.add(str(dtype))
+            if str(name).endswith(".weight") and len(shape or ()) == 2:
+                has_2d_weight = True
+    return has_2d_weight and len(dtypes) == 1 and not (dtypes & set(FP8_FNUZ_TAGS))
+
+
+def header_stores_quantized_weights(
+    header: Any,
+    metadata: Any = None,
+    *,
+    plain_fp8: bool = False,
+) -> Optional[bool]:
+    if not isinstance(header, dict):
+        return None
+    if not has_comfy_quant_marks(header, metadata, plain_fp8 = plain_fp8):
+        return False
+    saw_weight = False
+    for name, entry in header.items():
+        if not str(name).endswith(".weight"):
+            continue
+        if isinstance(entry, dict):
+            dtype, shape = entry.get("dtype"), entry.get("shape")
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            dtype, shape = entry[0], entry[1]
+        else:
+            continue
+        if not dtype:
+            continue
+        saw_weight = True
+        if len(shape or ()) == 2 and dtype not in _UNQUANTIZED_DTYPES:
+            return True
+    return False if saw_weight else None
 
 
 def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
@@ -315,6 +453,8 @@ def scan_comfy_quant(
     metadata = header.pop("__metadata__", None) or {}
     keys = set(header)
     declared: dict = {}
+    tabled: set = set()
+    unreadable: list = []
     scan = ComfyQuantScan()
     for key, entry in header.items():
         if not key.endswith(COMFY_QUANT_SUFFIX):
@@ -323,13 +463,14 @@ def scan_comfy_quant(
         try:
             declared[name] = _read_json_tensor(str(path), entry, base)
         except Exception:  # noqa: BLE001
-            scan.problems.append(f"{name}: unreadable comfy_quant declaration")
+            unreadable.append(name)
     raw_meta = metadata.get(QUANT_METADATA_KEY) if isinstance(metadata, dict) else None
     if raw_meta:
         # ComfyUI lets the header's table win over per-layer tensors.
         try:
             table = json.loads(raw_meta).get("layers") or {}
             declared.update({str(k): v for k, v in table.items()})
+            tabled = set(map(str, table))
         except Exception:  # noqa: BLE001
             scan.problems.append(f"unreadable {QUANT_METADATA_KEY} header")
     marker_key = legacy_marker_key(keys)
@@ -356,9 +497,18 @@ def scan_comfy_quant(
 
     for name in [n for n in declared if n + ".weight" not in keys]:
         for prefix in _DECLARATION_PREFIXES:
-            if prefix + name + ".weight" in keys and prefix + name not in declared:
-                declared[prefix + name] = declared.pop(name)
+            full = prefix + name
+            # Only the header's table replaces a layer's own mark; two marks of one kind stay refused.
+            if full + ".weight" in keys and (
+                full not in declared or (name in tabled and full not in tabled)
+            ):
+                declared[full] = declared.pop(name)
+                if name in tabled:
+                    tabled.add(full)
                 break
+    scan.problems.extend(
+        f"{name}: unreadable comfy_quant declaration" for name in unreadable if name not in tabled
+    )
     scaled = {
         key[: -len(suffix)] for key in keys for suffix in _SCALE_SUFFIXES if key.endswith(suffix)
     }
@@ -383,9 +533,17 @@ def scan_comfy_quant(
 
     unsupported: dict = {}
     for name, raw in sorted(declared.items()):
-        fmt, convrot, group = _layer_conf(raw)
         weight = header.get(name + ".weight")
+        raw = _formatless_int8(raw, weight)
+        fmt, convrot, group = _layer_conf(raw)
         why = None
+        if (
+            fmt in FP8_FORMATS
+            and not convrot
+            and _stored_unquantized(str(path), name, header, base)
+        ):
+            scan.unquantized.append(name)
+            continue
         if fmt in GROUPED_BITS:
             why = grouped_layer_problem(name, raw, header, _SCALE_SUFFIXES)
             if why:
@@ -414,6 +572,8 @@ def scan_comfy_quant(
                     True,
                     _w4a4_group(raw),
                     packed_int4 = True,
+                    packed_bits = 4,
+                    group_size = plain_int4_group(2 * int(weight["shape"][1])),
                     full_precision_mm = _full_precision_mm(raw),
                 )
             continue
@@ -568,6 +728,7 @@ def comfy_resident_mib(
     keep_fp32_bytes: Optional[int] = None,
     target: Any = None,
     grouped_packed: bool = False,
+    widened: Any = None,
 ) -> Optional[int]:
     """Header-only estimate of resident bytes after load; the file name is no guide. None if unreadable."""
     fp32_bytes = compute_bytes if keep_fp32_bytes is None else int(keep_fp32_bytes)
@@ -589,7 +750,8 @@ def comfy_resident_mib(
         return not divisible or not (out_f % divisible or in_f % divisible)
 
     def _names(key: str, shape: Any) -> list:
-        names = [key]
+        # Loader names lack the prefix: with it, "diffusion_model" would match the excluded "_mod".
+        names = [without_container_prefix(key)]
         if key_map is not None:
             try:
                 names = [k for k, _rows in key_map(key, tuple(shape or ()))] or names
@@ -615,6 +777,9 @@ def comfy_resident_mib(
         shape = (header.get(name + ".weight") or {}).get("shape")
         if layer.packed_bits and len(shape or ()) == 2:
             shape = (int(shape[0]), int(shape[1]) * 8 // layer.packed_bits)
+        if widened is not None and widened(name + ".weight"):
+            kept[name + ".weight"] = False
+            continue
         kept[name + ".weight"] = (
             layer.format == INT8_TENSORWISE
             # a forced packed load keeps W4A8 / W6A8 packed without an int8 runtime
@@ -646,8 +811,12 @@ def comfy_resident_mib(
             )
         )
     packed = {name + ".weight" for name, layer in scan.layers.items() if layer.format == NVFP4}
-    # Packed int4 is half the int8 the loader unpacks it to, kept or dequantized.
-    packed_int4 = {name + ".weight" for name, layer in scan.layers.items() if layer.packed_int4}
+    # Plain int4 has no step tensors in the file; a packed load makes them.
+    made_steps = {
+        name + ".weight": 2 / layer.group_size
+        for name, layer in scan.layers.items()
+        if layer.packed_int4
+    }
     grouped = {
         name + ".weight": 8 / layer.packed_bits
         for name, layer in scan.layers.items()
@@ -665,16 +834,18 @@ def comfy_resident_mib(
         stored = numel * _DTYPE_BYTES.get(dtype, 2)
         if key in grouped:
             if kept[key]:
-                total += stored if grouped_packed else int(stored * grouped[key])
+                total += (
+                    stored + int(stored * made_steps.get(key, 0))
+                    if grouped_packed
+                    else int(stored * grouped[key])
+                )
             else:
                 total += int(numel * grouped[key]) * _bytes(key, shape)
         elif key in kept:
             if kept[key]:
-                total += stored * (2 if key in packed_int4 else 1)
+                total += stored
             else:
-                total += (
-                    numel * _bytes(key, shape) * (2 if key in packed or key in packed_int4 else 1)
-                )
+                total += numel * _bytes(key, shape) * (2 if key in packed else 1)
         elif key.endswith(COMFY_QUANT_SUFFIX) or any(key.endswith(s) for s in _SCALE_SUFFIXES):
             total += stored
         elif dtype.startswith(("F", "BF")):
@@ -765,7 +936,7 @@ def foreign_quant_format(keys: Any) -> Optional[str]:
         return "bitsandbytes 4-bit"
     if any(end.startswith("_weight_") for end in ends):
         return "TorchAO"
-    if {"qweight", "wscales"} <= ends:
+    if {"qweight", "wscales"} <= ends or {"svdq_l1", "svdq_l2"} <= ends:
         return "SVDQuant"
     if {"scales", "biases"} <= ends:
         return "MLX"
@@ -1473,6 +1644,134 @@ def load_comfy_prequant(
     return model
 
 
+def _take_layer(state: dict, layer: ComfyQuantLayer, grouped_packed: bool) -> tuple:
+    import torch
+
+    from .diffusion_comfy_block import decode_layer
+    from .diffusion_single_file_converters import charge_host_ram
+
+    codes = state.pop(layer.name + ".weight")
+    packed_parts = None
+    if layer.packed_int4:
+        scale = state.pop(layer.name + ".weight_scale")
+        if grouped_packed:
+            from .diffusion_grouped_int8 import plain_int4_parts
+            packed_parts = plain_int4_parts(codes)
+            codes = torch.empty(
+                (int(codes.shape[0]), int(codes.shape[1]) * 2), dtype = torch.int8, device = "meta"
+            )
+        else:
+            codes = unpack_int4_rows(codes)
+    elif layer.packed_bits:
+        from .diffusion_grouped_int8 import decode_int8_torch
+
+        s_rel = state.pop(layer.name + ".weight_s_rel")
+        scale = state.pop(layer.name + ".weight_s_channel").to(torch.float32)
+        codebook = state.pop(layer.name + ".weight_codebook", None)
+        if codebook is not None:
+            codebook = codebook.to(torch.float32)
+        packed_parts = (codes, s_rel.view(torch.uint8), codebook)
+        if grouped_packed:
+            codes = torch.empty(
+                (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
+                dtype = torch.int8,
+                device = "meta",
+            )
+        else:
+            from .diffusion_grouped_int8 import decode_host_bytes
+            charge_host_ram(
+                decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
+            )
+            codes = decode_int8_torch(codes, s_rel, codebook, layer.group_size, layer.packed_bits)
+    elif layer.unit_scale:
+        scale = torch.ones(1, dtype = torch.float32, device = codes.device)
+    else:
+        scale = state.pop(layer.name + ".weight_scale")
+    input_scale = state.pop(layer.name + ".input_scale", None)
+    extra = None
+    if layer.format in BLOCK_SIZES:
+        tensor_scale = state.pop(layer.name + ".weight_scale_2", None)
+        extra = {
+            "tensor_scale": None
+            if tensor_scale is None
+            else float(tensor_scale.float().reshape(-1)[0]),
+            "input_scale": None
+            if input_scale is None
+            else float(input_scale.float().reshape(-1)[0]),
+            "pre_quant_scale": state.pop(layer.name + ".pre_quant_scale", None),
+        }
+        codes, scale = decode_layer(layer.format, codes, scale)
+    elif layer.format in FP8_FORMATS and codes.dtype == torch.uint8:
+        codes = codes.view(getattr(torch, layer.format))
+    return codes, scale, extra, packed_parts
+
+
+def widen_component(
+    state: dict,
+    path: Any,
+    scan: Optional[ComfyQuantScan],
+    keep: Any,
+    dtype: Any,
+    logger: Any = None,
+) -> int:
+    from .diffusion_single_file_converters import HostRamBudget, converted_host_bytes
+
+    layers = (
+        [layer for layer in scan.layers.values() if keep(layer.name + ".weight")] if scan else []
+    )
+    for name in scan.unquantized if scan else ():
+        if keep(name + ".weight"):
+            for suffix in (COMFY_QUANT_SUFFIX, *_SCALE_SUFFIXES):
+                state.pop(name + suffix, None)
+    if not layers:
+        return 0
+    per_stored = {layer.name + ".weight": _widened_per_stored(layer) for layer in layers}
+    budget = HostRamBudget(
+        path, f"expanding its quantized layers to {str(dtype).replace('torch.', '')}", logger
+    )
+    if state[layers[0].name + ".weight"].device.type != "cpu":
+        budget.available_mib = None  # widened on the card: no host RAM to charge
+    budget.check(
+        converted_host_bytes(
+            path, dtype, dequantized = per_stored.get, keep_key = per_stored.__contains__
+        )
+    )
+    with budget:
+        for layer in layers:
+            raise_if_load_stopped()
+            for old, new in _LEGACY_RENAME.items():
+                if layer.name + old in state:
+                    state[layer.name + new] = state.pop(layer.name + old)
+            codes, scale, extra, _packed = _take_layer(state, layer, False)
+            state[layer.name + ".weight"] = (
+                _dequant(codes, scale, layer.group, dtype)
+                if extra is None
+                else _dequant_parts(layer.format, [(codes, scale, extra)], dtype)
+            )
+            state.pop(layer.name + COMFY_QUANT_SUFFIX, None)
+    return len(layers)
+
+
+def drop_quant_marks(state: dict, scan: ComfyQuantScan) -> None:
+    for key in _LEGACY_MARKER_KEYS:
+        state.pop(key, None)
+    for key in [k for k in state if k.endswith(COMFY_QUANT_SUFFIX)]:
+        del state[key]
+    for name in scan.unquantized:
+        for suffix in _SCALE_SUFFIXES:
+            state.pop(name + suffix, None)
+
+
+def _widened_per_stored(layer: ComfyQuantLayer) -> float:
+    if layer.format == NVFP4:
+        return 2
+    return 8 / layer.packed_bits if layer.packed_bits else 1
+
+
+def scan_part(scan: ComfyQuantScan, keep: Any) -> ComfyQuantScan:
+    return replace(scan, layers = {k: v for k, v in scan.layers.items() if keep(k + ".weight")})
+
+
 @host_ram_budget_scope
 def load_comfy_quant_transformer(
     transformer_cls: Any,
@@ -1503,7 +1802,6 @@ def load_comfy_quant_transformer(
 ) -> Any:
     """Build from a ComfyUI-quantized file; with ``finalize=False`` the caller applies small-M padding after placement."""
     import torch
-    from safetensors.torch import load_file
 
     from .diffusion_comfy_block import (
         build_runtime_linear,
@@ -1555,12 +1853,12 @@ def load_comfy_quant_transformer(
 
     # fp8 storage also keeps nvfp4 / mxfp8 layers without a native runtime packed.
     packed = bool(fp8_storage) and key_map is None and packed_block_enabled()
-    if keep_key is None:
-        state = load_file(str(path))
-    else:
-        from safetensors import safe_open
+    from .prequant_safetensors import load_tensors, open_tensors
 
-        with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    if keep_key is None:
+        state = load_tensors(str(path))
+    else:
+        with open_tensors(str(path)) as handle:
             state = {k: handle.get_tensor(k) for k in handle.keys() if keep_key(k)}
         stray = [n for n in scan.layers if n + ".weight" not in state]
         if stray:
@@ -1568,14 +1866,16 @@ def load_comfy_quant_transformer(
                 f"{os.path.basename(path)}: ComfyUI-quantized layers outside the denoiser "
                 f"({stray[0]}) are not supported"
             )
-    for key in _LEGACY_MARKER_KEYS:
-        state.pop(key, None)
-    for key in [k for k in state if k.endswith(COMFY_QUANT_SUFFIX)]:
-        del state[key]
+    drop_quant_marks(state, scan)
     for key in list(state):
         for old, new in _LEGACY_RENAME.items():
             if key.endswith(old):
                 state[key[: -len(old)] + new] = state.pop(key)
+    if scan.unquantized and logger is not None:
+        logger.info(
+            "diffusion.comfy_quant: %d tensor(s) marked fp8 are stored unquantized and load as they are",
+            len(scan.unquantized),
+        )
 
     keep_fp32 = getattr(transformer_cls, "_keep_in_fp32_modules", None) or []
     if isinstance(keep_fp32, str):
@@ -1652,13 +1952,7 @@ def load_comfy_quant_transformer(
 
     _widened = {
         layer.name + ".weight": (
-            (
-                2
-                if layer.format == NVFP4 or layer.packed_int4
-                else 8 / layer.packed_bits
-                if layer.packed_bits
-                else 1
-            )
+            _widened_per_stored(layer)
             if not (
                 _runtime(layer)
                 or _stored(layer)
@@ -1740,54 +2034,7 @@ def load_comfy_quant_transformer(
     dequantized = 0
     for layer in scan.layers.values():
         raise_if_load_stopped()
-        codes = state.pop(layer.name + ".weight")
-        packed_parts = None
-        if layer.packed_bits:
-            from .diffusion_grouped_int8 import decode_int8_torch
-
-            s_rel = state.pop(layer.name + ".weight_s_rel")
-            scale = state.pop(layer.name + ".weight_s_channel").to(torch.float32)
-            codebook = state.pop(layer.name + ".weight_codebook", None)
-            if codebook is not None:
-                codebook = codebook.to(torch.float32)
-            packed_parts = (codes, s_rel.view(torch.uint8), codebook)
-            if grouped_packed:
-                codes = torch.empty(
-                    (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
-                    dtype = torch.int8,
-                    device = "meta",
-                )
-            else:
-                from .diffusion_grouped_int8 import decode_host_bytes
-                charge_host_ram(
-                    decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
-                )
-                codes = decode_int8_torch(
-                    codes, s_rel, codebook, layer.group_size, layer.packed_bits
-                )
-        elif layer.unit_scale:
-            scale = torch.ones(1, dtype = torch.float32)
-        else:
-            scale = state.pop(layer.name + ".weight_scale")
-        if layer.packed_int4:
-            codes = unpack_int4_rows(codes)
-        # int8 / fp8 / mxfp8 activations are quantized per call; only nvfp4 uses its static input_scale.
-        input_scale = state.pop(layer.name + ".input_scale", None)
-        extra = None
-        if layer.format in BLOCK_SIZES:
-            tensor_scale = state.pop(layer.name + ".weight_scale_2", None)
-            extra = {
-                "tensor_scale": None
-                if tensor_scale is None
-                else float(tensor_scale.float().reshape(-1)[0]),
-                "input_scale": None
-                if input_scale is None
-                else float(input_scale.float().reshape(-1)[0]),
-                "pre_quant_scale": state.pop(layer.name + ".pre_quant_scale", None),
-            }
-            codes, scale = decode_layer(layer.format, codes, scale)
-        elif layer.format in FP8_FORMATS and codes.dtype == torch.uint8:
-            codes = codes.view(getattr(torch, layer.format))
+        codes, scale, extra, packed_parts = _take_layer(state, layer, grouped_packed)
         # A key-mapped family moves rows whole, which the tiled block scales do not survive.
         if (
             backends.get(layer.format)
@@ -2382,11 +2629,7 @@ def load_comfy_quant_transformer(
                 if int8_backend is not None
                 else "dequantized",
                 "formats": sorted(
-                    {
-                        l.packed_format
-                        for l in scan.layers.values()
-                        if l.packed_bits and l.packed_format
-                    }
+                    {l.packed_format or CONVROT_W4A4 for l in scan.layers.values() if l.packed_bits}
                 ),
                 "layers": len(grouped_keep)
                 if grouped_keep

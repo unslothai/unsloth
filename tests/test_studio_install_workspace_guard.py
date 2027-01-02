@@ -1309,7 +1309,13 @@ def test_create_studio_shortcuts_end_to_end_never_embeds_a_planted_id(tmp_path):
     assert baked == on_disk, "the launcher and the id file disagree"
     assert subprocess.run(["bash", "-n", str(launcher)]).returncode == 0
 
-    subprocess.run(["sh", "-c", f". {launcher}"], capture_output = True, timeout = 60)
+    # Without HOME it runs the developer's own launcher, which opens a terminal on macOS.
+    subprocess.run(
+        ["sh", "-c", f". {launcher}"],
+        capture_output = True,
+        timeout = 60,
+        env = dict(os.environ, HOME = str(home)),
+    )
     assert not marker.exists(), "the planted id executed as launcher code"
 
 

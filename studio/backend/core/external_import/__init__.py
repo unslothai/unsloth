@@ -41,6 +41,7 @@ class ImportSummary:
     warnings: list[str] = field(default_factory = list)
     missing_documents: list[str] = field(default_factory = list)
     indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
+    cited_documents: set[str] = field(default_factory = set)
     new_chat_rows: dict[str, str] = field(default_factory = dict)
     new_project_rows: dict[str, str] = field(default_factory = dict)
 

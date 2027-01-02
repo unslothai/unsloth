@@ -652,6 +652,7 @@ class _Turn:
     hosted_results: dict[str, dict[str, Any]] = field(default_factory = dict)
     provider_compaction: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
+    repeated: bool = False
 
     def note_reasoning_extra(self, extra: Any) -> None:
         if not isinstance(extra, dict):
@@ -1150,6 +1151,42 @@ def _split_turn_end(
         }
     ]
     return now, _sse(held_payload)
+
+
+async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) -> AsyncIterator[str]:
+    """Blanks a nudged reply's text while it only says `shown` again, and gives it back if it
+    turns out to say anything else. Chunks are never held, so usage and finishes stay in order."""
+    held = ""
+    released = False
+    async for line in lines:
+        payload = {} if released else _chunk_payload(line) or {}
+        choices = payload.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if not isinstance(choice, dict):
+            yield line
+            continue
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        text = _delta_text(delta.get("content"))
+        said = (held + text).strip()
+        released = bool(
+            not shown.startswith(said)
+            # Blanking a list would drop the thinking parts beside its text.
+            or (text and not isinstance(delta["content"], str))
+            or (choice.get("finish_reason") and said != shown)
+            or payload.get("_toolEvent")
+            or delta.get("tool_calls")
+        )
+        if released and held:
+            yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
+        elif text and not released:
+            held += text
+            choice["delta"] = {**delta, "content": ""}
+            line = _sse(payload)
+        yield line
+    if held and not released:
+        turn.repeated = held.strip() == shown
+        if not turn.repeated:
+            yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
 
 
 def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
@@ -1693,6 +1730,8 @@ async def _stream_with_studio_tools(
     claude_nudges = []
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    # The reply a nudge followed, until a tool runs.
+    nudged_reply = ""
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -1756,9 +1795,10 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        lines = _without_repeat(generator, nudged_reply, turn) if nudged_reply else generator
         limit_reached: TokenLimitReached | None = None
         try:
-            async for line in generator:
+            async for line in lines:
                 if _is_done_sentinel(line):
                     continue
                 # Provider copies of our card vocabulary would paint cards for tools that never ran.
@@ -2074,6 +2114,8 @@ async def _stream_with_studio_tools(
                     provenance = _unrun_provenance(name, round_id + 1),
                 ):
                     yield card_line
+        if turn.hosted_results:
+            nudged_reply = ""
         calls = [] if unrun_reason is not None else turn.calls(used_call_ids, painted_card_ids)
         calls, in_words = controller.take_answer_sign(calls)
         if in_words:
@@ -2091,6 +2133,8 @@ async def _stream_with_studio_tools(
             if provider_error_line is not None:
                 yield provider_error_line
                 break
+            if turn.repeated:
+                break
             visible_answer = "".join(turn.text)
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
@@ -2106,13 +2150,15 @@ async def _stream_with_studio_tools(
                     not thought_nudged
                     and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
-                    else is_short_intent_without_action(visible_answer)
+                    # Asked once and still no call: the reply was the answer (#28572).
+                    else not nudged_reply and is_short_intent_without_action(visible_answer)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
+                nudged_reply = nudged_reply or visible_answer.strip()
                 prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
@@ -2630,7 +2676,7 @@ async def _stream_with_studio_tools(
                 remaining -= 1
             turn_executed_real_tool = True
             executed_any = True
-            last_reprompt_text = ""
+            last_reprompt_text = nudged_reply = ""
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
             _completion_images = (

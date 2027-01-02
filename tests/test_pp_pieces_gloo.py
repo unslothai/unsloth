@@ -14,39 +14,52 @@ from unsloth.models import pp_native, pp_pieces
 free = [float(x) for x in os.environ["TEST_FREE_GIB"].split(",")][int(os.environ.get("RANK", "0"))]
 pp_pieces._usable_bytes = lambda stage: int(free * (1 << 30))
 pp_pieces.LAUNCH_WORK = float(os.environ["TEST_LAUNCH_WORK"])
-ran, step = [], pp_native.PipelineParallel.step
+stats, step = {"ran": [], "widths": [], "seen": []}, pp_native.PipelineParallel.step
 def recorded(self, *args, **kwargs):
-    ran.append(int(kwargs.get("n_microbatches") or self.n_microbatches))
-    self.__dict__["_unsloth_driver_stats"] = {"ran": list(ran)}
+    stats["ran"].append(int(kwargs.get("n_microbatches") or self.n_microbatches))
+    stats["widths"].append(args[0].shape[1])
+    self.__dict__["_unsloth_driver_stats"] = stats
     return step(self, *args, **kwargs)
 pp_native.PipelineParallel.step = recorded
 """
 
 
-def _two(
+def _two(*args, **kwargs):
+    return _driver(*args, **kwargs)["ran"]
+
+
+def _driver(
     tmp_path,
     monkeypatch,
     free = "64,64",
     launch = 4e10,
     env = None,
+    family = "llama",
+    both = "",
+    stages = "",
+    gc = True,
+    compile = False,
+    limit = 2e-5,
     **args,
 ):
     pytest.importorskip("trl")
     pytest.importorskip("torch.distributed.pipelining")
     path = str(tmp_path / "model")
-    checkpoint("llama", path)
+    checkpoint(family, path)
     run = pp_gloo_train.RUN
     assert run.count("\ntrainer.train(") == 1
-    kw = dict(trainer = "sft", gc = True, rows = 80, eval = True, args = args)
+    run = run.replace("\ntrainer.train(", both + "\ntrainer.train(")
+    monkeypatch.setattr(pp_gloo_train, "RUN", run)
+    kw = dict(trainer = "sft", gc = gc, rows = 80, eval = True, compile = compile, args = args)
     [one] = train(str(tmp_path), "one", path, **kw)
     monkeypatch.setattr(
-        pp_gloo_train, "RUN", run.replace("\ntrainer.train(", PATCH + "\ntrainer.train(")
+        pp_gloo_train, "RUN", run.replace("\ntrainer.train(", PATCH + stages + "\ntrainer.train(")
     )
     env = dict(env or {}, TEST_FREE_GIB = free, TEST_LAUNCH_WORK = str(launch))
     two = train(str(tmp_path), "two", path, "pp=2", 2, env = env, **kw)
-    same_training(two, one)
+    same_training(two, one, limit = limit)
     assert two[0]["driver"] == two[1]["driver"]
-    return two[0]["driver"]["ran"]
+    return two[0]["driver"]
 
 
 @pytest.mark.parametrize(
@@ -77,6 +90,81 @@ def test_packed_rows(mode, tmp_path, monkeypatch):
     }[mode]
     ran = _two(tmp_path, monkeypatch, **args)
     assert ran == [1] * 3, ran
+
+
+ROUTER = """
+if "router_aux_loss_coef" not in Config.__dataclass_fields__:
+    model.config.output_router_logits, model.config.router_aux_loss_coef = True, 0.5
+"""
+NO_MASK = """
+def no_mask(rows, collate = trainer.data_collator):
+    batch = dict(collate(rows))
+    mask = batch.pop("attention_mask")
+    batch["position_ids"] = torch.arange(mask.shape[1]).expand_as(mask).clone()
+    return batch
+trainer.data_collator = no_mask
+"""
+GRAPH_ROWS = """
+from unsloth.models import pp_env
+from unsloth.models._block_compile import graph_bucket_length
+pp_env.pipeline_row_length = graph_bucket_length
+"""
+
+
+@pytest.mark.parametrize(
+    "family, both, args",
+    [
+        ("llama", "", {}),
+        ("llama", "", dict(padding_free = True, packing = False, per_device_train_batch_size = 12)),
+        ("qwen3_moe", ROUTER, dict(router_aux_loss_coef = 0.5)),
+        ("qwen3_moe", ROUTER + NO_MASK, dict(router_aux_loss_coef = 0.5)),
+    ],
+    ids = ["padded", "packed", "router", "router_no_mask"],
+)
+def test_rows_at_a_graph_length_train_the_same(family, both, args, tmp_path, monkeypatch):
+    from unsloth.models._block_compile import graph_bucket_length
+
+    transformers = pytest.importorskip("transformers")
+    if NO_MASK in both and transformers.__version__.startswith("5.5."):
+        args = dict(args, limit = 4e-5)  # rounding reaches 2.5e-5 there
+    driver = _driver(tmp_path, monkeypatch, family = family, both = both, stages = GRAPH_ROWS, **args)
+    assert driver["ran"] == [1] * 3, driver
+    assert [graph_bucket_length(n) for n in driver["widths"]] == driver["widths"], driver
+
+
+LAUNCH_BOUND = """
+from unsloth.models import _block_compile as bc
+bc._CUDAGRAPH_MODE, bc._CUDAGRAPH_STATE = "auto", bc._new_cudagraph_state()
+bc._auto_platform_reason = bc._auto_static_reason = lambda *args: None
+bc._pipeline_local_reason = lambda layers, device: None if layers else "no layers"
+bc._auto_time = lambda call, device: (call(), 3e-3, 1e-3)
+bc._run_pays_for_graphs = lambda: True
+torch.cuda.mem_get_info = lambda device = None: (40 << 30, 80 << 30)
+observe, order = bc._auto_observe, {}
+def observed(layer, *args):
+    verdict = observe(layer, *args)
+    if torch._C._current_graph_task_id() == -1 and layer.training:
+        stats["seen"].append([trainer.state.global_step, order.setdefault(id(layer), len(order)), verdict])
+    return "plain" if verdict == "graphs" else verdict  # nothing records on a CPU
+bc._auto_observe = observed
+"""
+
+
+def test_every_layer_of_both_stages_takes_the_graphs(tmp_path, monkeypatch):
+    """The whole way from the trainer to the layers, not the vote alone."""
+    if torch.__version__ < "2.11":
+        pytest.skip("one micro-batch over two stages")
+    driver = _driver(
+        tmp_path,
+        monkeypatch,
+        env = {"UNSLOTH_PP_MICROBATCHES": "1"},
+        stages = LAUNCH_BOUND,
+        gc = False,
+        compile = True,
+        max_steps = 10,
+    )
+    late = [(layer, verdict) for step, layer, verdict in driver["seen"] if step >= 7]
+    assert late == [(0, "graphs"), (1, "graphs")] * 3, driver["seen"]
 
 
 def test_the_count_follows_the_measured_step_times():
@@ -294,3 +382,106 @@ def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
         plan = pp_env._fold_plan(lengths, 2, 2, 1, None, launch)
         assert plan == [(0, 8, 4)]
         assert pp_env._fold_cost(plan, lengths, 2, 2, launch) == 5 * (200 + launch)
+
+
+def _forms(
+    monkeypatch,
+    batches,
+    pieces,
+    alone = True,
+):
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)
+    stage, packs = _stage(_unsloth_pieces = pieces), []
+    for lengths in batches:
+        ids = torch.ones(len(lengths), max(lengths), dtype = torch.long)
+        labels = ids.clone()
+        for row, n in enumerate(lengths):
+            labels[row, n:] = -100
+        window = [(ids, labels, {"attention_mask": (labels != -100).long()})]
+        if not alone:
+            window = [(ids[i : i + 1, :n], ids[i : i + 1, :n], {}) for i, n in enumerate(lengths)]
+        packed = pp_env._window_rows(stage, window, alone = alone)[3] is not None
+        packs.append(packed)
+        if packed:
+            stage._unsloth_fold_stats = {"packed": 1}
+    return packs
+
+
+SHORT = [(512, 400, 200, 150), (512, 510, 505, 500), (500, 470, 460, 450), (512, 40, 30, 20)]
+FULL, NEAR = (2048,) * 4, (2048, 2040, 2020, 2000)
+PLANS = [(1, 4, 1000, None), (2, 2, 1000, None), None]
+
+
+@pytest.mark.parametrize("pieces", PLANS)
+def test_short_rows_keep_one_form(pieces, monkeypatch):
+    for batches in (SHORT, SHORT[::-1], [b[:2] for b in SHORT]):
+        assert _forms(monkeypatch, batches, pieces) == [True] * 4
+
+
+def test_rounding_up_to_a_bucket_does_not_change_the_form(monkeypatch):
+    batches = [(120, 60, 50, 40), *((n,) * 4 for n in (105, 97, 129))]
+    assert _forms(monkeypatch, batches, (1, 4, 1000, None)) == [True] * 4
+
+
+def _graph_rows(
+    monkeypatch,
+    extra,
+    moe = None,
+    limit = None,
+    rope = "default",
+    noise = None,
+):
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "pipeline_row_length", lambda length: 64)
+    config = types.SimpleNamespace(rope_scaling = {"rope_type": rope})
+    stage = types.SimpleNamespace(
+        model = types.SimpleNamespace(config = config, max_seq_length = limit),
+        ctx = types.SimpleNamespace(moe = moe),
+    )
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(neftune_noise_alpha = noise))
+    ids = torch.arange(1, 101).view(2, 50)
+    return pp_env._to_graph_length(trainer, stage, ids, ids.clone(), extra, 1)
+
+
+def test_padding_to_a_graph_length_adds_nothing_to_the_loss(monkeypatch):
+    mask, positions = torch.ones(2, 50, dtype = torch.long), torch.arange(50).expand(2, -1)
+    ids, labels, extra = _graph_rows(monkeypatch, dict(attention_mask = mask, position_ids = positions))
+    assert ids.shape == labels.shape == (2, 64) and (labels[:, 50:] == -100).all()
+    assert extra["attention_mask"].sum(1).tolist() == [50, 50]
+    assert extra["position_ids"][0].tolist() == list(range(64))
+    # Without a mask the router loss would count the padding.
+    extra = _graph_rows(monkeypatch, {}, moe = object())[2]
+    assert [v.sum(1).tolist() for v in extra.values()] == [[50, 50]]
+    assert _graph_rows(monkeypatch, {})[2] == {}
+
+
+@pytest.mark.parametrize("why", [dict(rope = "dynamic"), dict(noise = 5.0), dict(limit = 60)])
+def test_rows_whose_length_matters_keep_it(why, monkeypatch):
+    assert _graph_rows(monkeypatch, {}, **why)[0].shape == (2, 50)
+
+
+@pytest.mark.parametrize("pieces", [(2, 2, 2545, None), (4, 1, 200, None), None])
+def test_long_rows_pack_only_when_clearly_cheaper(pieces, monkeypatch):
+    assert _forms(monkeypatch, [FULL, NEAR, FULL], pieces) == [False] * 3
+    # Also in a run that has packed its short rows.
+    assert _forms(monkeypatch, [*SHORT, FULL, NEAR], pieces) == [True] * 4 + [False] * 2
+    assert _forms(monkeypatch, [(2048, 700, 500, 300)], pieces) == [True]
+
+
+@pytest.mark.parametrize("pieces", PLANS)
+def test_rows_without_padding_stay_padded_until_the_run_packs(pieces, monkeypatch):
+    full = (512,) * 4
+    assert _forms(monkeypatch, [full, full], pieces) == [False] * 2
+    assert _forms(monkeypatch, [full, SHORT[0], full], pieces) == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    "pieces, want", [(None, [False] * 4), ((1, 1, 50, None), [False, True, True, False])]
+)
+def test_accumulated_batches_stay_padded_where_that_is_cheaper(pieces, want, monkeypatch):
+    batches = [(512, 512), (512, 400), (512, 512), (512, 40)]
+    assert _forms(monkeypatch, batches, pieces, alone = False) == want
+    assert not any(_forms(monkeypatch, [(2048, 2048), (2048, 2040)], pieces, alone = False))

@@ -19,7 +19,7 @@ einx==0.3.0; sys_platform != "win32" and python_version < "3.10"
 # unsatisfiable. Lift both together.
 # See constraints.txt: win_arm64 av wheels start at 17.0.0.
 av==15.1.0; sys_platform != "win32" or platform_machine != "ARM64"
-av>=17.0.0; sys_platform == "win32" and platform_machine == "ARM64"
+av>=17.0.0,!=19.2.0; sys_platform == "win32" and platform_machine == "ARM64"
 uroman==1.3.1.1                  # 4.0 MB - used for Outetts.
 # 19.9 MB - used for Outetts. No release ships a macOS cp314 wheel (0.996.12 added
 # cp314 for Linux and win_amd64 only), so a 3.14 macOS host has no binary candidate

@@ -150,6 +150,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.resources.gpu.title",
     "settings.resources.modelMemory.title",
     "settings.resources.modelMemory.keepResident",
+    "settings.general.modelAutoSwitch.idleUnload",
     "settings.resources.modelMemory.noRamReserve",
     "settings.resources.modelMemory.multiModel",
     "settings.general.modelAutoSwitch.mediaIdleUnload",
@@ -237,7 +238,6 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.tabsTitle",
     "browser.switchToNewTabsSetting",
     "browser.defaultZoomSetting",
-    "browser.blockAdsSetting",
     "browser.addressBarTitle",
     "browser.searchEngineSetting",
     "browser.showFullUrlSetting",
@@ -260,6 +260,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.capture.microphone",
     "browser.capture.sites",
     "browser.browsingDataTitle",
+    "browser.blockAdsSetting",
+    "browser.blockHarmfulSetting",
     "browser.saveHistorySetting",
     "browser.historyRetentionSetting",
     "browser.importHistorySetting",
@@ -467,6 +469,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.sandbox.levelRowLabel",
     "settings.sandbox.trustedFoldersTitle",
     "settings.sandbox.network.title",
+    "settings.sandbox.modelChecks.title",
+    "settings.sandbox.modelChecks.gguf.label",
+    "settings.sandbox.modelChecks.remoteCode.label",
     "settings.sandbox.toolsSection",
     "settings.sandbox.python",
     "settings.sandbox.terminal",
@@ -538,7 +543,10 @@ export function createSettingsSearchIndex({
         ? (["settings.appearance.gpuRendering.label", key] as const)
         : [key],
     ),
-    browser: [...SETTINGS_SEARCH_INDEX.browser, "browser.downloadLocationSetting"],
+    browser: [
+      ...SETTINGS_SEARCH_INDEX.browser,
+      "browser.downloadLocationSetting",
+    ],
     about: SETTINGS_SEARCH_INDEX.about.filter(
       (key) => key !== "settings.about.updates",
     ),
@@ -564,6 +572,9 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.mlWarmup.quantizationLabel",
   "settings.sandbox.trustedFoldersTitle",
   "settings.sandbox.network.title",
+  "settings.sandbox.modelChecks.title",
+  "settings.sandbox.modelChecks.gguf.label",
+  "settings.sandbox.modelChecks.remoteCode.label",
   "settings.sandbox.toolsSection",
   "settings.sandbox.python",
   "settings.sandbox.terminal",
@@ -613,6 +624,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.resources.modelMemory.multiModel":
     "settings.resources.modelMemory.multiModelKeywords",
+  "settings.general.modelAutoSwitch.idleUnload":
+    "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.general.modelAutoSwitch.mediaIdleUnload":
     "settings.resources.modelMemory.mediaIdleUnloadKeywords",
   "settings.general.modelAutoSwitch.keepKv":

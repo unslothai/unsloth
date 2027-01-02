@@ -50,6 +50,11 @@ MODELS = {
         "c099eb48",
         ["gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"],
     ),
+    "gemma4_26b_a4b_iq3xxs": (
+        "unsloth/gemma-4-26B-A4B-it-GGUF",
+        "c099eb48",
+        ["gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf"],
+    ),
     "qwen36_35b_a3b_q4kxl": (
         "unsloth/Qwen3.6-35B-A3B-GGUF",
         "a483e9e6",
@@ -70,6 +75,11 @@ MODELS = {
         "unsloth/Inkling-2-Mini-GGUF",
         "8078d149",
         ["Inkling-2-Mini-UD-IQ2_XXS.gguf"],
+    ),
+    "inkling2_mini_q3kxl": (
+        "unsloth/Inkling-2-Mini-GGUF",
+        "8078d149",
+        ["Inkling-2-Mini-UD-Q3_K_XL.gguf"],
     ),
     "qwen38_27b_q4kxl": (
         "unsloth/Qwen3.8-27B-GGUF",

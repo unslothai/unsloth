@@ -24,7 +24,7 @@ import {
   forgetMeasuredVerdict,
   usePlatformStore,
 } from "@/config/env";
-import { routeNeedsHardware } from "@/config/hardware-verdict";
+import { routeLoadsTorch, routeNeedsHardware } from "@/config/hardware-verdict";
 import { getTauriAuthFailure, tauriAutoAuth } from "@/features/auth";
 import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/resync-inference-status-lazy";
 import { DeepLinkHandler } from "@/features/deep-links";
@@ -72,6 +72,7 @@ import {
 } from "@/lib/desktop-fullscreen";
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
+import { listenForSavedFiles } from "@/lib/saved-file-toast";
 import { useDocumentFlag } from "@/lib/document-flag";
 import { refreshWindowChromeTop } from "@/lib/window-chrome";
 import {
@@ -688,6 +689,8 @@ const WEB_UPDATE_HIDDEN_ROUTES = new Set([
 const MAC_NATIVE_CHROME_STYLE = {
   "--studio-titlebar-height": "0px",
   "--studio-mac-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
+  // macOS draws over the top pixel.
+  "--studio-window-edge": "1px",
   "--studio-desktop-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-titlebar-navigation-margin-top": "4px",
   "--studio-titlebar-navigation-offset-y": "2px",
@@ -1028,6 +1031,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
       confirmTorch: true,
+      loadTorch: routeLoadsTorch(pathnameRef.current),
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 
@@ -1184,6 +1188,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               ? ({
                   ...MAC_NATIVE_CHROME_STYLE,
                   "--studio-mac-traffic-light-inset": "6px",
+                  "--studio-window-edge": "0px",
                 } as CSSProperties)
               : MAC_NATIVE_CHROME_STYLE
           }
@@ -1318,6 +1323,7 @@ export function AppProvider({ children }: AppProviderProps) {
     dismissStartToasts();
   }, [pathname]);
   useEffect(() => installDismissClickStreakGuard(), []);
+  useEffect(() => listenForSavedFiles(), []);
   return (
     <MotionConfig reducedMotion={REDUCED_MOTION_MAP[reduceMotion]}>
       <TooltipProvider>

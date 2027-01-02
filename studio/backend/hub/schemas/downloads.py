@@ -10,6 +10,10 @@ from utils.lazy_model import BaseModel
 DownloadJobState = Literal["idle", "running", "cancelling", "cancelled", "complete", "error"]
 
 
+class DownloadFolderRequest(BaseModel):
+    download_dir: str = Field(..., min_length = 1, max_length = 4096)
+
+
 class DownloadModelRequest(BaseModel):
     """Body for POST /api/hub/download.
 

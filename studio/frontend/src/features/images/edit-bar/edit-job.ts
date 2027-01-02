@@ -5,6 +5,7 @@ import { create } from "zustand";
 
 import { type ViewerImage, isInMessage, openImageViewer, placeEdit, retainPhoto } from "@/components/image-viewer";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { loadSavedModelSettings } from "@/features/media-catalog/saved-model-settings";
 import { translate } from "@/i18n";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
@@ -133,7 +134,9 @@ async function loadDownloaded(
   const entries = plan && !plan.plan_failed && !plan.incompatible_reason
     ? diffusionStagingEntries(plan.entries, model_path, { filename: gguf_filename })
     : [];
-  if (!plan || entries.length === 0 || useEditDownload.getState().now) return load({ id, label, detail, body }, stopped);
+  if (!plan || entries.length === 0 || useEditDownload.getState().now) {
+    return load({ id, label, detail, body: { ...body, download_dir: plan?.download_dir ?? undefined } }, stopped);
+  }
   const arriving = fetchEditModel({ id, label, detail, body: plannedBody(body, plan), entries });
   return arriving.ready.catch(() => {
     throw new Stopped();
@@ -301,6 +304,7 @@ export async function startEdit(ask: {
               throw new Stopped();
             })
           : ask.model;
+    if (model.kind === "loaded") await loadSavedModelSettings();
     goOn();
     if (key && ask.finish) rememberEdit({ key, at: Date.now(), ...ask.finish.later });
     const drawOnce = async (): Promise<GalleryImage> => {

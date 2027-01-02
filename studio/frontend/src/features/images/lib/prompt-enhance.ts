@@ -64,6 +64,8 @@ export interface PromptUpsamplerStatus {
 export interface PromptUpsamplerMemory {
   fits: boolean;
   needs_free_bytes: number;
+  /** Only there when a prompt with one picture would run as typed. */
+  edit_needs_free_bytes?: number;
   free_bytes: number;
 }
 
@@ -91,7 +93,13 @@ function parseMemory(raw: unknown): PromptUpsamplerMemory | null {
   const needs = num(m.needs_free_bytes);
   const free = num(m.free_bytes);
   if (typeof m.fits !== "boolean" || needs === null || free === null) return null;
-  return { fits: m.fits, needs_free_bytes: needs, free_bytes: free };
+  const edit = num(m.edit_needs_free_bytes);
+  return {
+    fits: m.fits,
+    needs_free_bytes: needs,
+    free_bytes: free,
+    ...(edit !== null && edit > free ? { edit_needs_free_bytes: edit } : {}),
+  };
 }
 
 export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus {
@@ -133,9 +141,16 @@ export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus 
 
 const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
 
-export function upsamplerMemoryNote(status: Pick<PromptUpsamplerStatus, "memory">): string | null {
+export function upsamplerMemoryNote(
+  status: Pick<PromptUpsamplerStatus, "memory">,
+  withImage = false,
+): string | null {
   const memory = status.memory;
-  if (!memory || memory.fits) return null;
+  if (!memory) return null;
+  if (withImage && memory.edit_needs_free_bytes) {
+    return `With one picture the prompt upsampler needs about ${gb(memory.edit_needs_free_bytes)} of free GPU memory and ${gb(memory.free_bytes)} is free now, so edits run with the prompt as typed.`;
+  }
+  if (memory.fits) return null;
   return `The prompt upsampler needs about ${gb(memory.needs_free_bytes)} of free GPU memory and ${gb(memory.free_bytes)} is free now, so prompts run as typed.`;
 }
 
@@ -264,11 +279,12 @@ export function withEnhanceChoice(
 }
 
 export function enhanceRestoreFor(
-  image: { prompt: string; enhanced_prompt?: string | null; prompt_enhancement?: string | null },
+  image: { prompt: string; enhanced_prompt?: string | null; prompt_enhancement?: string | null; sources?: { viewer_marked?: boolean } | null },
   exact = false,
 ): { prompt: string; enhance: boolean | null } {
   const applied = image.prompt_enhancement === "applied";
   const caption = (image.enhanced_prompt ?? "").trim();
+  if (image.sources?.viewer_marked && caption) return { prompt: caption, enhance: false };
   if (exact && applied && caption) return { prompt: caption, enhance: false };
   if (applied) return { prompt: image.prompt, enhance: true };
   // unavailable and failed ran as typed despite the user asking: keep enhancing.
@@ -321,12 +337,13 @@ export function previewSignature(body: PromptUpsamplerPreviewRequest): string {
 export function enhancementNotice(
   outcome: string | null | undefined,
   status?: Pick<PromptUpsamplerStatus, "supported" | "downloaded" | "memory"> | null,
+  withImage = false,
 ): { title: string; description: string } | null {
   if (outcome === "unavailable" && status?.supported && status.downloaded && status.memory) {
     return {
       title: "Prompt used as typed",
       description:
-        upsamplerMemoryNote(status) ??
+        upsamplerMemoryNote(status, withImage) ??
         "The prompt upsampler could not start beside this model, so the prompt ran unchanged.",
     };
   }

@@ -554,6 +554,24 @@ def test_a_with_heads_file_loads_through_the_comfy_loader_with_its_bank(tmp_path
         _check_step(model, seen, sigmas, i)
 
 
+@pytest.mark.parametrize("prefix", ["model.diffusion_model.", "diffusion_model."])
+def test_a_file_saved_with_a_container_prefix_loads_like_the_one_without(tmp_path, prefix):
+    src = _tiny()
+    meta = {"config": json.dumps({"transformer": {"pdd_steps": HEADS}}), "pdd_acc_baked": "true"}
+    path, base = _write_comfy_file(tmp_path, src, WITH, metadata = meta)
+    want = _load(path, base)
+    saved = tmp_path / "merge" / WITH
+    saved.parent.mkdir()
+    tensors = {prefix + k: v for k, v in safetensors_torch.load_file(path).items()}
+    safetensors_torch.save_file(tensors, str(saved), metadata = meta)
+    got = _load(str(saved), base)
+    assert pdd.h3_pdd_heads(got) == HEADS
+    want, got = want.state_dict(), got.state_dict()
+    assert want.keys() == got.keys()
+    for key, value in want.items():
+        assert value.dtype == got[key].dtype and torch.equal(value, got[key]), key
+
+
 def test_a_without_heads_bake_is_refused_by_the_comfy_loader(tmp_path):
     src = _tiny(heads = 1)
     for name, meta in (

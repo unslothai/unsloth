@@ -342,11 +342,18 @@ class FileHistory:
             self._state[workdir] = state
         return state
 
-    def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> tuple:
+    def _capture(
+        self,
+        workdir: str,
+        rel: str,
+        key: tuple,
+        budget: Optional[list],
+        saved: Optional[str] = None,
+    ) -> tuple:
         mtime_ns, size, digest = key
         data, mode = None, None
         fresh = abs(time.time_ns() - mtime_ns) < FRESH_NS
-        if size <= MAX_FILE_BYTES and (budget is None or budget[0] >= size):
+        if size <= MAX_FILE_BYTES and (saved or budget is None or budget[0] >= size):
             try:
                 fd = os.open(
                     os.path.join(workdir, rel),
@@ -359,12 +366,17 @@ class FileHistory:
                 data = None
         if data is None or len(data) > MAX_FILE_BYTES:
             return _Entry(mtime_ns, size, digest, "untracked", None, mode), None
+        if saved:
+            if hashlib.sha256(data).hexdigest() == saved:
+                return _Entry(mtime_ns, size, digest, "blob", saved, mode, fresh), None
+            if budget is not None and len(data) > budget[0]:
+                return _Entry(mtime_ns, size, digest, "untracked", None, mode), None
         if budget is not None:
             budget[0] -= len(data)
         return _Entry(mtime_ns, size, digest, "blob", None, mode, fresh), data
 
     def _capture_all(self, workdir: str, files: list) -> list:
-        """Entries of (rel, key, budget) in order. Reads and stores stay on this thread; pool threads only pack."""
+        """Reads and stores stay on this thread; pool threads only pack."""
         entries: list = []
         batch: list = []
         size = ahead = 0
@@ -461,7 +473,9 @@ class FileHistory:
             # Same time and size but not hashed this time: only its content tells whether it changed.
             unhashed = old is not None and key == (old.mtime_ns, old.size, None)
             todo.append((rel, old, same))
-            files.append((rel, key, None if unhashed else budget))
+            # A restore clears size. Verify saved bytes without charging them as new content.
+            saved = old.blob if old is not None and old.size is None else None
+            files.append((rel, key, None if unhashed else budget, saved))
         for (rel, old, same), new in zip(todo, self._capture_all(workdir, files)):
             if same and new.kind == "untracked":
                 continue  # unreadable just now, which says nothing about a change

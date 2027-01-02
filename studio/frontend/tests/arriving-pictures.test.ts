@@ -600,10 +600,22 @@ test("a slot emptied while its picture is read forgets the press, one that got i
 
 const IMAGES = "features/images/images-page.tsx";
 
+test("opening a restored edit in a fresh viewer starts with the clean picture", () => {
+  const loaded: string[] = [];
+  handler<() => void>(IMAGES, "openStagePicture", {
+    stageUpload: "marked",
+    input: { image: "original", viewerEdit: { marked: "marked" } },
+    onExample: false,
+    openImageViewer: ([item]: { load: () => string }[]) => loaded.push(item.load()),
+    urlToBlob: (url: string) => url,
+  })();
+  assert.deepEqual(loaded, ["original"]);
+});
+
 function imagesPress(toQueue: boolean) {
   const runs: unknown[] = [];
   const page: Record<string, unknown> = {
-    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] }, toQueue },
+    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", input: null, referenceImages: [] }, toQueue },
     prompt: "the next one",
     pictureComing: true,
     busy: null,
@@ -611,8 +623,7 @@ function imagesPress(toQueue: boolean) {
     queueWaiting: false,
     compareRun: null,
     workflow: "reference",
-    initImage: "photo",
-    initSourceId: "id",
+    input: { image: "clean", galleryId: "id", viewerEdit: { marked: "photo", instruction: "a red kite", title: "red kite" } },
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
@@ -636,8 +647,7 @@ const pressedImage = {
   prompt: "a red kite",
   steps: 4,
   workflow: "reference",
-  initImage: "photo",
-  initSourceId: "id",
+  input: { image: "clean", galleryId: "id", viewerEdit: { marked: "photo", instruction: "a red kite", title: "red kite" } },
   maskImage: null,
   localizedLayer: null,
   referenceImages: ["second"],
@@ -819,7 +829,12 @@ function imagesPanel(refs: string[]) {
     usesExtras: true,
     takesMoreImages: true,
     workflow: "reference",
-    setReferenceImages: (next: (prev: string[]) => string[]) => void (page.refs = next(page.refs)),
+    latestPrompts: { current: { reference: "" } },
+    latestReferences: { get current() { return page.refs; } },
+    isWorkflowEnabled: () => true,
+    dropArriving: view().drop,
+    setReferenceImages: (next: string[] | ((prev: string[]) => string[])) =>
+      void (page.refs = typeof next === "function" ? next(page.refs) : next),
     setControlImage: (url: string) => void (page.control = url),
     handleInitChange: (url: string | null) => void (page.source = url),
   };
@@ -836,6 +851,8 @@ function imagesPanel(refs: string[]) {
     answer,
     land,
     lost: () => lost,
+    handoff: (pictures: string[]) =>
+      handler<(...args: unknown[]) => void>(IMAGES, "applyEditSource", scope)("new", undefined, "reference", "", pictures),
     put: (place: number, name: string) => handler<(place: number, read: unknown) => void>(IMAGES, "readReference", scope)(place, read(name)),
     remove: scope.removeReference as (place: number) => void,
     removeAtPrompt: handler<(index: number) => void>(IMAGES, "removePicture", scope),
@@ -844,6 +861,17 @@ function imagesPanel(refs: string[]) {
     control: (name: string) => handler<(read: unknown) => void>(IMAGES, "controlOn", scope)(read(name)),
   };
 }
+
+test("Images: an older read cannot append a picture to a viewer draft", async () => {
+  const { page, put, control, handoff, land } = imagesPanel([""]);
+  put(0, "late");
+  control("guide");
+  handoff(["blue"]);
+  await land("late");
+  await land("guide");
+  assert.deepEqual(page.refs, ["blue"]);
+  assert.equal(page.control, "guide");
+});
 
 test("Images: a second picture put into the settings panel is one the page waits for, in its own place", async () => {
   const { page, view, put, land } = imagesPanel(["", ""]);

@@ -531,7 +531,7 @@ export function BookmarksBar({ tab }: { tab: BrowserTab | undefined }) {
     <div
       role="toolbar"
       aria-label={t("browser.bookmarks.toolbar")}
-      className="browser-chrome @container mt-0.5 flex h-9 shrink-0 items-center gap-1 px-2.5 pb-1.5"
+      className="browser-chrome @container flex h-9 shrink-0 items-center gap-1 px-2.5 pb-1.5"
     >
       <div ref={listRef} className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
         {toolbar.length === 0 ? (

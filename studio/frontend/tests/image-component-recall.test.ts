@@ -242,9 +242,7 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
         return {};
       },
       getInventoryVersion: () => 0,
-      engineFor: () => picked,
-      mediaOffers: null,
-      mediaOffersOf: () => ({ weighEngines }),
+      weighsEngines: () => weighEngines && !picked,
       keptMediaDownloadPlan: (_page: string, { engine = picked ?? "diffusers" }: { engine?: string }) =>
         Promise.resolve(((bytes) => ({ required_bytes: bytes, checkpoint_bytes: 1, total_bytes: bytes, engine }))(engine === "sd_cpp" ? native : 23)),
       leadingEnginePlan,

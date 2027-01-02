@@ -548,13 +548,12 @@ def _drive_whisper_branch(
 
 
 @pytest.mark.parametrize("full", [True, False])
-def test_a_full_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
+def test_a_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
     audio_trainer._full_finetuning = full
     trainer = _drive_whisper_branch(audio_trainer, tmp_path, monkeypatch, eval_rows = None)
     trainer.save_model(str(tmp_path / "checkpoint-1"))
     saved = {f.name for f in (tmp_path / "checkpoint-1").iterdir()}
-    assert "preprocessor_config.json" in saved
-    assert ("tokenizer.json" in saved) is full
+    assert {"preprocessor_config.json", "tokenizer.json"} <= saved
 
     monkeypatch.setattr(type(trainer.args), "should_save", property(lambda self: False))
     trainer._save(str(tmp_path / "other-process"))

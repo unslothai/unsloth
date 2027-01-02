@@ -15,8 +15,8 @@ type Scope = Record<string, any>;
 const PATH = "features/video/video-page.tsx";
 const PAGE = readSrc(PATH);
 const WANTED = [
-  "holdForLoad", "releaseLoad", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
-  "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld",
+  "holdForLoad", "releaseLoad", "returnToCloud", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
+  "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld", "chooseH3Task", "cancelH3TaskChoice",
 ];
 
 const DECLARED = (() => {
@@ -36,7 +36,7 @@ function openPage(over: Scope = {}) {
   const state: Scope = {
     steps: 20, guidance: 5, quant: null, familyOverride: "auto", pickOnTrial: false, pendingLoad: null, busy: null, hosted: null,
     recoveringVideo: false, addingRuns: false, readyToGenerate: true, status: { loaded: true }, loraSelection: [],
-    quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
+    cloudBeforePick: { current: "" }, quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
     stagedLoadDeferred: { current: false }, pendingConsent: { current: null }, pendingStart: { current: null }, pickSeq: { current: 0 },
     pickRecipeSuperseded: { current: null }, restoredClip: { current: null }, resolutionIntentRef: { current: [832, 480] },
     modelSeeded: { current: true }, familySeeded: { current: true }, isMounted: { current: true },
@@ -210,6 +210,50 @@ test("Load anyway holds Generate again for the download it starts", async () => 
   await new Promise(setImmediate);
   assert.ok(page.state.pendingStagedLoad.current);
   assert.equal(page.held(), true);
+});
+
+test("a file that leaves its H3 mode open asks for it once, and the answer keeps Load anyway", async () => {
+  let retry: () => void = () => {};
+  const asked: unknown[] = [];
+  const page = openDownloads({
+    oversizedLoadOnce: { current: false }, pendingH3Load: null,
+    shouldOfferLoadAnyway: () => true, retryWhileCurrent: (_: unknown, run: () => void) => run,
+    offerLoadAnyway: (_: string, run: () => void) => (retry = run),
+    getVideoDownloadPlan: async (body: Scope) => {
+      asked.push([body.h3_task, body.allow_oversized_load]);
+      return { entries: [], h3_task_open: !body.h3_task, ...(!body.allow_oversized_load && { incompatible_reason: "too large" }) };
+    },
+  });
+  page.state.currentLoadAdvanced = () => ({ allow_oversized_load: page.state.oversizedLoadOnce.current ? true : undefined });
+  page.state.loadOrStageRef = { current: (...args: unknown[]) => page.call("loadOrStage", ...args) };
+  const opts = { kind: "single_file", filename: "mine.safetensors" };
+  assert.equal(await page.call("loadOrStage", "/models", opts, "local", page.pickGuard.claim()), false);
+  assert.deepEqual([page.state.pendingH3Load, page.loads], [null, []]);
+  retry();
+  await new Promise(setImmediate);
+  assert.deepEqual([page.state.pendingH3Load?.opts, page.loads], [opts, []]);
+  page.call("chooseH3Task", "ref2va");
+  await new Promise(setImmediate);
+  assert.deepEqual(asked, [[undefined, undefined], [undefined, true], ["ref2va", true]]);
+  assert.deepEqual([page.loads, page.state.pendingH3Load, page.state.oversizedLoadOnce.current], [["/models"], null, false]);
+});
+
+test("closing the H3 mode question takes the pick back, and a page left during the plan never asks", async () => {
+  const over = { pendingH3Load: null, getVideoDownloadPlan: async () => ({ entries: [], h3_task_open: true }) };
+  const opts = { kind: "single_file", filename: "mine.safetensors" };
+  const page = openDownloads(over);
+  page.pick();
+  assert.equal(await page.call("loadOrStage", "/models", opts, "local", page.pickGuard.claim()), true);
+  assert.ok(page.state.pendingH3Load);
+  page.call("cancelH3TaskChoice");
+  assert.deepEqual([page.state.pendingH3Load, page.held(), page.form(), page.loads], [null, false, [20, 5], []]);
+
+  const left = openDownloads(over);
+  left.pick();
+  const planned = left.call("loadOrStage", "/models", opts, "local", left.pickGuard.claim());
+  left.call("releaseHiddenPick");
+  await planned;
+  assert.deepEqual([left.state.pendingH3Load, left.held(), left.form(), left.loads], [null, false, [20, 5], []]);
 });
 
 test("another build taken in the download window keeps Generate held through its own download", async () => {

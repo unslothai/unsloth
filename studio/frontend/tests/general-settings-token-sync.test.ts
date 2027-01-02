@@ -129,6 +129,7 @@ function generalTab(
       },
     },
     "@/features/chat/utils/always-allow-storage": { forgetAlwaysAllowed: noop },
+    "@/features/profile/unsent-personalization": { UNSENT_PERSONALIZATION_KEY: "unsloth_unsent_personalization" },
     "@/features/chat/stores/sidebar-organization-keys": {
       SIDEBAR_ORGANIZATION_STORAGE_KEY: "sidebar-order",
     },
@@ -286,6 +287,7 @@ function generalTab(
         settings: null,
       }),
     },
+    "../stores/voice-settings-store": { resetVoicePreferences: noop },
     "../stores/keyboard-shortcuts-store": {
       KEYBOARD_SHORTCUTS_STORAGE_KEY: "shortcuts",
     },

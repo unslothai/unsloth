@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 import transformers
-from datasets import Dataset
+from datasets import Audio, Dataset
 
 from utils.datasets.audio_rows import ArrowRows
 
@@ -258,6 +258,7 @@ def test_each_clip_is_decoded_once(csm_trainer, monkeypatch):
         ((None, 0, "", float("nan"), " ", "3"), None, "000003"),
         # pandas saves a number column with gaps as floats.
         ((0.0, float("nan"), 2.0), None, "002"),
+        (("ann", "8"), {"audio": "audio", "text": "text"}, "00"),
         # An eval file without the column the training file was mapped with.
         (("7", "8"), {"audio": "audio", "text": "text", "narrator": "speaker_id"}, "00"),
     ],
@@ -267,6 +268,35 @@ def test_csm_rows_without_a_speaker_are_speaker_0(csm_trainer, speakers, mapping
     run(len(speakers), speakers = speakers, mapping = mapping)
     assert t.turns == [(role, f"clip {i}") for i, role in enumerate(roles)]
     assert not t.training_progress.warnings
+
+
+@pytest.mark.parametrize("raw, rows_cast", [(True, 2), (False, 3)], ids = ["raw", "audio"])
+def test_csm_copies_a_selection_only_for_raw_clips(csm_trainer, monkeypatch, raw, rows_cast):
+    t, _ = csm_trainer
+    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", lambda *a, **k: _Processor())
+    columns = {"text": ["a", "b", "c"], "source": ["ann", "bob", "cy"]}
+    if raw:
+        columns["audio"] = [{"array": [0.0], "sampling_rate": 24000}] * 3
+    else:
+        columns["audio"] = ["a.wav", "b.wav", "c.wav"]
+    dataset = Dataset.from_dict(columns)
+    if not raw:
+        # A cast only relabels the paths; building the column as Audio() needs torchcodec.
+        dataset = dataset.cast_column("audio", Audio())
+    cast = []
+
+    def cast_column(self, *args, **kwargs):
+        cast.append(self)
+        raise InterruptedError
+
+    monkeypatch.setattr(Dataset, "cast_column", cast_column)
+    with pytest.raises(InterruptedError):
+        t._preprocess_csm_dataset(
+            dataset.select([2, 0]),
+            {"audio": "audio", "text": "text"},
+        )
+    assert cast[0].data.num_rows == rows_cast
+    assert list(cast[0]["text"]) == ["c", "a"]
 
 
 def test_csm_says_that_rows_with_a_named_speaker_are_skipped(csm_trainer):

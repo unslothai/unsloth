@@ -446,6 +446,152 @@ def test_the_lora_scan_names_each_adapter_gguf_for_the_chat_picker(tmp_path, bas
     assert "gguf_adapter" in models_routes.LoRAInfo.model_fields
 
 
+_OFF = [{"id": 0, "scale": 0.0}]
+
+
+def _sides_sent(monkeypatch, real, turns, **request):
+    from .test_gguf_chat_literal_think_tags import _post, _ThinkingGguf
+
+    backend = _ThinkingGguf(real)
+    backend.gguf_lora = real.gguf_lora
+    backend.count_chat_tokens = lambda *args, **kwargs: 12
+    sent = []
+    stream = real._stream_with_retry
+
+    def record(client, url, body, *args, **kwargs):
+        sent.append((body.get("lora"), body.get("cache_prompt")))
+        return stream(client, url, body, *args, **kwargs)
+
+    monkeypatch.setattr(real, "_stream_with_retry", record)
+    for use_adapter in turns:
+        _post(monkeypatch, backend, use_adapter = use_adapter, **request)
+    return sent
+
+
+@pytest.mark.parametrize("build", [None, 12497, 12498])
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_base_reply_runs_without_the_adapter(monkeypatch, tools, build):
+    from .test_gguf_chat_literal_think_tags import _llama_server, _sse
+
+    real = _llama_server(monkeypatch, [_sse({"content": "answer"}), "data: [DONE]\n"])
+    real._gguf_lora_path, real._server_build = "/runs/trained.gguf", build
+    plain = (None, None)
+    cache = None if build == 12498 else False
+    sent = _sides_sent(monkeypatch, real, [None, True, False, True, None], tools = tools)
+    assert sent == [plain, plain, (_OFF, cache), (None, cache), (None, cache)]
+    real._process = object()
+    assert _sides_sent(monkeypatch, real, [True], tools = tools) == [plain]
+    real._gguf_lora_path = None
+    assert _sides_sent(monkeypatch, real, [False], tools = tools) == [plain]
+
+
+@pytest.mark.parametrize(
+    "info, build",
+    [("b13729-7108cc4", 13729), ("b1-7108cc4", None), ("b0-unknown", None), (None, None)],
+)
+def test_the_build_is_read_from_the_running_server(monkeypatch, info, build):
+    real = LlamaCppBackend()
+    real._server_build = 99
+    monkeypatch.setattr(real, "_query_server_props", lambda: {"build_info": info})
+    real._query_server_n_ctx()
+    assert real._server_build == build
+    real._server_build = 99
+    monkeypatch.setattr(real, "_query_server_props", lambda: None)
+    real._query_server_n_ctx()
+    assert real._server_build is None
+
+
+def test_a_build_that_would_ignore_the_scale_is_refused():
+    import routes.inference as inference_routes
+
+    backend = SimpleNamespace(gguf_lora = "trained.gguf", _server_build = 4405)
+    assert inference_routes._gguf_base_model_fields(True, backend) == {}
+    with pytest.raises(inference_routes.HTTPException, match = "unsloth studio update") as refused:
+        inference_routes._gguf_base_model_fields(False, backend)
+    assert refused.value.status_code == 400
+
+
+@pytest.mark.parametrize("lora", [None, _OFF])
+def test_a_spoken_base_reply_runs_without_the_adapter(monkeypatch, lora):
+    import core.inference.llama_cpp as llama_cpp
+
+    real, sent = LlamaCppBackend(), []
+
+    def post(client, url, json):
+        sent.append(json)
+        return SimpleNamespace(status_code = 500, text = "stop here")
+
+    monkeypatch.setattr(llama_cpp.httpx.Client, "post", post)
+    with pytest.raises(RuntimeError, match = "stop here"):
+        real.generate_audio_response("hi", "snac", lora = lora)
+    assert sent[0].get("lora") == lora
+
+
+def test_a_base_reply_keeps_the_adapter_off_through_its_tool_calls(monkeypatch):
+    from .test_no_progress_tool_results import _call, _done, _make_backend, _run, _sse
+
+    sent = []
+    streams = [[_call("a"), _done()], [_call("b"), _done()], [_sse({"content": "Done"}), _done()]]
+    backend = _make_backend(monkeypatch, streams, sent)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *args, **kwargs: "found")
+    _run(backend, max_tool_iterations = 2, lora = _OFF)
+    assert [body.get("lora") for body in sent] == [_OFF] * 3
+    assert "tools" in sent[1] and sent[2].get("tool_choice", "none") == "none"
+
+
+def test_a_base_reply_is_sent_again_without_the_adapter_after_a_server_restart(monkeypatch):
+    import httpx
+
+    from .test_gguf_chat_literal_think_tags import _llama_server, _sse
+
+    real, sent = _llama_server(monkeypatch, [_sse({"content": "hi"}), "data: [DONE]\n"]), []
+    stream = real._stream_with_retry
+
+    def crash_once(client, url, body, *args, **kwargs):
+        sent.append(body.get("lora"))
+        if len(sent) == 1:
+            raise httpx.ConnectError("gone")
+        return stream(client, url, body, *args, **kwargs)
+
+    monkeypatch.setattr(real, "_stream_with_retry", crash_once)
+    monkeypatch.setattr(real, "_respawn_if_dead", lambda: True)
+    list(real.generate_chat_completion([{"role": "user", "content": "hi"}], lora = _OFF))
+    assert sent == [_OFF, _OFF]
+
+
+def test_a_chat_with_base_replies_is_not_kept_for_the_next_load(monkeypatch, tmp_path):
+    from . import test_llama_cpp_slot_resume as slots
+
+    slots._fake_disk(monkeypatch)
+    backend = slots._resume_backend(tmp_path)
+    reply = slots._Resp(200, {"n_saved": 40, "n_written": 100})
+    monkeypatch.setattr(slots.llama_cpp.httpx, "post", lambda *args, **kwargs: reply)
+    assert backend.save_slots_for_resume() is not None
+    backend._base_reply_process = backend._process
+    assert backend.save_slots_for_resume() is None
+
+
+def test_a_base_reply_is_passed_on_to_the_server_without_the_adapter():
+    import routes.inference as inference_routes
+    from models.inference import ChatCompletionRequest
+
+    backend = SimpleNamespace(gguf_lora = "trained.gguf", _process = object(), _server_build = 12497)
+    ask = {"messages": [{"role": "user", "content": "hi"}]}
+
+    def fields(**request):
+        asked = ChatCompletionRequest(**ask, **request)
+        return inference_routes._gguf_base_model_fields(asked.use_adapter, backend)
+
+    assert fields() == fields(use_adapter = True) == {}
+    upstream = object.__new__(inference_routes._LlamaUpstream)
+    upstream._backend, upstream._path = backend, "/v1/chat/completions"
+    assert upstream._with_current_budget({"n": 1}) == {"n": 1}
+    assert fields(use_adapter = False) == {"lora": _OFF}
+    assert upstream._with_current_budget({"lora": _OFF}) == {"lora": _OFF, "cache_prompt": False}
+    assert upstream._with_current_budget({"n": 1}) == {"n": 1, "cache_prompt": False}
+    assert upstream._with_current_budget({"content": "x"}, "/tokenize") == {"content": "x"}
+
+
 def test_the_adapter_only_refusal_points_at_the_chat_picker():
     from utils.models.gguf_lora import missing_base_refusal
 

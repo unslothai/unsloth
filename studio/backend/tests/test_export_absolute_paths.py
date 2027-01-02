@@ -115,6 +115,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, "core.export", core_export)
     monkeypatch.setitem(sys.modules, "core.inference", core_inference)
     core_export.q4nx = _load_module("core.export.q4nx", "core/export/q4nx.py", monkeypatch)
+    _load_module("core.export.embedding", "core/export/embedding.py", monkeypatch)
     core_export.decision = _load_module(
         "core.export.decision", "core/export/decision.py", monkeypatch
     )
@@ -199,6 +200,13 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "utils.models.model_config",
         utils_model_config,
     )
+    utils_checkpoints = types.ModuleType("utils.models.checkpoints")
+    utils_checkpoints.TRAINING_PRECISION_KEYS = (
+        "unsloth_training_method",
+        "unsloth_load_in_4bit",
+    )
+    utils_checkpoints.with_run_precision = lambda _folder, config: config
+    monkeypatch.setitem(sys.modules, "utils.models.checkpoints", utils_checkpoints)
 
     models_pkg = types.ModuleType("models")
     models_pkg.__path__ = []

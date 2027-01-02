@@ -8,12 +8,18 @@ import { useCallback, useMemo } from "react";
 import { type MediaGgufHost, vulkanMediaCardGb } from "../model-picker/components/model-selector/leading-gguf";
 import { loadScopedGpu, withMediaLoadRam } from "../model-picker/components/model-selector/recommended-fit";
 
-export function useMediaGgufHost(card?: number | null): (repoId: string) => MediaGgufHost {
+export function useVulkanMediaCardGb(): number | undefined {
   const gpu = useGpuInfo();
   const vulkanGpu = useInferenceGpuInfo();
   const isMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
+  return vulkanMediaCardGb(gpu, vulkanGpu, isMac);
+}
+
+export function useMediaGgufHost(card?: number | null): (repoId: string) => MediaGgufHost {
+  const gpu = useGpuInfo();
+  const isMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
   const on = useMemo(() => loadScopedGpu(withMediaLoadRam(gpuOnCard(gpu, card)), true), [gpu, card]);
-  const vulkanCardGb = vulkanMediaCardGb(gpu, vulkanGpu, isMac);
+  const vulkanCardGb = useVulkanMediaCardGb();
   return useCallback(
     (repoId) => ({
       gpuGb: on.available ? on.memoryTotalGb : 0,
