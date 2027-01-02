@@ -39,7 +39,8 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let attentionRequested = false;
 
 // Desktop: a browser page in its own webview takes the focus from this document while the window
-// keeps it. The window's focus events cover both; its isFocused() misses the page on Windows.
+// keeps it. Tauri reports no window focus loss for that, on Windows either, where it tracks which
+// of the window's webviews has the focus (tauri-runtime-wry, add_focus_change_listeners).
 let desktopWindowFocused = false;
 
 if (isTauri && typeof document !== "undefined") {
