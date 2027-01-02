@@ -66,6 +66,14 @@ def test_unicode_separators_stay_inside_their_line(separator, newline):
         assert json.loads(lines[0][6:])["choices"][0]["delta"]["content"] == content
 
 
+def test_only_one_leading_bom_is_ignored_even_across_byte_chunks():
+    event = _event("a\ufeffb")
+    stream = _Chunks([b"\xef", b"\xbb", b"\xbf", event.encode(), b"\r\n\r\n"])
+    response = httpx.Response(200, stream = stream)
+    assert asyncio.run(_collect(aiter_sse_lines(response))) == [event, ""]
+    assert _lines(["\ufeff\ufeffdata: x\n\ufeffdata: y"]) == ["\ufeffdata: x", "\ufeffdata: y"]
+
+
 def test_a_held_cr_ends_its_line_when_the_next_chunk_arrives():
     seen_before_last = []
 
