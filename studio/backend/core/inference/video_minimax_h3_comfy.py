@@ -90,7 +90,7 @@ def h3_comfy_task(filename: Optional[str]) -> str:
 
 
 def h3_comfy_fixed_task(filename: Optional[str]) -> Optional[str]:
-    """None unless the name has exactly one task (both share layers), so the load's own choice counts."""
+    """None unless the name has exactly one task (both share layers)."""
     name = os.path.basename(str(filename or "")).lower()
     named = [task for task in ("fl2va", "ref2va") if task in name]
     return named[0] if len(named) == 1 else None

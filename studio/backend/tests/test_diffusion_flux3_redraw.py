@@ -98,7 +98,6 @@ class _Words(torch.nn.Identity):
 
 @pytest.fixture(scope = "module", params = ["distilled", "base"])
 def wordless(request):
-    """The real pipeline with a tiny transformer and VAE; no text model, so nothing comes from the Hub."""
     from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler
     from diffusers import Flux3Transformer2DModel
 
