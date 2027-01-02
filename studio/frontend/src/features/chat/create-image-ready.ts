@@ -9,7 +9,7 @@ import {
 } from "@/features/images/api";
 import { notifyModelEjected } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
-import { getFullAccessAllowed } from "@/features/auth/login-client";
+import { isOnlyAccount } from "@/features/auth/login-client";
 import { isAccountOwner } from "@/features/auth/account-session";
 import { localMediaReadyFromStatus, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
@@ -45,8 +45,9 @@ export function turnOnCreateImage(): void {
   if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
 }
 
+/** The server refuses to swap models for one chat while other accounts exist. */
 export function localCreateImageSwapAllowed(): boolean {
-  return isAccountOwner() && getFullAccessAllowed();
+  return isAccountOwner() && isOnlyAccount();
 }
 
 export function connectedGeneratorForTurn(): string | null {

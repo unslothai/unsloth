@@ -94,19 +94,34 @@ test("leaving Full access in that chat is saved too", async () => {
   assert.equal(restarted().bypassPermissions, false);
 });
 
-test("a saved chat Full access is not restored on an install with other accounts", async () => {
+test("the owner's saved chat Full access is restored however many accounts there are", async () => {
   threadRows.reset();
   threadRows.rows.set(CHAT, { permissionMode: "auto", fullAccess: true });
   try {
-    setLoginMode("multi");
+    setLoginMode("multi", false);
     const state = await start("saved-grant-multi");
+    open(state, CHAT);
+    assert.equal(state().permissionMode, "full");
+    await settle();
+    assert.equal(threadRows.rows.get(CHAT)?.fullAccess, true);
+  } finally {
+    setLoginMode("single", true);
+  }
+});
+
+test("a saved chat Full access is not restored for another account", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "auto", fullAccess: true });
+  try {
+    browser.store.set("unsloth.browser-account.v1", "account:a1:alice");
+    const state = await start("saved-grant-managed");
     open(state, CHAT);
     assert.equal(state().permissionMode, "auto");
     assert.equal(state().bypassPermissions, false);
     await settle();
     assert.equal(threadRows.rows.get(CHAT)?.fullAccess, false, "the saved copy is cleared");
   } finally {
-    setLoginMode("single", true);
+    browser.store.delete("unsloth.browser-account.v1");
   }
 });
 

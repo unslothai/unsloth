@@ -811,7 +811,7 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   );
   assert.match(adapter, /if \(createImageGenerator\) \{[\s\S]{0,250}?requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, askBeforePaid, build\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
-  assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
+  assert.match(ready, /return isAccountOwner\(\) && isOnlyAccount\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\), null, pick\.fullModel \? "full"/);

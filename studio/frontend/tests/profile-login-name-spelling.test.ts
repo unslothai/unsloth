@@ -19,7 +19,7 @@ const { OWNER_USERNAME } = loadWithStubs<{ OWNER_USERNAME: string }>(
     react: { useEffect: () => {}, useSyncExternalStore: () => undefined },
     "./login-client": {
       ensureLoginMode: () => {},
-      getFullAccessAllowed: () => true,
+      isOnlyAccount: () => true,
       getLoginMode: () => "single",
       subscribeLoginMode: () => () => {},
     },

@@ -129,6 +129,10 @@ export function browserAccountKey(
   return isOwnerAccount(account) ? "owner" : (account.accountId ?? account.username);
 }
 
+export function isOwnerBrowser(storage?: Pick<Storage, "getItem"> | null): boolean {
+  return browserAccountKey(storage) === "owner";
+}
+
 export function accountDatabaseName(
   name: string,
   storage: Pick<Storage, "getItem"> | null = typeof window === "undefined"
@@ -177,7 +181,7 @@ export function sameBrowserAccount(
   );
 }
 
-export function resetFullAccessForMultiUser(storage: Storage): void {
+export function resetFullAccess(storage: Storage): void {
   if (storage.getItem("unsloth_chat_permission_mode") === "full") {
     storage.setItem("unsloth_chat_permission_mode", "auto");
   }

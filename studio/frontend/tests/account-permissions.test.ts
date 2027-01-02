@@ -32,7 +32,7 @@ function permissionUi(
   }>(new URL("../src/features/auth/account-session.ts", import.meta.url), {
     react: { useSyncExternalStore: (_subscribe: unknown, snapshot: () => boolean) => snapshot() },
     "./login-client": {
-      getFullAccessAllowed: () => loginMode !== "multi",
+      isOnlyAccount: () => loginMode !== "multi",
     },
     "./session": {
       getAuthToken: () => `e30.${Buffer.from(JSON.stringify({
