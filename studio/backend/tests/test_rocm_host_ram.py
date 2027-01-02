@@ -17,6 +17,8 @@ from core.inference import (  # noqa: E402
     diffusion,
     diffusion_component_sizes as sizes,
     diffusion_families,
+    diffusion_fp16_guard,
+    diffusion_fp16_variant,
     diffusion_memory,
     diffusion_small_host,
     diffusion_transformer_quant as tq,
@@ -43,6 +45,8 @@ def pc(monkeypatch):
     monkeypatch.delenv("UNSLOTH_STUDIO_ROCM_BF16", raising = False)
     monkeypatch.setattr(diffusion_families, "family_selectable", lambda _fam: True)
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
+    # Read from the installed diffusers; without it these models need twice the RAM.
+    monkeypatch.setattr(diffusion_fp16_guard, "_recipe_supported", lambda _fam, _recipe: True)
 
     def build(
         ram_gib: int,
@@ -283,6 +287,7 @@ def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo
 def test_a_folder_with_fp16_files_is_not_refused(pc, zimage_repo, monkeypatch):
     """The load reads the .fp16 files as stored and converts nothing."""
     pc(16)
+    monkeypatch.setattr(diffusion_fp16_variant, "_class_pins_fp32", lambda *_a: False)
     assert _before(str(zimage_repo)) is not None
     vae, denoiser = (
         zimage_repo / f"{part}/diffusion_pytorch_model.fp16.safetensors"
