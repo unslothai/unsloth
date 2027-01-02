@@ -31,7 +31,7 @@ from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
-from . import media_load_ids
+from . import hub_reachability, media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
 from .diffusion_load_stop import raise_if_load_stopped
@@ -4592,7 +4592,8 @@ def _hub_files(
         allow_patterns = list(patterns),
         token = hf_token,
         cache_dir = cache_dir,
-        local_files_only = local_files_only,
+        # Its first question has no timeout.
+        local_files_only = local_files_only or hub_reachability.hub_unreachable(),
         max_workers = 8,
         **pinned_revision_kwargs(repo_id),
     )
@@ -4613,6 +4614,31 @@ def dense_dit_cached(root: Path) -> bool:
     except Exception:  # noqa: BLE001 - unreadable counts as missing
         return False
     return bool(shards) and all(path.is_file() for path in set(shards.values()))
+
+
+def files_here(repo_id: str, dit_scheme: Optional[str], te_scheme: Optional[str]) -> bool:
+    """Whether the DiT and the encoder are on this computer, the hosted files or the 16-bit ones."""
+    from .diffusion_families import (
+        detect_family,
+        family_prequant_filename,
+        family_prequant_repo,
+        mirror_repo,
+    )
+    from .files_not_here import _copies, full_encoders_here
+    from .video_minimax_h3_te import h3_te_quant_filename, h3_te_quant_source
+
+    def hosted(repo: Optional[str], name: Optional[str]) -> bool:
+        return bool(repo and name) and any((copy / name).is_file() for copy in _copies((repo,)))
+
+    fam = detect_family(repo_id) or detect_family("", override = H3_IMAGE_FAMILY_NAME)
+    bases = (repo_id, mirror_repo(repo_id))
+    dit = dit_scheme and hosted(
+        family_prequant_repo(fam, dit_scheme, repo_id), family_prequant_filename(fam, dit_scheme)
+    )
+    te = te_scheme and hosted(h3_te_quant_source(te_scheme), h3_te_quant_filename(te_scheme))
+    return bool(
+        (dit or any(map(dense_dit_cached, _copies(bases)))) and (te or full_encoders_here(bases))
+    )
 
 
 def _native_layout(root: Path, native: str, converted: str) -> bool:
@@ -5833,7 +5859,9 @@ def hosted_prequant_available(
     cache_dir: Optional[str],
     local_files_only: bool,
 ) -> bool:
-    """A failed lookup reads as absent, so the load quantizes on the fly instead of failing."""
+    """A failed lookup reads as absent, so the load quantizes on the fly instead of failing.
+
+    Without an answer a load that lacks the files stops instead (``hub_reachability.stop_if_silent``)."""
     if not filename:
         return False
     try:
@@ -5844,7 +5872,12 @@ def hosted_prequant_available(
         pass
     if local_files_only:
         return False
-    return _hub_file_exists(repo, filename, hf_token)
+    try:
+        return hub_reachability.ask_patiently(
+            lambda: _hub_file_exists(repo, filename, hf_token), repo
+        )
+    except Exception:  # noqa: BLE001 - no answer
+        return False
 
 
 @functools.lru_cache(maxsize = 32)
@@ -5852,7 +5885,9 @@ def _hub_file_exists(repo: str, filename: str, hf_token: Optional[str]) -> bool:
     try:
         from huggingface_hub import file_exists
         return bool(file_exists(repo, filename, token = hf_token))
-    except Exception:  # noqa: BLE001 - offline / gated / not yet created: quantize on the fly
+    except Exception as exc:  # noqa: BLE001 - gated / not yet created: quantize on the fly
+        if hub_reachability.hub_unanswered(exc):
+            raise  # not remembered
         return False
 
 
@@ -7912,7 +7947,6 @@ def stage_minimax_h3_image_downloads(
     import torch
     from huggingface_hub import HfApi
 
-    from . import hub_reachability
     from .diffusion_download_pool import download_workers, run_downloads
     from .diffusion_families import detect_family, family_prequant_filename, family_prequant_repo
     from .diffusion_precision import torchao_quantize_importable
@@ -7959,6 +7993,7 @@ def stage_minimax_h3_image_downloads(
     except Exception as exc:  # noqa: BLE001
         if _is_download_cancelled(exc, active_cancel):
             raise
+        hub_reachability.stop_if_silent()
         return None
 
     def _announce(cb: Optional[Callable], arg: Any) -> None:
@@ -8088,6 +8123,7 @@ def stage_minimax_h3_image_downloads(
         ):
             _announce(on_dit_source, scheme)
             dit_entries.append((dit_repo, dit_file))
+    hub_reachability.stop_if_silent()
     base_patterns = list(H3_IMAGE_BASE_PATTERNS)
     if include_dit and not dit_entries:
         if loras and scheme in QUANT_SCHEMES and not torchao_quantize_importable():
@@ -8120,6 +8156,7 @@ def stage_minimax_h3_image_downloads(
             except Exception as exc:  # noqa: BLE001
                 if _is_download_cancelled(exc, active_cancel):
                     raise
+                hub_reachability.stop_if_silent()
 
     matched_base = [
         name
@@ -8128,21 +8165,36 @@ def stage_minimax_h3_image_downloads(
     ]
     matched_base.sort(key = lambda n: (not n.endswith(".safetensors"), -base_listing.get(n, 0), n))
 
-    def _fetch_optional(entry: tuple[str, str], ev: _threading.Event) -> Optional[str]:
-        t_repo, t_file = entry
-        try:
-            return hf_hub_download_with_xet_fallback(
-                t_repo,
-                t_file,
+    def _fetch(
+        repo: str,
+        name: str,
+        ev: _threading.Event,
+        revision: Optional[str] = None,
+    ) -> str:
+        return hub_reachability.ask_patiently(
+            lambda: hf_hub_download_with_xet_fallback(
+                repo,
+                name,
                 hf_token,
                 cache_dir = cache_dir,
+                **({"revision": revision} if revision else {}),
                 cancel_event = ev,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
-            )
+            ),
+            repo,
+            unanswered = hub_reachability.download_unanswered,
+            cancel = ev,
+        )
+
+    def _fetch_optional(entry: tuple[str, str], ev: _threading.Event) -> Optional[str]:
+        t_repo, t_file = entry
+        try:
+            return _fetch(t_repo, t_file, ev)
         except Exception as exc:  # noqa: BLE001
             if _is_download_cancelled(exc, ev, active_cancel):
                 raise
+            hub_reachability.stop_if_silent()
             logger.warning(
                 "diffusion.minimax_h3_image: pre-stage fetch %s/%s failed (%s)",
                 t_repo,
@@ -8152,17 +8204,7 @@ def stage_minimax_h3_image_downloads(
             return None
 
     def _fetch_base(rfilename: str, ev: _threading.Event) -> tuple[str, str]:
-        local = hf_hub_download_with_xet_fallback(
-            repo_id,
-            rfilename,
-            hf_token,
-            cache_dir = cache_dir,
-            revision = base_revision,
-            cancel_event = ev,
-            reuse_other_cache_root = True,
-            local_files_only = local_files_only,
-        )
-        return rfilename, local
+        return rfilename, _fetch(repo_id, rfilename, ev, base_revision)
 
     dit_tasks = [functools.partial(_fetch_optional, entry) for entry in dit_entries]
     te_tasks = [functools.partial(_fetch_optional, entry) for entry in (*te_primary, *te_aux)]

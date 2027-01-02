@@ -137,6 +137,7 @@ from .diffusion_compat import (
     klein_base_for_pick,
     assert_flux3_pick_compatible,
     assert_pick_is_not_speech,
+    _local_gguf_path,
     flux2_pick_mismatch,
     flux3_pick_mismatch,
     single_file_pick_refusal,
@@ -10315,6 +10316,9 @@ class DiffusionBackend:
             if kind == "pipeline":
                 base = kwargs["repo_id"]
             else:
+                # Without the card of a fine-tune its other files would come from the family's default model.
+                checkpoint = _local_gguf_path(kwargs["repo_id"], kwargs.get("gguf_filename") or "")
+                hub_reachability.needs_answer_unless(lambda: checkpoint is not None, cancel_event)
                 base = _resolve_base_repo(
                     kwargs["repo_id"],
                     kwargs.get("base_repo"),
@@ -10322,6 +10326,7 @@ class DiffusionBackend:
                     kwargs.get("hf_token"),
                     kwargs.get("gguf_filename"),
                 )
+                hub_reachability.stop_if_silent()
                 # Keep the checkpoint's own base (klein 9B KV): base_repo becomes the companion base below.
                 checkpoint_base = _checkpoint_base_of(
                     kwargs["repo_id"], kwargs.get("base_repo"), kwargs.get("gguf_filename")
@@ -10355,7 +10360,8 @@ class DiffusionBackend:
                         kwargs.get("text_encoder_quant"),
                     )
                 )
-                self._claim_h3_image_progress(kwargs, base, fam, token)
+                self._claim_h3_image_progress(kwargs, base, fam, token, cancel_event)
+                hub_reachability.stop_if_silent()
                 cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
                 try:
                     take_damaged_file_notice()  # one left by a failed attempt
@@ -11444,7 +11450,12 @@ class DiffusionBackend:
         return tuple(planned.values()), keys
 
     def _claim_h3_image_progress(
-        self, kwargs: dict[str, Any], base: str, fam: Any, token: Any
+        self,
+        kwargs: dict[str, Any],
+        base: str,
+        fam: Any,
+        token: Any,
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
         if not base or _is_local_path(base) or kwargs.get("local_files_only"):
             return
@@ -11459,6 +11470,10 @@ class DiffusionBackend:
             kwargs.get("loras"),
             hf_token,
         )
+        from .diffusion_minimax_h3_image import files_here, h3_image_te_scheme
+
+        here = files_here(base, planned_scheme, h3_image_te_scheme(te_quant))
+        hub_reachability.needs_answer_unless(lambda: here, cancel_event)
         current = {"scheme": planned_scheme, "te": True, "te_quant": te_quant}
 
         def publish(
@@ -12857,6 +12872,8 @@ class DiffusionBackend:
             # Unrecognised GGUF: raising would 500 the picker route, which asks for a plan on every hub pick.
             return {"entries": [], "total_bytes": 0, "required_bytes": 0, "checkpoint_bytes": 0}
         else:
+            checkpoint = _local_gguf_path(repo_id, gguf_filename or "")
+            hub_reachability.needs_answer_unless(lambda: checkpoint is not None)
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
         load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
         load_base = load_base or base
@@ -19010,6 +19027,7 @@ class DiffusionBackend:
             ):
                 raise
             self._raise_if_load_cancelled(load_token)
+            hub_reachability.stop_if_silent()
             logger.warning(
                 "diffusion.minimax_h3_image: pre-lock staging failed (%r); fetching inside the load",
                 exc,

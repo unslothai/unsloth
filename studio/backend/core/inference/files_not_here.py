@@ -122,13 +122,14 @@ def copy_is_whole(
 
 
 def full_encoders_here(repos: Iterable[Optional[str]]) -> bool:
-    from .diffusion_families import _json_dict, _local_pipeline_component_is_complete
+    from .diffusion_families import _json_dict, _local_pipeline_component_is_complete, mirror_repo
 
     def whole(copy: Path, name: str, spec: list) -> bool:
         source = spec[2] if len(spec) > 2 and isinstance(spec[2], dict) else {}
         folders = [copy / name]
         if source.get("pretrained_model_name_or_path"):
-            other = _copies((source["pretrained_model_name_or_path"],))
+            repo = source["pretrained_model_name_or_path"]
+            other = _copies((repo, mirror_repo(repo)))
             folders += [folder / (source.get("subfolder") or "") for folder in other]
         return any(_local_pipeline_component_is_complete(f, *spec[:2], False) for f in folders)
 

@@ -77,6 +77,11 @@ REPOS = {
         vae = "AutoencoderKLWan",
     ),
 }
+# A fine-tune whose name does not tell which of the two klein sizes it is.
+TUNE, TUNE_BASE = "Granddyser/biglove-klein2", "unsloth/FLUX.2-klein-base-9B"
+REPOS[TUNE] = {"bigLove_klein2.gguf": "x"}
+REPOS[TUNE_BASE] = REPOS[KLEIN]
+CARDS = {TUNE: {"base_model": "black-forest-labs/FLUX.2-klein-base-9B"}}
 WAN_FILES = {
     "Wan2.2-TI2V-5B-INT8.pt": "x",
     "Wan2.2-TI2V-5B-text_encoder-FP8.safetensors": "x",
@@ -107,7 +112,9 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (0.0,) * 5, raising = False)
     monkeypatch.setattr(diffusion_te_prequant, "_confirmed_cache", {})
     hub_reachability.note_hub_success()
-    state = types.SimpleNamespace(listings = {}, files = {}, asked = [], listed = [], fetched = [])
+    state = types.SimpleNamespace(
+        listings = {}, files = {}, asked = [], listed = [], fetched = [], repos = set()
+    )
 
     def fails(table, key):
         status, times = table.get(key, (0, 0))
@@ -135,7 +142,7 @@ def hub(tmp_path, monkeypatch):
             for name, text in REPOS[repo].items()
         ]
         return types.SimpleNamespace(
-            id = repo, sha = COMMIT, siblings = siblings, gated = False, cardData = None
+            id = repo, sha = COMMIT, siblings = siblings, gated = False, cardData = CARDS.get(repo)
         )
 
     def fetch(
@@ -145,6 +152,7 @@ def hub(tmp_path, monkeypatch):
         **_kw,
     ):
         state.asked.append(name)
+        state.repos.add(repo)
         cached = put(repo, []) / name
         if cached.is_file():
             return str(cached)
@@ -302,6 +310,34 @@ def test_a_file_that_is_refused_keeps_the_16_bit_way(
     told, error = _load(monkeypatch, repo, **settings)
     assert told is not None and error is None and DIT in hub.asked
     assert hub.listed.count(hosted) <= 2
+
+
+@pytest.mark.parametrize("silent", [0, 3, 10_000])
+def test_a_fine_tune_gets_the_files_of_its_own_base(hub, card, monkeypatch, silent):
+    hub.listings[TUNE] = (503, silent)
+    tune = {"gguf_filename": "bigLove_klein2.gguf", "family_override": "flux.2-klein"}
+    told, error = _load(monkeypatch, TUNE, **tune)
+    assert (told is None) is bool(error) is (silent > 5)
+    assert told is None or told["base_repo"] == CARDS[TUNE]["base_model"]
+    assert hub.repos <= {TUNE, TUNE_BASE} and KLEIN not in hub.listed
+
+
+def test_a_fine_tune_on_the_disk_needs_no_card(hub, card, monkeypatch):
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (600.0,) * 5, raising = False)
+    hub.put(TUNE, REPOS[TUNE])
+    hub.listings = dict.fromkeys(REPOS, (503, 10_000))
+    _load(monkeypatch, TUNE, gguf_filename = "bigLove_klein2.gguf", family_override = "flux.2-klein")
+
+
+def test_an_unread_gguf_header_is_read_again(monkeypatch):
+    from core.inference import diffusion_compat as compat
+
+    widths = [None, 4096]
+    monkeypatch.setattr(compat, "_INNER_DIM_CACHE", {})
+    monkeypatch.setattr(compat, "_read_gguf_header", lambda *a, **k: b"")
+    monkeypatch.setattr(compat, "gguf_flux2_inner_dim_from_header", lambda _h: widths.pop(0))
+    pick = TUNE, "bigLove_klein2.gguf"
+    assert [compat.flux2_inner_dim_for_pick(*pick) for _ in range(2)] == [None, 4096]
 
 
 def test_an_fp8_pick_is_asked_for_again(hub, card, monkeypatch):
