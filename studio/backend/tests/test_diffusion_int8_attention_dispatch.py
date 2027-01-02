@@ -903,10 +903,10 @@ def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
         ("WanTransformer3DModel", False),
     ],
 )
-def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
+def test_rocm_shipped_table_routes_on_r9700(monkeypatch, name, routes):
     from diffusers import WanTransformer3DModel
 
-    dits = [_wan_dit(), _wan_dit()]
+    dits = [_wan_dit(), _wan_dit(), _wan_dit()]
     for dit in dits:
         dit.__class__ = type(name, (WanTransformer3DModel,), {})
     seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
@@ -916,7 +916,10 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
     assert bool(seen) == routes and all(s["timed"] for s in seen)
     seen.clear()
     monkeypatch.setattr(D.sys, "platform", "win32")
-    assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
+    assert D.install(_Pipe(dits[1]), _TARGET) == (4 if routes else 0)
+    seen.clear()
+    monkeypatch.setenv(D.ROCM_WINDOWS_CARDS_ENV, "0")
+    assert D.install(_Pipe(dits[2]), _TARGET) == 0 and not seen
 
 
 @pytest.mark.parametrize("arch, dense", [("gfx1151", 0), ("gfx1201", 4)])

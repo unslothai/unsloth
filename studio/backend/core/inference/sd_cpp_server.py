@@ -105,6 +105,10 @@ _TERMINAL_CANCELLED = "cancelled"
 # Grace for the best-effort native cancel; uncapped, a lost cancel holds the generate lock.
 _CANCEL_GRACE_S = 5.0
 _CRASH_EXIT_WAIT_S = 3.0
+# Without any progress. Windows takes about a second per 8 GB to end a process.
+_LOST_CLIP_LIMIT_S = 60.0
+_LOST_CLIP_PAUSE_S = 0.5
+_CLIP_PIECE_BYTES = 4 << 20
 
 
 _LOG_WAKE_FLOOR_S = 0.02
@@ -1025,16 +1029,59 @@ class SdCppServer:
         media_url = result.get("media_url") if isinstance(result, dict) else None
         if not isinstance(media_url, str) or not media_url.startswith("/sdcpp/v1/jobs/"):
             return self._decode_video(job)
-        try:
-            resp = self._client.get(f"{self.base_url}{media_url}", timeout = 300.0)
-        except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
-            raise RuntimeError(f"sd-server video download failed: {exc}") from exc
         expected = result.get("media_size")
+        url = f"{self.base_url}{media_url}"
+        try:
+            resp = self._client.get(url, timeout = 300.0)
+        except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
+            if not isinstance(exc, httpx.TimeoutException):
+                video = self._fetch_lost_video(url, expected, exc)
+                if video is not None:
+                    return video
+            # No log lines: callers would act on an out of memory this finished job recovered from.
+            raise RuntimeError(self._died_message("video download", exc, ())) from exc
         if resp.status_code != 200 or (isinstance(expected, int) and len(resp.content) != expected):
             raise RuntimeError(
                 f"sd-server video download failed (HTTP {resp.status_code}, {len(resp.content)} bytes)."
             )
         return resp.content
+
+    def _fetch_lost_video(self, url: str, size: Any, lost: Exception) -> Optional[bytes]:
+        """The engine keeps a finished clip, and a PC short of RAM can lose only the connection.
+
+        None once the engine has ended, or after a while without progress.
+        """
+        logger.warning("sd_cpp_server.video_download_again: in pieces, after %s", lost)
+        video = bytearray()
+        end = time.monotonic() + _LOST_CLIP_LIMIT_S
+        while self.is_alive() and not self._stopped and time.monotonic() < end:
+            piece = self._fetch_piece(url, len(video), size) if isinstance(size, int) else b""
+            # An engine that knows no pieces starts at the beginning each time.
+            if not piece or (video and piece[:64] == video[:64]):
+                time.sleep(_LOST_CLIP_PAUSE_S)
+                continue
+            video += piece
+            if len(video) == size:
+                return bytes(video)
+            end = time.monotonic() + _LOST_CLIP_LIMIT_S
+        return None
+
+    def _fetch_piece(self, url: str, start: int, size: int) -> bytes:
+        stop = min(start + _CLIP_PIECE_BYTES, size)
+        piece = bytearray()
+        try:
+            with self._client.stream(
+                "GET", url, headers = {"Range": f"bytes={start}-{stop - 1}"}, timeout = 30.0
+            ) as resp:
+                # sd-server announces the whole clip (HTTP 200) but sends only the piece.
+                if resp.status_code in (200, 206):
+                    for chunk in resp.iter_raw():
+                        piece += chunk
+                        if len(piece) >= stop - start:
+                            return bytes(piece[: stop - start])
+        except (*_TRANSPORT_ERRORS, httpx.TimeoutException):
+            pass
+        return b""
 
     @staticmethod
     def _decode_video(job: dict[str, Any]) -> bytes:
@@ -1106,8 +1153,13 @@ class SdCppServer:
         while self.is_alive() and not self._stopped and time.monotonic() < end:
             time.sleep(0.05)
 
-    def _died_message(self, where: str, exc: Optional[Exception]) -> str:
-        tail = _diagnostic_tail(self._tail)
+    def _died_message(
+        self,
+        where: str,
+        exc: Optional[Exception],
+        lines: Any = None,
+    ) -> str:
+        tail = _diagnostic_tail(self._tail if lines is None else lines)
         base = f"sd-server connection lost during {where}"
         if not self.is_alive():
             code = None if self._process is None else self._process.returncode

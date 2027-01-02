@@ -824,6 +824,31 @@ def test_what_tools_fill_is_neither_listed_nor_offered(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        # Firefox, Chrome and Edge on Windows: below the home folder, or LOCALAPPDATA in full access.
+        ["AppData/Roaming/Mozilla/Firefox/profiles.ini", "AppData/Local/Mozilla/x/cache2/index"],
+        ["Google/Chrome/User Data/Local State", "Google/Chrome/User Data/Default/Web Data"],
+        ["Library/Application Support/Firefox/Crash Reports/crash_helper.log"],
+        # A profile of its own, as Selenium makes one, or --user-data-dir.
+        ["unsloth-tmp/rust_mozprofileX/compatibility.ini", "unsloth-tmp/rust_mozprofileX/a/b"],
+        ["tools/profile/Last Version", "tools/profile/Default/Extensions/a/b/c/manifest.json"],
+        # Beside it: Chrome's scratch files, Edge's log, Selenium's list of drivers.
+        ["unsloth-tmp/021b2458.tmp", "unsloth-tmp/cv_debug.log", "se-metadata.json"],
+    ],
+)
+def test_a_browser_the_model_starts_leaves_no_rows(tmp_path, monkeypatch, files):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_browser1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    own = ["AppData/notes.md", "Google/plan.tmp", "a/b/c/d/e/report.md", "unsloth-tmp/plot.png"]
+    _write(workdir, *own, *files)
+    assert sorted(_offered(tools, workdir, before)) == own
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == own
+    assert sorted(tools._history_walk(str(workdir))[0]) == own[:-1]
+
+
 def test_files_written_before_a_timeout_are_still_reported(tmp_path, monkeypatch):
     tools = _shared_setup_1(monkeypatch, tmp_path)
     result = tools._bash_exec(
