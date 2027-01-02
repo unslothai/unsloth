@@ -51,6 +51,7 @@ _TABLE_ROUNDING_MIB = 64
 
 # (Q4_K_M, default, BF16 if larger) where the quant can be chosen, else one size.
 _ENGINE_ENCODER_MIB = {
+    "chroma": (9083,),
     "flux.1": (9318,),
     "flux.1-kontext": (9318,),
     "flux.2-dev": (13670, 23894, 44969),
