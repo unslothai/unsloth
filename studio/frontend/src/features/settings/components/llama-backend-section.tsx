@@ -39,6 +39,7 @@ const UNSUPPORTED_REASONS: Record<string, TranslationKey> = {
   local_link: "settings.resources.llamaBackend.unsupported.localLink",
   source_build: "settings.resources.llamaBackend.unsupported.sourceBuild",
   no_install_dir: "settings.resources.llamaBackend.unsupported.notInstalled",
+  portable: "settings.resources.llamaBackend.unsupported.portable",
   custom_path: "settings.resources.llamaBackend.unsupported.customPath",
   unresolved: "settings.resources.llamaBackend.unsupported.unresolved",
   update_checks_disabled: "settings.resources.llamaBackend.unsupported.updateChecksDisabled",

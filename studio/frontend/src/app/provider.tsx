@@ -65,7 +65,7 @@ import {
 import { type BackendStatus, useTauriBackend } from "@/hooks/use-tauri-backend";
 import { useTauriUpdate } from "@/hooks/use-tauri-update";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { isTauri } from "@/lib/api-base";
+import { isPortableDesktop, isTauri } from "@/lib/api-base";
 import {
   getDesktopFullscreen,
   subscribeDesktopFullscreen,
@@ -648,6 +648,7 @@ function TauriUpdateLayer({
         zIndex: Z_LAYER.OVERLAY_STACK,
       }}
     >
+      <WebUpdateBanner positioned={false} enabled={isPortableDesktop} />
       <UpdateBanner
         open={update.cardOpen}
         info={update.info}
@@ -1159,7 +1160,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
 
   // Over the shell, not instead of it: a declined quit must not remount the tree.
   const content = (
-    <TauriRepairContext.Provider value={repairController}>
+    <TauriRepairContext.Provider value={isPortableDesktop ? null : repairController}>
       {shell}
       {closing && <ClosingScreen />}
     </TauriRepairContext.Provider>

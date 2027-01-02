@@ -3,6 +3,7 @@
 
 import { useNotificationGate } from "@/hooks/use-notification-frequency";
 import type { TauriUpdateController } from "@/hooks/use-tauri-update";
+import { isPortableDesktop } from "@/lib/api-base";
 import { createContext, useContext } from "react";
 
 export type DesktopUpdate = TauriUpdateController & {
@@ -30,6 +31,8 @@ export function useDesktopUpdate(update: TauriUpdateController): DesktopUpdate {
 
 export const TauriUpdateContext = createContext<DesktopUpdate | null>(null);
 
+/** Null in a portable build, which is not updated by the desktop app's own updater. */
 export function useTauriUpdateController(): DesktopUpdate | null {
-  return useContext(TauriUpdateContext);
+  const update = useContext(TauriUpdateContext);
+  return isPortableDesktop ? null : update;
 }

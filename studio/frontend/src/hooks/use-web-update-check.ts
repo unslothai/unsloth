@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getAuthToken } from "@/features/auth";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, isPortableDesktop, isTauri } from "@/lib/api-base";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 
@@ -30,7 +30,7 @@ type ApiObject = Record<string, unknown>;
 export interface WebUpdateStatus {
   currentVersion: string;
   latestVersion: string;
-  installSource: "pypi";
+  installSource: "pypi" | "portable";
   checkedAt: string;
 }
 
@@ -57,10 +57,11 @@ function toDisplayableUpdateStatus(value: unknown): WebUpdateStatus | null {
   const latestVersion = stringField(status, LATEST_VERSION_KEY);
   const currentVersion = stringField(status, CURRENT_VERSION_KEY);
   const checkedAt = stringField(status, CHECKED_AT_KEY);
+  const installSource = status[INSTALL_SOURCE_KEY];
   if (
     status[CAN_SHOW_KEY] !== true ||
     status[UPDATE_AVAILABLE_KEY] !== true ||
-    status[INSTALL_SOURCE_KEY] !== "pypi" ||
+    (installSource !== "pypi" && installSource !== "portable") ||
     !latestVersion ||
     !currentVersion ||
     !checkedAt
@@ -71,7 +72,7 @@ function toDisplayableUpdateStatus(value: unknown): WebUpdateStatus | null {
   return {
     currentVersion,
     latestVersion,
-    installSource: "pypi",
+    installSource,
     checkedAt,
   };
 }
@@ -118,6 +119,9 @@ async function fetchDisplayableUpdateStatus(): Promise<WebUpdateStatus | null> {
   return toDisplayableUpdateStatus(await res.json());
 }
 
+// The other desktop builds have an updater of their own.
+const HAS_WEB_UPDATES = !isTauri || isPortableDesktop;
+
 export function useWebUpdateCheck({
   enabled = true,
   delayMs = WEB_UPDATE_CHECK_DELAY_MS,
@@ -125,7 +129,7 @@ export function useWebUpdateCheck({
   const [status, setStatus] = useState<WebUpdateStatus | null>(null);
 
   useEffect(() => {
-    if (isTauri || !enabled || !getAuthToken()) {
+    if (!HAS_WEB_UPDATES || !enabled || !getAuthToken()) {
       setStatus(null);
       return;
     }
@@ -161,5 +165,5 @@ export function useWebUpdateCheck({
     setStatus(null);
   }, []);
 
-  return { status: enabled && !isTauri ? status : null, dismiss, snooze };
+  return { status: enabled && HAS_WEB_UPDATES ? status : null, dismiss, snooze };
 }

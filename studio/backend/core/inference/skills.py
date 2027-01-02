@@ -558,7 +558,9 @@ _MANAGED_SKILLS_DIR = "skills"
 
 def _owner_home() -> Path:
     # Seam for tests: the installation owner's home, where ~/.agents and ~/.claude live.
-    return Path.home()
+    from utils.portable import portable_build
+    portable = portable_build()
+    return portable.data if portable else Path.home()
 
 
 def _owner_skills_dir() -> Optional[Path]:

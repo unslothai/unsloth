@@ -47,6 +47,7 @@ fn apply_scrubbed_appimage_library_path(cmd: &mut Command) {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn scrub_appimage_python_env(cmd: &mut Command) {
+    crate::portable::restore_host_env(cmd);
     if std::env::var_os("APPIMAGE").is_some() {
         apply_scrubbed_appimage_library_path(cmd);
         restore_host_accessibility(cmd);
@@ -112,7 +113,8 @@ fn restore_host_accessibility(cmd: &mut Command) {
 }
 
 #[cfg(target_os = "linux")]
-fn scrub_appimage_launcher_env(cmd: &mut Command) {
+pub(crate) fn scrub_appimage_launcher_env(cmd: &mut Command) {
+    crate::portable::restore_host_env(cmd);
     if std::env::var_os("APPIMAGE").is_none() {
         return;
     }
@@ -1744,6 +1746,9 @@ pub(crate) fn find_unsloth_binary_in_studio_dir(
 }
 
 pub fn find_unsloth_binary() -> Option<std::path::PathBuf> {
+    if let Some(portable) = crate::portable::portable() {
+        return Some(portable.python()).filter(|python| python.is_file());
+    }
     find_unsloth_binary_in_studio_dir(&crate::studio_home::studio_root()?)
 }
 
@@ -1788,6 +1793,16 @@ pub(crate) fn resolve_managed_cli_invocation_with(
     args: &[&str],
     isolation: Isolation,
 ) -> Result<ManagedCliInvocation, String> {
+    if crate::portable::portable().is_some() {
+        return Ok(ManagedCliInvocation {
+            program: bin.to_path_buf(),
+            args: crate::portable::CLI_ARGS
+                .iter()
+                .chain(args)
+                .map(std::ffi::OsString::from)
+                .collect(),
+        });
+    }
     #[cfg(windows)]
     {
         let python = bin
@@ -1941,6 +1956,9 @@ fn is_inside_windows_dir(path: &std::path::Path, windirs: &[std::path::PathBuf])
 
 /// The inherited cwd unless unusable (a system folder on Windows). Resolved per call; never a temp dir.
 pub(crate) fn managed_cli_working_dir() -> Result<std::path::PathBuf, String> {
+    if let Some(portable) = crate::portable::portable() {
+        return Ok(portable.studio_root());
+    }
     let windirs = windows_roots();
     let appdir = std::env::var_os("APPDIR").map(std::path::PathBuf::from);
     if let Ok(cwd) = std::env::current_dir() {
@@ -2704,6 +2722,8 @@ fn apply_managed_cli_context_inner(
         cmd.env(crate::studio_home::STUDIO_HOME_ENV, root);
     }
     cmd.env(DESKTOP_MANAGED_ENV, "1");
+    #[cfg(target_os = "macos")]
+    crate::portable::restore_host_env(cmd);
     Ok(())
 }
 
@@ -2727,6 +2747,8 @@ pub(crate) fn apply_managed_cli_context_tokio(
         cmd.env(crate::studio_home::STUDIO_HOME_ENV, root);
     }
     cmd.env(DESKTOP_MANAGED_ENV, "1");
+    #[cfg(target_os = "macos")]
+    crate::portable::restore_host_env(cmd.as_std_mut());
     Ok(())
 }
 
@@ -3282,7 +3304,7 @@ mod tests {
 /// Find the unsloth binary; debug builds prefer the repo's local .venv.
 pub(crate) fn resolve_backend_binary() -> Result<std::path::PathBuf, String> {
     #[cfg(debug_assertions)]
-    {
+    if crate::portable::portable().is_none() {
         // CARGO_MANIFEST_DIR is studio/src-tauri; the repo root is two levels up.
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         let repo_root = std::path::Path::new(manifest_dir)

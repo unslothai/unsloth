@@ -1,5 +1,6 @@
 //! Browser panel downloads; the webview only gets opaque ids.
 
+use crate::portable::DesktopPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -83,7 +84,7 @@ struct FolderFile {
 
 fn store_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path()
-        .app_local_data_dir()
+        .desktop_data_dir()
         .ok()
         .map(|dir| dir.join(FILE_NAME))
 }
@@ -319,7 +320,7 @@ pub fn browser_download_forget(
 
 fn folder_file<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path()
-        .app_local_data_dir()
+        .desktop_data_dir()
         .ok()
         .map(|dir| dir.join(FOLDER_FILE_NAME))
 }
@@ -420,7 +421,7 @@ pub fn browser_download_folder_reset(
 
 /// The staging root is emptied on first use after launch.
 pub(crate) fn staging_dir<R: Runtime>(app: &AppHandle<R>) -> Option<(String, PathBuf)> {
-    let root = app.path().app_cache_dir().ok()?.join(STAGING_DIR);
+    let root = app.path().desktop_cache_dir().ok()?.join(STAGING_DIR);
     let state = app.state::<BrowserDownloads>();
     if !state.staging_cleared.swap(true, Ordering::SeqCst) {
         let _ = fs::remove_dir_all(&root);

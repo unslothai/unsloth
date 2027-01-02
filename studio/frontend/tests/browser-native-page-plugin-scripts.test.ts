@@ -96,7 +96,7 @@ test("the guard plugin is registered before every plugin that injects page scrip
     return index;
   };
   const guardAt = at(".plugin(browser_webview::page_guard_plugin())");
-  for (const plugin of ["tauri_plugin_opener::", "tauri_plugin_dialog::", "tauri_plugin_notification::"]) {
+  for (const plugin of ["portable::HostOpener(tauri_plugin_opener::", "tauri_plugin_dialog::", "tauri_plugin_notification::"]) {
     assert.ok(guardAt < at(`.plugin(${plugin}`), plugin);
   }
   assert.match(rust, /\.initialization_script\(PAGE_RESTORE_SCRIPT\)/);

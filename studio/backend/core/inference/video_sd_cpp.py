@@ -17,7 +17,13 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from loggers import get_logger
 
-from .torch_free import TorchRequiredError, torch_absent, torch_required, torch_required_for
+from .torch_free import (
+    FULL_INSTALL_ADVICE,
+    TorchRequiredError,
+    torch_absent,
+    torch_required,
+    torch_required_for,
+)
 from .video_families import VIDEO_CANCELLED_MSG, ltx25_is_dev, ltx_pick_version
 
 logger = get_logger(__name__)
@@ -118,7 +124,7 @@ def refuse_without_torch(fam: Any, kind: Optional[str], *names: Optional[str]) -
         if declared is not None and declared[0] != "2.3":
             raise TorchRequiredError(
                 f"LTX-{declared[0]} needs PyTorch, which this install does not have. Pick the LTX-2.3 or LTX-2.5 GGUF, "
-                "or upgrade to the full install."
+                f"or {FULL_INSTALL_ADVICE}."
             )
 
 

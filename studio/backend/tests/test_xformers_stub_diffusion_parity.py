@@ -35,8 +35,8 @@ _DIFFUSION_MODULES = [
 _ENTRY_POINT = _BACKEND / "run.py"
 _STUB_MODULE = "core._torchao_stub"
 _ML_ROOTS = frozenset({"diffusers", "peft", "torch", "torchao", "transformers", "xformers"})
-# Must run before the installers: sets env vars torch reads for thread pools.
-_PRE_STUB = frozenset({"utils.cpu_threads"})
+# Must run before the installers: they set env vars that torch and the path helpers read.
+_PRE_STUB = frozenset({"utils.cpu_threads", "utils.portable"})
 
 
 def _import_roots(node) -> set[str]:

@@ -3,6 +3,12 @@
 
 import os as _os
 import sys as _sys
+from pathlib import Path as _Path
+
+# One stat for every other install; in a portable build, before anything reads a path variable.
+if (_Path(_sys.base_prefix).parent / "portable.json").is_file():
+    from studio.backend.utils.portable import activate as _activate_portable
+    _activate_portable()
 
 # Entry-point-only behaviour (stream guard, -np<N> rewrite): must not reach a host that imports us.
 _entry_base = _os.path.basename(_sys.argv[0]).lower() if _sys.argv else ""

@@ -15,7 +15,7 @@ def _workflow():
     return yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
 
 
-def test_only_publish_job_can_write_repository_contents():
+def test_only_publish_jobs_can_write_repository_contents():
     workflow = _workflow()
     assert workflow["permissions"] == {"contents": "read"}
 
@@ -24,7 +24,8 @@ def test_only_publish_job_can_write_repository_contents():
         for name, job in workflow["jobs"].items()
         if job.get("permissions", {}).get("contents") == "write"
     ]
-    assert write_jobs == ["publish-release"]
+    # "portable" grants it to one job of release-portable.yml; see test_release_portable.py.
+    assert write_jobs == ["portable", "publish-release"]
 
 
 def _poll_loop_body(script):

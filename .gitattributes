@@ -36,3 +36,7 @@ studio/backend/vendor/** -text
 
 # MIOpen db records ship byte-exact (MIOpen parses them line by line; a CRLF checkout would add a stray \r).
 studio/backend/core/inference/rocm_miopen_db/** -text
+
+# The launchers go into the portable archives as they are, and sh refuses CRLF. build_portable.py writes the
+# .bat file with CRLF.
+studio/portable/** text=auto eol=lf

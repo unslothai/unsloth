@@ -1063,6 +1063,9 @@ static LAUNCH_CLI_PROBE: std::sync::Mutex<Option<PendingLaunchCliProbe>> =
 const LAUNCH_CLI_PROBE_MAX_AGE: Duration = Duration::from_secs(30);
 
 pub(crate) fn start_launch_cli_probe(start_backend: impl Future<Output = ()> + Send + 'static) {
+    if crate::portable::portable().is_some() {
+        return;
+    }
     let pending = begin_launch_cli_probe();
     let spawned = std::thread::Builder::new()
         .name("launch-cli-probe".to_string())
@@ -1357,6 +1360,17 @@ pub(super) async fn probe_managed_bin(bin: PathBuf) -> ManagedProbe {
 }
 
 pub(super) async fn probe_managed_install() -> ManagedProbe {
+    if let Some(portable) = crate::portable::portable() {
+        // Nothing changes a build after it was tested, so its two Python starts would only cost time.
+        let bin = portable.python();
+        return match bin.is_file() {
+            true => ManagedProbe::Ready { bin },
+            false => ManagedProbe::Stale {
+                bin,
+                reason: "portable_incomplete".to_string(),
+            },
+        };
+    }
     let started = Instant::now();
     let result = match crate::process::find_unsloth_binary() {
         Some(bin) => probe_managed_bin(bin).await,

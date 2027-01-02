@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+# The portable archives (chat only, unpack and run) of a desktop release. release-desktop.yml calls this
+# next to its own builds, and never waits for it: everything here that does not need the desktop app is
+# done while that compiles.
+name: Portable builds
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag, such as v0.1.943-beta'
+        type: string
+        required: true
+      pypi_version:
+        description: 'The unsloth package of that release'
+        type: string
+        required: true
+      publish:
+        description: 'Add the archives to the release. Otherwise they are only artifacts of this run'
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    # For the certificates of Windows and macOS.
+    environment: release-signing
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read  # wait-for-job.sh
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest systems the archives run on: OpenSSL comes from the Linux runner, and the MLX that uv
+        # picks needs the macOS of its runner or a newer one.
+        include:
+          - system: linux-x64
+            targets: linux-x64-vulkan linux-x64-cuda
+            runner: ubuntu-22.04
+            desktop: Build Linux (x64)
+            installer: linux-x64
+          - system: windows-x64
+            targets: windows-x64-vulkan windows-x64-cuda
+            runner: windows-latest
+            desktop: Build Windows (x64)
+            installer: windows-x64
+          - system: macos-arm64
+            targets: macos-arm64-metal
+            runner: macos-15
+            desktop: Build macOS (Apple Silicon)
+            installer: macos-aarch64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Make the folders
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGETS: ${{ matrix.targets }}
+          PACKAGE: unsloth==${{ inputs.pypi_version }}
+        run: |
+          python -m pip install uv==0.13.5
+          # shellcheck disable=SC2086  # a list
+          python scripts/build_portable.py make $TARGETS --version "${TAG#v}" --unsloth "$PACKAGE" \
+            --repo "$GITHUB_REPOSITORY" --work ../p
+
+      # Same digest pin as release-desktop.yml; bump URL and digest together.
+      - name: Install trusted-signing-cli
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TRUSTED_SIGNING_CLI_URL: "https://github.com/Levminer/artifact-signing-cli/releases/download/0.10.0/trusted-signing-cli.exe"
+          TRUSTED_SIGNING_CLI_SHA256: "8c9d750ca582891a7433925dcf302d5d3761fbed757b46c4bf5b417562dccb0e"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "trusted-signing-cli"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $dest = Join-Path $dir "trusted-signing-cli.exe"
+          Invoke-WebRequest -Uri $env:TRUSTED_SIGNING_CLI_URL -OutFile $dest -MaximumRetryCount 3 -RetryIntervalSec 5
+          $actual = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:TRUSTED_SIGNING_CLI_SHA256) {
+            Remove-Item -Force $dest
+            throw "trusted-signing-cli digest mismatch: expected $env:TRUSTED_SIGNING_CLI_SHA256, got $actual"
+          }
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Sign the programs and libraries (Windows)
+        if: runner.os == 'Windows'
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          AZURE_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+        run: python .github/scripts/sign_portable.py ../p/windows-*
+
+      - name: Import Apple certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -t 7200 -u build.keychain
+          security import "$RUNNER_TEMP/certificate.p12" -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          rm -f "$RUNNER_TEMP/certificate.p12"
+      - name: Sign the programs and libraries (macOS)
+        if: runner.os == 'macOS'
+        env: &apple
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          python .github/scripts/sign_portable.py ../p/macos-* --identity "$APPLE_SIGNING_IDENTITY"
+          .github/scripts/notarize-macos.sh ../p/macos-*/*/Unsloth.app
+
+      - name: Wait for the desktop app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP: ${{ matrix.desktop }}
+        run: .github/scripts/wait-for-job.sh "$DESKTOP" 75
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: desktop-release-${{ matrix.installer }}
+          path: installer
+      # The app that the release ships, with its signature.
+      - name: Take the desktop app out of its installer
+        run: |
+          mkdir desktop
+          case "$RUNNER_OS" in
+            Linux)
+              chmod +x installer/*.AppImage
+              installer/*.AppImage --appimage-extract > /dev/null
+              chmod -R go+rX squashfs-root
+              cp -a squashfs-root/. desktop ;;
+            Windows)
+              7z e -odesktop installer/*-x64.exe unsloth-studio.exe
+              mv desktop/unsloth-studio.exe desktop/Unsloth.exe ;;
+            macOS) tar -xzf installer/*.app.tar.gz -C desktop ;;
+          esac
+      - name: Write the archives
+        run: python scripts/build_portable.py pack --work ../p --desktop desktop --out out
+      - name: Sign the disk image (macOS)
+        if: runner.os == 'macOS'
+        env: *apple
+        run: |
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" out/*.dmg
+          .github/scripts/notarize-macos.sh out/*.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=4 out/*.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: runner.os != 'macOS'
+        with:
+          name: portable-${{ matrix.system }}-vulkan
+          path: out/*-vulkan.*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: runner.os != 'macOS'
+        with:
+          name: portable-${{ matrix.system }}-cuda
+          path: out/*-cuda.*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: portable-${{ matrix.system }}-metal
+          path: out/*-metal.*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+  smoke:
+    name: Use offline (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64-vulkan, runner: ubuntu-22.04 }
+          - { target: linux-x64-cuda, runner: ubuntu-22.04 }
+          - { target: windows-x64-vulkan, runner: windows-latest }
+          - { target: windows-x64-cuda, runner: windows-latest }
+          - { target: macos-arm64-metal, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: portable-${{ matrix.target }}
+          path: out
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Download a small model
+        shell: bash
+        run: |
+          python -m pip install huggingface_hub
+          HF_HOME="$PWD/hf" bash .github/scripts/hf-download-with-retry.sh ggml-org/models tinyllamas/stories260K.gguf
+          cp "$(find hf -name stories260K.gguf | head -1)" stories260K.gguf
+      # Graphics, sound and fonts are the only things the window takes from the computer.
+      - name: Add what every Linux desktop has
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        env:
+          RETRY_ATTEMPTS: '2'
+          RETRY_ATTEMPT_TIMEOUT: '360'
+        run: |
+          sudo -E bash .github/scripts/retry-with-apt-lock.sh bash -c 'apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              xvfb xauth dbus fontconfig libgl1 libegl1 libgles2 libgbm1 libasound2 libpulse0 \
+              libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 \
+              libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxcomposite1 libxdamage1 libxinerama1 \
+              libharfbuzz0b libfribidi0 libnghttp2-14'
+      - name: Use the archive without a network (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo unshare --net sh -c "ip link set lo up; exec sudo -u $USER env PATH='$PATH' \
+            dbus-run-session -- xvfb-run -a python scripts/smoke_portable.py out/*.tar.gz --model stories260K.gguf --window"
+      # GitHub cancels a job whose agent it cannot reach, so the agent alone keeps its connections.
+      - name: Use the archive without a network (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          agent=$(sudo lsof -nP -iTCP -sTCP:ESTABLISHED -a -c Runner | sed -n 's/.*->\(.*\):[0-9]* .*/\1/p' | sort -u | paste -sd, -)
+          {
+            echo 'pass quick on lo0 all'
+            echo 'pass out quick proto { tcp udp } to any port 53'
+            [ -z "$agent" ] || echo "pass out quick proto tcp to { $agent }"
+            echo 'block drop out quick all'
+          } | sudo pfctl -E -f -
+          status=0
+          python scripts/smoke_portable.py out/*.dmg --model stories260K.gguf --window || status=$?
+          sudo pfctl -d
+          exit $status
+      - name: Use the archive without a network (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          Get-NetFirewallRule -Direction Outbound -Action Allow -Enabled True | Disable-NetFirewallRule
+          Get-Process Runner.* | Select-Object -ExpandProperty Path -Unique | ForEach-Object {
+            New-NetFirewallRule -DisplayName "agent $_" -Direction Outbound -Action Allow -Program $_ | Out-Null
+          }
+          New-NetFirewallRule -DisplayName DNS -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 | Out-Null
+          Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
+          try {
+            python scripts/smoke_portable.py (Get-Item out/*.zip) --model stories260K.gguf --window
+            $status = $LASTEXITCODE
+          } finally {
+            Set-NetFirewallProfile -All -DefaultOutboundAction Allow
+          }
+          exit $status
+
+  publish:
+    name: Add to the release
+    if: inputs.publish
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      actions: read  # wait-for-job.sh
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      # The checks of the Windows installers can still refuse this version.
+      - name: Wait until the desktop release is out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/wait-for-job.sh "Publish desktop release" 100
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: portable-*-*-{vulkan,cuda,metal}
+          path: out
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l out
+          # Without --clobber: an installed copy may have the digest of an archive that is already there.
+          gh release upload "$TAG" out/*

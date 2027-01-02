@@ -3,6 +3,7 @@
 
 //! Ad, tracker and malware hosts from public lists, enforced by `browser_proxy` for every page request.
 
+use crate::portable::DesktopPaths;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -363,7 +364,7 @@ fn await_first_lists() {
 }
 
 pub fn init(app: &tauri::AppHandle) {
-    if let Ok(dir) = app.path().app_cache_dir() {
+    if let Ok(dir) = app.path().desktop_cache_dir() {
         let _ = APP.set((app.clone(), dir));
     }
 }

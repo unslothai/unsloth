@@ -65,6 +65,9 @@ pub fn studio_dir() -> PathBuf {
 pub fn log_roots() -> Vec<PathBuf> {
     let current = studio_dir();
     let mut roots = vec![current.clone()];
+    if crate::portable::portable().is_some() {
+        return roots;
+    }
     if let Some(home) = dirs::home_dir() {
         let default = crate::studio_home::default_root_for_home(&home);
         if default != current && default.is_dir() {

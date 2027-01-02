@@ -16,7 +16,11 @@ _DEFAULT_POLL_SECONDS = 2.0
 
 
 def _fire(on_parent_exit: Callable[[], None]) -> None:
-    logger.info("parent_watchdog.parent_exited: shutting down")
+    try:
+        logger.info("parent_watchdog.parent_exited: shutting down")
+    except Exception:
+        # The parent held the other end of stdout.
+        pass
     try:
         on_parent_exit()
     except Exception as exc:

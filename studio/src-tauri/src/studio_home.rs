@@ -23,6 +23,9 @@ fn pointer_path(home: &Path) -> PathBuf {
 
 /// A missing, empty or relative pointer falls back to the default root.
 pub(crate) fn chosen_root_for_home(home: &Path) -> Option<PathBuf> {
+    if let Some(portable) = crate::portable::portable() {
+        return Some(portable.studio_root());
+    }
     let text = fs::read_to_string(pointer_path(home)).ok()?;
     let root = PathBuf::from(text.trim());
     if root.as_os_str().is_empty() || !root.is_absolute() {

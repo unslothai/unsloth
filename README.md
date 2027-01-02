@@ -160,6 +160,15 @@ Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/downlo
 
 For Desktop's local HTTP port, enter it in Settings > General > Desktop app > Server port and restart the app, or set `UNSLOTH_DESKTOP_PORT=9000` in its launch environment, which takes precedence. Empty uses `8888`. Choose `1024–65515`. If the port is busy, Desktop tries the next 20. It rejects ranges with browser-restricted ports. This covers backend restarts after updates. `unsloth studio -p` and LAN use separate ports.
 
+### Portable builds (offline, no installation)
+Unpack an archive from the [releases page](https://github.com/unslothai/unsloth/releases) and run `Unsloth.exe` (Windows), `Unsloth.app` (macOS, after copying the folder out of the disk image) or `./unsloth` (Linux). Everything is in the archive, so it works on a computer without internet. Chats, settings and models stay in the `data` folder next to the app. Portable builds are for chat; training needs one of the other installs.
+
+| Archive `unsloth-portable-<version>-` | For |
+| --- | --- |
+| `windows-x64-cuda.zip`, `linux-x64-cuda.tar.gz` | NVIDIA cards from the GTX 16 and RTX 20 series on, with driver 580 or newer |
+| `windows-x64-vulkan.zip`, `linux-x64-vulkan.tar.gz` | Other NVIDIA, AMD and Intel cards, or no card |
+| `macos-arm64-metal.dmg` | Apple Silicon, macOS 15 or newer |
+
 ### Unsloth Studio (web UI)
 
 #### macOS, Linux, WSL:

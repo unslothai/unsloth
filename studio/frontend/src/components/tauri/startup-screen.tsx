@@ -17,7 +17,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { usePlatformStore } from "@/config/env";
 import type { BackendStatus } from "@/hooks/use-tauri-backend";
 import { useT } from "@/i18n";
+import { isPortableDesktop } from "@/lib/api-base";
 import { useDocumentFlag } from "@/lib/document-flag";
+import { previousPortableVersion, restartPortable } from "@/lib/portable-desktop";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
 import {
   enableWindowsLongPaths,
@@ -487,6 +489,21 @@ function StoppedContent({ onStartServer }: { onStartServer: () => void }) {
   );
 }
 
+/** For a new version that does not start: the update page is behind the start that failed. */
+function PortableRollback() {
+  const t = useT();
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (isPortableDesktop) void previousPortableVersion().then(setVersion, () => undefined);
+  }, []);
+  if (!version) return null;
+  return (
+    <Button variant="muted" size="hero" onClick={() => void restartPortable(true)}>
+      {t("desktopStartup.portableGoBack", { version })}
+    </Button>
+  );
+}
+
 function ErrorContent({
   error,
   onRetry,
@@ -505,6 +522,7 @@ function ErrorContent({
         {error && (
           <p className="max-w-md text-center text-xs text-muted-foreground">{error}</p>
         )}
+        <PortableRollback />
         <DiagnosticsCopyActions onCopyDiagnostics={onCopyDiagnostics}>
           <Button variant="dark" size="hero" onClick={onRetry}>
             {t("desktopStartup.retry")}

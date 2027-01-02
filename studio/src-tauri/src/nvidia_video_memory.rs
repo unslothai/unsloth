@@ -3,6 +3,7 @@
 
 //! Writes an NVIDIA profile against pooled video memory; it matches every WebKitGTK app of the user by name.
 
+use crate::portable::DesktopPaths;
 use log::{info, warn};
 use serde::Serialize;
 use std::fs;
@@ -78,8 +79,10 @@ pub struct LaunchState {
 /// Call before the web view starts: the driver reads the rule once per process.
 pub fn apply_at_launch(config_dir: Option<&Path>) -> LaunchState {
     let release = config_dir.map_or(true, read_setting);
-    let available = nvidia_driver_loaded();
-    if cfg!(target_os = "linux") {
+    // The rule is a file in the home folder, which belongs to an installed app.
+    let portable = crate::portable::portable().is_some();
+    let available = nvidia_driver_loaded() && !portable;
+    if cfg!(target_os = "linux") && !portable {
         match sync_home_rule(release && available) {
             Ok(()) if available => info!("NVIDIA driver releases freed video memory: {release}"),
             Ok(()) => {}
@@ -108,7 +111,7 @@ fn status(launch: &LaunchState, release: bool) -> NvidiaVideoMemoryStatus {
 
 fn config_dir(app: &tauri::AppHandle) -> std::result::Result<PathBuf, String> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| error.to_string())
 }
 

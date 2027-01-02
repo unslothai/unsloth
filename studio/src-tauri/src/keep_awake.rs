@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+use crate::portable::DesktopPaths;
 use log::{info, warn};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -27,7 +28,7 @@ fn read_preference(config_dir: &Path) -> bool {
 
 fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
 }
 

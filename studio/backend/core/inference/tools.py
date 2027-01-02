@@ -13178,7 +13178,10 @@ def _start_legacy_migration() -> "threading.Thread | None":
 def _migrate_legacy_sandbox(root: str) -> None:
     """A session already at the new root wins; its legacy copy is left alone."""
     global _legacy_sandbox_migrated
-    if not is_owner_context() or _legacy_sandbox_migrated:
+    from utils.portable import is_portable
+
+    # ~/studio_sandbox belongs to a normal install, which may still be in use.
+    if not is_owner_context() or _legacy_sandbox_migrated or is_portable():
         return
     # Flagged only once done, or a concurrent call creates the destination.
     with _legacy_sandbox_lock:

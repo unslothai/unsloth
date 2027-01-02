@@ -50,6 +50,7 @@ const { UpdateStudioInstructions } = loadWithStubs<
     "@hugeicons/core-free-icons": { ArrowUpRight01Icon: {} },
     "@/lib/copy-icon": { Copy01Icon: {} },
     "@hugeicons/react": { HugeiconsIcon: () => null },
+    "./portable-update": { PortableUpdate: () => "portable update" },
   },
 );
 
@@ -217,4 +218,10 @@ test("a real source checkout still pulls and reruns the local installer", () => 
 test("a PyPI install keeps the installer command", () => {
   const shown = commands({ installSource: "pypi" });
   assert.deepEqual(shown, ["curl -fsSL https://unsloth.ai/install.sh | sh"]);
+});
+
+test("a portable build updates itself instead of showing install commands", () => {
+  const html = render({ installSource: "portable" });
+  assert.match(html, /portable update/);
+  assert.doesNotMatch(html, /curl|irm|unsloth studio update/);
 });

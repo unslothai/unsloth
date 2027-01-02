@@ -13,6 +13,12 @@ function detectTauri(): boolean {
 
 const isTauri = detectTauri()
 
+// Set by the desktop app before the page loads. A portable build is only replaced as a whole, so the
+// installer, the repairs and the app's own updater do not apply.
+const isPortableDesktop =
+  typeof window !== 'undefined' &&
+  (window as Window & { __UNSLOTH_PORTABLE__?: boolean }).__UNSLOTH_PORTABLE__ === true
+
 if (isTauri) {
   apiBase = 'http://127.0.0.1:0'
 }
@@ -116,4 +122,4 @@ export function isBackendRouteUrl(url: string): boolean {
   }
 }
 
-export { isTauri }
+export { isPortableDesktop, isTauri }

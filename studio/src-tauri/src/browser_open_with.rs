@@ -3,6 +3,7 @@
 
 //! Tab bytes are copied to disk so another app can open them.
 
+use crate::portable::DesktopPaths;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,7 +58,7 @@ pub struct OpenWithApp {
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_cache_dir()
+        .desktop_cache_dir()
         .map(|dir| dir.join(OPEN_DIR))
         .map_err(|error| error.to_string())
 }

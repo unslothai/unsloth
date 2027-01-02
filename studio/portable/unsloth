@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts the version named in app/current.txt. With arguments it is the `unsloth` command.
+here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")" && pwd -P) || exit 1
+read -r build < "$here/app/current.txt" || [ -n "$build" ] || exit 1
+exec "$here/app/$build/launch" "$@"

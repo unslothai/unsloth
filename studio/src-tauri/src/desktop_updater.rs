@@ -235,6 +235,7 @@ pub(crate) async fn check_desktop_update(
     webview: tauri::Webview,
     state: tauri::State<'_, DesktopUpdateState>,
 ) -> Result<Option<DesktopUpdateMetadata>, String> {
+    crate::portable::refuse_changes()?;
     let app = webview.app_handle().clone();
     let builder = webview.updater_builder().on_before_exit(move || {
         #[cfg(windows)]
@@ -291,6 +292,7 @@ pub(crate) async fn download_desktop_update(
     app: AppHandle,
     state: tauri::State<'_, DesktopUpdateState>,
 ) -> Result<(), String> {
+    crate::portable::refuse_changes()?;
     let update = {
         let mut guard = state.lock().map_err(|error| error.to_string())?;
         let Some(update) = guard.update.clone() else {
@@ -351,6 +353,7 @@ pub(crate) async fn download_desktop_update(
 pub(crate) async fn install_desktop_update(
     state: tauri::State<'_, DesktopUpdateState>,
 ) -> Result<(), String> {
+    crate::portable::refuse_changes()?;
     let (update, path) = {
         let mut guard = state.lock().map_err(|error| error.to_string())?;
         let Some(update) = guard.update.clone() else {

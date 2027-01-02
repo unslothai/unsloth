@@ -653,6 +653,7 @@ pub async fn start_install(
     skip_long_paths: Option<bool>,
     chat_only: Option<bool>,
 ) -> Result<(), String> {
+    crate::portable::refuse_changes()?;
     if has_owned_backend(&backend_state)? {
         return Err(
             "The Unsloth backend is still running. Stop it before starting installation."
@@ -783,6 +784,7 @@ pub async fn start_backend_update(
     install_state: tauri::State<'_, install::InstallState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
 ) -> Result<(), String> {
+    crate::portable::refuse_changes()?;
     info!("start_backend_update command called");
 
     if install_state
@@ -855,6 +857,7 @@ pub async fn start_managed_repair(
     force_installer: Option<bool>,
     full_install: Option<bool>,
 ) -> Result<(), String> {
+    crate::portable::refuse_changes()?;
     let full_install = full_install.unwrap_or(false);
     // `studio update` keeps the install type, so an upgrade always needs the installer.
     let force_installer = force_installer.unwrap_or(false) || full_install;

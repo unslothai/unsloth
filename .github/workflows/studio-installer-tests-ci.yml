@@ -70,6 +70,7 @@ on:
       - 'studio/backend/utils/cpu_threads.py'
       - 'studio/backend/utils/docker_data.py'
       - 'studio/backend/utils/pid_records.py'
+      - 'studio/backend/utils/portable.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/hf_cache_settings.py'
       - 'studio/backend/utils/host_memory.py'

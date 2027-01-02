@@ -516,6 +516,12 @@ def _emit_run_cloudflare_notice(
     )
 
 
+def _is_portable():
+    """The portable build this Python belongs to, or None."""
+    from studio.backend.utils.portable import portable_build
+    return portable_build()
+
+
 def _studio_venv_python() -> Optional[Path]:
     if platform.system() == "Windows":
         p = STUDIO_HOME / "unsloth_studio" / "Scripts" / "python.exe"
@@ -533,6 +539,9 @@ def _resolved_or_self(path: Path) -> Path:
 
 def _running_in_studio_venv(venv_dir: Path) -> bool:
     """Compare resolved paths too: shebangs hold the resolved path, so a symlinked venv_dir looped forever."""
+    # A portable build has no venv: its own Python runs everything.
+    if _is_portable():
+        return True
     prefix = Path(sys.prefix)
     for a, b in (
         (prefix, venv_dir),
@@ -4255,6 +4264,8 @@ def _installers_on_disk(candidates: Sequence[Path]) -> List[Path]:
 
 
 def _refresh_desktop_shortcuts(*, verbose: bool = False) -> None:
+    if _is_portable():
+        return
     env = {**os.environ}
     if verbose:
         env["UNSLOTH_VERBOSE"] = "1"
@@ -4362,6 +4373,68 @@ def _run_fetched_installer_ps1(
             pass
 
 
+def _portable_repair() -> str:
+    if sys.platform == "darwin":
+        return (
+            "quit Unsloth and replace only the app folder with the one in the disk image of this version. "
+            "Do not replace the whole folder: your chats, models and settings are in its data folder."
+        )
+    return "unpack the archive of this version over this folder again. The data folder is kept."
+
+
+def _refuse_in_portable(command: str) -> None:
+    if _is_portable():
+        typer.echo(
+            f"A portable build has nothing to set up, so `{command}` does not apply. "
+            f"To repair a damaged one, {_portable_repair()}",
+            err = True,
+        )
+        raise typer.Exit(code = 1)
+
+
+def _update_portable(archive: Optional[Path], rollback: bool) -> None:
+    portable = _is_portable()
+    if not portable:
+        typer.echo("--from and --rollback are for portable builds.", err = True)
+        raise typer.Exit(code = 2)
+    backend = str(_PACKAGE_ROOT / "studio" / "backend")
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    from utils import portable_update
+
+    shown = ""
+
+    def progress(phase: str, done: int, total: int) -> None:
+        nonlocal shown
+        names = {
+            "download": "Downloading",
+            "unpack": "Unpacking",
+            "check": "Trying the new version",
+        }
+        text = names[phase] + (f" {10 * (10 * done // total)}%" if total else "")
+        if text != shown:
+            shown = text
+            typer.echo(text)
+
+    try:
+        if rollback:
+            name = portable_update.roll_back()
+        else:
+            release = None
+            if archive is None:
+                release, error = portable_update.latest_release(refresh = True)
+                if release is None:
+                    raise portable_update.UpdateError(error)
+                if not portable_update.is_newer(release["version"], portable.version):
+                    typer.echo(f"Unsloth {portable.version} is the newest version.")
+                    return
+            name = portable_update.install(archive, release, progress).app.name
+    except portable_update.UpdateError as exc:
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1) from None
+    typer.echo(f"Done. Unsloth {name} runs from the next start on.")
+
+
 @studio_app.command(hidden = True)
 def setup(
     verbose: bool = typer.Option(
@@ -4372,6 +4445,7 @@ def setup(
     ),
 ):
     """Run Unsloth setup (called by install.ps1 / install.sh)."""
+    _refuse_in_portable("unsloth studio setup")
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
         _studio_runtime_gate.ensure_managed_environment_is_idle(STUDIO_HOME)
@@ -4525,8 +4599,23 @@ def update(
         hidden = True,
         help = "Accepted for 805-807 desktop shells, which get a refusal. Background staging is gone.",
     ),
+    archive: Optional[Path] = typer.Option(
+        None,
+        "--from",
+        exists = True,
+        dir_okay = False,
+        help = "Portable builds: update from this downloaded archive, without internet.",
+    ),
+    rollback: bool = typer.Option(
+        False, "--rollback", help = "Portable builds: go back to the version before the last update."
+    ),
 ):
     """Update Unsloth Studio dependencies and rebuild."""
+    # `is True` and isinstance: an in-process caller that omits these gets a truthy OptionInfo.
+    archive = archive if isinstance(archive, Path) else None
+    if _is_portable() or archive or rollback is True:
+        _update_portable(archive, rollback is True)
+        return
     # The refresh subprocess must resolve the same install root.
     _ensure_studio_env_exported()
     # `is True`, not truthiness: an in-process caller that omits it gets a truthy OptionInfo sentinel.
@@ -5200,7 +5289,10 @@ def verify_install(
     typer.echo(f"Unsloth Studio install is incomplete ({state['reason']}).")
     if state["missing"]:
         typer.echo(f"  missing packages: {', '.join(state['missing'])}")
-    typer.echo("  repair with: unsloth studio update")
+    if _is_portable():
+        typer.echo(f"  to repair it, {_portable_repair()}")
+    else:
+        typer.echo("  repair with: unsloth studio update")
     raise typer.Exit(1)
 
 

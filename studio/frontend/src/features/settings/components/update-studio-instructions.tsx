@@ -14,6 +14,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
+import { PortableUpdate } from "./portable-update";
 
 const STUDIO_INSTALL_UNIX_CMD =
   "curl -fsSL https://unsloth.ai/install.sh | sh";
@@ -83,6 +84,7 @@ export type UpdateInstallSource =
   | "vcs"
   | "local_repo"
   | "docker"
+  | "portable"
   | "unknown";
 export type DockerInstall = {
   image: string;
@@ -101,6 +103,7 @@ function isLocalInstallSource(
     installSource &&
       installSource !== "pypi" &&
       installSource !== "docker" &&
+      installSource !== "portable" &&
       installSource !== "unknown" &&
       installSource !== "loading",
   );
@@ -289,6 +292,14 @@ export function UpdateStudioInstructions({
   const fadeExit = prefersReducedMotion
     ? { opacity: 1 }
     : { opacity: 0, y: -2 };
+
+  if (installSource === "portable") {
+    return (
+      <div className={className}>
+        <PortableUpdate />
+      </div>
+    );
+  }
 
   if (installSource === "docker" && docker) {
     const modelsLost = Boolean(docker.modelVolumes?.length);

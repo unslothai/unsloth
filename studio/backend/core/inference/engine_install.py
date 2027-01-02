@@ -881,8 +881,13 @@ def support_reason(
     *,
     wait: bool = True,
 ) -> str | None:
+    from utils.portable import is_portable
+
     from . import wsl_host
 
+    if is_portable():
+        # Their environments use the running Python, which an update of a portable build replaces.
+        return "Portable builds do not have this engine. The normal Unsloth install does."
     if engine in SERVER_ENGINES:
         server = SERVER_ENGINES[engine]
         gpu = gpu_platform()
