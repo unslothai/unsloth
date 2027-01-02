@@ -10654,6 +10654,15 @@ def unsloth_generic_save(
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
+            # The 16-bit merge keeps the files of the base model. An older unsloth_zoo has no such argument.
+            import inspect
+
+            merge_parameters = inspect.signature(merge_and_overwrite_lora).parameters
+            shard_size = (
+                {"max_shard_size": max_shard_size}
+                if in_place and "max_shard_size" in merge_parameters
+                else {}
+            )
             with (
                 relative,
                 _unmerge_flags_on_error(streamed),
@@ -10671,6 +10680,7 @@ def unsloth_generic_save(
                     output_dtype = dtype,
                     low_disk_space_usage = True,
                     use_temp_file = False,
+                    **shard_size,
                 )
             if reuse_gguf:
                 # A new folder, as the temporary one is readable by its owner only.
@@ -12414,6 +12424,7 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
+        cmd += ["--max-shard-size", str(_shard_bytes(merge_kwargs.get("max_shard_size") or "5GB"))]
         free_merge = os.environ.get("UNSLOTH_EXPORT_FREE_MERGE", "1").strip().lower()
         if free_merge not in ("0", "false", "no", "off") and (
             work_tmp is not None or _TEMPORARY_MERGE.get() == os.path.realpath(local_dir)
@@ -12744,7 +12755,11 @@ def _unsloth_save_torchao(
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         with _replaces_the_other_layout(out_dir):
-            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+            quantized_model.save_pretrained(
+                out_dir,
+                safe_serialization = safe_serialization,
+                max_shard_size = merge_kwargs.get("max_shard_size") or "5GB",
+            )
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(
