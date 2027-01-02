@@ -1811,6 +1811,7 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 
 def _changes_answers(dataset, column: str, asked: str, answers: list[str]) -> bool:
+    """Whether most questions would contradict themselves without the text, as "Compute 7" after "Double"."""
     questions: dict = {}
     seen = 0
     for batch in dataset.select_columns(list({column, asked, *answers})).iter(100):
@@ -1884,6 +1885,7 @@ def reading_column(
             return name
         if holds is False:
             topics.append(name)
+    # One of two real texts explains the answers better than a topic.
     if not answers or len(found) > 1:
         return None
     return next((c for c in topics if _changes_answers(dataset, c, asked, answers)), None)
