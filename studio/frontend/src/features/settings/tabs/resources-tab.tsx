@@ -25,6 +25,7 @@ import {
   hasSharedMemoryHeadroom,
   sharedMemoryAvailableGb,
   sharedMemoryDetail,
+  shownFreeVramGb,
 } from "@/hooks/gpu-memory-display";
 import {
   carveOutVramGb,
@@ -455,13 +456,7 @@ export function ResourcesTab() {
       ? vramCarveOut.freeGb
       : perDeviceKnown
         ? usageDevices.reduce(
-            (sum, device) =>
-              sum +
-              (device.vram_free_gb ??
-                Math.max(
-                  0,
-                  (device.memory_total_gb ?? 0) - (device.vram_used_gb ?? 0),
-                )),
+            (sum, device) => sum + (shownFreeVramGb(device) ?? 0),
             0,
           )
         : vramUsed !== null
@@ -1115,10 +1110,7 @@ export function ResourcesTab() {
             const total = carveOut?.totalGb ?? device.memory_total_gb ?? null;
             const free = carveOut
               ? carveOut.freeGb
-              : (device.vram_free_gb ??
-                (isFiniteNumber(total) && isFiniteNumber(used)
-                  ? Math.max(0, total - used)
-                  : null));
+              : shownFreeVramGb(device);
             const percent =
               (carveOut ? null : device.vram_utilization_pct) ??
               (isFiniteNumber(total) && total > 0 && isFiniteNumber(used)
