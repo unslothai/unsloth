@@ -5101,6 +5101,10 @@ export const sv = {
       fineTuneExport: "Använd chattar som träningsdata",
       fineTuneExportDescription:
         "Skapa en JSONL-datauppsättning för finjustering från dina chattar. Läs in den i Träna, förfina den i Recept eller exportera den.",
+      fineTuneIncludes:
+        "Innehåller resonemang, verktygsanrop och deras resultat, men inte listan över tillgängliga verktyg.",
+      fineTuneLimits:
+        "Många modeller behåller resonemang bara i chattens sista svar. Långa verktygsresultat kan överskrida kontextlängden, och resten klipps bort. Visa tokens i Träna visar vad som tränas.",
       fineTuneExportAction: "Exportera JSONL",
       fineTuneRunAction: "Kör",
       fineTuneExportingAction: "Exporterar ...",
