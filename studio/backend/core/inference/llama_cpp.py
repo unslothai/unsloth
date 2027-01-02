@@ -51631,6 +51631,7 @@ class LlamaCppBackend:
                     cancel_event = cancel_event,
                     force_download = force,
                     cache_dir = download_cache_dir,
+                    engram_table_shard = True,
                 )
         except Exception as e:
             unlink_stored_files(linked, Path(download_cache_dir))
