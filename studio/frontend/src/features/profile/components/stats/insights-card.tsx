@@ -19,8 +19,8 @@ export function ActivityInsightsCard({ stats }: { stats: ProfileStats }) {
   const averageTokensPerChat =
     totals.threads > 0 ? totals.chatTokens / totals.threads : 0;
   const cacheShare =
-    totals.chatPromptTokens > 0
-      ? totals.cachedTokens / totals.chatPromptTokens
+    totals.promptTokens > 0
+      ? totals.cachedTokens / totals.promptTokens
       : 0;
 
   return (
