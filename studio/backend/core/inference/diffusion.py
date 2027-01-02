@@ -6694,9 +6694,7 @@ def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
         cls = getattr(fam, "transformer_class", None)
         if not dispatch.enabled() or mode() == "off":
             return None
-        if cls not in dispatch.ROCM_AUTO_DITS.get(
-            (_device_gfx_arch(torch, index), sys.platform), ()
-        ):
+        if cls not in dispatch.rocm_arch_auto_dits(_device_gfx_arch(torch, index)):
             return None
         return dispatch.FIRST_START_ATTENTION.get(cls)
     except Exception:  # noqa: BLE001

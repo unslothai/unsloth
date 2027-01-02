@@ -28,6 +28,7 @@ MULTIMODAL = (
 )
 DENSE = {
     "llama": ("Llama", {}),
+    "gemma2": ("Gemma2", {"head_dim": 16, "sliding_window": 8, "query_pre_attn_scalar": 16}),
     "qwen3": ("Qwen3", {"head_dim": 16}),
     "gemma3_text": (
         "Gemma3",
@@ -68,7 +69,7 @@ if "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
     ):
         if not cfg.get("compile"):  # a counter in a compiled layer is a guard that fails at every call
             setattr(owner, name, counted(getattr(owner, name)))
-    if hasattr(unsloth._cpu_init, "_refuse_cpu_cp"):  # CPU ranks stand in for GPUs here
+    if hasattr(getattr(unsloth, "_cpu_init", None), "_refuse_cpu_cp"):  # CPU ranks stand in for GPUs here
         unsloth._cpu_init._refuse_cpu_cp = lambda *args, **kwargs: None
 if four and not gpu:
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
