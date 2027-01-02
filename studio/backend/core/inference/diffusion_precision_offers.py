@@ -13,7 +13,7 @@ from .diffusion_precision import (
     TE_QUANT_MODES,
     TE_QUANT_NVFP4,
     effective_te_quant,
-    rocm_fp16_target,
+    fp8_te_on_request,
     te_quant_supported,
     te_quant_unsupported_reason,
 )
@@ -92,12 +92,11 @@ def te_family_refusal(
             "precisions",
             "choose FP8 (storage) or INT8, or leave it unset (Default)",
         )
-    # The options and video preflight can see the card dtype before the loader promotes it.
-    if effective_te_quant(mode, name) == TE_QUANT_FP8 and rocm_fp16_target(target):
+    if fp8_te_on_request(target, mode):
         from .diffusion_fp16_guard import fp16_promotes_to_fp32
         if fp16_promotes_to_fp32(fam):
             return Refusal(
-                f"{_label(fam)} uses fp32 on this GPU, so FP8 text encoder storage is unavailable",
+                f"{_label(fam)} runs in fp32 on this GPU, where the FP8 (storage) text encoder is not available",
                 "leave it unset (Default)",
             )
     return None
@@ -107,7 +106,7 @@ def _te_host_refusal(fam: Any, mode: str, base: Optional[str], target: Any) -> O
     from .diffusion_te_prequant import te_prequant_sources_for_base
 
     effective = effective_te_quant(mode, _name(fam))
-    if te_quant_supported(target, effective, probe = False):
+    if te_quant_supported(target, effective, probe = False) or fp8_te_on_request(target, mode):
         return None
     if mode in (TE_QUANT_INT8, TE_QUANT_FP8):
         extra: dict[str, Any] = {}

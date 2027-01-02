@@ -381,6 +381,8 @@ from .diffusion_precision import (
     te_bf16_auto_fits,
     te_quant_is_auto,
     te_quant_needs_resident_weights,
+    fp8_te_on_request,
+    rocm_fp16_target,
     te_quant_supported,
     te_quant_unsupported_reason,
     torchao_quantize_importable,
@@ -661,12 +663,9 @@ def settle_video_te_quant(
     if auto:
         from . import diffusion_precision as _precision
         from .diffusion_te_prequant import fp8_te_runs_without_bf16
-        if scheme == _precision.TE_QUANT_FP8 and _precision.rocm_fp16_target(target):
-            dropped = True  # FP8 storage on fp16 ROCm is opt-in.
-        else:
-            dropped = not _precision.te_quant_supported(target, scheme) and not (
-                scheme == _precision.TE_QUANT_FP8 and fp8_te_runs_without_bf16(fam, target)
-            )
+        dropped = not _precision.te_quant_supported(target, scheme) and not (
+            scheme == _precision.TE_QUANT_FP8 and fp8_te_runs_without_bf16(fam, target)
+        )
     return scheme, auto, dropped
 
 
@@ -3169,7 +3168,8 @@ def _assert_video_precision_for_target(
     elif (
         te_effective is not None
         and not te_quant_supported(target, te_effective)
-        # Some cards can only use a hosted fp8 file matching this request and base.
+        and not fp8_te_on_request(target, te_mode)
+        # Without bf16 only the hosted file runs as fp8: the load must take it for this request and base.
         and not (te_mode == "fp8" and hosted_encoder())
     ):
         te_reason = te_quant_unsupported_reason(te_effective)
@@ -16251,8 +16251,10 @@ class VideoBackend:
                     "video.text_encoder_quant: the automatic '%s' for %s is not used, the full text encoder loads: %s",
                     text_encoder_quant,
                     fam.name,
-                    "select FP8 (storage) explicitly to use it with fp16 on ROCm"
-                    if text_encoder_quant == "fp8" and te_quant_supported(target, "fp8")
+                    "on this GPU it is used only when FP8 (storage) is chosen"
+                    if text_encoder_quant == "fp8"
+                    and rocm_fp16_target(target)
+                    and not fp16_promotes_to_fp32(fam)
                     else te_quant_unsupported_reason(str(text_encoder_quant)),
                 )
                 text_encoder_quant = None

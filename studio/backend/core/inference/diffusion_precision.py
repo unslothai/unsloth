@@ -230,10 +230,7 @@ def torchao_quantize_importable() -> bool:
 
 
 _TE_QUANT_REQUIREMENTS = {
-    TE_QUANT_FP8: (
-        "PyTorch with float8_e4m3fn storage and either an NVIDIA GPU running bf16 (Ampere sm_80 or newer) "
-        "or an AMD GPU running fp16 or bf16 on ROCm"
-    ),
+    TE_QUANT_FP8: "an NVIDIA or AMD GPU that runs bf16 (NVIDIA Ampere sm_80 or newer)",
     TE_QUANT_FP8_DYNAMIC: "an NVIDIA GPU with fp8 tensor cores (Ada sm_89 or newer)",
     TE_QUANT_INT8: "an NVIDIA GPU that runs bf16 (Ampere sm_80 or newer)",
     TE_QUANT_NVFP4: (
@@ -272,15 +269,22 @@ def _torchao_missing(needed: Any, probe: bool) -> bool:
 
 
 def rocm_fp16_target(target: Any) -> bool:
-    if getattr(target, "device", None) != "cuda":
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", None) != "rocm":
         return False
-    backend = getattr(target, "backend", None)
-    is_rocm = backend == "rocm" if backend is not None else torch_is_rocm()
-    if not is_rocm:
+    try:
+        import torch
+        return getattr(target, "dtype", None) is torch.float16 and hasattr(torch, "float8_e4m3fn")
+    except Exception:  # noqa: BLE001
         return False
-    import torch
 
-    return getattr(target, "dtype", None) is torch.float16
+
+def fp8_te_on_request(target: Any, requested: Optional[str]) -> bool:
+    """ROCm without bf16: fp8 is storage only, widened to fp16 per layer. Auto and int8 never turn into it."""
+    return (
+        not te_quant_picked_automatically(requested)
+        and normalize_te_quant(requested) == TE_QUANT_FP8
+        and rocm_fp16_target(target)
+    )
 
 
 def te_quant_supported(
@@ -299,14 +303,10 @@ def te_quant_supported(
     try:
         import torch
 
-        dtype = getattr(target, "dtype", None)
-        if mode == TE_QUANT_FP8:
-            # Only storage is fp8. The layerwise hook widens weights before the matmul.
-            return hasattr(torch, "float8_e4m3fn") and (
-                dtype is torch.bfloat16 or rocm_fp16_target(target)
-            )
-        if dtype is not torch.bfloat16:
+        if getattr(target, "dtype", None) is not torch.bfloat16:
             return False
+        if mode == TE_QUANT_FP8:
+            return hasattr(torch, "float8_e4m3fn")
         if not probe and _torchao_missing(torchao_quantize_importable, probe):
             return False
         if mode == TE_QUANT_FP8_DYNAMIC:
@@ -379,6 +379,7 @@ def _quantize_text_encoders(
     encoders: Optional[tuple[str, ...]] = None,
 ) -> TEQuantOutcome:
     picked_automatically = te_quant_picked_automatically(mode)
+    on_request = fp8_te_on_request(target, mode)
     mode = normalize_te_quant(mode)
     attrs = tuple(a for a in _TEXT_ENCODER_ATTRS if encoders is None or a in encoders)
     if mode is None:
@@ -503,7 +504,7 @@ def _quantize_text_encoders(
         and not te_quant_supported(target, mode)
     ):
         return TEQuantOutcome(TE_QUANT_FP8, "hosted fp8 text encoder", RESOLVED_APPLIED)
-    if not te_quant_supported(target, mode):
+    if not on_request and not te_quant_supported(target, mode):
         _note(logger, f"text-encoder '{mode}' is not supported on this device; left dense")
         return TEQuantOutcome(
             None,

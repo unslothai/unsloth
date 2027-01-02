@@ -170,6 +170,7 @@ def test_rocm_fp16_offers_and_loads_qwen_turbo_fp8_storage(card):
     listed = offers.text_encoder_options(fam, model_kind = "pipeline", base = base, target = target)
     assert listed["fp8"] is None and _ask(fam, "fp8", base) is None
     assert listed["fp8_dynamic"] and listed["nvfp4"]
+    assert listed["int8"] is None and _ask(fam, "int8", base) is None
     sources = te_prequant.te_prequant_sources_for_base(
         fam, base, te_quant_mode = "fp8", target = target
     )
@@ -184,6 +185,14 @@ def test_rocm_fp16_storage_does_not_change_automatic_encoder_choices(card, monke
         assert not te_prequant.te_prequant_sources(
             fam, te_quant_mode = precision.AutoTeQuant("int8"), target = target
         )
+
+
+def test_rocm_fp16_does_not_turn_int8_into_fp8_storage(card):
+    target = card("rdna2")
+    for fam in (IMAGE["flux.1"], IMAGE["sdxl"], VIDEO["wan2.2-ti2v-5b"]):
+        listed = offers.text_encoder_options(fam, model_kind = "pipeline", target = target)
+        assert listed["fp8"] is None and listed["int8"]
+        assert _ask(fam, "fp8") is None and "bf16" in _ask(fam, "int8")
 
 
 def test_wan_5b_fp8_storage_is_opt_in_on_fp16_rocm(card):
