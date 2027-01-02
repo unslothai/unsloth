@@ -388,6 +388,60 @@ def test_cuda_selection_uses_visibility_and_removes_environment_placement(tmp_pa
     assert "LLAMA_ARG_MAIN_GPU" not in result["env"]
 
 
+def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 10000, 16000), (1, 8000, 16000)])
+    backend._select_gpus = lambda *a, **kw: ([0], False)
+    backend._installed_ggml_backends = lambda binary: {"cuda", "cpu"}
+    backend._classify_gpu_offload = lambda *a: True
+    _launch(backend, gguf, gpu_ids = [0])
+    assert backend.confirmed_gpu_ids() == {0}
+    proc = backend._process
+    backend._healthy = False
+    assert backend.confirmed_gpu_ids() is None
+    backend._healthy = True
+    backend._gpu_offload_active = False
+    assert backend.confirmed_gpu_ids() is None
+    backend._gpu_offload_active = True
+    backend._process = object()
+    assert backend.confirmed_gpu_ids() is None
+    backend._process = proc
+    proc.poll = lambda: 1
+    assert backend.confirmed_gpu_ids() is None
+    proc.poll = lambda: None
+    backend._process_env = (object(), backend._process_env[1])
+    backend._confirm_gpu_ids(proc, "llama-server")
+    assert backend.confirmed_gpu_ids() is None
+
+
+@pytest.mark.parametrize(
+    "changes, backends",
+    [
+        ({"CUDA_VISIBLE_DEVICES": "0,1"}, {"cuda"}),
+        ({"CUDA_VISIBLE_DEVICES": "GPU-uuid"}, {"cuda"}),
+        ({"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, {"cuda"}),
+        ({"ROCR_VISIBLE_DEVICES": "1"}, {"cuda"}),
+        ({"HIP_VISIBLE_DEVICES": "1"}, {"cuda"}),
+        ({}, {"cuda", "vulkan"}),
+        ({}, {"cpu"}),
+    ],
+)
+def test_unconfirmed_child_mask_cannot_narrow_residency(changes, backends):
+    backend = LlamaCppBackend()
+    proc = types.SimpleNamespace(poll = lambda: None)
+    backend._process = proc
+    backend._healthy = backend._gpu_offload_active = True
+    backend._child_gpu_physical_ids = (0,)
+    env = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0"}
+    backend._installed_ggml_backends = lambda binary: backends
+    try:
+        backend._process_env = (proc, {**env, **changes})
+        backend._confirm_gpu_ids(proc, "llama-server")
+        assert backend.confirmed_gpu_ids() is None
+    finally:
+        backend._process = None
+
+
 def test_backend_detection_accepts_versioned_vulkan_soname(tmp_path):
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"x")

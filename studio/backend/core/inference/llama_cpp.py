@@ -32248,6 +32248,7 @@ class LlamaCppBackend:
         self._gpu_ids: Optional[List[int]] = None
         # Automatic placement leaves _gpu_ids unset, so do not infer this from status state.
         self._child_gpu_physical_ids: Optional[tuple[int, ...]] = None
+        self._confirmed_gpu_mask: Optional[tuple[Any, frozenset[int]]] = None
         self._launched_argv: Optional[list[str]] = None
         # RAW pin, so a narrowed [0, 1] re-sent as [0, 1] still dedupes.
         self._requested_gpu_ids: Optional[List[int]] = None
@@ -32468,6 +32469,41 @@ class LlamaCppBackend:
     @property
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
+
+    def _confirm_gpu_ids(self, process, binary: str) -> None:
+        """Only a mask applied to this child can narrow an unknown CHAT claim."""
+        self._confirmed_gpu_mask = None
+        launched = getattr(self, "_process_env", None)
+        ids = self._child_gpu_physical_ids
+        if not ids or not launched or launched[0] is not process or self._process is not process:
+            return
+        env = launched[1]
+        # An unmappable inherited mask can survive a requested pin. HIP can also
+        # renumber devices after applying ROCR_VISIBLE_DEVICES.
+        if (
+            env.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID"
+            or env.get("CUDA_VISIBLE_DEVICES") != ",".join(map(str, ids))
+            or "HIP_VISIBLE_DEVICES" in env
+            or "ROCR_VISIBLE_DEVICES" in env
+            or min(ids) < 0
+            or len(set(ids)) != len(ids)
+        ):
+            return
+        try:
+            backends = self._installed_ggml_backends(binary)
+        except Exception:  # noqa: BLE001 -- optional placement evidence must not fail a load
+            return
+        if backends - {"base", "cpu"} == {"cuda"}:
+            self._confirmed_gpu_mask = (process, frozenset(ids))
+
+    def confirmed_gpu_ids(self) -> Optional[frozenset[int]]:
+        """Physical GPUs visible to the live CUDA server, never a previous launch."""
+        mask = self._confirmed_gpu_mask
+        if mask and self.is_loaded and self._gpu_offload_active is True:
+            process, ids = mask
+            if process.poll() is None and process is self._process:
+                return ids
+        return None
 
     def launch_host_reading(self) -> Optional[tuple[Optional[int], dict[int, int]]]:
         """(free RAM MiB, free MiB per GPU) the live child's launch read; None without one."""
@@ -81921,10 +81957,19 @@ class LlamaCppBackend:
                     self._warm_moe_cache(
                         _last_spawn_cmd or cmd, env = _last_spawn_env[1] if _last_spawn_env else env
                     )
+                healthy_process = self._process
                 if not self._publish_healthy():
                     # Teardown began after the 200; publishing would report a model that is gone.
                     _cleanup_cancelled_load("App shut down as the load was completing")
                     return False
+                if not (
+                    is_vulkan_backend
+                    or intent.cpu_fallback
+                    or _arch_gate_forced_cpu
+                    or _integrated_gpus
+                    or _shared_gpu_ids
+                ):
+                    self._confirm_gpu_ids(healthy_process, binary)
                 self._start_idle_clock_watch(
                     binary,
                     _detected_gpus,
@@ -83846,6 +83891,7 @@ class LlamaCppBackend:
             # While the child still holds its VRAM and its GPU ids; a shutdown has no load to plan for.
             self._last_kill_vram_baseline = None if teardown else self._vram_baseline_before_kill()
         self._diffusion_requested_ngl = None
+        self._confirmed_gpu_mask = None
         self._child_gpu_physical_ids = None
         if self._process is None:
             self._planned_vram_mib = {}
