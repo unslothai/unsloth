@@ -6766,7 +6766,8 @@ class _FileCheck:
             if digest != self._expected[path]:
                 raise DamagedModelFile(
                     f"The model file {path.name} is damaged: it does not match its checksum. "
-                    "Delete the model and download it again."
+                    "Delete the model and download it again. A file you changed yourself loads "
+                    "from a custom folder."
                 )
 
     def progress(self) -> dict:
@@ -21174,8 +21175,10 @@ def _rocm_card16_fit_target_argv(
 # After loading, the fit misses about 390 MiB of rocBLAS blocks, 55 to 150 MiB per ROCm queue, llama.cpp's scratch pool
 # and the picture encoder: a whole R9700 fell from 978 MiB to 169 (Flash-Next) and to 0 (DeepSeek), which hangs the driver.
 _ROCM_SPILL_FREE_MIB = _ROCM_CARD16_FREE_MIB[1]
-# DeepSeek is calculated, not measured: that run took about 860 MiB after loading and wanted more. 16 GB cards too.
-_ROCM_SPILL_DEEPSEEK_MIB = 1024
+# DeepSeek: with 1024 an R9700 fell to 103 MiB in an 8K prompt after short chats. Those buffers grow with the micro-batch
+# (1080 MiB at 1024 rows, 1617 at 1536), so each row above 1536 adds one MiB. 16 GB cards too, not measured there.
+_ROCM_SPILL_DEEPSEEK_MIB = 1536
+_ROCM_SPILL_DEEPSEEK_UBATCH = 1536
 # Long prompts take what is free down to this, llama.cpp's 128 MiB ended at 43 in a long second chat whatever --fit-target.
 _ROCM_SPILL_PROMPT_ROOM_MIB = 576
 # With less than a quarter of the experts in the cache, each layer of a prompt is copied to the card, and llama.cpp leaves
@@ -21207,6 +21210,7 @@ def _rocm_spills_moe(
 
 def _rocm_spill_fit_target_argv(
     cmd: Sequence[str],
+    env: Mapping[str, str],
     arch: Optional[str],
     hidden_mib: int,
     total_mib: int,
@@ -21214,8 +21218,10 @@ def _rocm_spill_fit_target_argv(
 ) -> Optional[list[str]]:
     """The extra reserve of Qwen4's drafter for every launch of _rocm_spills_moe."""
     share = int(max(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib))
-    deepseek = arch == _DSV41_BOS_SINK_GUARD_ARCH
-    more = _ROCM_SPILL_DEEPSEEK_MIB if deepseek else _SPILLED_MOE_MTP_SCRATCH_MIB
+    more = _SPILLED_MOE_MTP_SCRATCH_MIB
+    if arch == _DSV41_BOS_SINK_GUARD_ARCH:
+        rows = _extra_args_n_ubatch(cmd, env) or 0
+        more = _ROCM_SPILL_DEEPSEEK_MIB + max(0, rows - _ROCM_SPILL_DEEPSEEK_UBATCH)
     want = max(min(int(_LLAMA_FIT_TARGET_DEFAULT_MIB), share) + more, least_mib) + hidden_mib
     if sys.platform == "win32":
         want += _WINDOWS_RADEON_UNSEEN_MIB
@@ -53028,10 +53034,15 @@ class LlamaCppBackend:
     ) -> bool:
         """Asks arch, repo id, then filename, in _arch_to_task's order."""
         try:
-            from core.inference.video_families import detect_video_family
+            from core.inference.video_families import (
+                detect_video_family,
+                unsupported_video_checkpoint_reason,
+            )
 
             from routes.models import _video_family_buildable
 
+            if unsupported_video_checkpoint_reason(model_identifier, gguf_path):
+                return False
             fam = detect_video_family("", override = (arch or "").strip().lower() or None)
             if fam is None:
                 for needle in (model_identifier, os.path.basename(gguf_path or "")):
@@ -53071,8 +53082,17 @@ class LlamaCppBackend:
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> Optional[str]:
         try:
+            from core.inference.diffusion_content import PAGE_VIDEO, ROLE_DIT, inspect_checkpoint
             from hub.services.models.catalog_classification import _foreign_arch_image_task
-            return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
+
+            # The header also tells a renamed file.
+            info = inspect_checkpoint(gguf_path) if gguf_path else None
+            if info is not None and info.role == ROLE_DIT and info.page == PAGE_VIDEO:
+                return None
+            by_header = info.family if info is not None else None
+            return _foreign_arch_image_task(
+                (by_header, model_identifier, os.path.basename(gguf_path or ""))
+            )
         except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
             logger.debug("Family probe failed for unrunnable media arch: %s", e)
             return None
@@ -53175,7 +53195,7 @@ class LlamaCppBackend:
                 )
             named_task = (
                 self._foreign_arch_image_task(gguf_path, self._model_identifier)
-                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES | self._VIDEO_ARCHES
                 else None
             )
             if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
@@ -53185,7 +53205,7 @@ class LlamaCppBackend:
                     "architecture at all: neither the Images page nor the Video page "
                     "accepts it."
                 )
-            if arch in self._VIDEO_ARCHES:
+            if arch in self._VIDEO_ARCHES and named_task is None:
                 # wan alone is not enough: the GGUF loader cannot assemble every MoE.
                 if self._video_arch_is_pickable(arch, gguf_path, self._model_identifier):
                     return (
@@ -53968,7 +53988,7 @@ class LlamaCppBackend:
                 )
             named_task = (
                 LlamaCppBackend._foreign_arch_image_task(gguf_path, model_identifier)
-                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES
+                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES | LlamaCppBackend._VIDEO_ARCHES
                 else None
             )
             if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
@@ -53978,7 +53998,7 @@ class LlamaCppBackend:
                     "this architecture at all: neither the Images page nor the Video "
                     "page accepts it."
                 )
-            if arch in LlamaCppBackend._VIDEO_ARCHES:
+            if arch in LlamaCppBackend._VIDEO_ARCHES and named_task is None:
                 if LlamaCppBackend._video_arch_is_pickable(arch, gguf_path, model_identifier):
                     return (
                         f"'{arch}' is a text-to-video GGUF, which llama-server "
@@ -57305,7 +57325,7 @@ class LlamaCppBackend:
                         self._rocm_prompt_room_mib += _WINDOWS_RADEON_UNSEEN_MIB
                     raised = (
                         _rocm_spill_fit_target_argv(
-                            raised or cmd, arch, hidden, total_mib[0], least
+                            raised or cmd, env, arch, hidden, total_mib[0], least
                         )
                         or raised
                     )

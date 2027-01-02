@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gpuMemoryDisplay } from "../src/hooks/gpu-memory-display.ts";
+import { gpuMemoryDisplay, shownFreeVramGb } from "../src/hooks/gpu-memory-display.ts";
 import {
   gpuMemoryTotalsGb,
   resolveGpuVramUsedGb,
@@ -147,4 +147,18 @@ test("unified headroom leaves Vulkan iGPUs, ROCm APUs and carve-outs alone", () 
     vram_free_gb: 15,
   };
   assert.equal(gpuMemoryDisplay(gpu([carveOut])).unifiedAvailableGb, null);
+});
+
+test("a dedicated card never shows more free memory than its use leaves", () => {
+  assert.equal(shownFreeVramGb({ ...discrete, vram_used_gb: 12, vram_free_gb: 14.4 }), 4);
+  assert.equal(shownFreeVramGb({ ...discrete, vram_used_gb: 1.6, vram_free_gb: 12 }), 12);
+  assert.equal(shownFreeVramGb({ ...discrete, vram_used_gb: undefined, vram_free_gb: 14.4 }), 14.4);
+  assert.equal(shownFreeVramGb({ ...discrete, vram_free_gb: undefined }), 15);
+  assert.equal(shownFreeVramGb({ memory_total_gb: 16 }), null);
+  for (const pool of [{ shared_memory: true }, { unified_memory: true }]) {
+    assert.equal(
+      shownFreeVramGb({ memory_total_gb: 64, vram_used_gb: 20, vram_free_gb: 50, ...pool }),
+      50,
+    );
+  }
 });
