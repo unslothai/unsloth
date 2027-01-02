@@ -7167,8 +7167,8 @@ def _klein_one_row_measured(pipe: Any) -> bool:
 
 
 def _klein_int8_rows_alone(state: Any, guidance: Any) -> bool:
-    """Four 1024 px Klein 4B images, one call against four, RTX 5060 Ti: 6.62 / 6.64 s, the first time 10.6 / 6.6 s.
-    Streamed weights are faster in one call (7.2 / 9.1 s): request_batching tells them apart."""
+    """Four 1024 px Klein 4B images, one call against four, RTX 5060 Ti 6.62 / 6.64 s, RTX 4090 2.40 / 2.29 s.
+    The first call of a size also compiles for 1 to 4 s; at 512 px a 4090 then needs 0.59 / 0.69 s. Streamed weights are faster in one call (7.2 / 9.1 s): request_batching tells them apart."""
     pipe = getattr(state, "pipe", None)
     return (
         getattr(getattr(state, "family", None), "name", None) == "flux.2-klein"
