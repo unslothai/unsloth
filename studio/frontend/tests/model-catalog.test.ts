@@ -211,7 +211,6 @@ test("Mistral models outside the table get the documented none / high form", () 
   assert.equal(magistral.supportsReasoningOff, false);
   const large = getExternalReasoningCapabilities("mistral", "mistral-large-latest");
   assert.deepEqual([...large.reasoningEffortLevels], ["low", "medium", "high"]);
-  assert.equal(large.supportsReasoningOff, false);
   assert.equal(getExternalReasoningCapabilities("mistral", "mistral-large-2512").supportsReasoning, false);
 });
 

@@ -64,7 +64,7 @@ if (!response.ok) {
 }
 const catalog = await response.json();
 
-// People still run models that models.dev has dropped, so those keep their last known details.
+// People still run models that models.dev has dropped.
 const { MODEL_CATALOG_SNAPSHOT: previous } = await import(pathToFileURL(OUTPUT).href);
 const snapshot = { ...previous };
 for (const [source, providerType] of Object.entries(PROVIDER_MAP)) {

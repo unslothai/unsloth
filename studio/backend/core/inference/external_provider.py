@@ -931,7 +931,7 @@ _MISTRAL_THINKING_SPECS = (
         style = "reasoning_effort",
         efforts = ("none", "high"),
     ),
-    # https://docs.mistral.ai/inference/conversations/reasoning: these always reason and 400 on "none".
+    # These always reason and 400 on "none".
     _MistralThinkingSpec(
         models = ("mistral-large-latest", "mistral-large-4", "mistral-large-4-0"),
         style = "reasoning_effort",
@@ -1012,7 +1012,6 @@ def _apply_mistral_reasoning_controls(
         return
 
     if spec.style == "reasoning_effort":
-        # Levels a model lacks collapse to "high"; only opt-out sends "none".
         if reasoning_effort in spec.efforts:
             body["reasoning_effort"] = reasoning_effort
         elif reasoning_effort in _REASONING_EFFORT_LEVELS or enable_thinking is True:
