@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advisory Hub single-file header evidence (SDXL, MiniMax-H3 GGUF); prefetch only for user requests."""
+"""Advisory Hub single-file header evidence; call prefetch_for_pick only for user requests."""
 
 from __future__ import annotations
 
@@ -42,8 +42,10 @@ def _key(repo_id: str, filename: str) -> tuple[str, str]:
 def _dit_family(info: Any) -> Optional[str]:
     """A denoiser-only file is not evidence: SDXL loads its single file through the whole pipeline."""
     from .diffusion_content import ROLE_DIT
-    from .diffusion_families import detect_family
+    from .diffusion_families import IDEOGRAM_VERSIONS, detect_family
 
+    if info.role == ROLE_DIT and info.family in IDEOGRAM_VERSIONS:
+        return info.family
     if info.role != ROLE_DIT or not info.whole_pipeline or not info.family:
         return None
     fam = detect_family("", override = info.family)
@@ -140,6 +142,7 @@ def prefetch_for_pick(
     try:
         from .diffusion_compat import _local_gguf_path
         from .diffusion_families import (
+            IDEOGRAM_VERSIONS,
             _family_from_hub_evidence,
             detect_family,
             detect_family_for_pick,
@@ -158,7 +161,12 @@ def prefetch_for_pick(
             and fam.single_file_is_pipeline
             and not _local_gguf_path(repo_id, filename)
         )
-        if not unread_whole_gguf and (
+        unread_version = (
+            fam is not None
+            and fam.name in IDEOGRAM_VERSIONS
+            and cached_family(repo_id, filename) is None
+        )
+        if not (unread_whole_gguf or unread_version) and (
             family_override
             or (fam is not None and _family_from_hub_evidence(repo_id, filename) is None)
         ):
@@ -187,7 +195,7 @@ def hub_checkpoint_loads_as_sdxl(
 ) -> bool:
     """The loader's own verdict also applies, so name-vetoed variants (inpaint, edit) are not offered."""
     from .diffusion_content import PAGE_IMAGE, ROLE_DIT, SAME_ARCH_VARIANTS
-    from .diffusion_families import detect_family_for_pick
+    from .diffusion_families import IDEOGRAM_VERSIONS, detect_family_for_pick
 
     info = _read_hub_header(repo_id, filename, hf_token, revision)
     if info.role != ROLE_DIT or not info.family or info.page != PAGE_IMAGE:
@@ -196,6 +204,8 @@ def hub_checkpoint_loads_as_sdxl(
     if whole:
         _remember(repo_id, filename, whole)
     fam = detect_family_for_pick(repo_id, filename, None)
+    if whole in IDEOGRAM_VERSIONS:
+        return fam is not None and fam.name == whole and not fam.pipeline_only
     return (
         fam is not None
         and fam.single_file_is_pipeline == bool(whole)

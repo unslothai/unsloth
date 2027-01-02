@@ -136,6 +136,29 @@ export function applyModelLoadConfigToRuntime(
   return hasConfig;
 }
 
+type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
+
+/** A picked preset set load settings that the running model does not have yet. */
+export function loadSettingsAwaitReload(s: ChatRuntime): boolean {
+  const pairs: [unknown, unknown][] = [
+    [s.customContextLength, s.loadedCustomContextLength],
+    [s.kvCacheDtype, s.loadedKvCacheDtype],
+    [normalizeSpeculativeType(s.speculativeType), normalizeSpeculativeType(s.loadedSpeculativeType)],
+    [s.specDraftNMax, s.loadedSpecDraftNMax],
+    [s.specDraftCacheDtype, s.loadedSpecDraftCacheDtype],
+    // The server reports its default count for a blank control.
+    [s.nParallel ?? s.loadedNParallel, s.loadedNParallel],
+    [s.nBatch, s.loadedNBatch],
+    [s.nUbatch, s.loadedNUbatch],
+    [s.loadMode, s.loadedLoadMode],
+    [s.ctxCheckpoints, s.loadedCtxCheckpoints],
+    [s.cacheRam, s.loadedCacheRam],
+    [s.tensorParallel, s.loadedTensorParallel ?? false],
+    [s.disableVision, s.loadedDisableVision ?? false],
+  ];
+  return pairs.some(([now, loaded]) => (now ?? null) !== (loaded ?? null));
+}
+
 export function currentRuntimePerModelConfig(
   options: { includeMaxSeqLength?: boolean } = {},
 ): PerModelConfig {
