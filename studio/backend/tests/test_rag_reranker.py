@@ -137,6 +137,26 @@ def test_a_slow_machine_scores_the_first_passages_and_keeps_the_rest_below(monke
     assert scores[8:] == sorted(scores[8:], reverse = True) and max(scores[8:]) < min(scores[:8])
 
 
+def test_reranker_reuses_its_resolved_model_on_cpu_retry(monkeypatch, model, request):
+    backend = reranker._RerankServer()
+    request.addfinalizer(backend._shutdown)
+    monkeypatch.setattr(backend, "_resolve_binary", lambda: "llama-server")
+    monkeypatch.setattr(backend, "_use_gpu", lambda: not backend._force_cpu)
+    monkeypatch.setattr(reranker.config, "embed_device_requires_gpu", lambda: False)
+    starts = []
+
+    def start(self, use_gpu, binary, model_path):
+        starts.append((use_gpu, model_path))
+        self._on_gpu = use_gpu
+        if use_gpu:
+            raise RuntimeError("GPU start failed")
+
+    monkeypatch.setattr(reranker.LlamaServerBackend, "_spawn_once", start)
+    backend._spawn()
+    backend._spawn()
+    assert starts == [(True, str(model)), (False, str(model)), (False, str(model))]
+
+
 def test_a_dead_server_is_restarted_then_moved_to_the_cpu(monkeypatch, server):
     crashes = iter([True, True, False])
 

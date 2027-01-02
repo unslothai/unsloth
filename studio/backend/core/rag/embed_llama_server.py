@@ -144,7 +144,8 @@ class LlamaServerBackend:
         self._model_repo: str | None = None
         self._binary: str | None = None
         self._binary_path_revision: int | None = None
-        # Sticky after an auto GPU start fails or a GPU server crashes twice on one request.
+        # Sticky per GGUF repo after an auto GPU start fails or a GPU server crashes twice.
+        self._cpu_fallback_repos: set[str] = set()
         self._force_cpu = False
         self._on_gpu = False
         # trust_env=False skips HTTP(S)_PROXY; full URLs per request survive a respawn.
@@ -783,34 +784,39 @@ class LlamaServerBackend:
 
     @_invalidates_gpu_memory("embedding server start")
     def _spawn(self, model_name: str | None = None) -> None:
-        """Caller holds the lock."""
-        use_gpu = self._use_gpu()
-        try:
-            self._spawn_once(use_gpu, model_name)
-        except RuntimeError:
-            # A CPU fallback would hit the same latch.
-            if is_process_shutting_down():
-                raise
-            if self._mmproj_path is not None:
-                logger.warning("embed server failed with the vision projector; serving text only")
-                self._media_wanted, self._mmproj_path = False, None
-                self._spawn(model_name)
-                return
-            if use_gpu and not config.embed_device_requires_gpu():
-                logger.warning("embed server GPU start failed; falling back to CPU")
-                self._force_cpu = True
-                self._spawn_once(False, model_name)
-            else:
-                raise
-
-    def _spawn_once(
-        self,
-        use_gpu: bool,
-        model_name: str | None = None,
-    ) -> None:
+        """Start the embed server (caller holds the lock). A failed GPU start falls
+        back to CPU once, unless ``RAG_EMBED_DEVICE`` is the literal ``gpu``."""
+        # Resolve once so the device decision and any retries use the same model
+        # even if the configured companion repo changes during startup.
         binary = self._resolve_binary()
         model_path = self._resolve_model_path(model_name)
-        # Read once per spawn: flag and identity must agree.
+        self._force_cpu = self._model_repo in self._cpu_fallback_repos
+        use_gpu = self._use_gpu()
+        while True:
+            self._on_gpu = False
+            self._mmproj_path = None
+            try:
+                self._spawn_once(use_gpu, binary, model_path)
+            except RuntimeError:
+                # A shutdown refusal is terminal: no retry can pass the same latch.
+                if is_process_shutting_down():
+                    raise
+                if self._media_wanted and self._mmproj_path is not None:
+                    logger.warning(
+                        "embed server failed with the vision projector; serving text only"
+                    )
+                    self._media_wanted = False
+                    continue
+                if not use_gpu or not self._on_gpu or config.embed_device_requires_gpu():
+                    raise
+                logger.warning("embed server GPU start failed; falling back to CPU")
+                self._remember_cpu_fallback()
+                use_gpu = False
+            else:
+                return
+
+    def _spawn_once(self, use_gpu: bool, binary: str, model_path: str) -> None:
+        # Pooling read once per spawn: GGUF may change in place; flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling
         self._mmproj_path = (
@@ -1033,7 +1039,10 @@ class LlamaServerBackend:
         model_name: str | None = None,
     ) -> dict:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        # One transport retry. If the retry is this repo's first GPU crash,
+        # allow one more attempt to distinguish a reaped process from #13663.
+        crashed_repo = None
+        for attempt in range(3):
             with self._serve_lock:
                 # Held across readiness and request, so a swap only lands between whole requests.
                 self._ensure_ready(model_name)
@@ -1048,20 +1057,24 @@ class LlamaServerBackend:
                     return resp.json()
                 except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as e:
                     last_exc = e
-                    crashed = not isinstance(e, httpx.TimeoutException) and self._server_exited()
-                    if attempt == 0:
-                        self._restart(model_name)
-                        continue
-                    # A second crash is the GPU build failing on this input, not the reaper (#13663).
-                    if crashed and self._fall_back_to_cpu():
-                        self._restart(model_name)
-                        return self._post_active(path, payload, model_name)
-                    if isinstance(e, httpx.TimeoutException):
+                    if attempt and isinstance(e, httpx.TimeoutException):
                         from .embeddings import EmbedderTimeoutError
                         raise EmbedderTimeoutError(
                             f"llama-server embedder POST {path} failed after retry",
                             stopped = self._stop_if_hung(),
                         ) from e
+                    crashed = not isinstance(e, httpx.TimeoutException) and self._server_exited()
+                    if crashed and self._on_gpu and not config.embed_device_requires_gpu():
+                        if crashed_repo is not None and crashed_repo == self._model_repo:
+                            if not self._fall_back_to_cpu():
+                                break
+                            self._restart(model_name)
+                            return self._post_active(path, payload, model_name)
+                        crashed_repo = self._model_repo
+                    elif attempt:
+                        break
+                    if attempt < 2:
+                        self._restart(model_name)
                 except httpx.HTTPStatusError as e:
                     body = e.response.text[:500] if e.response is not None else ""
                     raise RuntimeError(
@@ -1122,8 +1135,13 @@ class LlamaServerBackend:
         if not self._on_gpu or self._force_cpu or config.embed_device_requires_gpu():
             return False
         logger.warning("llama-server embedder crashed twice on the GPU; continuing on CPU")
-        self._force_cpu = True
+        self._remember_cpu_fallback()
         return True
+
+    def _remember_cpu_fallback(self) -> None:
+        if self._model_repo is not None:
+            self._cpu_fallback_repos.add(self._model_repo)
+        self._force_cpu = True
 
     def encode(
         self,
