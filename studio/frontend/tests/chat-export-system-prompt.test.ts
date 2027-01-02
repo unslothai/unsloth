@@ -14,6 +14,7 @@ import {
   startsNewCodexToolRound,
 } from "../src/features/chat/codex-reasoning.ts";
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
+import { trainingToolPart } from "../src/features/chat/utils/training-tool-part.ts";
 import { toolCallReplayArguments } from "../src/features/chat/tool-call-arguments.ts";
 import type { ThreadRecord } from "../src/features/chat/types.ts";
 import {
@@ -220,6 +221,7 @@ function loadExporters(
     withoutProjectPassages,
     filesOutsideProject: async () => new Set(["kb"]),
     toolCallReplayArguments,
+    trainingToolPart,
     codexLocalToolRoundId,
     startsNewCodexToolRound,
     contentBlocksToMarkdownBlocks,
@@ -452,6 +454,147 @@ test("chat training data starts with the system prompt the chat ran with", async
   );
   assert.equal(alpaca[0].input, SUPPORT_INSTRUCTIONS);
   assert.equal(alpaca[1].input, "");
+});
+
+test("chat training data keeps reasoning, tool calls and their results", async () => {
+  const content = [
+    { type: "reasoning", text: "I need the order." },
+    { type: "tool-call", toolCallId: "c1", toolName: "lookup", args: { id: 7 }, result: "sent" },
+    { type: "reasoning", text: "It is on the way." },
+    { type: "text", text: "It went out today." },
+    { type: "tool-call", toolCallId: "c2", toolName: "lookup", args: {} },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.deepEqual(JSON.parse(line).messages, [
+    { role: "user", content: "Where is my refund?" },
+    {
+      role: "assistant",
+      content: null,
+      reasoning_content: "I need the order.",
+      tool_calls: [{ id: "c1", type: "function", function: { name: "lookup", arguments: '{"id":7}' } }],
+    },
+    { role: "tool", tool_call_id: "c1", name: "lookup", content: "sent" },
+    { role: "assistant", content: "It went out today.", reasoning_content: "It is on the way." },
+  ]);
+
+  const [sharegpt] = (await exporters.buildFineTuneJsonl("sharegpt")).lines;
+  assert.deepEqual(JSON.parse(sharegpt).conversations[1], { from: "gpt", value: "It went out today." });
+});
+
+test("a result does not answer a later call that reuses its id", async () => {
+  const call = { type: "tool-call", toolCallId: "call_0", toolName: "lookup", args: {} };
+  const content = [
+    { type: "reasoning", text: "Look it up." },
+    { ...call, result: "one" },
+    { type: "text", text: "more" },
+    call,
+    { type: "text", text: "done" },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  const messages = JSON.parse(line).messages;
+  assert.deepEqual(
+    messages.map((m: { role: string; content: string }) => [m.role, m.content]),
+    [["user", "Where is my refund?"], ["assistant", null], ["tool", "one"], ["assistant", "more\n\ndone"]],
+  );
+  assert.equal(messages[1].tool_calls.length, 1);
+  assert.equal(messages[3].tool_calls, undefined);
+});
+
+test("calls of one round stay in one message", async () => {
+  const provenance = { source: "local", round_id: 1 };
+  const call = { type: "tool-call", toolName: "lookup", args: {}, provenance };
+  const content = [
+    { ...call, toolCallId: "c1", result: "one" },
+    { ...call, toolCallId: "c2", result: "two" },
+    { type: "text", text: "done" },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  const messages = JSON.parse(line).messages;
+  assert.deepEqual(messages.map((m: { role: string }) => m.role), ["user", "assistant", "tool", "tool", "assistant"]);
+  assert.equal(messages[1].tool_calls.length, 2);
+});
+
+test("a reply that stops after a tool result keeps what it said", async () => {
+  const content = [
+    { type: "text", text: "Checking." },
+    { type: "tool-call", toolCallId: "c1", toolName: "lookup", args: {}, result: "sent" },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.deepEqual(JSON.parse(line).messages, [
+    { role: "user", content: "Where is my refund?" },
+    { role: "assistant", content: "Checking." },
+  ]);
+});
+
+test("a hosted tool call is exported without its replay data and picture bytes", async () => {
+  const google = { native_part: { inlineData: { data: "AAAA" } } };
+  const args = { query: "cats", _server_tool: true, google };
+  const content = [
+    { type: "tool-call", toolCallId: "c1", toolName: "web_search", args, argsText: JSON.stringify(args), result: "Cats" },
+    { type: "tool-call", toolCallId: "c2", toolName: "image_generation", args: { google: "kept" }, result: { image_b64: "AAAA", size: "1x1" } },
+    { type: "tool-call", toolCallId: "c3", toolName: "code_execution", args: {}, result: { text: "Plotted", images: ["data:image/png;base64,AAAA"], sessionId: "s", files: [] } },
+    { type: "image", image: "data:image/png;base64,AAAA" },
+    { type: "text", text: "Here." },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.deepEqual(
+    JSON.parse(line).messages.slice(1).map(
+      (m: { content: string; tool_calls?: { function: { arguments: string } }[] }) =>
+        m.tool_calls?.map((c) => c.function.arguments) ?? m.content,
+    ),
+    [['{"query":"cats"}'], "Cats", ['{"google":"kept"}'], '{"size":"1x1"}', ["{}"], "Plotted", "Here."],
+  );
+});
+
+test("a reply without reasoning or tools is exported as before", async () => {
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      const content = [{ type: "text", text: "One" }, { type: "text", text: " " }, { type: "text", text: "two" }];
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.equal(
+    line,
+    '{"messages":[{"role":"user","content":"Where is my refund?"},{"role":"assistant","content":"One\\n\\n \\n\\ntwo"}]}',
+  );
 });
 
 test("every chat export format starts with the chat's system prompt", async () => {

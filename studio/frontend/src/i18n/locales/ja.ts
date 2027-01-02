@@ -4869,6 +4869,10 @@ export const ja = {
       fineTuneExport: "チャットを学習データとして使う",
       fineTuneExportDescription:
         "チャットからファインチューニング用の JSONL データセットを作成します。トレーニングで読み込む、レシピで調整する、そのままエクスポートする、のいずれも可能です。",
+      fineTuneIncludes:
+        "推論、ツール呼び出し、その結果を含みますが、利用可能なツールの一覧は含みません。",
+      fineTuneLimits:
+        "多くのモデルは、チャットの最後の回答の推論だけを残します。長いツール結果はコンテキスト長を超えることがあり、超えた分は切り捨てられます。トレーニングの「トークンを表示」で、学習される内容を確認できます。",
       fineTuneExportAction: "JSONL をエクスポート",
       fineTuneRunAction: "実行",
       fineTuneExportingAction: "エクスポート中...",

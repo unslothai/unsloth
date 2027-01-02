@@ -5195,6 +5195,10 @@ export const vi = {
       fineTuneExport: "Dùng cuộc trò chuyện làm dữ liệu huấn luyện",
       fineTuneExportDescription:
         "Tạo tập dữ liệu tinh chỉnh JSONL từ các cuộc trò chuyện của bạn. Nạp vào Huấn luyện, tinh chỉnh thêm trong Công thức hoặc xuất ra.",
+      fineTuneIncludes:
+        "Bao gồm phần suy luận, lệnh gọi công cụ và kết quả của chúng, nhưng không có danh sách công cụ khả dụng.",
+      fineTuneLimits:
+        "Nhiều mô hình chỉ giữ phần suy luận trong câu trả lời cuối của cuộc trò chuyện. Kết quả công cụ dài có thể vượt quá độ dài ngữ cảnh và phần còn lại bị cắt. Xem trước token trong Huấn luyện cho thấy những gì được huấn luyện.",
       fineTuneExportAction: "Xuất JSONL",
       fineTuneRunAction: "Chạy",
       fineTuneExportingAction: "Đang xuất...",

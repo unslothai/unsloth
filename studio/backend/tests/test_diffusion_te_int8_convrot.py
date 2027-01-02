@@ -18,6 +18,7 @@ import core.inference.diffusion_te_prequant as tpq  # noqa: E402
 import core.inference.prequant_safetensors as ps  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 from core.inference.diffusion_precision import (  # noqa: E402
+    AutoTeQuant,
     RESOLVED_APPLIED,
     RESOLVED_FELL_BACK,
     effective_te_quant,
@@ -325,6 +326,76 @@ def test_hub_plan_counts_the_file_the_repo_holds(monkeypatch):
 
 def _pipe(encoder):
     return types.SimpleNamespace(text_encoder = encoder)
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_rocm_fp16_qwen_encodes_with_fp8_storage(tmp_path, monkeypatch, hosted):
+    pytest.importorskip("diffusers")
+    target = types.SimpleNamespace(device = "cuda", backend = "rocm", dtype = torch.float16)
+    encoder = _encoder().half()
+    if hosted:
+        monkeypatch.setenv(ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
+        monkeypatch.setattr(tpq, "_keeps_bf16_weights_mapped", lambda: True)
+        encoder.config.save_pretrained(tmp_path / "text_encoder")
+        state = {
+            k: v.to(torch.float8_e4m3fn if k.endswith("_proj.weight") else torch.bfloat16)
+            for k, v in encoder.state_dict().items()
+        }
+        path = _container(tmp_path, FP8_NAME, state, tpq.TE_PREQUANT_FORMAT, "fp8")
+        encoder = tpq.load_prequant_text_encoder(
+            BASE,
+            "text_encoder",
+            tpq.TePrequantSource(kind = "path", location = str(path)),
+            dtype = target.dtype,
+            scheme = "fp8",
+            config_source = str(tmp_path),
+            local_files_only = True,
+        )
+        assert encoder is not None
+    plain = _encoder() if hosted else _encoder().half()
+    pipe = _pipe(encoder)
+    if hosted:
+        pipe.text_encoder_2 = _encoder(1).half()
+        assert encoder._unsloth_te_cast_complete
+    for _ in range(2):  # the second pass finds the hooks of the first
+        outcome = quantize_text_encoders(
+            pipe, target, mode = "fp8", family = "qwen-image-2.1", offload_active = True
+        )
+        assert (outcome.mode, outcome.status) == ("fp8", RESOLVED_APPLIED)
+    fp8 = {n for n, p in encoder.named_parameters() if p.dtype == torch.float8_e4m3fn}
+    assert "model.language_model.layers.0.self_attn.q_proj.weight" in fp8
+    for name, p in plain.named_parameters():
+        stored = torch.float8_e4m3fn if name in fp8 else torch.bfloat16 if hosted else torch.float16
+        p.data = p.data.half().to(stored).to(torch.float16)
+    ids = torch.arange(1, 9).reshape(1, -1)
+    want = _hidden(plain, ids)[-1]
+    for _ in range(2):
+        hidden = _hidden(encoder, ids)[-1]
+        assert hidden.dtype == torch.float16 and torch.equal(hidden, want)
+    assert fp8 == {n for n, p in encoder.named_parameters() if p.dtype == torch.float8_e4m3fn}
+
+
+def test_an_fp8_conv_on_the_mapped_route_is_widened():
+    from core.inference.diffusion_small_host import prepare_streamed_encoder_
+
+    layers = torch.nn.Sequential(
+        torch.nn.Conv2d(3, 4, 2), torch.nn.Flatten(), torch.nn.Linear(4, 4)
+    )
+    layers.to(torch.float8_e4m3fn)
+    prepare_streamed_encoder_(layers, torch.float16)
+    tpq._widen_fp8_without_upcast_(layers, torch.float16)
+    assert layers[0].weight.dtype == torch.float16
+    assert layers[2].weight.dtype == torch.float8_e4m3fn
+    assert torch.isfinite(layers(torch.ones(1, 3, 2, 2, dtype = torch.float16))).all()
+
+
+@pytest.mark.parametrize("mode", ["int8", AutoTeQuant("fp8"), AutoTeQuant("int8")])
+def test_rocm_fp16_keeps_the_encoder_dense_unless_fp8_was_asked_for(mode):
+    target = types.SimpleNamespace(device = "cuda", backend = "rocm", dtype = torch.float16)
+    encoder = _encoder().half()
+    outcome = quantize_text_encoders(_pipe(encoder), target, mode = mode, family = "flux.1")
+    assert outcome.mode is None
+    assert {p.dtype for p in encoder.parameters()} == {torch.float16}
 
 
 def test_hosted_int8_encoder_is_reported_and_never_recast(int8_file, monkeypatch):

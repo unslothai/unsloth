@@ -381,6 +381,8 @@ from .diffusion_precision import (
     te_bf16_auto_fits,
     te_quant_is_auto,
     te_quant_needs_resident_weights,
+    fp8_te_on_request,
+    rocm_fp16_target,
     te_quant_supported,
     te_quant_unsupported_reason,
     torchao_quantize_importable,
@@ -1366,7 +1368,7 @@ def _check_h3_gguf_pick(repo_id: str, filename: Optional[str]) -> None:
     header = _h3_gguf_header(repo_id, filename)
     validate_h3_transformer_filename(filename or "", header)
     refusal = reshaped_refusal(
-        filename, header, f"Pick a GGUF file of the same model from '{H3_GGUF_REPO}'."
+        filename or repo_id, header, f"Pick a GGUF file of the same model from '{H3_GGUF_REPO}'."
     )
     if refusal:
         raise ValueError(refusal)
@@ -3101,6 +3103,7 @@ def _assert_video_precision_for_target(
     refusal = te_family_refusal(
         fam,
         te_mode,
+        target = target,
         model_kind = model_kind,
         base = checkpoint_repo if model_kind == "pipeline" else base_repo,
     )
@@ -3165,6 +3168,7 @@ def _assert_video_precision_for_target(
     elif (
         te_effective is not None
         and not te_quant_supported(target, te_effective)
+        and not fp8_te_on_request(target, te_mode)
         # Without bf16 only the hosted file runs as fp8: the load must take it for this request and base.
         and not (te_mode == "fp8" and hosted_encoder())
     ):
@@ -6553,6 +6557,21 @@ def _planned_denoiser_components(fam: Any, kind: str) -> tuple[str, ...]:
         return denoiser_components(fam)
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the dense shards
         return ()
+
+
+def _full_denoiser_here(fam: Any, kind: str, base: str, h3_task: Optional[str]) -> bool:
+    from .files_not_here import weights_here
+    from .video_minimax_h3 import h3_denoiser_component
+
+    parts = _planned_denoiser_components(fam, kind) or (
+        h3_denoiser_component(h3_task or getattr(fam, "modular_workflow", None)),
+    )
+    return weights_here(_video_repo_aliases(base), parts)
+
+
+def _full_encoders_here(base: str) -> bool:
+    from .files_not_here import full_encoders_here
+    return full_encoders_here(_video_repo_aliases(base))
 
 
 def _video_auto_denoiser_scheme(
@@ -11244,6 +11263,7 @@ class VideoBackend:
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
     @preraced_video_load_scope
+    @hub_reachability.no_answer_is_no_file()
     @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         diffusion_memory.wsl2_pins_for(video = True)
@@ -11383,6 +11403,8 @@ class VideoBackend:
             kwargs["h3_task"] = _h3_single_file_task(
                 fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")
             )
+            encoders_here = functools.partial(_full_encoders_here, base)
+            hub_reachability.needs_answer_unless(encoders_here, cancel_event)
             if te_bf16_auto_can_fetch(local_files_only) and self._ltx25_te_bf16_auto(
                 fam,
                 kind,
@@ -11409,6 +11431,11 @@ class VideoBackend:
                 kwargs.get("gpu_ordinal"),
                 base = base,
             )
+            hub_reachability.stop_if_silent()
+            denoiser_here = functools.partial(
+                _full_denoiser_here, fam, kind, base, kwargs.get("h3_task")
+            )
+            hub_reachability.needs_answer_unless(denoiser_here, cancel_event)
             # Before the prefetch, so plan, download and load all read an explicit int8 pick.
             if not baking_loras and self._unified_auto_int8(
                 fam,
@@ -11517,6 +11544,8 @@ class VideoBackend:
                 )
             )
             kwargs["_denoiser_prequant_skipped"] = skip_transformer_components
+            hub_reachability.stop_if_silent()
+            hub_reachability.needs_answer_unless(encoders_here, cancel_event)
             h3_te_scheme = self._h3_te_quant_scheme_verified(
                 fam,
                 kwargs.get("text_encoder_quant"),
@@ -11524,6 +11553,7 @@ class VideoBackend:
                 kwargs.get("hf_token"),
                 local_files_only = local_files_only,
             )
+            hub_reachability.stop_if_silent()
             from .video_minimax_h3_vae_hosted import h3_hosted_vae_path, h3_hosted_vae_source
 
             h3_vae = h3_hosted_vae_source(fam, kind, base, local_files_only = local_files_only)
@@ -11776,6 +11806,8 @@ class VideoBackend:
                     _video_repo_aliases(base),
                     skip_transformer_components
                     or (h3_denoiser_component(kwargs.get("h3_task") or fam.modular_workflow),),
+                    denoiser_sources[0].location,
+                    event,
                 )
 
             # Only a listed or cached file may replace the released VAE shards in the base pull below.
@@ -13085,15 +13117,19 @@ class VideoBackend:
                 path = root / "modular_model_index.json"
             else:
                 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+                repo = _video_index_repo(base, local_files_only = local_files_only)
                 path = Path(
-                    hf_hub_download_with_xet_fallback(
-                        # Index from mirror, not vendor id; a stale upstream cache never wins.
-                        _video_index_repo(base, local_files_only = local_files_only),
-                        "modular_model_index.json",
-                        hf_token,
-                        cache_dir = hub_cache_dir(),
-                        reuse_other_cache_root = True,
-                        local_files_only = local_files_only,
+                    hub_reachability.ask_patiently(
+                        lambda: hf_hub_download_with_xet_fallback(
+                            repo,
+                            "modular_model_index.json",
+                            hf_token,
+                            cache_dir = hub_cache_dir(),
+                            reuse_other_cache_root = True,
+                            local_files_only = local_files_only,
+                        ),
+                        repo,
+                        unanswered = hub_reachability.download_unanswered,
                     )
                 )
             with open(path, "r", encoding = "utf-8") as handle:
@@ -13753,9 +13789,17 @@ class VideoBackend:
         if filename is None:
             return None, []
         repo = h3_te_quant_source(scheme)
+        from .diffusion_te_prequant import _local_te_path
+
+        def here() -> Optional[tuple[str, int]]:
+            path = _local_te_path(repo, filename)
+            return (filename, os.path.getsize(path)) if path else None
+
         try:
-            info = api.model_info(repo, files_metadata = True)
-        except Exception:  # noqa: BLE001 -- an unavailable artifact keeps the dense encoder
+            info = api.model_info(repo, files_metadata = True, here = here)
+        except Exception as exc:  # noqa: BLE001
+            if hub_reachability.hub_unanswered(exc) and (kept := here()) is not None:
+                return repo, [kept]
             return None, []
         files = [
             (s.rfilename, int(getattr(s, "size", 0) or 0))
@@ -13783,18 +13827,24 @@ class VideoBackend:
 
         repo = h3_te_quant_source(scheme)
         try:
-            hf_hub_download_with_xet_fallback(
+            hub_reachability.ask_patiently(
+                lambda: hf_hub_download_with_xet_fallback(
+                    repo,
+                    filename,
+                    hf_token,
+                    cancel_event = cancel,
+                    cache_dir = hub_cache_dir(),
+                    reuse_other_cache_root = True,
+                    local_files_only = local_files_only,
+                ),
                 repo,
-                filename,
-                hf_token,
-                cancel_event = cancel,
-                cache_dir = hub_cache_dir(),
-                reuse_other_cache_root = True,
-                local_files_only = local_files_only,
+                unanswered = hub_reachability.download_unanswered,
+                cancel = cancel,
             )
         except Exception as exc:  # noqa: BLE001 -- no artifact just means the dense encoder
             if cancel.is_set():
                 raise
+            hub_reachability.stop_if_silent()
             logger.warning("video.h3_te_quant_fetch_failed: %s/%s: %s", repo, filename, exc)
             return ()
         return ("text_encoder",)
@@ -14024,11 +14074,21 @@ class VideoBackend:
 
         if nvfp4_repo_blocked(location):
             return None, []
+        here = functools.partial(
+            VideoBackend._denoiser_prequant_cached_repo,
+            fam,
+            transformer_quant,
+            base,
+            h3_task,
+            online = False,
+            readable = readable,
+            gpu_ordinal = gpu_ordinal,
+        )
         try:
-            info = api.model_info(location, files_metadata = True)
+            info = api.model_info(location, files_metadata = True, here = here)
         except Exception as exc:  # noqa: BLE001 -- unavailable prequant means the dense DiT
             logger.warning("video.denoiser_prequant_unavailable: %s: %s", location, exc)
-            return None, []
+            return (here() if hub_reachability.hub_unanswered(exc) else None), []
         from core.inference.diffusion_prequant import (
             candidate_filenames_of,
             prefer_cached_pickle_twins,
@@ -14458,6 +14518,7 @@ class VideoBackend:
     @replans_on_linux_apu_pool
     @vram_budget_scope("video", load = True)
     @media_plan_scope()
+    @hub_reachability.no_answer_is_no_file(asks_again = False)
     def download_plan(
         self,
         repo_id: str,
@@ -14571,6 +14632,9 @@ class VideoBackend:
         ltx25_dev = _ltx25_dev_load(
             fam, kind, gguf_filename, repo_id, display_repo_id
         ) and not _ltx25_refines(fam, kind, video_lora.active_specs(loras))
+        denoiser_here = functools.partial(_full_denoiser_here, fam, kind, base, h3_task)
+        encoders_here = functools.partial(_full_encoders_here, base)
+        hub_reachability.needs_answer_unless(encoders_here)
         if allow_device_probe and self._ltx25_te_bf16_auto(
             fam,
             kind,
@@ -14588,6 +14652,7 @@ class VideoBackend:
         te_planned, _ = video_te_quant_request(
             fam, text_encoder_quant, base = base, speed_mode = load_kwargs.get("speed_mode")
         )
+        hub_reachability.needs_answer_unless(denoiser_here)
         # The load's own decision, so the plan stages the hosted int8 file it reads.
         if (
             allow_device_probe
@@ -14771,7 +14836,9 @@ class VideoBackend:
                 load_kwargs.get("gpu_ordinal"),
                 base = load_base,
             )
+            hub_reachability.needs_answer_unless(encoders_here)
             te_files = self._te_prequant_hub_files(te_sources, api)
+            hub_reachability.needs_answer_unless(denoiser_here)
             from .diffusion_te_prequant import te_prequant_unmirrored
 
             for component, files in te_files.items():
@@ -14817,10 +14884,12 @@ class VideoBackend:
                 )
             if dq_repo:
                 total += add(dq_repo, dq_files)
+            hub_reachability.needs_answer_unless(encoders_here)
             # Verified: a wrong match adds 27 GB and removes the dense encoder.
             h3_te_repo, h3_te_files = self._h3_te_quant_hub_files(
                 self._h3_te_quant_scheme_verified(fam, text_encoder_quant, base, hf_token), api
             )
+            hub_reachability.stop_if_silent()
             if h3_te_repo:
                 total += add(h3_te_repo, h3_te_files)
             from .video_minimax_h3_vae_hosted import h3_hosted_vae_path, h3_hosted_vae_source
@@ -15557,17 +15626,23 @@ class VideoBackend:
                     got = True
                     break
                 try:
-                    hf_hub_download_with_xet_fallback(
+                    hub_reachability.ask_patiently(
+                        lambda source = source, name = name: hf_hub_download_with_xet_fallback(
+                            source.location,
+                            name,
+                            hf_token,
+                            cancel_event = cancel,
+                            reuse_other_cache_root = True,
+                            local_files_only = local_files_only,
+                        ),
                         source.location,
-                        name,
-                        hf_token,
-                        cancel_event = cancel,
-                        reuse_other_cache_root = True,
-                        local_files_only = local_files_only,
+                        unanswered = hub_reachability.download_unanswered,
+                        cancel = cancel,
                     )
                 except Exception as exc:  # noqa: BLE001 -- no pre-cast file means the dense encoder
                     if cancel.is_set():
                         raise
+                    hub_reachability.stop_if_silent()
                     last_error = exc
                     logger.warning(
                         "video.te_prequant_fetch_failed: %s/%s: %s",
@@ -15749,18 +15824,24 @@ class VideoBackend:
             from .diffusion_download_pool import download_workers, run_downloads
 
             def _fetch(name: str, event: threading.Event) -> str:
-                return hf_hub_download_with_xet_fallback(
+                return hub_reachability.fetch_patiently(
+                    lambda: hf_hub_download_with_xet_fallback(
+                        base,
+                        name,
+                        hf_token,
+                        revision = revision,
+                        cancel_event = event,
+                        reuse_other_cache_root = True,
+                    ),
                     base,
-                    name,
-                    hf_token,
-                    revision = revision,
-                    cancel_event = event,
-                    reuse_other_cache_root = True,
+                    event,
                 )
 
             def _fetch_or_try_again(name: str, event: threading.Event) -> str:
                 try:
                     return _fetch(name, event)
+                except hub_reachability.HubSilentError:
+                    raise
                 except Exception:  # noqa: BLE001
                     if event.is_set() or cancel.is_set() or self._state is None:
                         raise
@@ -15817,6 +15898,8 @@ class VideoBackend:
             from .diffusion_offline_source import loads_only_by_folder
 
             cached = _offline_copy()
+            if cached is None and isinstance(exc, hub_reachability.HubSilentError):
+                raise
             return cached if cached and loads_only_by_folder(cached) else None
 
     def _cache_bytes(self, repo_id: Optional[str]) -> int:
@@ -15966,6 +16049,8 @@ class VideoBackend:
             return _progress("ready" if self._state is not None else None)
         if getattr(loading, "waiting", False):
             return _progress("waiting_for_previous_load")
+        if hub_reachability.waiting_for_answer(self._cancel_event):
+            return _progress("downloading", waiting_for_hub = True)
         plan = dict(getattr(loading, "fetch_plan", None) or {})
         if plan:
             downloaded = self._planned_bytes(plan, getattr(loading, "incomplete_baseline", None))
@@ -16247,7 +16332,11 @@ class VideoBackend:
                     "video.text_encoder_quant: the automatic '%s' for %s is not used, the full text encoder loads: %s",
                     text_encoder_quant,
                     fam.name,
-                    te_quant_unsupported_reason(str(text_encoder_quant)),
+                    "on this GPU it is used only when FP8 (storage) is chosen"
+                    if text_encoder_quant == "fp8"
+                    and rocm_fp16_target(target)
+                    and not fp16_promotes_to_fp32(fam)
+                    else te_quant_unsupported_reason(str(text_encoder_quant)),
                 )
                 text_encoder_quant = None
             elif not te_auto_unavailable:
