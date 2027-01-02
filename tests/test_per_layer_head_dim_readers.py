@@ -108,6 +108,36 @@ def test_mfu_attention_flops_sum_each_layer():
     )
 
 
+def test_mfu_and_flash_impl_handle_per_layer_num_attention_heads():
+    config = HeterogeneousConfig()
+    config._per_layer.add("num_attention_heads")
+    config.per_layer_config = [
+        SimpleNamespace(
+            num_attention_heads = 32 if t == "full_attention" else 8,
+            hidden_size = 3840,
+            **(FULL if t == "full_attention" else SLIDING),
+        )
+        for t in LAYER_TYPES
+    ]
+    expected = (5 * 2 * 8 * (256 + 256) + 2 * 32 * (512 + 512)) * 4
+    assert mfu.count_attention_flops_per_pair(config, gradient_checkpointing = True) == expected
+    assert (
+        mfu.count_attention_flops_per_pair(config, gradient_checkpointing = False)
+        == expected // 4 * 3
+    )
+
+    # Also handle configs where global num_attention_heads is None but per_layer_config is populated.
+    config_none = HeterogeneousConfig(num_attention_heads = None)
+    config_none.per_layer_config = config.per_layer_config
+    assert mfu.count_attention_flops_per_pair(config_none, gradient_checkpointing = True) == expected
+
+    dropout, dims, heads, kv, window, dtype = flash_impl.model_facts(
+        SimpleNamespace(config = config, dtype = torch.bfloat16)
+    )
+    assert (256, 256) in dims and (512, 512) in dims
+    assert (heads, kv, window, dropout) == (32, 8, 1024, False)
+
+
 @pytest.mark.parametrize(
     "overrides, per_layer_head_dim",
     [
