@@ -32483,6 +32483,7 @@ class LlamaCppBackend:
         if (
             env.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID"
             or env.get("CUDA_VISIBLE_DEVICES") != ",".join(map(str, ids))
+            or env.get("GGML_BACKEND_PATH")
             or "HIP_VISIBLE_DEVICES" in env
             or "ROCR_VISIBLE_DEVICES" in env
             or min(ids) < 0
@@ -32490,10 +32491,12 @@ class LlamaCppBackend:
         ):
             return
         try:
-            backends = self._installed_ggml_backends(binary)
+            from utils.llama_cpp_path_settings import binary_gpu_backends
+
+            backends = binary_gpu_backends(_resolve_llama_binary(binary))
         except Exception:  # noqa: BLE001 -- optional placement evidence must not fail a load
             return
-        if backends - {"base", "cpu"} == {"cuda"}:
+        if backends == {"cuda"}:
             self._confirmed_gpu_mask = (process, frozenset(ids))
 
     def confirmed_gpu_ids(self) -> Optional[frozenset[int]]:

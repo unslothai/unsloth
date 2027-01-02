@@ -389,12 +389,13 @@ def test_cuda_selection_uses_visibility_and_removes_environment_placement(tmp_pa
 
 
 def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch):
+    monkeypatch.delenv("GGML_BACKEND_PATH", raising = False)
     for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: False))
     backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 10000, 16000), (1, 8000, 16000)])
     backend._select_gpus = lambda *a, **kw: ([0], False)
-    backend._installed_ggml_backends = lambda binary: {"cuda", "cpu"}
+    monkeypatch.setattr("utils.llama_cpp_path_settings.binary_gpu_backends", lambda binary: {"cuda"})
     backend._classify_gpu_offload = lambda *a: True
     _launch(backend, gguf, gpu_ids = [0])
     assert backend.confirmed_gpu_ids() == {0}
@@ -422,23 +423,28 @@ def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch
         ({"CUDA_VISIBLE_DEVICES": "0,1"}, {"cuda"}),
         ({"CUDA_VISIBLE_DEVICES": "GPU-uuid"}, {"cuda"}),
         ({"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, {"cuda"}),
+        ({"GGML_BACKEND_PATH": "/opt/ggml/libggml-vulkan.so"}, {"cuda"}),
         ({"ROCR_VISIBLE_DEVICES": "1"}, {"cuda"}),
         ({"HIP_VISIBLE_DEVICES": "1"}, {"cuda"}),
         ({}, {"cuda", "vulkan"}),
+        ({}, {"cuda", "opencl"}),
         ({}, {"cpu"}),
     ],
 )
-def test_unconfirmed_child_mask_cannot_narrow_residency(changes, backends):
+def test_unconfirmed_child_mask_cannot_narrow_residency(tmp_path, changes, backends):
     backend = LlamaCppBackend()
     proc = types.SimpleNamespace(poll = lambda: None)
     backend._process = proc
     backend._healthy = backend._gpu_offload_active = True
     backend._child_gpu_physical_ids = (0,)
     env = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0"}
-    backend._installed_ggml_backends = lambda binary: backends
+    binary = tmp_path / "llama-server"
+    binary.touch()
+    for name in backends:
+        (tmp_path / f"libggml-{name}.so").touch()
     try:
         backend._process_env = (proc, {**env, **changes})
-        backend._confirm_gpu_ids(proc, "llama-server")
+        backend._confirm_gpu_ids(proc, str(binary))
         assert backend.confirmed_gpu_ids() is None
     finally:
         backend._process = None
