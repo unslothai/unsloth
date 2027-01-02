@@ -603,11 +603,10 @@ def te_prequant_sources_confirmed(
     )
     now = time.monotonic()
     hit = _confirmed_cache.get(key)
-    from .hub_reachability import still_unanswered
+    from .hub_reachability import ask_again_for, note_unanswered
 
     if hit is not None and now - hit[0] < _CONFIRMED_TTL_S:
-        # A load asks again what nobody answered before.
-        if key not in _unanswered or not still_unanswered(key[0][1]):
+        if key not in _unanswered or not ask_again_for(key):
             return hit[1]
     silent: list = []
     collected = _SILENT.set(silent)
@@ -617,9 +616,14 @@ def te_prequant_sources_confirmed(
         confirmed = all(c in found for c in pending)
     except Exception:  # noqa: BLE001 - an unanswerable Hub confirms nothing
         confirmed = False
+        silent.append("*")
     finally:
         _SILENT.reset(collected)
-    (_unanswered.add if silent else _unanswered.discard)(key)
+    if silent:
+        _unanswered.add(key)
+        note_unanswered(key)
+    else:
+        _unanswered.discard(key)
     _confirmed_cache[key] = (now, confirmed)
     return confirmed
 

@@ -13787,9 +13787,17 @@ class VideoBackend:
         if filename is None:
             return None, []
         repo = h3_te_quant_source(scheme)
+        from .diffusion_te_prequant import _local_te_path
+
+        def here() -> Optional[tuple[str, int]]:
+            path = _local_te_path(repo, filename)
+            return (filename, os.path.getsize(path)) if path else None
+
         try:
-            info = api.model_info(repo, files_metadata = True)
-        except Exception:  # noqa: BLE001 -- an unavailable artifact keeps the dense encoder
+            info = api.model_info(repo, files_metadata = True, here = here)
+        except Exception as exc:  # noqa: BLE001 -- an unavailable artifact keeps the dense encoder
+            if hub_reachability.hub_unanswered(exc) and (kept := here()) is not None:
+                return repo, [kept]
             return None, []
         files = [
             (s.rfilename, int(getattr(s, "size", 0) or 0))
@@ -13829,6 +13837,7 @@ class VideoBackend:
                 ),
                 repo,
                 unanswered = hub_reachability.download_unanswered,
+                cancel = cancel,
             )
         except Exception as exc:  # noqa: BLE001 -- no artifact just means the dense encoder
             if cancel.is_set():
@@ -15626,6 +15635,7 @@ class VideoBackend:
                         ),
                         source.location,
                         unanswered = hub_reachability.download_unanswered,
+                        cancel = cancel,
                     )
                 except Exception as exc:  # noqa: BLE001 -- no pre-cast file means the dense encoder
                     if cancel.is_set():

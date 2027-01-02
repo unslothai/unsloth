@@ -129,7 +129,8 @@ _waiting: dict[threading.Event, int] = {}
 
 def waiting_for_answer(cancel: threading.Event) -> bool:
     """Whether the load that ``cancel`` stops waits for the Hub now, for the page."""
-    return cancel in _waiting
+    with _lock:
+        return cancel in _waiting
 
 
 @contextlib.contextmanager
@@ -184,6 +185,7 @@ class _Load:
         self.cancel = threading.Event()
         self.full_size_here: Optional[Callable[[], bool]] = None
         self.silent: Optional[str] = None
+        self.unanswered: set[Any] = set()
 
     def missed(self, unanswered: bool, here: Optional[Callable[[], Any]]) -> bool:
         return (
@@ -231,12 +233,16 @@ def asks_again() -> bool:
     return load is not None and load.asks_again
 
 
-def still_unanswered(repo_id: str) -> bool:
-    """An earlier question had no answer: whether to ask it again. A plan only notes it."""
+def note_unanswered(key: Any) -> None:
     load = _load.get()
-    if load is not None and not load.asks_again and load.missed(True, None):
-        load.silent = repo_id
-    return asks_again()
+    if load is not None:
+        load.unanswered.add(key)
+
+
+def ask_again_for(key: Any) -> bool:
+    """Every new plan or load asks again once for a key whose earlier lookup got no answer."""
+    load = _load.get()
+    return load is not None and key not in load.unanswered
 
 
 def silence() -> Optional[HubSilentError]:
