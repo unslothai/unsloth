@@ -6680,7 +6680,6 @@ def test_a_companion_drafter_adds_its_stored_weights_and_a_cache_to_the_load(mon
     paired = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True, drafter = (drafter, False))
     assert paired.weights_bytes - alone.weights_bytes == stored
     assert paired.kv_bytes > alone.kv_bytes
-    # Three copies of 8 captured bf16 layers 2560 wide: this drafter reads the whole prompt.
     row = 3 * 8 * 2560 * 2
     assert paired.compute_bytes - alone.compute_bytes == row * 8192
     monkeypatch.setattr(mm, "_capture_window", lambda *_: 2047)
@@ -6704,7 +6703,7 @@ def test_a_drafters_capture_window_is_what_the_prefill_keeps(
         kwargs = {"capture_layer_ids": [1, 5]}
 
         def __init__(self, _kind, draft):
-            assert draft.prepared  # a prefill crops only for a draft that has its request
+            assert draft.prepared
             self.chunks = []
 
         def append(self, output):
@@ -6737,7 +6736,6 @@ def test_the_installed_prefill_answers_the_capture_probe(monkeypatch, lag, crops
     unanswered = []
     monkeypatch.setattr(mm.logger, "debug", lambda *args: unanswered.append(args))
     chunks = SimpleNamespace(chunked_prefill_policy = lambda **_: True)
-    # unsloth_zoo up to 2026.12.16 crops batched prompts only.
     assert mm._capture_window(drafter, chunks) in ((7, None) if crops else (None,))
     assert mm._capture_window(drafter, SimpleNamespace()) is None
     assert not unanswered
@@ -6760,7 +6758,6 @@ def test_a_windowed_capture_stops_growing_with_the_context(window, rows):
 def test_a_prefill_holds_the_outgrown_arrays_of_its_two_widest_layers(quant_start, widest):
     plan = [_plan_entry(slope = 2048.0), _plan_entry(), _plan_entry(slope = 1024.0), _RECURRENT]
     sizing = _sized_by_hand(plan, quant_start = quant_start)
-    # One chunk allocates the cache once; a longer prompt grows it.
     assert mm._priced_at(sizing, 2048).compute_bytes == 0
     assert mm._priced_at(sizing, 8192).compute_bytes == widest * (8192 + 256)
 

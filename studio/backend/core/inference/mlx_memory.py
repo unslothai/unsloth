@@ -1021,7 +1021,6 @@ def _solved(near: list, far: list, lengths: tuple, quantized: bool) -> list:
 
 
 def _capture_window(drafter, target) -> Optional[int]:
-    """Prompt rows of the captured layers a chat's prefill keeps for the drafter; None for all, or if unknown."""
     rows = getattr(drafter, "context_rows", None)
     if not rows:
         return None
@@ -1040,7 +1039,6 @@ def _capture_window(drafter, target) -> Optional[int]:
         ar = importlib.import_module("mlx_vlm.generate.ar")
         with layer_tap_requests():
             prefill = ar.SpeculativePrefill(draft.draft_kind, draft)
-            # Some targets prefill a drafted prompt in one pass, which crops nothing.
             if not ar._chunked_prefill_enabled(
                 target,
                 draft_model = draft,
@@ -1058,7 +1056,6 @@ def _capture_window(drafter, target) -> Optional[int]:
 
 
 def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
-    """Returns (weight bytes, cache plan, (capture bytes per prompt row, rows kept or None for all))."""
     from unsloth_zoo.mlx.speculative import companion_drafter, native_mtp_drafter, probe_drafter
 
     path, builtin, *fast_verify = drafter
@@ -1162,7 +1159,6 @@ def _kv_bytes(plan, n_ctx: int, quant_start, prefill_chunk: int):
 
 
 def _growth_bytes(plan, n_ctx: int, prefill_chunk: int, quantized: bool) -> int:
-    """Outgrown arrays a prefill still holds: two layers' worth, measured on Metal."""
     if n_ctx <= prefill_chunk:
         return 0
     slope = "quant_slope" if quantized else "slope"
