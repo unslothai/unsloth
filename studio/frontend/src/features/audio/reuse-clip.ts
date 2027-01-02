@@ -79,6 +79,7 @@ export function editRecipe(clip: {
   source?: AudioSourceSelection;
   transcript?: string;
   transcriptFor?: string | null;
+  transcriptTouched?: false;
 } {
   const {
     mode,
@@ -111,6 +112,7 @@ export function editRecipe(clip: {
       },
       transcript,
       transcriptFor: transcript ? id : null,
+      transcriptTouched: false,
     }),
   };
 }

@@ -66,7 +66,7 @@ import {
 import { SEPARATE_MAX_SECONDS } from "../separate-policy";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioConvertStore } from "../stores/audio-convert-store";
-import { useAudioEditStore } from "../stores/audio-edit-store";
+import { replaceEditDraft, useAudioEditStore } from "../stores/audio-edit-store";
 import { useAudioMusicStore } from "../stores/audio-music-store";
 import { useAudioSeparateStore } from "../stores/audio-separate-store";
 import { formatSeconds } from "../components/waveform-peaks";
@@ -362,6 +362,25 @@ export function EditBox({
 }) {
   const { transcript, edited, transcriber, source, adapter, mode, delivery } = edit;
   const store = useAudioEditStore.getState();
+  const replacedSource = useRef<AudioSourceSelection | null>(null);
+  useEffect(() => {
+    if (source) replacedSource.current = null;
+  }, [source]);
+  const captureReplacement = () => {
+    const draft = useAudioEditStore.getState();
+    // Source is already cleared after X, a retry or a second pick.
+    const last = draft.source ?? replacedSource.current;
+    const previous = last && (!draft.transcriptFor || draft.transcriptFor === last.id) ? last : null;
+    return (next: AudioSourceSelection) => {
+      replacedSource.current = null;
+      const same = previous?.kind === next.kind && previous.id === next.id;
+      if (same && !useAudioEditStore.getState().source) {
+        draft.setSource(next);
+        return;
+      }
+      replaceEditDraft(() => adoptEditSource(next), { ...draft, source: previous });
+    };
+  };
   const segments = useMemo(
     () => diffSegments(transcript, edited),
     [transcript, edited],
@@ -377,9 +396,13 @@ export function EditBox({
         ask={ASKS.edit}
         value={source}
         onChange={(next) => {
-          setFixing(false);
-          adoptEditSource(next);
+          if (next) captureReplacement()(next);
+          else {
+            replacedSource.current = useAudioEditStore.getState().source ?? replacedSource.current;
+            adoptEditSource(null);
+          }
         }}
+        onUploadStart={captureReplacement}
         onStatus={edit.setSourceStatus}
         handle={edit.sourceHandle}
         clips={clips}
@@ -433,7 +456,7 @@ export function EditBox({
               value={transcript}
               onChange={(next) => {
                 setFixing(true);
-                store.setTranscript(next, source.id);
+                store.setTranscript(next, source.id, "manual");
               }}
               rows={2}
               placeholder="Type what the recording says now, word for word"

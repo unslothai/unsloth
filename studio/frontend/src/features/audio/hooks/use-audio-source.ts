@@ -65,6 +65,7 @@ const awaited = new Map<string, AbortController>();
 export function useAudioSource({
   value,
   onChange,
+  onUploadStart,
   maxRecordSeconds = DEFAULT_RECORD_MAX_SECONDS,
   active = true,
   keep = false,
@@ -72,6 +73,7 @@ export function useAudioSource({
 }: {
   value: AudioSourceSelection | null;
   onChange: (next: AudioSourceSelection | null) => void;
+  onUploadStart?: () => (source: AudioSourceSelection) => void;
   maxRecordSeconds?: number;
   active?: boolean;
   keep?: boolean;
@@ -84,6 +86,8 @@ export function useAudioSource({
   const [elapsed, setElapsed] = useState(0);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const uploadStart = useRef(onUploadStart);
+  uploadStart.current = onUploadStart;
   const uploadAbort = useRef<AbortController | null>(null);
   const loadAbort = useRef<AbortController | null>(null);
   const recorderRef = useRef<SegmentRecorder | null>(null);
@@ -191,6 +195,8 @@ export function useAudioSource({
         awaited.get(box)?.abort();
         awaited.set(box, controller);
       }
+      // Capture any draft before clearing the source. Only this upload may finish it.
+      const onUploaded = uploadStart.current?.();
       dispatch({ type: "upload-start", name: fileName });
       // A run must not quietly use the replaced file.
       onChangeRef.current(null);
@@ -202,7 +208,7 @@ export function useAudioSource({
         });
         if (controller.signal.aborted || getAuthSessionMark() !== session) return;
         dispatch({ type: "upload-done", key: `input:${record.id}` });
-        onChangeRef.current({
+        (onUploaded ?? onChangeRef.current)({
           kind: "input",
           id: record.id,
           name: record.name || fileName,

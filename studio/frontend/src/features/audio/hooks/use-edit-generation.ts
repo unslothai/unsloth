@@ -89,7 +89,7 @@ export function useEditGeneration({
     onText: (next, from) => {
       const store = useAudioEditStore.getState();
       // The recording may have changed while this one was transcribed.
-      if (store.source?.id === from.id) store.setTranscript(next, from.id, true);
+      if (store.source?.id === from.id) store.setTranscript(next, from.id, "automatic");
     },
   });
 
