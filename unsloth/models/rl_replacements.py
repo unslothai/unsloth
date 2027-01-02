@@ -7120,10 +7120,10 @@ def _unsloth_vllm_trl_merge_unpacks(generation):
 
 def _unsloth_vllm_generation_sync_merged(generation):
     if not _unsloth_vllm_generation_merges_out_of_place(generation):
-        # Our merge turns these layers into 16-bit ones and our unmerge restores them: TRL's sync is right.
+        # Our unmerge restores the layers our merge unpacks, so TRL's sync is safe.
         if _unsloth_vllm_trl_merge_unpacks(generation):
             return False
-        # Before TRL merges: a bitsandbytes merge rounds most of the LoRA away and changes the base for good.
+        # Must run before TRL merges: a bitsandbytes merge changes the base for good.
         return _unsloth_vllm_generation_refuses_quantized(generation, None)
     _unsloth_vllm_sync_peft_merged(generation)
     generation._unsloth_vllm_out_of_place_syncs = (

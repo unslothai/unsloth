@@ -33,7 +33,6 @@ def with_lora(bound, load_lora):
     def generate_with_lora(*args, **kwargs):
         if load_lora is None or kwargs.get("lora_request", None) is not None:
             return bound(*args, **kwargs)
-        # None is no request of the caller: on a shared engine it means base-model rollouts.
         position = _lora_position(bound, args)
         if position is None:
             kwargs["lora_request"] = load_lora(vllm_gen_lora_name(), load_tensors = True)
