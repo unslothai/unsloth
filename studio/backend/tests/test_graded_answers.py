@@ -418,8 +418,8 @@ def test_training_that_does_not_read_the_answers_keeps_every_row(load):
     train, held, warnings = load(_multirc(), chats)
     assert (len(train), len(held), len(warnings)) == (4, 8, 1)
     other = [{**_RIGHT, "label": 0}] * 3
-    train, held, _ = load(_multirc(), other, grpo = GRPO)
-    assert (len(train), len(held)) == (4, 3)
+    train, held, _ = load(_wikiqa(), other, grpo = GRPO)
+    assert (len(train), len(held)) == (2, 3)
     train, _, _ = load(_multirc(), preference = {"method": "kto"})
     assert list(train["label"]) == [False, True] * 4
 
