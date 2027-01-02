@@ -89,7 +89,12 @@ export function GgufDownloadingFallbackCard({
   progress: DownloadJobProgress;
   cancelling: boolean;
 }) {
-  const partialsResumable = useHttpPartialsResumable();
+  const stopMode = downloadStopMode(
+    job.transport,
+    null,
+    job.cancelTransport,
+    useHttpPartialsResumable(),
+  );
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard job={job} progress={progress}>
@@ -104,14 +109,9 @@ export function GgufDownloadingFallbackCard({
           downloading
           cancelling={cancelling}
           progressPercent={Math.round(Math.min(progress.fraction, 1) * 100)}
-          stopMode={downloadStopMode(
-            job.transport,
-            null,
-            job.cancelTransport,
-            partialsResumable,
-          )}
+          stopMode={stopMode}
           disabled={cancelling}
-          onClick={() => void job.cancelDownload(progress.variant)}
+          onClick={() => void job.cancelDownload(progress.variant, stopMode)}
         />
       </DownloadCard>
     </div>

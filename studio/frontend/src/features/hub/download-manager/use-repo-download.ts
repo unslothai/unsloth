@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useLatestRef } from "../hooks/use-latest-ref";
+import type { DownloadStopMode } from "../catalog/download-cancel-indicator";
 import type { ResolvedTransport } from "./constants";
 import type { TransportConflictInfo } from "./types";
 import {
@@ -44,7 +45,7 @@ export interface DownloadJob {
     expectedBytes: number,
     presentation?: DownloadRequest["presentation"],
   ) => Promise<void>;
-  cancelDownload: (variant: string | null) => void;
+  cancelDownload: (variant: string | null, mode?: DownloadStopMode) => void;
   setExpectedBytes: (bytes: number, variant?: string | null) => void;
   resumeConflict: () => void;
   restartConflict: () => void;
@@ -182,11 +183,12 @@ export function useRepoDownload(config: RepoDownloadConfig): DownloadJob {
   );
 
   const cancelDownload = useCallback(
-    (variant: string | null) => {
+    (variant: string | null, mode?: DownloadStopMode) => {
       const state = useDownloadManagerStore.getState();
       const activeJob = selectActiveJob(state, kind, repoId, variant);
       void downloadManager.cancel(
         activeJob?.key ?? jobKeyOf(kind, repoId, variant),
+        mode,
       );
     },
     [kind, repoId],

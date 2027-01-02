@@ -96,10 +96,16 @@ export function useDownloadCardState({
       ? Math.round(Math.min(job.progress.fraction, 1) * 100)
       : null;
   const effectiveDisabled = disabled || starting;
+  const stopMode = downloadStopMode(
+    job.transport,
+    partialTransport,
+    job.cancelTransport,
+    partialsResumable,
+  );
   const onClick = useCallback(() => {
     if (disabled || cancelling || starting) return;
     if (downloading) {
-      void job.cancelDownload(variant);
+      void job.cancelDownload(variant, stopMode);
       return;
     }
     setStarting(true);
@@ -116,14 +122,9 @@ export function useDownloadCardState({
     job,
     presentation,
     starting,
+    stopMode,
     variant,
   ]);
-  const stopMode = downloadStopMode(
-    job.transport,
-    partialTransport,
-    job.cancelTransport,
-    partialsResumable,
-  );
   return {
     downloading,
     cancelling,

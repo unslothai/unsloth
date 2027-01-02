@@ -23,16 +23,16 @@ Object.assign(globalThis.window, {
 
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async () =>
-  Response.json({}, { status: 200 })) as typeof fetch;
+  Response.json({ state: "cancelled" }, { status: 200 })) as typeof fetch;
 after(() => {
   globalThis.fetch = originalFetch;
 });
 
 const { getState, jobKeyOf, putJob, removeJob } =
   await import("../src/features/hub/download-manager/download-manager-state.ts");
-const { finalize } =
+const { cancelJob, finalize } =
   await import("../src/features/hub/download-manager/poll-loop.ts");
-const { ERROR_LINGER_MS } =
+const { CANCELLED_LINGER_MS, ERROR_LINGER_MS } =
   await import("../src/features/hub/download-manager/download-manager-config.ts");
 
 function job(over: Record<string, unknown> = {}) {
@@ -56,9 +56,13 @@ function job(over: Record<string, unknown> = {}) {
   } as never;
 }
 
-function fireLinger(): void {
-  for (const t of timers.splice(0))
-    if (!t.cleared && t.ms === ERROR_LINGER_MS) t.fn();
+function fireLinger(delay = ERROR_LINGER_MS): void {
+  // Timer IDs are array indices. Keep them stable across multiple stops.
+  for (const t of timers.slice()) {
+    if (t.cleared || t.ms !== delay) continue;
+    t.cleared = true;
+    t.fn();
+  }
 }
 
 test("a failed download stays listed after its linger, marked retained", () => {
@@ -84,4 +88,50 @@ test("a failure the panel cannot retry is still removed after its linger", () =>
   finalize(key, "error", { error: "boom" });
   fireLinger();
   assert.equal(getState().jobs[key], undefined);
+});
+
+test("a paused GGUF update stays resumable in its original cache after cancel linger", async () => {
+  const { retryRequestFor } = await import(
+    "../src/features/hub/download-manager/retry-download.ts"
+  );
+  const key = jobKeyOf("model", "Org/Repo", "Q4_K_M");
+  const update = {
+    variant: "Q4_K_M",
+    transport: "http",
+    updateCachePath: "/local/cache",
+  };
+  putJob(job(update));
+  await cancelJob(key, "pause");
+  fireLinger(CANCELLED_LINGER_MS);
+  const paused = getState().jobs[key];
+  assert.equal(paused?.state, "cancelled");
+  assert.equal(paused.retained, true);
+  const request = retryRequestFor(paused);
+  assert.equal(request.variant, update.variant);
+  assert.equal(request.updateCachePath, update.updateCachePath);
+  removeJob(key);
+
+  // A plain cancellation must still disappear, even on resumable HTTP.
+  putJob(job(update));
+  await cancelJob(key);
+  fireLinger(CANCELLED_LINGER_MS);
+  assert.equal(getState().jobs[key], undefined);
+});
+
+test("a late Xet cancel marker prevents a false pause after HTTP fallback", async () => {
+  const key = jobKeyOf("model", "Org/Repo", "Q4_K_M");
+  putJob(job({ variant: "Q4_K_M", transport: "http", cancelTransport: "xet" }));
+  await cancelJob(key, "pause");
+  fireLinger(CANCELLED_LINGER_MS);
+  assert.equal(getState().jobs[key], undefined);
+});
+
+test("pausing a repo or scoped transfer does not retain a model variant row", async () => {
+  for (const variant of [null, "@assets"]) {
+    const key = jobKeyOf("model", "Org/Repo", variant);
+    putJob(job({ variant, transport: "http", scopedFiles: ["file.bin"] }));
+    await cancelJob(key, "pause");
+    fireLinger(CANCELLED_LINGER_MS);
+    assert.equal(getState().jobs[key], undefined);
+  }
 });

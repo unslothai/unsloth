@@ -36,7 +36,11 @@ import {
 } from "./download-manager-controller";
 import { DownloadProgressBar } from "./download-progress-bar";
 import { presentedProgress } from "./download-presentation";
-import { isRetryableDownload } from "./retry-download";
+import { isRetryableDownload, isRetryableModelVariant } from "./retry-download";
+import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
+import { downloadStopMode } from "../catalog/use-download-card-state";
+import { useHttpPartialsResumable } from "./transport-preference";
 import { ReloadIcon } from "@/lib/reload-icon";
 import { retryDownload } from "./retry-start";
 import {
@@ -166,6 +170,9 @@ function StatusLine({ job }: { job: ManagedDownload }) {
     return <span className="text-status-success">Downloaded</span>;
   }
   if (job.state === "cancelled") {
+    if (job.retained) {
+      return <span>Paused</span>;
+    }
     return <span>Cancelled. Partial files kept.</span>;
   }
   if (job.state === "error") {
@@ -174,7 +181,7 @@ function StatusLine({ job }: { job: ManagedDownload }) {
     );
   }
   if (job.state === "cancelling") {
-    return <span>Cancelling…</span>;
+    return <span>{job.pauseRequested ? "Pausing…" : "Cancelling…"}</span>;
   }
   if (job.error) {
     return <span className="text-status-warning">{job.error}</span>;
@@ -190,6 +197,7 @@ function DownloadRow({
   pendingStart?: PendingStart;
 }) {
   const job = useDownloadManagerStore((state) => state.jobs[jobKey]);
+  const partialsResumable = useHttpPartialsResumable();
   if (!job) return null;
   const starting = pendingStart !== undefined;
   const subject = pendingStart ?? job;
@@ -202,6 +210,16 @@ function DownloadRow({
     (job.state === "error" || job.state === "cancelled") &&
     !starting &&
     isRetryableDownload(job);
+  const modelVariant = isRetryableModelVariant(job);
+  const stopMode = modelVariant
+    ? downloadStopMode(job.transport, null, job.cancelTransport, partialsResumable)
+    : "cancel";
+  const canPause = stopMode === "pause";
+  const stopLabel = !active
+    ? "Dismiss"
+    : canPause ? "Pause download" : "Cancel download";
+  const paused = job.state === "cancelled" && job.retained;
+  const retryLabel = paused ? "Resume download" : "Retry download";
   const progress = presentedProgress(job);
   return (
     <li className="flex flex-col gap-1.5 py-2.5 pl-4 pr-3">
@@ -226,22 +244,26 @@ function DownloadRow({
             <TooltipTrigger asChild={true}>
               <button
                 type="button"
-                aria-label="Retry download"
+                aria-label={retryLabel}
                 onClick={() => void retryDownload(job)}
                 className={cn(
                   "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors",
                   "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
                 )}
               >
-                <HugeiconsIcon
-                  icon={ReloadIcon}
-                  strokeWidth={1.75}
-                  className="size-3.5"
-                />
+                {paused ? (
+                  <PlayIcon className="size-3.5" />
+                ) : (
+                  <HugeiconsIcon
+                    icon={ReloadIcon}
+                    strokeWidth={1.75}
+                    className="size-3.5"
+                  />
+                )}
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" sideOffset={4}>
-              Retry download
+              {retryLabel}
             </TooltipContent>
           </Tooltip>
         )}
@@ -249,11 +271,11 @@ function DownloadRow({
           <TooltipTrigger asChild={true}>
             <button
               type="button"
-              aria-label={active ? "Cancel download" : "Dismiss"}
+              aria-label={stopLabel}
               disabled={job.state === "cancelling" || starting}
               onClick={() =>
                 active
-                  ? void downloadManager.cancel(job.key)
+                  ? void downloadManager.cancel(job.key, stopMode)
                   : downloadManager.dismiss(job.key)
               }
               className={cn(
@@ -262,14 +284,17 @@ function DownloadRow({
               )}
             >
               <HugeiconsIcon
-                icon={Cancel01Icon}
+                icon={active && canPause ? PauseIcon : Cancel01Icon}
                 strokeWidth={1.75}
                 className="size-3.5"
               />
             </button>
           </TooltipTrigger>
           <TooltipContent side="top" sideOffset={4}>
-            {active ? "Cancel download" : "Dismiss"}
+            {active && modelVariant && partialsResumable &&
+            (job.cancelTransport ?? job.transport) === "xet"
+              ? "Cancel download. Xet restarts the file. For pause and resume, choose HTTPS in Settings before downloading."
+              : stopLabel}
           </TooltipContent>
         </Tooltip>
       </div>

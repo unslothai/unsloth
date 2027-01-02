@@ -39,6 +39,7 @@ export interface ManagedDownload {
   downloadDir?: string | null;
   updateCachePath?: string;
   retained?: boolean;
+  pauseRequested?: boolean;
   engramPrecision?: string | null;
 }
 

@@ -29,6 +29,15 @@ export function isRetryableDownload(job: RetrySubject): boolean {
   return !job.variant?.startsWith("@") || (job.scopedFiles?.length ?? 0) > 0;
 }
 
+export function isRetryableModelVariant(job: RetrySubject): boolean {
+  return (
+    job.kind === "model" &&
+    !!job.variant &&
+    !job.variant.startsWith("@") &&
+    isRetryableDownload(job)
+  );
+}
+
 /** Scoped variants go as scope_id. */
 export function retryRequestFor(job: RetrySubject): DownloadRequest {
   const scopeId = job.variant?.startsWith("@") ? job.variant.slice(1) : null;

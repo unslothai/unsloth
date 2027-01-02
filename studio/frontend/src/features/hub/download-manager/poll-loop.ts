@@ -18,6 +18,7 @@ import {
   type ActiveModelDownload,
   type DownloadJobState,
 } from "./api";
+import type { DownloadStopMode } from "../catalog/download-cancel-indicator";
 import { cancelExternalJob, isExternalJob } from "./external-jobs";
 import {
   CANCELLED_LINGER_MS,
@@ -100,7 +101,7 @@ import {
   scheduleRetention,
   setExpectedBytesForJob,
 } from "./download-manager-state";
-import { isRetryableDownload } from "./retry-download";
+import { isRetryableDownload, isRetryableModelVariant } from "./retry-download";
 import {
   floorHoldEnded,
   hasObservedExpectedBytes,
@@ -285,7 +286,12 @@ export function finalize(
     notify(job, "onComplete", bytes);
     scheduleRemoval(key, COMPLETE_LINGER_MS);
   } else if (outcome === "cancelled") {
+    // The worker stops the same way for both actions. Keep an explicit pause
+    // in Downloads for Resume, but let inventory reflect what is on disk.
+    const paused =
+      job.pauseRequested && (job.cancelTransport ?? job.transport) === TRANSPORT.HTTP;
     patchJob(key, {
+      retained: paused,
       state: "cancelled",
       bytesPerSec: 0,
       etaSeconds: 0,
@@ -293,7 +299,9 @@ export function finalize(
     });
     rememberUpdateTarget(key, job);
     notify(job, "onCancelled", 0);
-    scheduleRemoval(key, CANCELLED_LINGER_MS);
+    if (!paused) {
+      scheduleRemoval(key, CANCELLED_LINGER_MS);
+    }
   } else {
     const rawError =
       typeof opts.error === "string" && opts.error
@@ -974,7 +982,7 @@ function applyCancelResult(
       current && hasObservedExpectedBytes(current) ? "complete" : "cancelled",
     );
   } else if (live?.pollingStarted) {
-    patchJob(key, { state: "running" });
+    patchJob(key, { state: "running", pauseRequested: false });
     toast.error("Couldn't cancel the download. It's still running.");
   } else {
     finalize(key, "cancelled");
@@ -1039,7 +1047,10 @@ async function probeCancelOutcome(
   }
 }
 
-export async function cancelJob(key: string): Promise<void> {
+export async function cancelJob(
+  key: string,
+  mode: DownloadStopMode = "cancel",
+): Promise<void> {
   const job = getState().jobs[key];
   if (!job) return;
   if (isExternalJob(key)) {
@@ -1049,7 +1060,10 @@ export async function cancelJob(key: string): Promise<void> {
   const rt = runtimeRegistry.runtimes.get(key);
   const cancelEpoch = rt?.epoch ?? 0;
   if (rt) rt.cancelRequested = true;
-  patchJob(key, { state: "cancelling" });
+  patchJob(key, {
+    state: "cancelling",
+    pauseRequested: mode === "pause" && isRetryableModelVariant(job),
+  });
   clearWatchdog(rt);
   if (rt) armCancelWatchdog(key, rt, cancelEpoch);
   try {
@@ -1084,7 +1098,7 @@ export async function cancelJob(key: string): Promise<void> {
     if (live) {
       live.cancelRequested = false;
     }
-    patchJob(key, { state: "running" });
+    patchJob(key, { state: "running", pauseRequested: false });
     toast.error("Couldn't cancel the download. It's still running.");
     console.warn("Failed to cancel download", err);
   }
