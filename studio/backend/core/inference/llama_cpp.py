@@ -20410,6 +20410,36 @@ def _nemochonk_card24_room(
     return low < free_mib <= _KV_LEND_FREE_MIB_24[1]
 
 
+_NEMOCHONK_LONG_CTX_24GB_ENV = "UNSLOTH_NEMOCHONK_24GB_LONG_CONTEXT"
+_NEMOCHONK_LONG_CTX_24GB_FILES = ("ud-iq2_xxs", "q8_0")
+# Writing stayed at 0.95x to 1.09x with this many more tokens. With 200,000 to 250,000 more it fell to 0.9x on a slow PC.
+_NEMOCHONK_LONG_CTX_24GB_MORE = 131072
+
+
+def _nemochonk_24gb_longer_ctx(
+    architecture: Optional[str],
+    binary: Optional[str],
+    model_path: Optional[str],
+    drafter: Optional[str],
+    free_mib: int,
+    total_mib: Optional[float],
+) -> bool:
+    """Whether a micro-batch of 1024 may have a longer context than the one that costs no expert on the card.
+
+    That cap counts the whole chat memory, but here chat memory nobody uses is lent to the experts."""
+    return bool(
+        architecture in _NEMOCHONK_ARCHS
+        and _x86_64_linux()
+        and not _is_wsl()
+        and _env_switch(os.environ, _NEMOCHONK_LONG_CTX_24GB_ENV, True)
+        and _nemochonk_card24_held(total_mib)
+        and _FREE_MIB_24_HELD[0] < free_mib <= _KV_LEND_FREE_MIB_24[1]
+        and _NEMOCHONK_LONG_CTX_24GB_FILES[0] in _model_file_name(model_path)
+        and _NEMOCHONK_LONG_CTX_24GB_FILES[1] in _model_file_name(drafter)
+        and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND")
+    )
+
+
 def _nemochonk_card24_lends(
     architecture: Optional[str],
     detected_gpus,
@@ -67946,6 +67976,25 @@ class LlamaCppBackend:
                                         _full_fits,
                                         _all_moe_raise_ok,
                                     ) = _flashnext_q8_gates
+                            if (
+                                _kept_ctx is not None
+                                and _autos_launch
+                                and _mtp_will_engage
+                                and n_parallel == 2
+                                and len(_detected_gpus or ()) == 1
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                                and _nemochonk_24gb_longer_ctx(
+                                    self._architecture,
+                                    binary,
+                                    model_path,
+                                    _mtp_draft_for_budget,
+                                    _detected_gpus[0][1],
+                                    total_by_idx.get(_detected_gpus[0][0]),
+                                )
+                            ):
+                                _kept_ctx = min(
+                                    _searched_ctx, _kept_ctx + _NEMOCHONK_LONG_CTX_24GB_MORE
+                                )
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
                                 logger.info(
