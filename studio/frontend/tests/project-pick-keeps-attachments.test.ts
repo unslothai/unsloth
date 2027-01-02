@@ -265,6 +265,7 @@ test("unsent files stay out of projects, links and temporary chats, and theirs o
     [{ new: "p", project: "p1" }, false],
     [{ project: "p1" }, false],
     [{ new: "query-1" }, false],
+    [{ new: "library-1" }, false],
     [{ new: "secret" }, true],
     [{ new: "character" }, false],
   ] satisfies [Search, boolean][]) {
@@ -440,6 +441,7 @@ test("a look at a saved chat gives up no draft that comes back", async () => {
     [{ new: "first" }, { project: "p1" }, 1],
     [{ project: "p1" }, { new: "other" }, 1],
     [{ new: "query-1" }, { new: "other" }, 1],
+    [{ new: "library-1" }, { new: "library-2" }, 1],
   ] satisfies [Search, Search, number][]) {
     const c = chat({ new: "draft" });
     await c.open(from);
@@ -489,6 +491,7 @@ test("a chat saved for its documents moves to the picked project and stays open"
     [{ new: "draft" }, { new: "draft", project: "p1" }],
     [{ new: "draft", project: "p0" }, { new: "draft", project: "p1" }],
     [{ new: "query-1" }, { new: "query-1", project: "p1" }],
+    [{ new: "library-1" }, { new: "library-1", project: "p1" }],
     [{ project: "p0" }, { thread: "saved", project: "p1" }],
     // The page follows the project of a chat it shows by its id.
     [{}, {}],

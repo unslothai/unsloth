@@ -647,7 +647,9 @@ import {
 } from "@/features/chat/query-draft";
 import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
 import {
+  QUERY_DRAFT_ID_PREFIX,
   composerDraftClosed,
+  slotId,
   endTemporaryDraft,
   isQueryDraftId,
   isSentTemporaryChat,
@@ -4233,16 +4235,18 @@ const Composer: FC<{
 
   const detached = useInDetachedChat();
   const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
-  // A `?q=` chat keeps its own slot until saved, so it never overwrites another unsent draft.
+  // Query links and Library handoffs keep their own slots until saved.
   const newChatNonce = useContext(NewChatNonceContext);
-  const draftQueryId =
+  const routeDraftId =
     !threadListItemRemoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
+  // Only query links keep large pastes outside the file store.
+  const draftQueryId = routeDraftId?.startsWith(QUERY_DRAFT_ID_PREFIX) ? routeDraftId : null;
   const temporaryId =
     incognito && !detached && !threadListItemRemoteId ? temporaryDraftId(newChatNonce) : null;
   const shareDraft =
-    useChatPreferencesStore((s) => s.shareComposerDraft) && !draftQueryId && !temporaryId;
+    useChatPreferencesStore((s) => s.shareComposerDraft) && !routeDraftId && !temporaryId;
   // Route and active IDs can lead the runtime switch; drafts belong to the composer on screen.
-  const draftThreadId = threadListItemRemoteId ?? temporaryId ?? draftQueryId ?? NEW_CHAT_DRAFT_ID;
+  const draftThreadId = threadListItemRemoteId ?? temporaryId ?? routeDraftId ?? NEW_CHAT_DRAFT_ID;
   const restoredDraftScopeRef = useRef<string | undefined>(undefined);
   const previousDraftIdentityRef = useRef({
     draftThreadId,
@@ -4394,7 +4398,10 @@ const Composer: FC<{
     restoredPasteScopeRef.current = undefined;
     if (pasteKeyShownRef.current !== shownDraftKey) {
       const { current: left } = pasteKeyShownRef;
-      if (shownDraftKey === null || left === null || isTemporaryDraft(left)) {
+      if (
+        shownDraftKey === null || left === null || isTemporaryDraft(left) ||
+        (isQueryDraftId(slotId(left)) && draftThreadId === NEW_CHAT_DRAFT_ID)
+      ) {
         void flushResourcesSync(() => composer.clearAttachments()).catch(() => undefined);
       }
       const pasted = composer
@@ -4405,7 +4412,8 @@ const Composer: FC<{
         );
       if (pasted.length > 0) {
         for (const attachment of pasted) {
-          void composer.attachment({ id: attachment.id }).remove();
+          // A new chat can have cleared the runtime before this snapshot updates.
+          void composer.attachment({ id: attachment.id }).remove().catch(() => undefined);
         }
         return;
       }

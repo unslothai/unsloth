@@ -7,6 +7,7 @@ import { afterEach, test } from "node:test";
 
 import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachment-adapter.ts";
 import * as accept from "../src/features/chat/open-document-accept.ts";
+import { convertedImageType } from "../src/features/chat/image-normalize.ts";
 import * as photos from "../src/features/chat/photo-edit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
@@ -77,7 +78,7 @@ const storage = () => {
   };
 };
 const [local, session] = [storage(), storage()];
-Object.assign(globalThis, { window: { localStorage: local, sessionStorage: session, setTimeout, clearTimeout } });
+Object.assign(globalThis, { window: { localStorage: local, sessionStorage: session, setTimeout, clearTimeout }, requestAnimationFrame: setImmediate });
 const stored = () => [
   ...local.items.values(),
   ...session.items.values(),
@@ -199,7 +200,9 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       accept: "*",
       add: async ({ file }: { file: File }) => {
         await reading;
-        return { id: String((ids += 1)), file } as never;
+        const type = convertedImageType(file);
+        const converted = type ? new File(["png"], file.name.replace(/\.[^.]*$/, type === "image/jpeg" ? ".jpg" : ".png"), { type, lastModified: file.lastModified }) : file;
+        return { id: String((ids += 1)), file: converted } as never;
       },
       remove: async () => {},
       send: async () => assert.fail("sent"),
@@ -300,8 +303,36 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     slots.length = 0;
     return update();
   };
+  const { startLibraryChat } = loadWithStubs<{ startLibraryChat: (navigate: unknown, handoff: { files: File[] }) => void }>(
+    new URL("../src/features/library/start-chat.ts", import.meta.url),
+    {
+      "@/features/chat/stores/chat-preferences-store": { useChatPreferencesStore: { getState: () => ({ shareComposerDraft: props.share }) } },
+      "@/features/chat/image-normalize": { convertedImageType },
+      "@/features/chat/stores/chat-runtime-store": {
+        useChatRuntimeStore: {
+          getState: () => ({ incognito: props.incognito, setIncognito, setActiveThreadId() {}, setActiveProjectId() {}, giveUpDraft() {} }),
+        },
+      },
+      "@/features/chat/utils/composer-draft": drafts,
+      "@/features/chat/utils/draft-files": draftFiles,
+      "@/features/chat/utils/temporary-chat-default": { newChatsStartTemporary: () => props.byDefault },
+      "@/features/model-picker/model-config/model-config-handoff": { createModelConfigHandoffRequestId: () => `file-${(ids += 1)}` },
+      "./chat-handoff-store": { useLibraryChatHandoffStore: { getState: () => ({ offer: (_target: string, { files }: { files: File[] }) => offered(files) }) } },
+    },
+  );
+  let offered: (files: File[]) => void;
   return {
     rebuild,
+    drafts,
+    async chatAbout(file: File) {
+      const files = await new Promise<File[]>((resolve) => {
+        offered = resolve;
+        // The runtime clears the attachments of the chat that is left.
+        startLibraryChat(({ search }: { search: Search }) => update({ search, attachments: [] }), { files: [file] });
+      });
+      for (const given of files) await composer.addAttachment(given);
+      await update();
+    },
     props,
     notices,
     readSlowly() {
@@ -373,6 +404,7 @@ for (const [address, search] of [
   ["the first page", {}],
   ["a project", { project: "p" }],
   ["a link's chat", { new: "query-1" }],
+  ["a Library chat", { new: "library-1" }],
 ] as [string, Search][])
   test(`turning on Temporary in ${address} keeps the draft on screen and takes it out of storage`, async () => {
     const tab = await withPrivateDraft({ search });
@@ -392,6 +424,110 @@ for (const [address, search] of [
     tab.save();
     assert.deepEqual([tab.props.incognito, tab.shown(), stored().sort()], [false, PRIVATE, before], "nothing typed while temporary is stored");
   });
+
+for (const share of [false, true]) {
+  test(`Chat about this keeps both drafts through reload and send, sharing=${share}`, async () => {
+    const original = await withPrivateDraft({ share });
+    const search = { new: "library-scores" };
+    // The runtime clears the composer attachments on the Library handoff.
+    await original.update({ search, attachments: [] });
+    assert.deepEqual(original.shown(), [""]);
+    await original.attach(file("scores.txt"));
+    await original.type("Who won?");
+    original.save();
+
+    const library = await openTab({ search, share });
+    assert.deepEqual(library.shown(), ["Who won?", "scores.txt"]);
+    assert.deepEqual((await openTab({ share })).shown(), PRIVATE);
+    await library.send();
+    await library.update({ remoteId: "sent", search: { thread: "sent" } });
+    assert.deepEqual((await openTab({ share })).shown(), PRIVATE);
+    assert.ok(!stored().includes("scores.txt"));
+    assert.ok(!stored().includes("Who won?"));
+  });
+}
+
+test("a Library chat reloads a large paste from file storage like an ordinary chat", async () => {
+  const search = { new: "library-large" };
+  const chat = await openTab({ search });
+  const pasted = createPastedTextFile("large paste ".repeat(25_000));
+  await chat.attach(pasted);
+  chat.save();
+  assert.ok(!session.items.has("chat-draft-pastes:library-large"));
+  assert.deepEqual((await openTab({ search })).shown(), ["", pasted.name]);
+});
+
+for (const [change, make, kept] of [
+  ["nothing", async () => {}, [""]],
+  ["a question", (tab) => tab.type("first question"), ["first question", "first.txt"]],
+  ["another file", (tab) => tab.attach(file("budget.pdf")), ["", "budget.pdf", "first.txt"]],
+  ["a large paste", (tab) => tab.attach(createPastedTextFile("large paste ".repeat(25_000))), ["", "first.txt", createPastedTextFile("large paste ".repeat(25_000)).name]],
+] as [string, (tab: Awaited<ReturnType<typeof openTab>>) => Promise<void>, string[]][]) {
+  test(`after ${change} is added in a Library chat, opening the next file leaves that and New chat as they should be`, async () => {
+    const tab = await withPrivateDraft();
+    await tab.chatAbout(file("first.txt"));
+    const search = tab.props.search;
+    await make(tab);
+    tab.save();
+    await tab.chatAbout(file("second.txt"));
+    assert.deepEqual(tab.shown(), ["", "second.txt"]);
+    assert.deepEqual((await openTab({ search })).shown(), kept.sort());
+    assert.deepEqual((await openTab()).shown(), PRIVATE);
+  });
+}
+
+test("the page without an address shows the New chat without the Library chat's file", async () => {
+  const tab = await withPrivateDraft();
+  await tab.chatAbout(file("groceries.txt"));
+  const { search } = tab.props;
+  await tab.update({ search: {} });
+  tab.save();
+  assert.deepEqual(tab.shown(), PRIVATE);
+  assert.deepEqual((await openTab()).shown(), PRIVATE);
+  assert.deepEqual((await openTab({ search })).shown(), ["", "groceries.txt"]);
+});
+
+for (const share of [false, true]) {
+  test(`a question typed in a Library chat is in New chat after another page, and stays when a second file is opened, sharing=${share}`, async () => {
+    const tab = await openTab({ share });
+    await tab.chatAbout(file("groceries.txt"));
+    await tab.type("What do the berries cost?");
+    tab.save();
+    await tab.visitPage();
+    await tab.newChat("nonce-2");
+    const question = ["What do the berries cost?", "groceries.txt"];
+    assert.deepEqual(tab.shown(), question);
+
+    await tab.chatAbout(file("recipes.txt"));
+    assert.deepEqual(tab.shown(), ["", "recipes.txt"]);
+    await tab.type("How hot is the oven?");
+    tab.save();
+    const second = tab.props.search;
+    await tab.chatAbout(file("lease.txt"));
+    assert.deepEqual(tab.shown(), ["", "lease.txt"]);
+    assert.deepEqual((await openTab({ share, search: second })).shown(), ["How hot is the oven?", "recipes.txt"]);
+    assert.deepEqual((await openTab({ share })).shown(), question);
+  });
+}
+
+for (const name of ["groceries.txt", "receipt.heic"]) {
+  test(`${name} handed over and left untouched gives way to the next file`, async () => {
+    const tab = await openTab();
+    await tab.chatAbout(file(name));
+    await tab.chatAbout(file("recipes.txt"));
+    await tab.send();
+    assert.deepEqual((await openTab()).shown(), [""]);
+  });
+}
+
+test("Chat about this finds an unfinished New chat that this tab has not opened yet", async () => {
+  const before = await openTab();
+  await before.attach(file("lease.txt"));
+  const tab = await openTab({ later: true });
+  await tab.chatAbout(file("groceries.txt"));
+  assert.deepEqual(tab.shown(), ["", "groceries.txt"]);
+  assert.deepEqual((await openTab()).shown(), ["", "lease.txt"]);
+});
 
 test("Temporary starts a separate chat during the first attachment upload", async () => {
   const tab = await openTab();
