@@ -5880,7 +5880,11 @@ def _cached_variant_matches(
 
     found = []
     for snap in _cached_gguf_snapshots(repo_id):
-        files = _gguf_snapshot_files(snap)
+        try:
+            files = _gguf_snapshot_files(snap)
+        except OSError as e:
+            logger.debug("Cached snapshot %s not read: %s", snap, e)
+            continue
         matches = _gguf_files_for_variant(files, hf_variant)
         if matches:
             found.append((snap, files, matches))
