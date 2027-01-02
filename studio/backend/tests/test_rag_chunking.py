@@ -158,3 +158,43 @@ def test_new_passages_keep_indentation_without_carrying_blank_lines():
             for i, c in enumerate(chunks)
         ]
         assert second in tool.render_sources(tool._sources_in_order(rows))
+
+
+def test_midline_splits_and_control_breaks_do_not_leak_leading_whitespace():
+    prose = "First sentence here.  Second sentence here.  Third sentence here."
+    prose_chunks = chunk_pages([_page(prose)], max_tokens = 3, overlap = 0, count = WORDS)
+    assert [c.text for c in prose_chunks] == [
+        "First sentence here.",
+        "Second sentence here.",
+        "Third sentence here.",
+    ]
+    assert all(prose[c.page_char_start : c.page_char_end] == c.text for c in prose_chunks)
+
+    spaced = "alpha    beta    gamma"
+    spaced_chunks = chunk_pages([_page(spaced)], max_tokens = 1, overlap = 0, count = WORDS)
+    assert [c.text for c in spaced_chunks] == ["alpha", "beta", "gamma"]
+    assert all(spaced[c.page_char_start : c.page_char_end] == c.text for c in spaced_chunks)
+
+    long_indented = "    " + "  ".join(f"arg{i}" for i in range(8)) + "\n"
+    long_chunks = chunk_pages([_page(long_indented)], max_tokens = 4, overlap = 0, count = WORDS)
+    assert [c.text for c in long_chunks] == [
+        "    arg0  arg1  arg2  arg3",
+        "arg4  arg5  arg6  arg7",
+    ]
+    assert all(long_indented[c.page_char_start : c.page_char_end] == c.text for c in long_chunks)
+
+    for sep in ("\f", "\v", "\u2028"):
+        text = f"section one\n{sep}    def foo():\n        return 1\n"
+        chunks = chunk_pages([_page(text)], max_tokens = 3, overlap = 0, count = WORDS)
+        assert [c.text for c in chunks] == ["section one", "    def foo():", "        return 1"]
+        assert all(text[c.page_char_start : c.page_char_end] == c.text for c in chunks)
+
+    nbsp = "line one\n\u00a0\u00a0indented nbsp"
+    nbsp_chunks = chunk_pages([_page(nbsp)], max_tokens = 2, overlap = 0, count = WORDS)
+    assert [c.text for c in nbsp_chunks] == ["line one", "indented nbsp"]
+    assert all(nbsp[c.page_char_start : c.page_char_end] == c.text for c in nbsp_chunks)
+
+    tabbed = "func f() {\n\tif ok {\n\t\treturn 1\n\t}\n}\n"
+    tab_chunks = chunk_pages([_page(tabbed)], max_tokens = 4, overlap = 1, count = WORDS)
+    assert any(c.text.startswith("\tif ok {") for c in tab_chunks)
+    assert all(tabbed[c.page_char_start : c.page_char_end] == c.text for c in tab_chunks)

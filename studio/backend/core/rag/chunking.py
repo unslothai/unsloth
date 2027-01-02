@@ -134,8 +134,15 @@ def _split_all(
     return out
 
 
+_LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
 def _merge(
-    pieces: list[_Piece], starts: list[int], max_tokens: int, overlap: int
+    pieces: list[_Piece],
+    starts: list[int],
+    max_tokens: int,
+    overlap: int,
+    page_text: str | None = None,
 ) -> list[tuple[str, int, int]]:
     """Returns (chunk_text, char_start, char_end); starts[i] is pieces[i]'s page offset."""
     chunks: list[tuple[str, int, int]] = []
@@ -144,15 +151,34 @@ def _merge(
     buf_tok = 0
 
     def _flush() -> None:
+        nonlocal page_text
         raw = "".join(piece.text for piece in buf)
         trimmed = raw.rstrip()
         if not trimmed:
             return
-        # Drop blank lines but keep the indentation of the first line of code or YAML.
-        first = len(trimmed) - len(trimmed.lstrip())
-        lead = max(trimmed.rfind("\n", 0, first), trimmed.rfind("\r", 0, first)) + 1
         start = buf_starts[0]
-        chunks.append((trimmed[lead:], start + lead, start + len(trimmed)))
+        end = start + len(trimmed)
+        if not trimmed[0].isspace():
+            chunks.append((trimmed, start, end))
+            return
+        body = trimmed.lstrip(" \t")
+        if not body[0].isspace():
+            at_line_start = start == 0
+            if not at_line_start and start > 0:
+                if page_text is None:
+                    page_text = "".join(piece.text for piece in pieces)
+                at_line_start = start <= len(page_text) and page_text[start - 1] in _LINE_BREAKS
+            # Keep horizontal indent only at a line boundary, never mid-line spacing.
+            if at_line_start:
+                chunks.append((trimmed, start, end))
+            else:
+                chunks.append((body, end - len(body), end))
+            return
+        first = len(trimmed) - len(body.lstrip())
+        lines = trimmed[:first].splitlines(keepends = True)
+        indent = lines[-1]
+        lead = first - len(indent) if len(lines) > 1 and not indent.strip(" \t") else first
+        chunks.append((trimmed[lead:], start + lead, end))
 
     for piece, start in zip(pieces, starts):
         # Reuse counts after the GGUF tokenizer's cache evicts earlier pieces.
@@ -161,14 +187,15 @@ def _merge(
             _flush()
             # Bound carry so carry + piece fits max_tokens, or the embedder overflows.
             carry_budget = min(overlap, max(0, max_tokens - pt))
-            carry, carry_starts, run = [], [], 0
-            for prev, prev_start in zip(reversed(buf), reversed(buf_starts)):
+            keep, run = 0, 0
+            for prev in reversed(buf):
                 if run + prev.token_count > carry_budget:
                     break
-                carry.insert(0, prev)
-                carry_starts.insert(0, prev_start)
+                keep += 1
                 run += prev.token_count
-            buf, buf_starts, buf_tok = carry, carry_starts, run
+            buf = buf[-keep:] if keep else []
+            buf_starts = buf_starts[-keep:] if keep else []
+            buf_tok = run
         buf.append(piece)
         buf_starts.append(start)
         buf_tok += pt
@@ -197,7 +224,7 @@ def chunk_pages(
             starts.append(cursor)
             cursor += len(piece.text)
         previous_end = 0
-        for text, char_start, char_end in _merge(pieces, starts, max_tokens, overlap):
+        for text, char_start, char_end in _merge(pieces, starts, max_tokens, overlap, page.text):
             token_count = -1 if batched else count(text)
             overlap_chars = min(len(text), max(0, previous_end - char_start))
             unique_text = text[overlap_chars:].lstrip("\r\n")
