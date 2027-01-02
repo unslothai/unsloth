@@ -98,6 +98,7 @@ export type TranslateError =
 
 type Result = {
   clipped: boolean;
+  sourceFile: string | null;
   source: string;
   from: string;
   target: string;
@@ -397,10 +398,12 @@ function resultOf(
   source: string,
   prefs: TranslatePrefs,
   clipped: boolean,
+  sourceFile: string | null,
 ): Result {
   return {
     source,
     clipped,
+    sourceFile,
     from: prefs.from,
     target: prefs.target,
     mode: prefs.mode,
@@ -497,6 +500,10 @@ function sameDraft(a: string, b: string): boolean {
   return common > 0 && common >= Math.min(a.length, b.length) / 2;
 }
 
+const normalizeEol = (text: string) => text.replace(/\r\n?/g, "\n");
+const sameSource = (a: string, b: string) =>
+  a === b || normalizeEol(a) === normalizeEol(b);
+
 function changedRange(before: string, after: string) {
   let start = 0;
   while (
@@ -515,12 +522,13 @@ function changedRange(before: string, after: string) {
   return { start, end };
 }
 
+type DraftMetadata = Pick<TranslateState, "clipped" | "sourceFile">;
 type DraftEdit = {
   start: number;
   removed: string;
   added: string;
-  before: boolean;
-  after: boolean;
+  before: DraftMetadata;
+  after: DraftMetadata;
 };
 const undo: DraftEdit[] = [];
 const redo: DraftEdit[] = [];
@@ -532,7 +540,7 @@ function restoreEdit(
   before: string,
   next: string,
   backwards: boolean,
-): boolean | undefined {
+): DraftMetadata | undefined {
   const from = backwards ? undo : redo;
   const to = backwards ? redo : undo;
   let text = before;
@@ -573,32 +581,35 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   autoCopies: 0,
 
   setSource: (source, opened = false, inputType, overflow = false, whole) => {
-    const { source: previous, clipped } = get();
+    const { source: previous, clipped, sourceFile } = get();
     // The textarea normalizes line endings on its first edit of an opened file.
-    const before = previous.replace(/\r\n?/g, "\n");
+    const before = normalizeEol(previous);
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
     const { start, end } = changedRange(before, next);
     const replaces =
       !inputType?.startsWith("delete") &&
       (whole ?? before.length - start - end > before.length / 2);
-    let cut =
-      next.trim() !== "" &&
-      (overflow || next !== source || (clipped && !opened && !replaces));
+    const empty = next.trim() === "";
+    // Subtitles share timestamps, so only a whole selection drops sourceFile.
+    let metadata: DraftMetadata = {
+      clipped: !empty && (overflow || next !== source || (clipped && !opened && !replaces)),
+      sourceFile: empty || opened || (whole && replaces) ? null : sourceFile,
+    };
     if (inputType === undefined || opened) {
       resetEdits();
     } else if (inputType === "historyUndo" || inputType === "historyRedo") {
-      cut = restoreEdit(before, next, inputType === "historyUndo") ?? cut;
+      metadata = restoreEdit(before, next, inputType === "historyUndo") ?? metadata;
     } else {
       redo.length = 0;
       undo.push({
         start,
         removed: before.slice(start, before.length - end),
         added: next.slice(start, next.length - end),
-        before: clipped,
-        after: cut,
+        before: { clipped, sourceFile },
+        after: metadata,
       });
     }
-    if (next.trim() === "") {
+    if (empty) {
       draft = { autoEntryId: null };
       get().stop();
       set({
@@ -607,11 +618,11 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         error: null,
         result: null,
         attempt: null,
-        clipped: cut,
+        ...metadata,
       });
       return;
     }
-    set({ source: next, clipped: cut });
+    set({ source: next, ...metadata });
   },
 
   setPrefs: (patch) => {
@@ -683,15 +694,18 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const { output, result, attempt, prefs, phase } = get();
     if (!output || phase) return;
     resetEdits();
-    get().setFrom((result ?? attempt)?.target ?? prefs.target);
+    const run = result ?? attempt;
+    const next = clipText(output, TRANSLATE_SOURCE_MAX_CHARS);
+    get().setFrom(run?.target ?? prefs.target);
     set({
-      source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
+      source: next,
+      sourceFile: next.trim() === "" ? null : (run?.sourceFile ?? null),
       output: "",
       error: null,
       result: null,
       attempt: null,
       clipped:
-        ((result ?? attempt)?.clipped ?? false) ||
+        (run?.clipped ?? false) ||
         output.length > TRANSLATE_SOURCE_MAX_CHARS,
     });
   },
@@ -709,14 +723,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   translate: async (options) => {
     const auto = options?.auto === true;
     const runDraft = draft;
-    const { source, prefs, clipped } = get();
+    const { source, prefs, clipped, sourceFile } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
     controller?.abort();
     const run = new AbortController();
     controller = run;
     const current = () => controller === run;
-    const request = resultOf(source, prefs, clipped);
+    const request = resultOf(source, prefs, clipped, sourceFile);
     set({
       phase: { kind: "preparing" },
       error: null,
@@ -875,6 +889,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     get().stop();
     set({
       source: "",
+      sourceFile: null,
       output: "",
       error: null,
       result: null,
@@ -916,12 +931,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         : AUTO_SOURCE;
     if (target) get().setTarget(target);
     get().setFrom(from);
+    const sourceFile = sameSource(entry.source, get().source)
+      ? get().sourceFile
+      : null;
     const clipped =
       entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1;
-    const attempt = resultOf(entry.source, get().prefs, clipped);
+    const attempt = resultOf(entry.source, get().prefs, clipped, sourceFile);
     // Hy-MT2 may refuse saved languages: output reads stale, and `attempt` blocks an as-you-type rerun.
     set({
       source: entry.source,
+      sourceFile,
       output: entry.output,
       error: null,
       result: { ...attempt, from, ...(target ? { target } : {}) },
