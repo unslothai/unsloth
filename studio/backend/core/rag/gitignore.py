@@ -124,7 +124,9 @@ def _tokens(pattern: str) -> list[tuple[str, str]] | None:
                 return None
             out.append(("char", regex))
         else:
-            if c == "\\" and i + 1 < n:
+            if c == "\\":
+                if i + 1 == n:
+                    return None
                 i += 1
                 c = pattern[i]
             out.append(("other" if c == "/" else "char", re.escape(c)))
@@ -167,7 +169,8 @@ def parse(text: str, base: str) -> list[Rule]:
     for raw in _byte_view(text).split("\n"):
         line = raw.rstrip("\r")
         stripped = line.rstrip(" ")
-        if stripped.endswith("\\") and len(stripped) < len(line):
+        trailing_backslashes = len(stripped) - len(stripped.rstrip("\\"))
+        if trailing_backslashes % 2 == 1 and len(stripped) < len(line):
             stripped += " "
         line = stripped
         if not line or line.startswith("#"):
@@ -178,12 +181,16 @@ def parse(text: str, base: str) -> list[Rule]:
         elif line.startswith(("\\!", "\\#")):
             line = line[1:]
         dir_only = line.endswith("/")
-        line = line.rstrip("/")
+        if dir_only:
+            line = line[:-1]
         if not line:
             continue
         # A leading or middle slash anchors to the .gitignore's directory; else any depth.
         anchored = "/" in line
-        line = line.lstrip("/")
+        if line.startswith("/"):
+            line = line[1:]
+        if not line:
+            continue
         body = _translate(line)
         if body is None:
             continue

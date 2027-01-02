@@ -194,10 +194,62 @@ def test_ranges_follow_wildmatch(pattern, ignored, kept):
 
 
 @pytest.mark.parametrize(
-    "pattern", ["[", "foo[", "[[:digit:]", "[a\\", "[[::]]", "[[:a:b:]]", "[" * 20000 + "\\].md"]
+    "pattern",
+    [
+        "[",
+        "foo[",
+        "[[:digit:]",
+        "[a\\",
+        "[[::]]",
+        "[[:a:b:]]",
+        "[" * 20000 + "\\].md",
+        "\\",
+        "foo\\",
+        "foo\\\\\\",
+        "foo\\/",
+    ],
 )
 def test_patterns_git_aborts_on_match_nothing(pattern):
     assert gitignore.parse(pattern, "") == []
+
+
+@pytest.mark.parametrize(
+    "pattern, ignored, kept",
+    [
+        ("foo\\ ", "foo ", "foo"),
+        ("foo\\  ", "foo ", "foo  "),
+        ("foo\\\\ ", "foo\\", "foo\\ "),
+        ("foo\\\\\\ ", "foo\\ ", "foo\\"),
+        ("\\\\ ", "\\", "\\ "),
+    ],
+)
+def test_trailing_space_escape_counts_preceding_backslashes(pattern, ignored, kept):
+    rules = tuple(gitignore.parse(pattern, ""))
+    matcher = gitignore.Matcher(rules)
+    assert matcher.is_ignored(ignored, False)
+    assert gitignore.is_ignored(ignored, False, rules)
+    assert not matcher.is_ignored(kept, False)
+    assert not gitignore.is_ignored(kept, False, rules)
+
+
+@pytest.mark.parametrize(
+    "pattern, rel, is_dir",
+    [
+        ("dir//", "dir", True),
+        ("dir//", "sub/dir", True),
+        ("/dir//", "dir", True),
+        ("//dir", "dir", False),
+        ("//dir", "dir", True),
+        ("///dir", "dir", False),
+        ("a/**//", "a/b", True),
+        ("//", "dir", True),
+    ],
+)
+def test_repeated_leading_or_trailing_slashes_match_nothing(pattern, rel, is_dir):
+    rules = tuple(gitignore.parse(pattern, ""))
+    matcher = gitignore.Matcher(rules)
+    assert not matcher.is_ignored(rel, is_dir)
+    assert not gitignore.is_ignored(rel, is_dir, rules)
 
 
 def _write(
