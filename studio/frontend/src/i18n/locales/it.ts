@@ -83,6 +83,11 @@ export const it = {
     lensShrink: "Riduci",
   },
 
+  savedFile: {
+    copy: "Copia salvata in {folder}",
+    named: "{name} salvato in {folder}",
+    many: "{count} file salvati in {folder}",
+  },
   linkMenu: {
     openInBrowser: "Apri nel browser di Unsloth",
     openExternal: "Apri nel browser esterno",
@@ -475,9 +480,15 @@ export const it = {
     switchToNewTabsSetting: "Passa subito alle nuove schede",
     switchToNewTabsSettingDescription: "Quando apri un link in una nuova scheda con ⌘ o Ctrl, mostrala invece di aprirla in background.",
     switchToNewTabsNative: "Nell'app desktop le pagine aprono sempre le nuove schede in primo piano.",
-    blockAdsSetting: "Blocca annunci",
+    blockAdsSetting: "Blocca annunci e tracker",
     blockAdsSettingDescription:
-      "Le pagine saltano i server noti di annunci, pop-up e reindirizzamenti (EasyList). Disattivalo se un sito non funziona.",
+      "Le pagine nel browser integrato saltano i server noti di annunci, tracciamento e pop-up. Disattivalo se un sito non funziona.",
+    blockHarmfulSetting: "Blocca siti dannosi",
+    blockHarmfulSettingDescription:
+      "Le pagine nel browser integrato non possono raggiungere server noti per malware o false pagine di accesso.",
+    blockHarmfulOffTitle: "Disattivare il blocco dei siti dannosi?",
+    blockHarmfulOffDescription:
+      "Le pagine nel browser integrato potrebbero quindi caricare da server noti per malware o false pagine di accesso.",
     defaultZoomSetting: "Zoom predefinito",
     defaultZoomSettingDescription: "Quanto grandi appaiono le pagine all'apertura. Reimpostare lo zoom di una pagina torna a questo valore.",
     newTabPageTitle: "Pagina nuova scheda",
@@ -1062,6 +1073,7 @@ export const it = {
     cancel: "Annulla",
     close: "Chiudi",
     delete: "Elimina",
+    remove: "Rimuovi",
     discard: "Scarta",
     done: "Fatto",
     error: "Errore",
@@ -2311,6 +2323,7 @@ export const it = {
     },
     sandbox: {
       title: "Sicurezza",
+      turnOff: "Disattiva",
       description: "Indica se le chiamate agli strumenti Python e Terminale vengono eseguite in una sandbox del sistema su questo computer.",
       docs: "Documentazione",
       docsLabel: "Apri la documentazione della sandbox",
@@ -2398,6 +2411,23 @@ export const it = {
       trustedFoldersAdd: "Aggiungi cartella",
       trustedFoldersChooseTitle: "Scegli una cartella attendibile",
       trustedFoldersInvalidPathError: "Non è possibile aggiungere cartelle il cui percorso contiene interruzioni di riga o spazi iniziali o finali.",
+      modelChecks: {
+        title: "Controlli dei modelli",
+        gguf: {
+          label: "Controlla i modelli di chat GGUF",
+          description: "Prima di caricare un GGUF, cerca comandi nascosti nel suo modello di chat e file nascosti dietro i suoi pesi.",
+          offTitle: "Disattivare il controllo GGUF?",
+          offDescription: "I file GGUF segnalati verrebbero quindi caricati senza avviso. Un modello di chat dannoso può far eseguire comandi a un modello tramite i suoi strumenti.",
+        },
+        remoteCode: {
+          label: "Controlla il codice personalizzato dei modelli",
+          description: "Analizza il codice Python di cui alcuni modelli safetensors hanno bisogno (trust_remote_code) prima che possa essere eseguito.",
+          offTitle: "Disattivare il controllo del codice personalizzato?",
+          offDescription: "Il codice dannoso non verrebbe più segnalato o bloccato e può fare su questo computer tutto ciò che puoi fare tu. Unsloth chiede comunque prima di eseguire il codice di un modello.",
+        },
+        loadError: "Impossibile caricare i controlli dei modelli.",
+        saveError: "Impossibile salvare i controlli dei modelli.",
+      },
       network: {
         title: "Rete",
         modeLabel: "Cosa può raggiungere il modello",
@@ -2465,9 +2495,7 @@ export const it = {
       downloadAllLogs: "Scarica tutti i log (.zip)",
       downloadingAllLogs: "Creazione dell'archivio...",
       exportMaskedNote: "Nei file esportati le credenziali sono mascherate. I log molto grandi conservano solo le righe più recenti e alcuni possono essere esclusi del tutto; vedi EXPORT_WARNINGS.txt nell'archivio.",
-      downloadedTo: "Salvato in {path}",
       downloadedToBrowser: "Download avviato.",
-      showInFolder: "Mostra nella cartella",
       openLogsFolder: "Apri la cartella dei log",
       openLogsFolderFailed: "Non è stato possibile aprire la cartella dei log.",
       exportFailed: "Non è stato possibile scaricare i log.",
@@ -5766,6 +5794,17 @@ export const it = {
       endPlaceholder: "Fine",
       clear: "Deseleziona",
       dropFileOrClick: "Trascina qui 1 file oppure fai clic per caricarlo",
+      addLocalLabel: "Usa un file o una cartella locale",
+      dropOrChoose: "Trascina o scegli un file o una cartella",
+      inPlaceDetails:
+        "Viene usato dove si trova, senza copie e di qualsiasi dimensione. PDF, DOCX e TXT non sono dataset pronti per l'addestramento: convertili prima in Learning Recipes.",
+      chooseFolder: "Scegli una cartella",
+      chooseTitle: "Scegli un dataset",
+      chooseConfirm: "Scegli",
+      chooseEvalFile: "Scegli file di valutazione",
+      chooseLargeFile: "Scegli {file} qui per usarlo senza copiarlo.",
+      datasetAdded: "Dataset aggiunto",
+      usedInPlace: "{file} viene usato dove si trova. Non è stato copiato nulla.",
       viewDataset: "Vedi il dataset",
       previewTokens: "Vedi i token",
       tokenPreview: {
@@ -5811,13 +5850,13 @@ export const it = {
       streaming: {
         label: "Attiva lo streaming",
         description:
-          "Esegui lo streaming dei dataset di testo di Hugging Face invece di scaricarli.",
+          "Leggi i dataset di testo da Hugging Face o da file locali durante l'addestramento, invece di scaricare o preparare prima tutti i dati.",
         unavailable: "Streaming non disponibile. Per attivarlo:",
         completionsUnavailable:
           "Non disponibile mentre lo streaming del dataset è attivo.",
         blockers: {
           source:
-            "Usa un dataset Hugging Face, non un caricamento locale o un'origine S3.",
+            "Usa un dataset Hugging Face o locale, non un'origine S3.",
           maxSteps:
             "Imposta Step massimi > 0: la lunghezza dei dataset in streaming non è nota.",
           trainOnCompletions: 'Disattiva "Solo completamenti dell’assistente".',
@@ -7965,6 +8004,7 @@ export const it = {
     filesIntro: "File Python che possono essere eseguiti sul tuo computer se continui:",
     nothingFlagged:
       "Il nostro scanner automatico non ha segnalato file preoccupanti, ma ti consigliamo di verificare comunque.",
+    notChecked: "Questo codice non è stato controllato, perché il controllo del codice personalizzato è disattivato in Impostazioni > Sicurezza.",
     unscannedTitle: "Impossibile analizzare i file del modello",
     unscannedBody: "{model} include pesi pickle, che possono eseguire codice al caricamento, e per essi non è disponibile alcuna scansione antimalware, quindi non può essere caricato. {note}",
     unscannedIntro: "File che non è stato possibile analizzare:",
@@ -8652,7 +8692,7 @@ export const it = {
       mtpPartialOffload:
         "Con MTP attivo, una parte di questo modello dovrebbe essere eseguita sulla CPU, dove lo stato aggiuntivo di MTP costa più di quanto il drafting faccia guadagnare, quindi Auto lo ha disattivato per questo caricamento. Libera spazio sulla GPU per tutti i layer per riaverlo, oppure scegli MTP nelle Impostazioni per forzarlo.",
       drafterNoVram:
-        "Questo modello entra nella VRAM, ma il suo drafter {drafter} no, quindi Auto ha mantenuto la tua finestra di contesto e ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo, con un contesto più piccolo.",
+        "Nella VRAM non c'è spazio per il drafter {drafter} accanto a questo modello e al suo contesto, quindi Auto ha mantenuto la tua finestra di contesto e ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo, con un contesto più piccolo.",
       drafterMoeSpill:
         "Una parte degli expert di questo modello viene già eseguita dalla RAM di sistema, e la VRAM richiesta dal drafter {drafter} ne sposterebbe lì altri, rendendo la decodifica più lenta che senza. Auto ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo.",
       runtimeError:

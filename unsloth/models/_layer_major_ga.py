@@ -1699,6 +1699,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         trainer.__dict__.update(counters)
         _restore_buffers(buffers)
         _after_rollback(trainer, why, samples[start:end], ddp, fsdp, local_veto[0])
+    if losses and len(losses) < len(samples):
+        trainer.__dict__["_unsloth_last_micro_step"] = getattr(
+            getattr(trainer, "state", None), "global_step", None
+        )
+        trainer.__dict__.pop("_unsloth_earlier_micro_batches", None)
     if losses and rolled_back:
         timing = trainer.__dict__.get("_unsloth_layer_major_timing")
         if timing is not None:

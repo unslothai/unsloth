@@ -3,6 +3,7 @@
 
 import __future__
 import ast
+import contextlib
 import copy
 import functools
 import importlib.util
@@ -314,6 +315,7 @@ def loader():
         _memo_config_probe = lambda loader, name, **kwargs: loader(name, **kwargs),
         get_transformers_model_type = lambda *args, **kwargs: ["llama"],
         FastLlamaModel = SimpleNamespace(from_pretrained = dispatch),
+        _loads_a_lora = contextlib.nullcontext,
         apply_unsloth_gradient_checkpointing = lambda value, *args: value,
         _resolve_checkpoint_tokenizer_name = lambda *args: None,
         patch_compiling_bitsandbytes = lambda: None,

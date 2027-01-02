@@ -248,6 +248,8 @@ def test_the_limit_switched_off_reaches_every_qwen4_launch(tmp_path):
     on, off = H.plan_variants(tmp_path, [(cells, env, RELEASE) for env in ({}, NO_LIMIT)])
     for cell in cells:
         new, old = on[cell], off[cell]
-        assert new[0]["env_added"].get(name) == (None if "|v12|" in cell else "64"), cell
+        # The 12 and 16 GB launches here get no limit from Studio.
+        limit = None if "|v12|" in cell or "|v16|" in cell else "64"
+        assert new[0]["env_added"].get(name) == limit, cell
         assert old[0]["env_added"] == {**new[0]["env_added"], name: "0"}, cell
         assert old[2] == new[2], cell

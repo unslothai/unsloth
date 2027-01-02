@@ -440,11 +440,12 @@ def test_the_default_run_is_supported(mode, memory, compile):
 
 def test_what_no_run_covers_stays_refused():
     for kw in (
-        {"pp": 3},
-        {"pp": 4, "mode": "qlora"},
+        {"pp": 5},
+        {"pp": 3, "compile": "block"},
         {"compile": "block", "torch": (2, 12)},
         {"family": "glm4_moe"},
-        {"mode": "full"},
+        {"mode": "full", "pp": 4},
+        {"mode": "full", "family": "mixtral"},
         {"tp": 4},
         {"tp": 2, "dp": 2},
     ):

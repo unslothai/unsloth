@@ -16,6 +16,7 @@ import weakref
 import torch
 
 from . import _decode_graphs
+from ._block_compile import pipeline_schedule_step, pipeline_step_begins, stages_replay_pairs
 
 _DRIVER = "_unsloth_pp_driver"
 # Trainer attributes a step fills in and a later log() / step on another rank reads.
@@ -386,6 +387,7 @@ class PipelineDriver:
         self.stage, self.trainer = stage, weakref.ref(trainer)
         self.model, self.ctx, self.parts = stage.model, stage.ctx, stage.parts
         self.is_driver = stage.is_last
+        self.replays = stages_replay_pairs(trainer)
         self.own_rows = stage.ctx.stage_forward is not None
         self.active = False
         self.depth = 0
@@ -543,6 +545,7 @@ class PipelineDriver:
         """Call on every rank: the driver runs `call()`, the others serve its model calls; all return its result."""
         if self.active:
             return call()
+        self.records.clear()  # a step that failed leaves its own
         trainer = self.trainer()
         if not self.is_driver:
             return self._serve(trainer)
@@ -554,7 +557,14 @@ class PipelineDriver:
                 result = call()
         except BaseException as error:
             if self.broken is None:  # else no stage listens
-                self._tell({"op": "error", "error": f"{type(error).__name__}: {error}"[:2000]})
+                self._tell(
+                    {
+                        "op": "error",
+                        "error": f"{type(error).__name__}: {error}"[:2000],
+                        "training": self.model.training,
+                        "adapters": self._adapters(),
+                    }
+                )
             raise
         self.records.clear()
         if trainer.__dict__.get("_unsloth_pending_metrics"):
@@ -604,6 +614,7 @@ class PipelineDriver:
                 self._drop(message["drop"])
                 self._generation(message["on"], message["plan_len"])
             elif op == "error":
+                self._set_state(message)  # it may have failed in the reference pass
                 raise RuntimeError(
                     f"Unsloth: pipeline parallel: the trainer step failed on rank {self.driver_rank} (the last "
                     f"stage, which computes the loss): {message['error']}"
@@ -943,7 +954,12 @@ class PipelineDriver:
         forward = self.decoder_forward if self.is_driver else decoder
         shard, at = _to(message["shard"], device), 0
         record, sent, outputs, logits = [], [], [], []
+        # A block that runs again before its backward would overwrite what its graphs keep.
+        alone = cache is None and len(parts) == 1 and not (grad and self.records)
         with (
+            pipeline_schedule_step(self.stage, 1 if alone else 2, grad)
+            if self.replays
+            else contextlib.nullcontext(),
             torch.inference_mode(message["inference"]),
             torch.set_grad_enabled(grad),
             torch.autocast(kind, dtype = dtype, enabled = enabled),
@@ -1524,6 +1540,8 @@ def _driver_training_step(
     from .pp_env import _note_trained
 
     settle(self, stage, inputs)
+    if driver.replays:
+        pipeline_step_begins(stage, self)
     _note_trained(stage)
     if not driver.is_driver:  # the driver's own training step sets its modes
         model.train()

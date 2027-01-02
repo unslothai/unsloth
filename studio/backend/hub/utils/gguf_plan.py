@@ -18,6 +18,7 @@ from hub.utils.gguf import (
     gguf_variant_key,
     is_big_endian_gguf_path,
     is_gguf_filename,
+    is_ideogram4_unconditional_gguf,
     is_imatrix_filename,
     is_mmproj_filename,
     is_mtp_drafter_path,
@@ -496,7 +497,12 @@ def build_gguf_variant_plans(
         if name is None:
             continue
         # Companions stay out of quant grouping (root mtp-*.gguf has a quant label); imatrix is never fetched.
-        if is_mmproj_filename(name) or is_mtp_drafter_path(name) or is_imatrix_filename(name):
+        if (
+            is_mmproj_filename(name)
+            or is_mtp_drafter_path(name)
+            or is_imatrix_filename(name)
+            or is_ideogram4_unconditional_gguf(repo_id or "", name)
+        ):
             continue
         quant = gguf_variant_key(name).lower()
         # The endian predicate needs a quant token; a qualified key would drop the file.

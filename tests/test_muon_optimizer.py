@@ -311,8 +311,9 @@ def test_state_offload_steps_in_chunks(chunk_bytes):
         _set_grads(head_params, step)
         base.step()
         head.step()
+    # Not torch.equal: a batched product of fewer matrices rounds differently on some processors.
     for a, b in zip(base_params, head_params):
-        assert torch.equal(a, b)
+        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
 
 
 def _args(**kwargs):

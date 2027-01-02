@@ -22,6 +22,7 @@ from typing import Any, BinaryIO, Optional
 from core.inference import audio_cpp_full_runtime
 from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure, failure_of
+from core.inference.audio_device import card_instead_of_integrated_gpu
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
 from utils import binary_scan, gpu_stop
@@ -34,6 +35,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.windows_power import full_speed_without_window
 
@@ -396,8 +398,7 @@ def _vulkan_device_rows(binary: str, retry: bool = True) -> list[tuple[int, str,
     return rows
 
 
-def vulkan_amd_device(binary: str, launch: bool = True) -> Optional[int]:
-    """Keeps a Vulkan build off the NVIDIA card on a mixed NVIDIA + AMD host; None means device 0."""
+def vulkan_device(binary: str, launch: bool = True) -> Optional[int]:
     if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return None
     try:
@@ -409,19 +410,19 @@ def vulkan_amd_device(binary: str, launch: bool = True) -> Optional[int]:
             vendors = host_gpu_vendors()
     except Exception:  # noqa: BLE001 - unknown host: the device list decides
         vendors = None
-    if vendors is not None and not {"nvidia", "amd"} <= vendors:
+    if vendors is not None and vendors <= {"nvidia"}:
         return None
     rows = _vulkan_device_rows(binary, retry = launch)
     # Discrete only: a Ryzen iGPU beside an NVIDIA card must not take voice.
     amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
     nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
-    if not amd or not nvidia:
-        if launch and vendors is not None and nvidia:
-            logger.warning(
-                "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
-            )
-        return None
-    return amd[0]
+    if amd and nvidia:
+        return amd[0]
+    if launch and vendors is not None and "amd" in vendors and nvidia:
+        logger.warning("audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host")
+    return card_instead_of_integrated_gpu(
+        (i, kind == "IGPU") for i, _, kind in rows if kind in ("GPU", "IGPU")
+    )
 
 
 _INTEL_DEVICE_NAME = re.compile(r"\b(?:intel|arc)\b", re.IGNORECASE)
@@ -432,9 +433,8 @@ def _vulkan_vendor(binary: str) -> Optional[str]:
     rows = _vulkan_device_rows(binary, retry = False)
     if not rows:
         return None
-    if vulkan_amd_device(binary, launch = False) is not None:
-        return "amd"
-    name = rows[0][1]
+    device = vulkan_device(binary, launch = False)
+    name = next((name for i, name, _ in rows if i == device), rows[0][1])
     for vendor, pattern in (
         ("amd", _AMD_DEVICE_NAME),
         ("nvidia", _NVIDIA_DEVICE_NAME),
@@ -462,6 +462,15 @@ def runs_off_torch_gpu() -> bool:
     backend = select_backend(binary, False)
     vendor = _vulkan_vendor(binary) if backend == "vulkan" else _BACKEND_VENDORS.get(backend)
     return vendor is not None and vendor != torch_vendor
+
+
+def runs_on_picked_card() -> bool:
+    binary = find_audio_cpp_server_binary()
+    return (
+        bool(binary)
+        and select_backend(binary, False) == "vulkan"
+        and vulkan_device(binary, launch = False) is not None
+    )
 
 
 def runtime_runs_on_cpu() -> bool:
@@ -697,7 +706,7 @@ class AudioCppServer:
             "mode": "offline",
         }
         entry.update(model.model_options)
-        device = vulkan_amd_device(binary) if backend == "vulkan" else None
+        device = vulkan_device(binary) if backend == "vulkan" else None
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
                 return cls._start_once(
@@ -780,14 +789,16 @@ class AudioCppServer:
         reservation.close()
         try:
             with open(log_path, "wb") as log:
-                process = subprocess.Popen(
-                    command,
-                    stdout = log,
-                    stderr = subprocess.STDOUT,
-                    stdin = subprocess.DEVNULL,
-                    env = env,
-                    cwd = str(config_dir),
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        command,
+                        stdout = log,
+                        stderr = subprocess.STDOUT,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        cwd = str(config_dir),
+                        **child_popen_kwargs(),
+                    )
                 )
         except OSError as exc:
             shutil.rmtree(config_dir, ignore_errors = True)

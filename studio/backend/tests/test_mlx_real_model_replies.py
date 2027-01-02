@@ -145,8 +145,10 @@ def drafting_backend(real_zoo, allow_outbound_network):
 
     loaded = MLXInferenceBackend()
     with allow_outbound_network():
-        loaded.load_model(DRAFTING_MODEL, speculative_type = "mtp")
+        # A set depth always drafts; without one zoo times each round and a slow runner decodes plainly.
+        loaded.load_model(DRAFTING_MODEL, speculative_type = "mtp", spec_draft_n_max = 2)
     assert loaded._speculative_draft is not None and loaded._speculative_draft.drafter is not None
+    assert loaded._speculative_draft.controller.fixed_depth
     return loaded
 
 

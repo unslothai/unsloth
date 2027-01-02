@@ -85,6 +85,11 @@ export const nl = {
     lensMagnify: "Vergroten",
     lensShrink: "Verkleinen",
   },
+  savedFile: {
+    copy: "Kopie opgeslagen in {folder}",
+    named: "{name} opgeslagen in {folder}",
+    many: "{count} bestanden opgeslagen in {folder}",
+  },
   linkMenu: {
     openInBrowser: "Openen in Unsloth-browser",
     openExternal: "Openen in externe browser",
@@ -502,9 +507,15 @@ export const nl = {
       "Als je een link in een nieuw tabblad opent met ⌘ of Ctrl, wordt deze weergegeven in plaats van op de achtergrond geopend.",
     switchToNewTabsNative:
       "In de desktopapp worden nieuwe tabbladen altijd op de voorgrond geopend.",
-    blockAdsSetting: "Advertenties blokkeren",
+    blockAdsSetting: "Advertenties en trackers blokkeren",
     blockAdsSettingDescription:
-      "Pagina's slaan bekende advertentie-, pop-up- en omleidingsservers over (EasyList). Zet dit uit als een site niet werkt.",
+      "Pagina's in de ingebouwde browser slaan bekende advertentie-, tracking- en pop-upservers over. Zet dit uit als een site niet werkt.",
+    blockHarmfulSetting: "Schadelijke sites blokkeren",
+    blockHarmfulSettingDescription:
+      "Pagina's in de ingebouwde browser kunnen geen servers bereiken die bekendstaan om malware of valse inlogpagina's.",
+    blockHarmfulOffTitle: "Blokkeren van schadelijke sites uitzetten?",
+    blockHarmfulOffDescription:
+      "Pagina's in de ingebouwde browser kunnen dan laden van servers die bekendstaan om malware of valse inlogpagina's.",
     defaultZoomSetting: "Standaardzoom",
     defaultZoomSettingDescription:
       "Hoe groot pagina's worden weergegeven als ze openen. Als je de zoom van een pagina opnieuw instelt, wordt deze waarde weer gebruikt.",
@@ -1428,6 +1439,7 @@ export const nl = {
     cancel: "Annuleren",
     close: "Sluiten",
     delete: "Verwijderen",
+    remove: "Verwijderen",
     discard: "Verwerpen",
     done: "Gereed",
     error: "Fout",
@@ -2718,6 +2730,7 @@ export const nl = {
     },
     sandbox: {
       title: "Beveiliging",
+      turnOff: "Uitzetten",
       description:
         "Of toolaanroepen voor Python en Terminal op deze computer in een OS-sandbox worden uitgevoerd.",
       docs: "Documentatie",
@@ -2826,6 +2839,23 @@ export const nl = {
       trustedFoldersAdd: "Map toevoegen",
       trustedFoldersChooseTitle: "Kies een vertrouwde map",
       trustedFoldersInvalidPathError: "Mappen waarvan het pad regeleinden of voorloop- of volgspaties bevat, kunnen niet worden toegevoegd.",
+      modelChecks: {
+        title: "Modelcontroles",
+        gguf: {
+          label: "GGUF-chatsjablonen controleren",
+          description: "Zoekt voordat een GGUF laadt naar opdrachten die in de chatsjabloon verborgen zijn en naar bestanden die achter de gewichten verborgen zijn.",
+          offTitle: "GGUF-controle uitzetten?",
+          offDescription: "Verdachte GGUF-bestanden worden dan zonder waarschuwing geladen. Een schadelijke chatsjabloon kan een model opdrachten laten uitvoeren via zijn tools.",
+        },
+        remoteCode: {
+          label: "Eigen modelcode controleren",
+          description: "Scant de Python-code die sommige safetensors-modellen nodig hebben (trust_remote_code) voordat die kan draaien.",
+          offTitle: "Controle van eigen code uitzetten?",
+          offDescription: "Schadelijke code wordt dan niet meer gemeld of geblokkeerd en kan op deze computer alles doen wat u kunt. Unsloth vraagt het nog steeds voordat het de code van een model uitvoert.",
+        },
+        loadError: "Kon de modelcontroles niet laden.",
+        saveError: "Kon de modelcontroles niet opslaan.",
+      },
       network: {
         title: "Netwerk",
         modeLabel: "Wat het model mag bereiken",
@@ -2901,9 +2931,7 @@ export const nl = {
       downloadingAllLogs: "Logboeken inpakken...",
       exportMaskedNote:
         "Inloggegevens worden in de geëxporteerde bestanden gemaskeerd. Van zeer grote logboeken worden alleen de recentste regels bewaard en sommige logboeken kunnen volledig worden weggelaten; zie EXPORT_WARNINGS.txt in het archief.",
-      downloadedTo: "Opgeslagen in {path}",
       downloadedToBrowser: "Download gestart.",
-      showInFolder: "Weergeven in map",
       openLogsFolder: "Logboekmap openen",
       openLogsFolderFailed: "Kan de logboekmap niet openen.",
       exportFailed: "Kan de logboeken niet downloaden.",
@@ -6028,13 +6056,13 @@ export const nl = {
       streaming: {
         label: "Streamen inschakelen",
         description:
-          "Hugging Face-tekstdatasets streamen in plaats van ze te downloaden.",
+          "Lees tekstdatasets van Hugging Face of uit lokale bestanden tijdens het trainen, in plaats van eerst alle gegevens te downloaden of voor te bereiden.",
         unavailable: "Streamen niet beschikbaar. Zo schakel je het in:",
         completionsUnavailable:
           "Niet beschikbaar terwijl het streamen van datasets is ingeschakeld.",
         blockers: {
           source:
-            "Gebruik een Hugging Face-dataset (geen lokale upload of S3-bron).",
+            "Gebruik een Hugging Face-dataset of een lokale dataset (geen S3-bron).",
           maxSteps:
             "Stel Max. stappen > 0 in — gestreamde datasets hebben geen bekende lengte.",
           trainOnCompletions: "Schakel “Alleen assistentaanvullingen” uit.",
@@ -6077,6 +6105,17 @@ export const nl = {
       endPlaceholder: "Einde",
       clear: "Wissen",
       dropFileOrClick: "Sleep een bestand hierheen of klik om te uploaden",
+      addLocalLabel: "Lokaal bestand of lokale map gebruiken",
+      dropOrChoose: "Sleep of kies een bestand of map",
+      inPlaceDetails:
+        "Wordt gebruikt waar het staat, zonder kopie en ongeacht de grootte. PDF, DOCX en TXT zijn geen datasets die klaar zijn voor training; zet ze eerst om in Learning Recipes.",
+      chooseFolder: "Map kiezen",
+      chooseTitle: "Kies een dataset",
+      chooseConfirm: "Kiezen",
+      chooseEvalFile: "Evaluatiebestand kiezen",
+      chooseLargeFile: "Kies {file} hier om het zonder kopie te gebruiken.",
+      datasetAdded: "Dataset toegevoegd",
+      usedInPlace: "{file} wordt gebruikt waar het staat. Er is niets gekopieerd.",
       uploadDetails: "Uploaddetails",
       uploadDetailsTooltip:
         "Maximaal {limit} per bestand. PDF, DOCX en TXT zijn geen datasets die klaar zijn voor training, dus converteer ze eerst in Learning Recipes.",
@@ -8342,6 +8381,7 @@ export const nl = {
     filesIntro: "Python-bestanden die op je computer kunnen worden uitgevoerd als je doorgaat:",
     nothingFlagged:
       "Onze automatische scanner heeft geen verdachte bestanden gevonden, maar controleer het zelf nog even.",
+    notChecked: "Deze code is niet gecontroleerd, omdat de controle van eigen code uit staat in Instellingen > Beveiliging.",
     unscannedTitle: "Modelbestanden konden niet worden gescand",
     unscannedBody: "{model} bevat pickle-gewichten, die bij het laden code kunnen uitvoeren, en er is geen malwarescan voor beschikbaar. Het kan daarom niet worden geladen. {note}",
     unscannedIntro: "Bestanden die niet konden worden gescand:",
@@ -9038,7 +9078,7 @@ export const nl = {
       mtpPartialOffload:
         "Met MTP aan zou een deel van dit model op de CPU moeten draaien, waar de extra status van MTP meer kost dan het draften oplevert. Daarom heeft Auto het voor deze laadbeurt uitgeschakeld. Maak op de GPU ruimte voor alle lagen om het terug te krijgen, of kies MTP in Instellingen om het af te dwingen.",
       drafterNoVram:
-        "Dit model past in het VRAM, maar de bijbehorende {drafter}-drafter niet. Daarom heeft Auto je contextvenster behouden en {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen, met een kleinere context.",
+        "Het VRAM heeft naast dit model en de context geen ruimte voor de {drafter}-drafter. Daarom heeft Auto je contextvenster behouden en {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen, met een kleinere context.",
       drafterMoeSpill:
         "Een deel van de experts van dit model draait al vanuit het systeem-RAM, en het VRAM van de {drafter}-drafter zou er nog meer daarheen verplaatsen, waardoor decoderen trager wordt dan zonder. Auto heeft {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen.",
       runtimeError:

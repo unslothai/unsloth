@@ -50,3 +50,15 @@ test("hiding the page cancels the pending pick rather than dropping it", () => {
   assert.match(hide, /setPendingH3Load\(\(pending\) => \{/);
   assert.match(hide, /if \(pending\) abandonPick\(\);/);
 });
+
+test("a file whose name leaves the mode open asks with the same dialog, after its plan and before its load", () => {
+  const plan = source.slice(source.indexOf("const planLoad = useCallback("), source.indexOf("const loadOrStage = useCallback("));
+  const ask = plan.indexOf("if (plan.h3_task_open && !plan.incompatible_reason) {");
+  assert.ok(ask > plan.indexOf("if (thrown) throw thrown;"), "a refused plan is shown, not asked about");
+  assert.ok(ask < plan.indexOf("setPlannedPrecisionOptions({"));
+  assert.match(
+    plan.slice(ask),
+    /^if \([^)]*\) \{\s*pickToast\.dismiss\(pickToastId\);\s*setPendingH3Load\(\{[^}]*\}\);\s*return true;/,
+  );
+  assert.match(plan, /h3_task: opts\.h3Task,/);
+});

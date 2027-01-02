@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import dataclasses
 import functools
+import inspect
 import math
 import os
 import re
@@ -18,6 +20,7 @@ from typing import Callable, Optional, Union
 import torch
 
 from ._cache_kwarg import get_cache_kwarg
+from ._reference_marker import BASE_REFERENCE_MARKER
 import torch.nn as nn
 
 
@@ -1596,6 +1599,29 @@ def _qlora_context(model, param_dtype = None):
 register_shard_context("bnb_qlora", _qlora_context)
 
 
+def _share_kv_between_layers(module):
+    """Gemma 4 on Transformers 5.5: FSDP copies the plain dict its layers share keys and values in, so training stops."""
+    if getattr(module, "_unsloth_fsdp2_shared_kv", False):
+        return
+    try:
+        if "shared_kv_states" not in inspect.signature(type(module).forward).parameters:
+            return
+    except (TypeError, ValueError):
+        return
+
+    def wrap(module, args, kwargs):
+        shared = kwargs.get("shared_kv_states")
+        if type(shared) is not dict:
+            return None
+        opaque = collections.UserDict()
+        opaque.data = shared
+        return args, {**kwargs, "shared_kv_states": opaque}
+
+    # Before FSDP's own hook.
+    module.register_forward_pre_hook(wrap, prepend = True, with_kwargs = True)
+    module._unsloth_fsdp2_shared_kv = True
+
+
 def _fully_shard(fully_shard, module, **kwargs):
     """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
     modules = module if isinstance(module, (list, tuple)) else (module,)
@@ -1608,6 +1634,7 @@ def _fully_shard(fully_shard, module, **kwargs):
             # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
             if not own.startswith("torch."):
                 cls.__module__ = own
+        _share_kv_between_layers(m)
     return sharded
 
 
@@ -6527,6 +6554,9 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         # Saved groups may carry another optimizer's keys (seed, amsgrad): align to ours.
         _match_saved_groups(optimizer, load, root, align_keys = True)
     set_optimizer_state_dict(root, optimizer, load, options = options)
+    if _torchao_low_bit(optimizer):
+        from .fsdp2_torchao_optim import keep_state_dtype
+        keep_state_dtype(optimizer)
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
@@ -7094,7 +7124,11 @@ def checkpoint_state_by_name(
         sources, directories = [], []
         for adapter in adapters:
             directory = checkpoint if adapter == "default" else os.path.join(checkpoint, adapter)
-            if adapter not in active_names and not _has_checkpoint_weights(directory):
+            # With the marker, "ref/" is left from an older run in the same output_dir.
+            old = adapter == "ref" and os.path.isfile(
+                os.path.join(checkpoint, BASE_REFERENCE_MARKER)
+            )
+            if adapter not in active_names and (old or not _has_checkpoint_weights(directory)):
                 absent.append(adapter)
                 continue
             saved = _read_checkpoint_weights(directory)[0]

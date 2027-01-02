@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An INT8 checkpoint with one matrix per expert (`save_method = "int8"`) loads: transformers dropped the experts and stopped."""
+"""INT8 and block FP8 checkpoints with one matrix per expert (`save_method = "int8"`, `"fp8_block"`) load: transformers stopped."""
 
 import json
 
@@ -28,19 +28,39 @@ def _int8(name, weight):
     return {name: codes, f"{name}_scale": scale.to(torch.bfloat16)}
 
 
-def _pack(tmp_path, weights, scheme_format):
+BLOCK = dict(num_bits = 8, type = "float", symmetric = True, strategy = "block", block_structure = [8, 8])
+GROUPS = dict(
+    num_bits = 8, type = "float", symmetric = True, strategy = "group", group_size = 8, dynamic = True
+)
+
+
+def _fp8_block(name, weight):
+    blocks = weight.float().unflatten(1, (-1, 8)).unflatten(0, (-1, 8))
+    scale = blocks.abs().amax((1, 3), keepdim = True) / 448
+    codes = (blocks / scale).flatten(2).flatten(0, 1).to(torch.float8_e4m3fn)
+    return {name: codes, f"{name}_scale": scale[:, 0, :, 0].to(torch.bfloat16)}
+
+
+def _pack(
+    tmp_path,
+    weights,
+    scheme_format,
+    codes = _int8,
+):
     tensors = {}
     for name, weight in weights.items():
         packed = name.endswith("_proj.weight")
-        tensors.update(_int8(name, weight) if packed else {name: weight})
+        tensors.update(codes(name, weight) if packed else {name: weight})
     assert any(name.endswith("experts.2.down_proj.weight_scale") for name in tensors)
     save_file(tensors, tmp_path / "model.safetensors", metadata = {"format": "pt"})
+    block = codes is _fp8_block
     group = dict(targets = ["Linear"], weights = WEIGHTS, input_activations = INPUTS)
+    group |= dict(weights = BLOCK, input_activations = GROUPS) if block else {}
     group |= {"format": scheme_format} if scheme_format else {}
     raw = json.loads((tmp_path / "config.json").read_text())
     raw["quantization_config"] = dict(
         quant_method = "compressed-tensors",
-        format = "int-quantized",
+        format = "float-quantized" if block else "int-quantized",
         quantization_status = "compressed",
         config_groups = {"group_0": group},
         ignore = ["lm_head", "re:.*mlp.gate$", "re:.*visual.*"],
@@ -61,8 +81,11 @@ def _load(auto_class, tmp_path):
     return model
 
 
-@pytest.mark.parametrize("scheme_format", [None, "int-quantized"])
-def test_int8_experts_are_joined(tmp_path, scheme_format):
+@pytest.mark.parametrize(
+    "codes, scheme_format",
+    [(_int8, None), (_int8, "int-quantized"), (_fp8_block, None), (_fp8_block, "float-quantized")],
+)
+def test_experts_are_joined(tmp_path, codes, scheme_format):
     shared = dict(vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2)
     config = transformers.Qwen3MoeConfig(
         **shared,
@@ -77,7 +100,7 @@ def test_int8_experts_are_joined(tmp_path, scheme_format):
     torch.manual_seed(0)
     model = transformers.Qwen3MoeForCausalLM(config).to(torch.bfloat16).eval()
     model.save_pretrained(tmp_path)
-    _pack(tmp_path, load_file(tmp_path / "model.safetensors"), scheme_format)
+    _pack(tmp_path, load_file(tmp_path / "model.safetensors"), scheme_format, codes)
     got = _load(transformers.AutoModelForCausalLM, tmp_path)
     if got is None:
         return
@@ -85,14 +108,17 @@ def test_int8_experts_are_joined(tmp_path, scheme_format):
     for name in ("gate_up_proj", "down_proj"):
         name = f"model.layers.1.mlp.experts.{name}"
         assert params[name].dtype == torch.bfloat16
-        torch.testing.assert_close(params[name], want[name], rtol = 0, atol = 2e-3)
+        torch.testing.assert_close(
+            params[name], want[name], rtol = 0, atol = 2e-3 if codes is _int8 else 4e-3
+        )
     ids = torch.arange(1, 17)[None]
     with torch.no_grad():
         a, b = (x.eval()(input_ids = ids).logits.float().flatten() for x in (model, got))
     assert torch.nn.functional.cosine_similarity(a, b, dim = 0) > 0.99
 
 
-def test_int8_experts_are_joined_into_turned_stacks(tmp_path):
+@pytest.mark.parametrize("codes", [_int8, _fp8_block])
+def test_experts_are_joined_into_turned_stacks(tmp_path, codes):
     """unsloth_zoo keeps the stacks of Qwen3-VL-MoE turned, and transformers has no rule that joins them."""
     text = dict(vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2)
     text |= dict(num_attention_heads = 2, num_key_value_heads = 1, head_dim = 16)
@@ -117,11 +143,46 @@ def test_int8_experts_are_joined_into_turned_stacks(tmp_path):
                 weights[f"{prefix}.{index}.{proj}.weight"] = weight.contiguous().clone()
         for name in [n for n in weights if n.startswith(prefix) and n.split(".")[-1] != "weight"]:
             del weights[name]
-    _pack(tmp_path, weights, None)
+    _pack(tmp_path, weights, None, codes)
     got = _load(transformers.AutoModelForImageTextToText, tmp_path)
     if got is None:
         return
     got = dict(got.named_parameters())
     for prefix, module in experts:
         for name, want in module.named_parameters():
-            torch.testing.assert_close(got[f"{prefix}.{name}"], want, rtol = 0, atol = 2e-3)
+            torch.testing.assert_close(
+                got[f"{prefix}.{name}"], want, rtol = 0, atol = 2e-3 if codes is _int8 else 4e-3
+            )
+
+
+@pytest.mark.parametrize(
+    "scale, blocks",
+    [
+        ((2, 4), True),
+        ((1, 4), True),
+        ((2, 1), True),
+        ((16, 4), True),
+        ((16, 1), False),
+        ((1, 32), False),
+        ((1, 1), False),
+        ((1,), False),
+        ((), False),
+    ],
+)
+def test_only_scales_per_block_are_decoded_here(scale, blocks):
+    from unsloth.import_fixes import _scaled_in_blocks
+
+    weight, scale = torch.zeros(16, 32), torch.ones(scale)
+    assert _scaled_in_blocks([weight] * 3, [scale] * 3) is blocks
+    assert _scaled_in_blocks(weight, scale) is blocks
+    assert not _scaled_in_blocks(torch.stack([weight] * 3), torch.stack([scale] * 3))
+
+
+def test_only_the_scales_of_decoded_experts_are_kept_back():
+    from unsloth.import_fixes import _belongs_to_decoded
+
+    keys = [f"experts.*.{p}.weight{s}" for p in ("gate_proj", "up_proj") for s in ("", "_scale")]
+    keys.append("experts.*.gate_proj.bias")
+    plain = {"experts.*.gate_proj.weight": None}
+    kept_back = [key for key in keys if _belongs_to_decoded(key, plain, dict.fromkeys(keys))]
+    assert kept_back == ["experts.*.gate_proj.weight_scale"]

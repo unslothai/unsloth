@@ -509,13 +509,13 @@ def load_ltx25_comfy_transformer(
 ) -> Any:
     from diffusers import LTX2VideoTransformer3DModel
 
-    from .diffusion_comfy_quant import load_comfy_quant_transformer
+    from .diffusion_comfy_quant import load_comfy_quant_transformer, scan_part
     from .video_ltx2 import _ltx23_pre_convert, ltx23_is_dit_key
 
     return load_comfy_quant_transformer(
         LTX2VideoTransformer3DModel,
         str(checkpoint_path),
-        scan,
+        scan_part(scan, ltx23_is_dit_key),
         {
             "torch_dtype": torch_dtype,
             "config": _transformer_config_source(base_repo),
@@ -718,8 +718,8 @@ def _read_tensors(path: str, keep: Callable[[str], bool]) -> dict[str, Any]:
         install_exact_dequant()
         install_gguf_mmap()
         return {k: v for k, v in load_single_file_checkpoint(str(path)).items() if keep(k)}
-    from safetensors import safe_open
-    with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(path)) as handle:
         return {key: handle.get_tensor(key) for key in handle.keys() if keep(key)}
 
 
@@ -731,6 +731,7 @@ def assemble_ltx25_single_file_pipeline(
     torch_dtype: Any,
     hf_token: Optional[str],
     local_files_only: bool = False,
+    comfy_scan: Any = None,
 ) -> Any:
     """Text encoder and tokenizer stay None (worker-owned); attach_to_pipeline loads the upsampler."""
     from .ltx2_import_compat import ensure_ltx2_pipelines_importable
@@ -749,20 +750,23 @@ def assemble_ltx25_single_file_pipeline(
     )
     from diffusers.pipelines.ltx2.connectors import LTX2TextConnectors
 
-    connector_state = {
-        _checkpoint_group(key)[1]: value
-        for key, value in _read_tensors(
-            str(checkpoint_path), lambda key: _checkpoint_group(key)[0] == "connectors"
-        ).items()
-    }
+    def _is_connector(key: str) -> bool:
+        return _checkpoint_group(key)[0] == "connectors"
+
+    connector_state = _read_tensors(str(checkpoint_path), _is_connector)
+    if comfy_scan is not None:
+        from .diffusion_comfy_quant import widen_component
+        widen_component(
+            connector_state, checkpoint_path, comfy_scan, _is_connector, torch_dtype, logger
+        )
+    connector_state = {_checkpoint_group(key)[1]: value for key, value in connector_state.items()}
     if not connector_state:
         raise ValueError(f"'{Path(str(checkpoint_path)).name}' carries no LTX-2.5 text connectors.")
     if any(
         name.endswith((".weight_scale", ".input_scale", ".comfy_quant")) for name in connector_state
     ):
         raise ValueError(
-            "This LTX-2.5 file stores its text connectors quantized, which the single-file assembly does not "
-            "dequantize. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the bf16 DiT or a GGUF "
+            "This LTX-2.5 file stores its text connectors quantized in a way Unsloth cannot read. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the bf16 DiT or a GGUF "
             "quant."
         )
     encoder_path = ltx25_companion_path(base, LTX25_SINGLE_TEXT_ENCODER, hf_token, local_files_only)

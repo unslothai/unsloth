@@ -1633,6 +1633,11 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
     stored_name = f"{uuid4().hex}_{filename}"
     stored_path = SEED_UPLOAD_DIR / stored_name
     stored_path.write_bytes(file_bytes)
+    if ext in (".json", ".jsonl") and b'"type"' in file_bytes:
+        from utils.datasets.json_rows import write_text_as_parts
+
+        # DuckDB reads a column of text and lists as JSON text, which would quote each text.
+        write_text_as_parts(stored_path)
 
     if seed_source_type == "unstructured":
         preview_rows = _read_preview_rows_from_unstructured_file(

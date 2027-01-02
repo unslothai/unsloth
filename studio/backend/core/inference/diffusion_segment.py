@@ -1511,7 +1511,9 @@ class MaskSegmenter:
 
     def _expire(self, epoch: int) -> None:
         if not self._run_lock.acquire(blocking = False):
-            return  # in use: the call re-arms the keep-alive when it ends
+            if self._call_device is None:
+                self._arm_keep_alive()  # no call that re-arms it: the idle step empties the MPS pool
+            return
         try:
             with self._state_lock:
                 if epoch != self._release_epoch and self._model is None:

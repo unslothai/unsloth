@@ -244,6 +244,12 @@ from utils.network_firewall import (
     get_network_firewall,
     set_network_firewall,
 )
+from utils.model_check_settings import (
+    GGUF_CHECK,
+    REMOTE_CODE_CHECK,
+    model_check_enabled,
+    set_model_check_enabled,
+)
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
     get_trusted_tool_folders,
@@ -4850,6 +4856,18 @@ class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
 
 
+class ModelChecksPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    gguf: Optional[StrictBool] = None
+    remote_code: Optional[StrictBool] = None
+
+
+class ModelChecksResponse(BaseModel):
+    gguf: bool
+    remote_code: bool
+
+
 class NetworkFirewallPayload(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -5337,6 +5355,33 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+@_owner_settings_router.get("/model-checks", response_model = ModelChecksResponse)
+def get_model_checks_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ModelChecksResponse:
+    return ModelChecksResponse(
+        gguf = model_check_enabled(GGUF_CHECK), remote_code = model_check_enabled(REMOTE_CODE_CHECK)
+    )
+
+
+@_owner_settings_router.put("/model-checks", response_model = ModelChecksResponse)
+def update_model_checks_setting(
+    payload: ModelChecksPayload,
+    current_subject: str = Depends(get_current_subject),
+    # Lets a harmful model load unseen: never settable by an API key.
+    _ui_session: None = Depends(_require_ui_session),
+) -> ModelChecksResponse:
+    for check, enabled in ((GGUF_CHECK, payload.gguf), (REMOTE_CODE_CHECK, payload.remote_code)):
+        if enabled is None:
+            continue
+        set_model_check_enabled(check, enabled)
+        logger.warning(
+            "settings.model_check_updated subject=%s %s=%s", current_subject, check, enabled
+        )
+    return get_model_checks_setting(current_subject)
 
 
 def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
@@ -6105,6 +6150,7 @@ class BrowserPrefsPayload(BaseModel):
     askBeforeProgramDownloads: Optional[bool] = None
     annotationScreenshots: Optional[Literal["always", "never"]] = None
     blockAds: Optional[bool] = None
+    blockHarmful: Optional[bool] = None
 
 
 _DisplayVisibility = Literal["collapsed", "auto", "expanded"]

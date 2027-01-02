@@ -30,6 +30,11 @@ def _load(path, name):
     return module
 
 
+@pytest.fixture(autouse = True)
+def _room_to_pin(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
+
+
 def test_resident_env_parsing(monkeypatch):
     module = _load(_PATH, "_unsloth_state_offload_resident_env")
     for value, expected in (

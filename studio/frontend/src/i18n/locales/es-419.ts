@@ -86,6 +86,11 @@ export const es419 = {
     lensShrink: "Reducir",
   },
 
+  savedFile: {
+    copy: "Se guardó una copia en {folder}",
+    named: "Se guardó {name} en {folder}",
+    many: "Se guardaron {count} archivos en {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir en el navegador de Unsloth",
     openExternal: "Abrir en el navegador externo",
@@ -503,9 +508,15 @@ export const es419 = {
       "Cuando abres un enlace en una pestaña nueva con ⌘ o Ctrl, se muestra en lugar de abrirse en segundo plano.",
     switchToNewTabsNative:
       "Las páginas en la aplicación de escritorio siempre abren las pestañas nuevas en primer plano.",
-    blockAdsSetting: "Bloquear anuncios",
+    blockAdsSetting: "Bloquear anuncios y rastreadores",
     blockAdsSettingDescription:
-      "Las páginas omiten servidores conocidos de anuncios, ventanas emergentes y redirecciones (EasyList). Desactívalo si un sitio no funciona.",
+      "Las páginas del navegador integrado omiten servidores conocidos de anuncios, rastreo y ventanas emergentes. Desactívalo si un sitio no funciona.",
+    blockHarmfulSetting: "Bloquear sitios dañinos",
+    blockHarmfulSettingDescription:
+      "Las páginas del navegador integrado no pueden acceder a servidores conocidos por malware o páginas de inicio de sesión falsas.",
+    blockHarmfulOffTitle: "¿Desactivar el bloqueo de sitios dañinos?",
+    blockHarmfulOffDescription:
+      "Las páginas del navegador integrado podrían entonces cargar desde servidores conocidos por malware o páginas de inicio de sesión falsas.",
     defaultZoomSetting: "Zoom predeterminado",
     defaultZoomSettingDescription:
       "El tamaño de las páginas al abrirse. Restablecer el zoom de una página vuelve a este valor.",
@@ -1423,6 +1434,7 @@ export const es419 = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    remove: "Quitar",
     discard: "Descartar",
     done: "Listo",
     error: "Error",
@@ -2714,6 +2726,7 @@ export const es419 = {
     },
     sandbox: {
       title: "Seguridad",
+      turnOff: "Desactivar",
       description:
         "Si las llamadas a herramientas de Python y Terminal se ejecutan dentro de un sandbox del sistema en esta computadora.",
       docs: "Documentación",
@@ -2823,6 +2836,23 @@ export const es419 = {
       trustedFoldersAdd: "Agregar carpeta",
       trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
       trustedFoldersInvalidPathError: "No se pueden agregar carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
+      modelChecks: {
+        title: "Comprobaciones de modelos",
+        gguf: {
+          label: "Comprobar plantillas de chat GGUF",
+          description: "Antes de cargar un GGUF, busca comandos ocultos en su plantilla de chat y archivos ocultos detrás de sus pesos.",
+          offTitle: "¿Desactivar la comprobación de GGUF?",
+          offDescription: "Los archivos GGUF sospechosos se cargarían sin aviso. Una plantilla de chat dañina puede hacer que un modelo ejecute comandos con sus herramientas.",
+        },
+        remoteCode: {
+          label: "Comprobar el código propio de los modelos",
+          description: "Analiza el código Python que necesitan algunos modelos safetensors (trust_remote_code) antes de que pueda ejecutarse.",
+          offTitle: "¿Desactivar la comprobación de código propio?",
+          offDescription: "El código dañino ya no se detectaría ni se bloquearía, y puede hacer en esta computadora todo lo que puedes hacer tú. Unsloth seguirá preguntando antes de ejecutar el código de un modelo.",
+        },
+        loadError: "No se pudieron cargar las comprobaciones de modelos.",
+        saveError: "No se pudieron guardar las comprobaciones de modelos.",
+      },
       network: {
         title: "Red",
         modeLabel: "Lo que el modelo puede alcanzar",
@@ -2898,9 +2928,7 @@ export const es419 = {
       downloadingAllLogs: "Empaquetando los registros...",
       exportMaskedNote:
         "Las credenciales se enmascaran en los archivos exportados. Los registros muy grandes conservan solo sus líneas más recientes y algunos registros pueden quedar fuera por completo; consulta EXPORT_WARNINGS.txt en el archivo comprimido.",
-      downloadedTo: "Guardado en {path}",
       downloadedToBrowser: "Se inició la descarga.",
-      showInFolder: "Mostrar en la carpeta",
       openLogsFolder: "Abrir la carpeta de registros",
       openLogsFolderFailed: "No se pudo abrir la carpeta de registros.",
       exportFailed: "No se pudieron descargar los registros.",
@@ -6047,13 +6075,13 @@ export const es419 = {
       streaming: {
         label: "Activar streaming",
         description:
-          "Transmite conjuntos de datos de texto de Hugging Face en lugar de descargarlos.",
+          "Lee conjuntos de datos de texto de Hugging Face o de archivos locales durante el entrenamiento, en lugar de descargar o preparar primero todos los datos.",
         unavailable: "Streaming no disponible. Para activarlo:",
         completionsUnavailable:
           "No disponible mientras el streaming del conjunto de datos esté activado.",
         blockers: {
           source:
-            "Usa un conjunto de datos de Hugging Face (no una subida local ni un origen de S3).",
+            "Usa un conjunto de datos de Hugging Face o local (no un origen de S3).",
           maxSteps:
             "Establece Pasos máximos > 0: los conjuntos de datos en streaming no tienen una longitud conocida.",
           trainOnCompletions: 'Desactiva "Solo respuestas del asistente".',
@@ -6096,6 +6124,17 @@ export const es419 = {
       endPlaceholder: "Fin",
       clear: "Borrar",
       dropFileOrClick: "Suelta un archivo o haz clic para subirlo",
+      addLocalLabel: "Usar un archivo o carpeta local",
+      dropOrChoose: "Suelta o elige un archivo o una carpeta",
+      inPlaceDetails:
+        "Se usa donde está, sin copiarlo y sin importar su tamaño. Los archivos PDF, DOCX y TXT no son conjuntos de datos listos para entrenar; conviértelos primero en Learning Recipes.",
+      chooseFolder: "Elegir una carpeta",
+      chooseTitle: "Elegir un conjunto de datos",
+      chooseConfirm: "Elegir",
+      chooseEvalFile: "Elegir archivo de evaluación",
+      chooseLargeFile: "Elige {file} aquí para usarlo sin copiarlo.",
+      datasetAdded: "Conjunto de datos agregado",
+      usedInPlace: "{file} se usa donde está. No se copió nada.",
       uploadDetails: "Detalles de la subida",
       uploadDetailsTooltip:
         "Hasta {limit} por archivo. Los archivos PDF, DOCX y TXT no son conjuntos de datos listos para entrenar, así que primero conviértelos en Learning Recipes.",
@@ -8378,6 +8417,7 @@ export const es419 = {
     filesIntro: "Archivos de Python que pueden ejecutarse en tu computadora si continúas:",
     nothingFlagged:
       "Nuestro analizador automático no detectó archivos preocupantes, pero verifícalo tú también.",
+    notChecked: "Este código no se comprobó porque la comprobación de código propio está desactivada en Configuración > Seguridad.",
     unscannedTitle: "No se pudieron analizar los archivos del modelo",
     unscannedBody: "{model} incluye pesos pickle, que pueden ejecutar código al cargarse, y no hay ningún análisis de malware disponible para ellos, por lo que no se puede cargar. {note}",
     unscannedIntro: "Archivos que no se pudieron analizar:",
@@ -9069,7 +9109,7 @@ export const es419 = {
       mtpPartialOffload:
         "Con MTP activado, parte de este modelo tendría que ejecutarse en la CPU, donde el estado adicional de MTP cuesta más de lo que se gana con el borrador, así que Automático lo desactivó para esta carga. Deja espacio en la GPU para todas las capas para recuperarlo, o elige MTP en Configuración para forzarlo.",
       drafterNoVram:
-        "Este modelo cabe en la VRAM, pero su modelo de borrador {drafter} no, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
+        "En la VRAM no hay espacio para el modelo de borrador {drafter} junto a este modelo y su contexto, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
       drafterMoeSpill:
         "Parte de los expertos de este modelo ya se ejecutan desde la RAM del sistema, y la VRAM del modelo de borrador {drafter} movería allí aún más, lo que haría la decodificación más lenta que sin él. Automático desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo.",
       runtimeError:

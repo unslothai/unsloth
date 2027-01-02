@@ -108,4 +108,5 @@ export interface SelectedModelView {
   localUpdatedAt?: number | null;
   tags?: string[];
   quantMethod?: string;
+  revision?: string;
 }

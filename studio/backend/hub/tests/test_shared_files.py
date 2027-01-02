@@ -63,6 +63,8 @@ class _Hub:
         self.fetched: dict[tuple[str, str], int] = {}
         self.gated: set[str] = set()
         self.xet: dict[str, str] = {}
+        self.ranges = False
+        self.digests = True
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -88,7 +90,9 @@ class _Hub:
             def _entry(self, path, data):
                 lfs = {"sha256": _sha(data), "oid": _sha(data), "size": len(data), "pointerSize": 1}
                 entry = {"type": "file", "path": path, "oid": "0" * 40, "size": len(data)}
-                return {**entry, "lfs": lfs} if len(data) > 1000 else entry
+                if _sha(data) in hub.xet:
+                    entry["xetHash"] = hub.xet[_sha(data)]
+                return {**entry, "lfs": lfs} if hub.digests and len(data) > 1000 else entry
 
             def do_GET(self):
                 parts = unquote(urlsplit(self.path).path).split("/")
@@ -113,12 +117,18 @@ class _Hub:
                 data = hub.files.get(repo, {}).get(name)
                 if data is None:
                     return self._json({}, 404, X_Error_Code = "EntryNotFound")
-                self.send_response(200)
+                wanted = self.headers.get("Range") if hub.ranges else None
+                self.send_response(206 if wanted else 200)
                 self.send_header("X-Repo-Commit", REV[repo])
                 self.send_header("ETag", f'"{_sha(data)}"')
                 if _sha(data) in hub.xet:
                     self.send_header("X-Xet-Hash", hub.xet[_sha(data)])
                     self.send_header("X-Xet-Refresh-Route", f"{hub.url}/xet")
+                if wanted:
+                    start, _, end = wanted.removeprefix("bytes=").partition("-")
+                    total, end = len(data), int(end or len(data) - 1)
+                    data = data[int(start) : end + 1]
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 if self.command == "GET":
@@ -174,6 +184,7 @@ def _download(
     ok = True,
     xet = False,
     free = None,
+    no_store = False,
 ):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "HUGGING", "UNSLOTH_"))}
     env.update(
@@ -181,6 +192,7 @@ def _download(
         HF_HOME = str(tmp_path / "home"),
         HF_HUB_CACHE = str(tmp_path / "hub"),
         HF_HUB_DISABLE_XET = "0" if xet else "1",
+        HF_HUB_DISABLE_SHARED_BLOBS = "1" if no_store else "0",
         HF_HUB_DISABLE_TELEMETRY = "1",
         UNSLOTH_STUDIO_HOME = str(tmp_path / "studio"),
         NO_PROXY = "127.0.0.1",

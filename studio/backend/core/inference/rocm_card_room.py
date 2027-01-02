@@ -230,6 +230,24 @@ def card_room(
                 _leave(index)
 
 
+def kernels_fit(state: Any) -> bool:
+    try:
+        index = _state_card(state)
+        if index is None:
+            return True
+        import torch
+        from utils.hardware import trusted_mem_get_info
+
+        room = NEW_KERNELS_MIB << 20
+        if int(trusted_mem_get_info(index)[0]) >= room:
+            return True
+        torch.cuda.empty_cache()
+        _outside(index, _GIVEN_BACK_S)
+        return int(trusted_mem_get_info(index)[0]) >= room
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _make_handles(index: int, logger: Any = None) -> None:
     """hipBLASLt and rocBLAS each take 25 MiB at a thread's first use, and a card without them ends the process."""
     cards = _THREAD.__dict__.setdefault("cards", set())

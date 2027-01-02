@@ -86,6 +86,11 @@ export const fr = {
     lensShrink: "Réduire",
   },
 
+  savedFile: {
+    copy: "Copie enregistrée dans {folder}",
+    named: "{name} enregistré dans {folder}",
+    many: "{count} fichiers enregistrés dans {folder}",
+  },
   linkMenu: {
     openInBrowser: "Ouvrir dans le navigateur Unsloth",
     openExternal: "Ouvrir dans le navigateur externe",
@@ -478,9 +483,15 @@ export const fr = {
     switchToNewTabsSetting: "Basculer immédiatement vers les nouveaux onglets",
     switchToNewTabsSettingDescription: "Quand vous ouvrez un lien dans un nouvel onglet avec ⌘ ou Ctrl, l'afficher au lieu de l'ouvrir en arrière-plan.",
     switchToNewTabsNative: "Dans l'application de bureau, les pages ouvrent toujours les nouveaux onglets au premier plan.",
-    blockAdsSetting: "Bloquer les publicités",
+    blockAdsSetting: "Bloquer les publicités et les traqueurs",
     blockAdsSettingDescription:
-      "Les pages ignorent les serveurs connus de publicités, de fenêtres pop-up et de redirections (EasyList). Désactivez-le si un site ne fonctionne pas.",
+      "Les pages du navigateur intégré ignorent les serveurs connus de publicités, de pistage et de fenêtres pop-up. Désactivez-le si un site ne fonctionne pas.",
+    blockHarmfulSetting: "Bloquer les sites dangereux",
+    blockHarmfulSettingDescription:
+      "Les pages du navigateur intégré ne peuvent pas joindre les serveurs connus pour des logiciels malveillants ou de fausses pages de connexion.",
+    blockHarmfulOffTitle: "Désactiver le blocage des sites dangereux ?",
+    blockHarmfulOffDescription:
+      "Les pages du navigateur intégré pourraient alors charger depuis des serveurs connus pour des logiciels malveillants ou de fausses pages de connexion.",
     defaultZoomSetting: "Zoom par défaut",
     defaultZoomSettingDescription: "La taille des pages à l'ouverture. Réinitialiser le zoom d'une page revient à cette valeur.",
     newTabPageTitle: "Page Nouvel onglet",
@@ -1321,6 +1332,7 @@ export const fr = {
     cancel: "Annuler",
     close: "Fermer",
     delete: "Supprimer",
+    remove: "Supprimer",
     discard: "Abandonner",
     done: "Terminé",
     error: "Erreur",
@@ -2574,6 +2586,7 @@ export const fr = {
     },
     sandbox: {
       title: "Sécurité",
+      turnOff: "Désactiver",
       description: "Indique si les appels d'outils Python et Terminal s'exécutent dans un bac à sable du système sur cet ordinateur.",
       docs: "Documentation",
       docsLabel: "Ouvrir la documentation du sandbox",
@@ -2661,6 +2674,23 @@ export const fr = {
       trustedFoldersAdd: "Ajouter un dossier",
       trustedFoldersChooseTitle: "Choisir un dossier de confiance",
       trustedFoldersInvalidPathError: "Les dossiers dont le chemin contient des sauts de ligne ou des espaces au début ou à la fin ne peuvent pas être ajoutés.",
+      modelChecks: {
+        title: "Vérifications des modèles",
+        gguf: {
+          label: "Vérifier les modèles de chat GGUF",
+          description: "Avant le chargement d'un GGUF, recherche des commandes cachées dans son modèle de chat et des fichiers cachés derrière ses poids.",
+          offTitle: "Désactiver la vérification GGUF ?",
+          offDescription: "Les fichiers GGUF signalés se chargeraient alors sans avertissement. Un modèle de chat malveillant peut amener un modèle à exécuter des commandes avec ses outils.",
+        },
+        remoteCode: {
+          label: "Vérifier le code personnalisé des modèles",
+          description: "Analyse le code Python dont certains modèles safetensors ont besoin (trust_remote_code) avant qu'il puisse s'exécuter.",
+          offTitle: "Désactiver la vérification du code personnalisé ?",
+          offDescription: "Le code malveillant ne serait plus signalé ni bloqué, et il peut faire sur cet ordinateur tout ce que vous pouvez faire. Unsloth demande toujours avant d'exécuter le code d'un modèle.",
+        },
+        loadError: "Impossible de charger les vérifications des modèles.",
+        saveError: "Impossible d'enregistrer les vérifications des modèles.",
+      },
       network: {
         title: "Réseau",
         modeLabel: "Ce que le modèle peut atteindre",
@@ -2728,9 +2758,7 @@ export const fr = {
       downloadAllLogs: "Télécharger tous les journaux (.zip)",
       downloadingAllLogs: "Préparation de l'archive...",
       exportMaskedNote: "Les identifiants sont masqués dans les fichiers exportés. Les journaux très volumineux ne conservent que leurs lignes les plus récentes, et certains peuvent être omis entièrement ; voir EXPORT_WARNINGS.txt dans l'archive.",
-      downloadedTo: "Enregistré dans {path}",
       downloadedToBrowser: "Téléchargement lancé.",
-      showInFolder: "Afficher dans le dossier",
       openLogsFolder: "Ouvrir le dossier des journaux",
       openLogsFolderFailed: "Le dossier des journaux n'a pas pu être ouvert.",
       exportFailed: "Les journaux n'ont pas pu être téléchargés.",
@@ -5748,13 +5776,13 @@ export const fr = {
       streaming: {
         label: "Activer le streaming",
         description:
-          "Utilisez les jeux de données textuels de Hugging Face en streaming au lieu de les télécharger.",
+          "Lisez les jeux de données textuels de Hugging Face ou de fichiers locaux pendant l'entraînement, au lieu de télécharger ou de préparer d'abord toutes les données.",
         unavailable: "Streaming indisponible. Pour l'activer :",
         completionsUnavailable:
           "Indisponible lorsque le streaming du jeu de données est activé.",
         blockers: {
           source:
-            "Utilisez un jeu de données Hugging Face (pas un téléversement local ni une source S3).",
+            "Utilisez un jeu de données Hugging Face ou local (pas une source S3).",
           maxSteps:
             "Définissez le nombre max d'étapes > 0 : les jeux de données en streaming n'ont pas de longueur connue.",
           trainOnCompletions:
@@ -5801,6 +5829,17 @@ export const fr = {
       endPlaceholder: "Fin",
       clear: "Effacer",
       dropFileOrClick: "Déposez 1 fichier ici ou cliquez pour téléverser",
+      addLocalLabel: "Utiliser un fichier ou un dossier local",
+      dropOrChoose: "Déposez ou choisissez un fichier ou un dossier",
+      inPlaceDetails:
+        "Utilisé là où il se trouve, sans copie et quelle que soit sa taille. Les fichiers PDF, DOCX et TXT ne sont pas des jeux de données prêts pour l'entraînement : convertissez-les d'abord dans Learning Recipes.",
+      chooseFolder: "Choisir un dossier",
+      chooseTitle: "Choisir un jeu de données",
+      chooseConfirm: "Choisir",
+      chooseEvalFile: "Choisir un fichier d'évaluation",
+      chooseLargeFile: "Choisissez {file} ici pour l'utiliser sans copie.",
+      datasetAdded: "Jeu de données ajouté",
+      usedInPlace: "{file} est utilisé là où il se trouve. Rien n'a été copié.",
       uploadDetails: "Détails du téléversement",
       uploadDetailsTooltip:
         "Jusqu’à {limit} par fichier. Les fichiers PDF, DOCX et TXT ne sont pas des jeux de données prêts pour l’entraînement ; convertissez-les d’abord dans les Recettes.",
@@ -7986,6 +8025,7 @@ export const fr = {
     filesIntro: "Fichiers Python pouvant s'exécuter sur votre ordinateur si vous continuez :",
     nothingFlagged:
       "Notre analyseur automatique n'a signalé aucun fichier préoccupant, mais vérifiez quand même.",
+    notChecked: "Ce code n'a pas été vérifié, car la vérification du code personnalisé est désactivée dans Paramètres > Sécurité.",
     unscannedTitle: "Impossible d'analyser les fichiers du modèle",
     unscannedBody: "{model} contient des poids pickle, qui peuvent exécuter du code au chargement, et aucune analyse antimalware n'est disponible pour eux : il ne peut donc pas être chargé. {note}",
     unscannedIntro: "Fichiers qui n'ont pas pu être analysés :",
@@ -8676,7 +8716,7 @@ export const fr = {
       mtpPartialOffload:
         "Avec MTP activé, une partie de ce modèle devrait s'exécuter sur le CPU, où l'état supplémentaire de MTP coûte plus que ce que le brouillon fait gagner. Auto l'a donc désactivé pour ce chargement. Libérez assez de place sur le GPU pour toutes les couches pour le retrouver, ou choisissez MTP dans les Paramètres pour le forcer.",
       drafterNoVram:
-        "Ce modèle tient dans la VRAM, mais pas son drafter {drafter}. Auto a donc conservé votre fenêtre de contexte et désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer, avec un contexte plus petit.",
+        "La VRAM n'a pas de place pour le drafter {drafter} à côté de ce modèle et de son contexte. Auto a donc conservé votre fenêtre de contexte et désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer, avec un contexte plus petit.",
       drafterMoeSpill:
         "Une partie des experts de ce modèle s'exécute déjà depuis la RAM système, et la VRAM du drafter {drafter} en déplacerait davantage, ce qui rendrait le décodage plus lent que sans lui. Auto a désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer.",
       runtimeError:

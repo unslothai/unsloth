@@ -86,6 +86,11 @@ export const he = {
     lensShrink: "הקטנה",
   },
 
+  savedFile: {
+    copy: "עותק נשמר ב-{folder}",
+    named: "{name} נשמר ב-{folder}",
+    many: "{count} קבצים נשמרו ב-{folder}",
+  },
   linkMenu: {
     openInBrowser: "פתח בדפדפן של Unsloth",
     openExternal: "פתח בדפדפן חיצוני",
@@ -487,9 +492,15 @@ export const he = {
     switchToNewTabsSetting: "מעבר מיידי לכרטיסיות חדשות",
     switchToNewTabsSettingDescription: "כשפותחים קישור בכרטיסייה חדשה עם ⌘ או Ctrl, היא מוצגת במקום להיפתח ברקע.",
     switchToNewTabsNative: "דפים באפליקציית שולחן העבודה תמיד פותחים כרטיסיות חדשות בחזית.",
-    blockAdsSetting: "חסימת פרסומות",
+    blockAdsSetting: "חסימת פרסומות ועוקבים",
     blockAdsSettingDescription:
-      "דפים מדלגים על שרתים ידועים של פרסומות, חלונות קופצים והפניות (EasyList). כבו אם אתר לא עובד.",
+      "דפים בדפדפן המובנה מדלגים על שרתים ידועים של פרסומות, מעקב וחלונות קופצים. כבו אם אתר לא עובד.",
+    blockHarmfulSetting: "חסימת אתרים מזיקים",
+    blockHarmfulSettingDescription:
+      "דפים בדפדפן המובנה אינם יכולים להגיע לשרתים הידועים בנוזקות או בדפי התחברות מזויפים.",
+    blockHarmfulOffTitle: "לכבות את חסימת האתרים המזיקים?",
+    blockHarmfulOffDescription:
+      "דפים בדפדפן המובנה יוכלו אז להיטען משרתים הידועים בנוזקות או בדפי התחברות מזויפים.",
     defaultZoomSetting: "גודל תצוגה ברירת מחדל",
     defaultZoomSettingDescription: "באיזה גודל דפים מוצגים כשהם נפתחים. איפוס גודל התצוגה של דף חוזר לערך הזה.",
     newTabPageTitle: "דף כרטיסייה חדשה",
@@ -1350,6 +1361,7 @@ export const he = {
     cancel: "ביטול",
     close: "סגירה",
     delete: "מחיקה",
+    remove: "הסרה",
     discard: "ביטול שינויים",
     done: "סיום",
     error: "שגיאה",
@@ -2603,6 +2615,7 @@ export const he = {
     },
     sandbox: {
       title: "אבטחה",
+      turnOff: "כיבוי",
       description:
         "האם קריאות לכלי Python ו-Terminal רצות בתוך ארגז חול של מערכת ההפעלה במחשב זה.",
       docs: "תיעוד",
@@ -2705,6 +2718,23 @@ export const he = {
       trustedFoldersAdd: "הוסף תיקייה",
       trustedFoldersChooseTitle: "בחר תיקייה מהימנה",
       trustedFoldersInvalidPathError: "לא ניתן להוסיף תיקיות שהנתיב שלהן מכיל מעברי שורה או רווחים בתחילה או בסוף.",
+      modelChecks: {
+        title: "בדיקות מודלים",
+        gguf: {
+          label: "בדיקת תבניות צ'אט של GGUF",
+          description: "לפני טעינת קובץ GGUF, מחפש פקודות שהוסתרו בתבנית הצ'אט שלו וקבצים שהוסתרו מאחורי המשקולות.",
+          offTitle: "לכבות את בדיקת GGUF?",
+          offDescription: "קובצי GGUF חשודים ייטענו אז ללא אזהרה. תבנית צ'אט מזיקה יכולה לגרום למודל להריץ פקודות דרך הכלים שלו.",
+        },
+        remoteCode: {
+          label: "בדיקת קוד מותאם של מודלים",
+          description: "סורק את קוד ה-Python שחלק ממודלי safetensors צריכים (trust_remote_code) לפני שהוא יכול לרוץ.",
+          offTitle: "לכבות את בדיקת הקוד המותאם?",
+          offDescription: "קוד מזיק לא יסומן ולא ייחסם עוד, והוא יכול לעשות במחשב הזה כל מה שאתם יכולים. Unsloth עדיין ישאל לפני הרצת קוד של מודל.",
+        },
+        loadError: "לא ניתן היה לטעון את בדיקות המודלים.",
+        saveError: "לא ניתן היה לשמור את בדיקות המודלים.",
+      },
       network: {
         title: "רשת",
         modeLabel: "למה המודל רשאי לגשת",
@@ -2775,9 +2805,7 @@ export const he = {
       downloadingAllLogs: "אורז יומנים...",
       exportMaskedNote:
         "פרטי הזדהות מוסתרים בקבצים המיוצאים. יומנים גדולים במיוחד שומרים רק את השורות האחרונות, וחלק מהיומנים עשויים להיות מושמטים; ראה EXPORT_WARNINGS.txt בארכיון.",
-      downloadedTo: "נשמר ב-{path}",
       downloadedToBrowser: "ההורדה החלה.",
-      showInFolder: "הצג בתיקייה",
       openLogsFolder: "פתח תיקיית יומנים",
       openLogsFolderFailed: "לא ניתן לפתוח את תיקיית היומנים.",
       exportFailed: "לא ניתן להוריד את היומנים.",
@@ -5745,12 +5773,12 @@ export const he = {
       streaming: {
         label: "הפעל הזרמה (Streaming)",
         description:
-          "הזרם מערכי נתוני טקסט מ-Hugging Face במקום להוריד אותם במלואם.",
+          "קרא מערכי נתוני טקסט מ-Hugging Face או מקבצים מקומיים במהלך האימון, במקום להוריד או להכין תחילה את כל הנתונים.",
         unavailable: "הזרמה אינה זמינה. כדי להפעיל:",
         completionsUnavailable: "אינו זמין כאשר הזרמת מערך נתונים מופעלת.",
         blockers: {
           source:
-            "השתמש במערך נתונים מ-Hugging Face (לא קובץ מקומי או מקור S3).",
+            "השתמש במערך נתונים מ-Hugging Face או במערך נתונים מקומי (לא מקור S3).",
           maxSteps:
             "הגדר מקסימום צעדים (Max Steps) > 0 — למערכי נתונים מוזרמים אין אורך ידוע מראש.",
           trainOnCompletions: 'כבה את "השלמות עוזר בלבד".',
@@ -5791,6 +5819,17 @@ export const he = {
       endPlaceholder: "סוף",
       clear: "נקה",
       dropFileOrClick: "גרור קובץ לכאן או לחץ להעלאה",
+      addLocalLabel: "שימוש בקובץ או בתיקייה מקומיים",
+      dropOrChoose: "גררו או בחרו קובץ או תיקייה",
+      inPlaceDetails:
+        "נעשה בו שימוש במקומו, ללא העתקה ובכל גודל. קובצי PDF, DOCX ו-TXT אינם מערכי נתונים מוכנים לאימון, לכן המירו אותם קודם ב-Learning Recipes.",
+      chooseFolder: "בחירת תיקייה",
+      chooseTitle: "בחירת מערך נתונים",
+      chooseConfirm: "בחירה",
+      chooseEvalFile: "בחירת קובץ הערכה",
+      chooseLargeFile: "בחרו כאן את {file} כדי להשתמש בו ללא העתקה.",
+      datasetAdded: "מערך הנתונים נוסף",
+      usedInPlace: "נעשה שימוש ב-{file} במקומו. דבר לא הועתק.",
       uploadDetails: "פרטי העלאה",
       uploadDetailsTooltip:
         "עד {limit} לקובץ. PDF, DOCX ו-TXT אינם מערכי נתונים מוכנים לאימון, לכן המר אותם ב-Learning Recipes תחילה.",
@@ -7975,6 +8014,7 @@ export const he = {
     filesIntro: "קובצי Python שיכולים לרוץ במחשב אם תמשיכו:",
     nothingFlagged:
       "הסורק האוטומטי שלנו לא סימן קבצים מדאיגים, אבל כדאי לבדוק שוב.",
+    notChecked: "הקוד הזה לא נבדק, כי בדיקת הקוד המותאם כבויה בהגדרות > אבטחה.",
     unscannedTitle: "לא ניתן היה לסרוק את קובצי המודל",
     unscannedBody: "{model} כולל משקלי pickle, שיכולים להריץ קוד בזמן הטעינה, ואין עבורם סריקת תוכנות זדוניות זמינה, ולכן לא ניתן לטעון אותו. {note}",
     unscannedIntro: "קבצים שלא ניתן היה לסרוק:",
@@ -8645,7 +8685,7 @@ export const he = {
       mtpPartialOffload:
         "כש-MTP פעיל, חלק מהמודל הזה היה צריך לרוץ על ה-CPU, ושם המצב הנוסף של MTP עולה יותר ממה שהניסוח המוקדם חוסך, ולכן המצב האוטומטי כיבה אותו בטעינה הזו. פנה ב-GPU מקום לכל השכבות כדי להחזיר אותו, או בחר MTP בהגדרות כדי לכפות אותו.",
       drafterNoVram:
-        "המודל הזה נכנס ב-VRAM, אבל המנסח {drafter} שלו לא, ולכן המצב האוטומטי שמר על חלון ההקשר שלך וכיבה את {drafter} בטעינה הזו. בחר {drafter} בהגדרות כדי לכפות אותו, עם הקשר קטן יותר.",
+        "אין ב-VRAM מקום למנסח {drafter} לצד המודל הזה וההקשר שלו, ולכן המצב האוטומטי שמר על חלון ההקשר שלך וכיבה את {drafter} בטעינה הזו. בחר {drafter} בהגדרות כדי לכפות אותו, עם הקשר קטן יותר.",
       drafterMoeSpill:
         "חלק מהמומחים של המודל הזה כבר רצים מה-RAM של המערכת, וה-VRAM שהמנסח {drafter} דורש היה מעביר לשם עוד מהם, כך שהפענוח היה איטי יותר מאשר בלעדיו. המצב האוטומטי כיבה את {drafter} בטעינה הזו. בחר {drafter} בהגדרות כדי לכפות אותו.",
       runtimeError:
