@@ -23420,6 +23420,31 @@ def _qwen4_8gb_may_grow(
     )
 
 
+_QWEN4_8GB_64K_CTX = 65536
+
+
+def _qwen4_8gb_short_ctx(cmd: Sequence[str], env: Mapping[str, str], *, drafts: bool) -> bool:
+    """Auto's launch with 32,768 tokens, where only the wish for a large expert cache makes the context short: an 8 GB
+    card never has that much room. ``drafts``: with its MTP drafter, or with none."""
+    model = _model_file_name(last_flag_text(cmd, ("-m", "--model")))
+    return (
+        model.startswith(_QWEN4_LEND_ANY_FILES)
+        # UD-IQ3_XXS has prompt settings of its own, which were not timed with this.
+        and not model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        and _moe_switch(_QWEN4_LONG_CTX_ENV) != "off"
+        and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_KV_RESIDENT_MIN_CTX)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) in (None, "1024")
+        and _accumulated_spec_types(cmd, env) - {"none"} == ({"draft-mtp"} if drafts else set())
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _argv_moe_cache_auto(cmd)
+        and _kv_offload_from_args(cmd, env)
+        and fit_is_effectively_on(cmd, env)
+        and not _lends_kv(env)
+    )
+
+
 def _qwen4_16gb_lend_argv(
     cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
 ) -> Optional[list[str]]:
@@ -28610,6 +28635,85 @@ _PIN_OPT_INS = (
 
 _QWEN4_ONLY_ENVS = frozenset(
     {"LLAMA_SERVER_IDLE_SAVE", *(kernel for kernel, _ in _METAL_PROMPT_KERNELS)}
+)
+
+
+def _qwen4_8gb_64k_adds_others(cmd: Sequence[str]) -> bool:
+    return sys.platform == "win32" and _single_device_fit_margin(cmd, None) is None
+
+
+def _qwen4_8gb_64k_argv(cmd: Sequence[str], others_mib: int = 0) -> list[str]:
+    """``others_mib``: what CUDA counts as free and nvidia-smi does not."""
+    out = _with_flag_value(cmd, "-c", str(_QWEN4_8GB_64K_CTX))
+    if _qwen4_8gb_64k_adds_others(out):
+        # llama.cpp fits to what CUDA reports. Studio adds the memory of other programs to the reserve only from
+        # 512 MiB on.
+        more = max(0, others_mib + _QWEN4_8GB_64K_WINDOWS_ROOM_MIB)
+        return (
+            [*out, "--fit-target", str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB) + more)] if more else out
+        )
+    # With less than this, the last prompt group of a full context had to take idle buffers back first, and without a
+    # drafter a full card had only 128 MiB left.
+    drafts = "draft-mtp" in _accumulated_spec_types(out, {})
+    room = _QWEN4_LEND_ANY_FIT_TARGET_MIB if drafts else 704
+    now = _single_device_fit_margin(out, None)
+    return _fit_target_lowered_argv(out, now - room) if now is not None and now < room else out
+
+
+_QWEN4_8GB_64K_WINDOWS_ROOM_MIB = 256
+_QWEN4_8GB_64K_WINDOWS_FREE_MIB = (5760, 8192)
+_QWEN4_8GB_64K_NO_DRAFTER = (("LLAMA_MOE_PROMPT_CHAIN", "1"), ("LLAMA_MOE_EXPERTS_AT", "1"))
+
+# Not in the table above: only the first start of a launch that Auto planned alone gets one of these, and then twice the
+# context. RTX 3070 (PCIe 3) and RTX 5060: see tests/test_qwen4_8gb_64k_context.py.
+_QWEN4_8GB_64K_ROWS = tuple(
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        _QWEN4_8GB_LONG_CTX_SWITCH,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = functools.partial(_qwen4_8gb_short_ctx, drafts = drafts),
+        host = host,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = free_mib,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"), *sets),
+        cuda_sms = frozenset({86, 89, 120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        measured_card_only = True,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            _KV_LEND_SAMPLED_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            *markers,
+        ),
+    )
+    for host, free_mib, drafts, sets, markers in (
+        (
+            lambda: _x86_64_linux() and not _is_wsl(),
+            _QWEN4_8GB_LONG_CTX_FREE_MIB,
+            True,
+            tuple(_QWEN4_LEND_ANY_ROOM.items()),
+            (),
+        ),
+        (
+            lambda: _x86_64_linux() and not _is_wsl(),
+            _QWEN4_8GB_LONG_CTX_FREE_MIB,
+            False,
+            # UD-Q4_K_XL already has 416 and 416.
+            (*_QWEN4_8GB_64K_NO_DRAFTER, *_QWEN4_LEND_ANY_ROOM.items()),
+            (b"LLAMA_MOE_PROMPT_CHAIN", _MOE_CACHE_PLACED_MARKER),
+        ),
+        # Auto starts no drafter on these cards under Windows.
+        (
+            _x86_64_windows,
+            _QWEN4_8GB_64K_WINDOWS_FREE_MIB,
+            False,
+            _QWEN4_8GB_64K_NO_DRAFTER,
+            (b"LLAMA_MOE_PROMPT_CHAIN", _MOE_CACHE_PLACED_MARKER),
+        ),
+    )
 )
 
 
@@ -38375,6 +38479,29 @@ class LlamaCppBackend:
                 continue
             out[idx] = max(out[idx], int(free_mib) - commit_free)
         return out
+
+    @staticmethod
+    def _cuda_counts_too_much_mib(gpu: tuple[int, int]) -> Optional[int]:
+        """CUDA's free memory of this card less nvidia-smi's, below 0 on an empty card; None when not clear."""
+        try:
+            from utils.hardware import nvidia
+
+            free = nvidia.get_cuda_free_mib() or []
+            seen = LlamaCppBackend._resolve_visible_physical_ids()
+            if seen is None and LlamaCppBackend._active_gpu_visibility_mask() is None:
+                seen = list(range(len(free)))
+            if (
+                seen is None
+                or len(seen) != len(free)
+                or LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is False
+                or (len(free) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID")
+            ):
+                return None
+            reading = free[seen.index(gpu[0])]
+            return int(reading) - int(gpu[1]) if reading else None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Windows CUDA free memory probe failed: %s", exc)
+            return None
 
     @staticmethod
     def _cap_windows_discrete_commit_rows(
@@ -76907,26 +77034,36 @@ class LlamaCppBackend:
                         and not _b_named
                         and (not _ub_named or _ub_asked == _QWEN4_SEVERAL_CHATS_UBATCH)
                     )
-                    _may_grow = (
+                    _may_grow_to_64k = (
                         not label
                         and not explicit_ctx
                         and not _long_ctx
                         # Values set by hand are compared with Auto's launch: that one must keep them.
-                        and not 0 < int(intent.n_ctx or 0) < _QWEN4_16GB_LONG_CTX
+                        and not 0 < int(intent.n_ctx or 0) < _QWEN4_8GB_64K_CTX
                         and not (_as_auto_trial and _names_less_room(_as_auto_try.extra_args))
-                        and not 0 < _as_auto_cap < _QWEN4_16GB_LONG_CTX
+                        and not 0 < _as_auto_cap < _QWEN4_8GB_64K_CTX
                         and not args_that_plan(extra_args)
                         and not _user_named_batch
                         and _placed_by_fitter
                         and self._is_qwen4_model(model_path)
                         and len(_detected_gpus or ()) == 1
                     )
+                    _may_grow = (
+                        _may_grow_to_64k
+                        and not 0 < int(intent.n_ctx or 0) < _QWEN4_16GB_LONG_CTX
+                        and not 0 < _as_auto_cap < _QWEN4_16GB_LONG_CTX
+                    )
                     for _spawn_attempt in range(
                         5
                         + _CTX_HALVE_MAX
                         + bool(_cuda_fit_raise_mib or self._amd_others_fit_mib)
                         + bool(_windows_fit_probe)
-                        + int(_plain_window or bool(_long_ctx) or _may_lend_one_chat or _may_grow)
+                        + int(
+                            _plain_window
+                            or bool(_long_ctx)
+                            or _may_lend_one_chat
+                            or _may_grow_to_64k
+                        )
                     ):
                         if _as_auto_trial and (label or _spawn_attempt):
                             # Retries of an Auto launch may change the context, which here is the user's.
@@ -78191,8 +78328,8 @@ class LlamaCppBackend:
                             )
                             run_cmd = _qwen4_16gb_one_chat_argv(run_cmd)
                             _spawn_argv, _pin_oi_env, _pin_base = _lend_argv, _lend_env, _lend_base
-                        if (
-                            _may_grow
+                        _holds_long_ctx = (
+                            _may_grow_to_64k
                             and _pin_oi_env
                             and not _spawn_attempt
                             and not _spawn_cpu_only
@@ -78217,7 +78354,8 @@ class LlamaCppBackend:
                                     or ()
                                 )
                             )
-                        ):
+                        )
+                        if _may_grow and _holds_long_ctx:
                             if not _grow_plain:
                                 _plain_base = run_cmd
                             _grow_plain, _grow_ctx = True, _QWEN4_16GB_LONG_CTX
@@ -78329,6 +78467,65 @@ class LlamaCppBackend:
                             self._nemochonk_by_hand,
                             self._mtp_draft_gpu_backend(binary),
                         )
+                        # Last, so that everything else stays as planned for the shorter context.
+                        self._before_lent_64k = None
+                        if (
+                            _may_grow_to_64k
+                            and not (_grow_plain or _holds_long_ctx)
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and _spill_cache_cap.get("uncapped", 0) >= _QWEN4_8GB_64K_CTX
+                            and (total_by_idx.get(_detected_gpus[0][0]) or math.inf)
+                            <= _QWEN4_8GB_LONG_CTX_FREE_MIB[1]
+                            # A reload after a crash keeps its memory for the crash.
+                            and not self._gpu_oom_headroom_mib(intent)
+                            and not launch_set_by_hand(
+                                # Auto's own values in the settings keep Auto's launch.
+                                replace(intent, n_ctx = 0)
+                                if intent.n_ctx == _QWEN4_8GB_64K_CTX
+                                else intent,
+                                os.environ,
+                                own = {
+                                    "n_batch": _DEFAULT_LLAMA_N_BATCH,
+                                    "n_ubatch": 1024,
+                                    "n_parallel": 1,
+                                    "cache_type_kv": "q8_0",
+                                },
+                            )
+                            and _pin_opt_in_env(
+                                _spawn_argv,
+                                _lent_env := dict(_attempt_env),
+                                rows = _QWEN4_8GB_64K_ROWS,
+                                architecture = self._architecture,
+                                backend = lambda: self._mtp_draft_gpu_backend(binary),
+                                n_gpus = 1,
+                                gpu_free_mib = self._card_class_free_mib(),
+                                cuda_sm = lambda: self._single_cuda_gpu_sm(_detected_gpus[0][0]),
+                                link_gbps = lambda: self._nvidia_host_links().get(
+                                    _detected_gpus[0][0]
+                                ),
+                            )
+                            # Unread, a full card could have nothing left: the shorter context then.
+                            and (
+                                _others := self._cuda_counts_too_much_mib(_detected_gpus[0])
+                                if _qwen4_8gb_64k_adds_others(_spawn_argv)
+                                else 0
+                            )
+                            is not None
+                        ):
+                            _grow_plain, _grow_ctx, _plain_base = True, _QWEN4_8GB_64K_CTX, run_cmd
+                            self._before_lent_64k = (effective_ctx, _spawn_argv, _attempt_env)
+                            run_cmd = _qwen4_8gb_64k_argv(run_cmd, _others)
+                            _spawn_argv = _qwen4_8gb_64k_argv(_spawn_argv, _others)
+                            _attempt_env = _lent_env
+                            logger.info(
+                                "Qwen4 on an 8 GB card: %d tokens of context instead of %d. The KV cache starts small "
+                                "and takes the rest from the expert cache when a chat needs it (%s=off keeps the "
+                                "shorter context).",
+                                _grow_ctx,
+                                _KV_RESIDENT_MIN_CTX,
+                                _QWEN4_8GB_LONG_CTX_SWITCH,
+                            )
                         if (
                             (_as_auto_trial or _as_auto_open or _nemochonk_again)
                             and not label
@@ -78346,7 +78543,9 @@ class LlamaCppBackend:
                                 and self._mtp_draft_gpu_backend(binary) == "cuda"
                                 and not _architecture_forces_flash_attn_off(self._architecture),
                                 _longer_ctx_plan.ubatch if _longer_ctx_plan and _longer_ctx else 0,
-                                effective_ctx if _grow_ctx == _QWEN4_16GB_LONG_CTX else 0,
+                                effective_ctx
+                                if _grow_ctx in (_QWEN4_16GB_LONG_CTX, _QWEN4_8GB_64K_CTX)
+                                else 0,
                             )._replace(draft_floor = _draft_floor_hit)
                             if _as_auto_silent:
                                 if _nemochonk_again:
@@ -84483,7 +84682,8 @@ class LlamaCppBackend:
             n_parallel = self.effective_parallel_slots,
             n_parallel_from_default = False,
         )
-        served_ctx = getattr(self, "_kv_cache_context_total", None)
+        before = getattr(self, "_before_lent_64k", None)
+        served_ctx = before[0] if before else getattr(self, "_kv_cache_context_total", None)
         if served_ctx:
             # Studio-chosen stays Studio-chosen, so an allocation OOM still halves it.
             fallback = replace(
@@ -86488,6 +86688,11 @@ class LlamaCppBackend:
         self._gpu_oom_crashed_launch = (
             (list(argv), dict(launched[1])) if argv and launched is not None else None
         )
+        # Recover a context that lent chat memory made longer as from the launch without that.
+        before = getattr(self, "_before_lent_64k", None)
+        if before is not None:
+            self._gpu_oom_crashed_ctx, *launch = before
+            self._gpu_oom_crashed_launch = tuple(launch)
         self._gpu_oom_crashed_gain = getattr(self, "_has_draft_graph_gain", False)
         # A recovery adds no drafter model the crashed child lacked.
         self._gpu_oom_crashed_drafter = str(
