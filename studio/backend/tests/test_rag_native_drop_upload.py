@@ -131,6 +131,226 @@ def test_only_a_share_counts_as_a_network_path(text, share):
     assert leases._is_share(text) is share
 
 
+@pytest.mark.parametrize(
+    ("text", "wsl"),
+    [
+        (r"\\wsl$\Ubuntu\home\u\proj", True),
+        ("\\\\wsl$\\Ubuntu\\", True),
+        (r"\\wsl.localhost\Ubuntu\home\u\proj", True),
+        (r"\\?\UNC\wsl$\Ubuntu\home\u\proj", True),
+        (r"\\?\unc\WSL.LOCALHOST\Ubuntu\a", True),
+        ("//wsl$/Ubuntu/home/u/proj", True),
+        (r"\\server\share\docs", False),
+        (r"\\.\UNC\wsl$\Ubuntu\a", False),
+        (r"\\wsl$", False),
+        (r"\\wsl$\.\a", False),
+        (r"\\wsl$\..\a", False),
+        (r"\\wsl$\. \home\u", False),
+        (r"\\wsl$\.. \home\u", False),
+        (r"\\wsl.localhost.evil\Ubuntu\a", False),
+        (r"\\.\pipe\a", False),
+        (r"\\?\GLOBALROOT\Device\a", False),
+    ],
+)
+def test_only_wsl_shares_match_wsl_share_policy(monkeypatch, text, wsl):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    assert leases._is_wsl_share(text) is wsl
+    monkeypatch.setattr(leases, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    if wsl:
+        leases._reject_network_or_device_path(Path(text), allow_wsl_share = True)
+    else:
+        with pytest.raises(leases.NativePathLeaseError, match = "Network paths"):
+            leases._reject_network_or_device_path(Path(text), allow_wsl_share = True)
+    with pytest.raises(leases.NativePathLeaseError, match = "Network paths"):
+        leases._reject_network_or_device_path(Path(text), allow_wsl_share = False)
+
+
+def _sign_raw_lease(
+    path,
+    *,
+    operation,
+    path_kind,
+    source_kind,
+    path_type = None,
+):
+    now_ms = int(time.time() * 1000)
+    payload = {
+        "version": 1,
+        "operation": operation,
+        "canonical_path": path,
+        "path_kind": path_kind,
+        "path_type": path_type or ("directory" if path_kind == "document-folder" else "file"),
+        "source_kind": source_kind,
+        "token_id_hash": hashlib.sha256(b"path_token").hexdigest(),
+        "issued_at_ms": now_ms,
+        "expires_at_ms": now_ms + 120_000,
+        "nonce": os.urandom(16).hex(),
+        "display_label": "target",
+        "device_id": "1",
+        "file_id": "2",
+    }
+    payload_b64 = _b64(json.dumps(payload).encode("utf-8"))
+    signature = hmac.new(SECRET, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{payload_b64}.{_b64(signature)}"
+
+
+@pytest.mark.parametrize(
+    ("path", "path_kind", "source_kind", "operation", "path_type", "error_match", "reaches_lstat"),
+    [
+        (
+            r"\\wsl.localhost\Ubuntu\home\u\proj",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "no longer accessible",
+            True,
+        ),
+        (
+            r"\\wsl$\Ubuntu\proc",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl$\Ubuntu\proc.",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl$\Ubuntu\proc ",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\..\proc.",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\..\dev",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\u\proj",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "file",
+            "Network paths",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\u\proj",
+            "document-folder",
+            "drop",
+            "link-documents",
+            "directory",
+            "Network paths",
+            False,
+        ),
+        (r"\\wsl$\Ubuntu\m.gguf", "model", "dialog", "load-model", "file", "Network paths", False),
+        (r"\\wsl$\Ubuntu\a.txt", "attachment", "dialog", "attach", "file", "Network paths", False),
+        (
+            r"\\wsl$\Ubuntu\d.jsonl",
+            "dataset",
+            "dialog",
+            "dataset-import",
+            "file",
+            "Network paths",
+            False,
+        ),
+        (
+            r"\\server\share\docs",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Network paths",
+            False,
+        ),
+    ],
+)
+def test_wsl_share_lease_is_allowed_only_for_dialog_document_folders(
+    monkeypatch, path, path_kind, source_kind, operation, path_type, error_match, reaches_lstat
+):
+    from types import SimpleNamespace
+
+    lease = _sign_raw_lease(
+        path,
+        operation = operation,
+        path_kind = path_kind,
+        source_kind = source_kind,
+        path_type = path_type,
+    )
+    probed = []
+
+    def fake_lstat(target):
+        probed.append(str(target))
+        raise OSError("not present")
+
+    monkeypatch.setattr(
+        leases, "os", SimpleNamespace(**{**vars(os), "name": "nt", "lstat": fake_lstat})
+    )
+    with pytest.raises(leases.NativePathLeaseError, match = error_match):
+        leases.verify_native_path_lease(lease, operation = operation)
+    assert bool(probed) is reaches_lstat
+
+
+@pytest.mark.parametrize(
+    ("resolved_target", "error_match"),
+    [
+        (r"\\server\share\docs", "Network paths"),
+        (r"\\wsl.localhost\Ubuntu\proc", "Device and virtual filesystem"),
+    ],
+)
+def test_wsl_share_lease_rejects_resolved_disallowed_target(
+    monkeypatch, resolved_target, error_match
+):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    lease = _sign_raw_lease(
+        r"\\wsl.localhost\Ubuntu\home\u\proj",
+        operation = "link-documents",
+        path_kind = "document-folder",
+        source_kind = "dialog",
+        path_type = "directory",
+    )
+    monkeypatch.setattr(
+        leases,
+        "os",
+        SimpleNamespace(
+            **{**vars(os), "name": "nt", "lstat": lambda _p: SimpleNamespace(st_mode = 0o040755)}
+        ),
+    )
+    monkeypatch.setattr(Path, "resolve", lambda _self, strict = False: Path(resolved_target))
+    with pytest.raises(leases.NativePathLeaseError, match = error_match):
+        leases.verify_native_path_lease(lease, operation = "link-documents")
+
+
 @pytest.mark.skipif(os.name != "nt", reason = "network shares are a Windows path form")
 def test_a_file_dropped_from_a_share_is_copied(rag_home, tmp_path):
     source = _doc(tmp_path)

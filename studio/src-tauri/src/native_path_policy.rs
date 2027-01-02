@@ -778,7 +778,12 @@ pub fn classify_native_attachment_path(
     path: &Path,
     dropped: bool,
 ) -> Result<ClassifiedPath, String> {
-    let classified = classify_path(path, dropped)?;
+    let share_policy = if dropped {
+        NetworkSharePolicy::AllowAny
+    } else {
+        NetworkSharePolicy::Deny
+    };
+    let classified = classify_path(path, share_policy)?;
     if classified.path_type != NativePathType::File {
         return Err("Only files can be attached to a chat.".to_string());
     }
@@ -801,7 +806,7 @@ pub fn classify_native_attachment_path(
 }
 
 pub fn classify_native_document_folder(path: &Path) -> Result<ClassifiedPath, String> {
-    let classified = classify_existing_path(path)?;
+    let classified = classify_path(path, NetworkSharePolicy::AllowWsl)?;
     if classified.path_type != NativePathType::Directory {
         return Err("Only folders can be linked as document sources.".to_string());
     }
@@ -1003,17 +1008,28 @@ pub fn is_open_safe_artifact(path: &Path, path_type: NativePathType) -> bool {
     )
 }
 
-fn classify_existing_path(path: &Path) -> Result<ClassifiedPath, String> {
-    classify_path(path, false)
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum NetworkSharePolicy {
+    Deny,
+    AllowWsl,
+    AllowAny,
 }
 
-fn classify_path(path: &Path, allow_network: bool) -> Result<ClassifiedPath, String> {
-    let reject = |path: &Path| {
-        if allow_network && is_network_path(path) {
-            reject_nul(path)
-        } else {
-            reject_network_or_device_path(path)
+fn classify_existing_path(path: &Path) -> Result<ClassifiedPath, String> {
+    classify_path(path, NetworkSharePolicy::Deny)
+}
+
+fn classify_path(path: &Path, share_policy: NetworkSharePolicy) -> Result<ClassifiedPath, String> {
+    let reject = |path: &Path| match share_policy {
+        NetworkSharePolicy::AllowAny if is_network_path(path) => reject_nul(path),
+        NetworkSharePolicy::AllowWsl if is_wsl_share_path(path) => {
+            reject_nul(path)?;
+            if is_wsl_virtual_fs_text(&path.to_string_lossy()) {
+                return Err("Device and virtual filesystem paths are not supported.".to_string());
+            }
+            Ok(())
         }
+        _ => reject_network_or_device_path(path),
     };
     reject(path)?;
     let symlink_metadata =
@@ -1190,6 +1206,12 @@ pub(crate) fn reject_sensitive_document_folder(path: &Path) -> Result<(), String
             .into_iter()
             .map(PathBuf::from),
     );
+    if cfg!(windows) && is_wsl_sensitive_linux_path(&path.to_string_lossy()) {
+        return Err(
+            "Sensitive system or application folders cannot be linked as document sources."
+                .to_string(),
+        );
+    }
     #[cfg(windows)]
     for variable in ["WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
         if let Some(value) = std::env::var_os(variable) {
@@ -1262,17 +1284,96 @@ pub fn is_network_path(path: &Path) -> bool {
     cfg!(windows) && is_unc_text(&path.to_string_lossy())
 }
 
+fn is_wsl_share_path(path: &Path) -> bool {
+    cfg!(windows) && is_wsl_share_text(&path.to_string_lossy())
+}
+
+fn unc_share_split(normalized: &str) -> Option<(bool, &str, &str, std::str::Split<'_, char>)> {
+    let bytes = normalized.as_bytes();
+    let verbatim = bytes
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\"));
+    let share = if verbatim {
+        bytes
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\unc\"))
+            .then(|| &normalized[8..])
+    } else {
+        normalized.strip_prefix(r"\\")
+    }?;
+    let mut parts = share.split('\\');
+    let server = parts.next()?;
+    let name = parts.next()?;
+    if matches!(server, "" | "." | "?") || matches!(name, "" | "." | "..") {
+        return None;
+    }
+    Some((verbatim, server, name, parts))
+}
+
+fn is_wsl_share_parts(verbatim: bool, server: &str, name: &str) -> bool {
+    (server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost"))
+        && (verbatim || !name.trim_end_matches(['.', ' ']).is_empty())
+}
+
+fn wsl_share_subpath(text: &str) -> Option<Vec<String>> {
+    let normalized = text.replace('/', "\\");
+    let (verbatim, server, name, parts) = unc_share_split(&normalized)?;
+    if !is_wsl_share_parts(verbatim, server, name) {
+        return None;
+    }
+    let mut subpath = Vec::new();
+    for segment in parts {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                subpath.pop();
+            }
+            other => {
+                let clean = if verbatim {
+                    other
+                } else {
+                    other.trim_end_matches(['.', ' '])
+                };
+                if !clean.is_empty() {
+                    subpath.push(clean.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    Some(subpath)
+}
+
 fn is_unc_text(text: &str) -> bool {
-    let text = text.replace('/', "\\").to_ascii_lowercase();
-    let share = match text.strip_prefix(r"\\?\") {
-        Some(rest) => rest.strip_prefix(r"unc\"),
-        None => text.strip_prefix(r"\\"),
+    unc_share_split(&text.replace('/', "\\")).is_some()
+}
+
+fn is_wsl_share_text(text: &str) -> bool {
+    let normalized = text.replace('/', "\\");
+    unc_share_split(&normalized)
+        .is_some_and(|(verbatim, server, name, _)| is_wsl_share_parts(verbatim, server, name))
+}
+
+fn is_wsl_virtual_fs_text(text: &str) -> bool {
+    wsl_share_subpath(text)
+        .is_some_and(|subpath| matches!(subpath.first().map(String::as_str), Some("dev" | "proc" | "sys")))
+}
+
+fn is_wsl_sensitive_linux_path(text: &str) -> bool {
+    let Some(subpath) = wsl_share_subpath(text) else {
+        return false;
     };
-    let mut parts = share.unwrap_or_default().split('\\');
-    matches!(
-        (parts.next(), parts.next()),
-        (Some(server), Some(name)) if !matches!(server, "" | "." | "?") && !name.is_empty()
-    )
+    match (
+        subpath.first().map(String::as_str),
+        subpath.get(1).map(String::as_str),
+    ) {
+        (Some("boot" | "dev" | "etc" | "proc" | "root" | "run" | "sys" | "usr"), _) => true,
+        (Some("var"), Some("lib" | "run")) => true,
+        (Some("mnt"), None | Some("wsl" | "wslg")) => true,
+        (Some("mnt"), Some(drive)) => {
+            drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic()
+        }
+        _ => false,
+    }
 }
 
 fn reject_nul(path: &Path) -> Result<(), String> {
@@ -1675,6 +1776,113 @@ mod tests {
     fn windows_unc_is_rejected_but_mapped_drive_spelling_is_allowed() {
         assert!(reject_network_or_device_path(Path::new(r"\\server\share\documents")).is_err());
         assert!(reject_network_or_device_path(Path::new(r"Z:\documents")).is_ok());
+    }
+
+    #[test]
+    fn only_wsl_shares_with_a_distro_name_match_wsl_share_text() {
+        for share in [
+            r"\\wsl$\Ubuntu\home\u",
+            r"\\wsl.localhost\Ubuntu\home\u",
+            r"\\?\UNC\wsl$\Ubuntu\home\u",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\u",
+            "//?/UNC/wsl.localhost/Ubuntu/home/u",
+            "//wsl$/Ubuntu/home/u",
+            r"\\WSL.LOCALHOST\Debian\work",
+        ] {
+            assert!(is_wsl_share_text(share), "{share}");
+            assert!(is_unc_text(share), "{share}");
+        }
+        for other in [
+            r"\\server\share\docs",
+            r"\\.\UNC\wsl$\Ubuntu\a",
+            r"\\wsl$",
+            r"\\wsl$\",
+            r"\\wsl$\.",
+            r"\\wsl$\..",
+            r"\\wsl$\.\a",
+            r"\\wsl$\..\a",
+            r"\\wsl$\. \home\u",
+            r"\\wsl$\.. \home\u",
+            r"\\wsl.localhost.evil\Ubuntu\a",
+            r"\\.\pipe\a",
+            r"\\?\GLOBALROOT\Device\a",
+            r"\\?\UNC\.\pipe",
+        ] {
+            assert!(!is_wsl_share_text(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn wsl_linux_system_paths_are_rejected_as_sensitive() {
+        for virtual_fs in [
+            r"\\wsl$\Ubuntu\proc",
+            r"\\wsl$\Ubuntu\proc.",
+            r"\\wsl$\Ubuntu\proc ",
+            r"\\wsl.localhost\Ubuntu\home\..\proc.",
+            r"\\wsl$\Ubuntu\dev.",
+            r"\\wsl.localhost\Ubuntu\sys",
+            r"\\wsl$\Ubuntu\dev",
+            r"\\wsl.localhost\Ubuntu\home\..\proc",
+            r"\\wsl$\Ubuntu\.\dev",
+        ] {
+            assert!(is_wsl_virtual_fs_text(virtual_fs), "{virtual_fs}");
+            assert!(is_wsl_sensitive_linux_path(virtual_fs), "{virtual_fs}");
+        }
+        assert!(!is_wsl_virtual_fs_text(r"\\wsl$\Ubuntu\home\u\proj"));
+        for denied in [
+            r"\\wsl$\Ubuntu\etc",
+            r"\\wsl$\Ubuntu\etc.",
+            r"\\wsl$\Ubuntu\.\etc",
+            r"\\wsl.localhost\Ubuntu\proc\1",
+            r"\\wsl$\Ubuntu\sys",
+            r"\\wsl$\Ubuntu\dev",
+            r"\\wsl$\Ubuntu\boot",
+            r"\\wsl$\Ubuntu\root",
+            r"\\wsl$\Ubuntu\run",
+            r"\\wsl$\Ubuntu\usr",
+            r"\\?\UNC\wsl.localhost\Ubuntu\var\lib\apt",
+            r"\\wsl$\Ubuntu\var\.\lib",
+            r"\\wsl$\Ubuntu\var\lib.",
+            r"\\wsl$\Ubuntu\var\run",
+            r"\\wsl$\Ubuntu\mnt",
+            r"\\wsl$\Ubuntu\mnt\wsl",
+            r"\\wsl$\Ubuntu\mnt\wslg",
+            r"\\wsl$\Ubuntu\mnt\c",
+            r"\\wsl$\Ubuntu\mnt\c.",
+            r"\\wsl$\Ubuntu\mnt\c\Windows",
+            r"\\wsl$\Ubuntu\mnt\c\Users\me\.unsloth",
+        ] {
+            assert!(is_wsl_sensitive_linux_path(denied), "{denied}");
+        }
+        for allowed in [
+            r"\\wsl$\Ubuntu\home\u\projects\demo",
+            r"\\wsl.localhost\Ubuntu\var\tmp\work",
+            r"\\wsl$\Ubuntu\mnt\data\proj",
+            r"\\wsl$\Ubuntu\etc-backup",
+            r"\\server\share\etc",
+        ] {
+            assert!(!is_wsl_sensitive_linux_path(allowed), "{allowed}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wsl_share_is_allowed_only_for_document_folders() {
+        let wsl = Path::new(r"\\wsl$\unsloth-no-such-distro\home\demo");
+        let folder_err = classify_native_document_folder(wsl).unwrap_err();
+        assert!(!folder_err.contains("Network paths"), "{folder_err}");
+        let proc_err = classify_native_document_folder(Path::new(r"\\wsl$\Ubuntu\proc"))
+            .unwrap_err();
+        assert!(proc_err.contains("Device and virtual filesystem"), "{proc_err}");
+        let remote_err =
+            classify_native_document_folder(Path::new(r"\\server\share\docs")).unwrap_err();
+        assert!(remote_err.contains("Network paths"), "{remote_err}");
+        assert!(classify_native_model_path(wsl)
+            .unwrap_err()
+            .contains("Network paths"));
+        assert!(classify_native_dataset_path(wsl)
+            .unwrap_err()
+            .contains("Network paths"));
     }
 
     #[cfg(unix)]

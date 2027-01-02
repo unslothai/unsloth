@@ -92,6 +92,8 @@ def _denied_path_prefixes() -> list[str]:
 
 
 _WSL_WINDOWS_SYSTEM_DIRS = ("windows", "program files", "program files (x86)")
+_WSL_LINUX_SYSTEM_DIRS = ("proc", "sys", "dev", "etc", "boot", "run", "root", "usr")
+_WSL_LINUX_VAR_SYSTEM_DIRS = ("lib", "run")
 
 
 def _wsl_windows_system_dir(path: str) -> str | None:
@@ -107,6 +109,43 @@ def _wsl_windows_system_dir(path: str) -> str | None:
         and parts[1].casefold() in _WSL_WINDOWS_SYSTEM_DIRS
     ):
         return f"{root}{parts[0]}/{parts[1]}"
+    return None
+
+
+def _windows_wsl_linux_system_dir(path: str) -> str | None:
+    """Linux system dirs and Windows DrvFs mounts inside ``\\\\wsl$\\<distro>`` or ``\\\\wsl.localhost\\<distro>``."""
+    verbatim = path.replace("/", "\\")[:4].lower() == "\\\\?\\"
+    check = _comparable_path(path, False).replace("/", "\\")
+    if not check.startswith("\\\\"):
+        return None
+    parts = [part for part in check[2:].split("\\") if part]
+    if len(parts) < 3 or parts[0] not in ("wsl$", "wsl.localhost"):
+        return None
+    subpath: list[str] = []
+    for segment in parts[2:]:
+        if segment == ".":
+            continue
+        if segment == "..":
+            if subpath:
+                subpath.pop()
+            continue
+        clean = segment if verbatim else segment.rstrip(". ")
+        if clean:
+            subpath.append(clean)
+    if not subpath:
+        return None
+    top = subpath[0]
+    if top in _WSL_LINUX_SYSTEM_DIRS:
+        return f"\\\\{parts[0]}\\{parts[1]}\\{top}"
+    if top == "var" and len(subpath) >= 2 and subpath[1] in _WSL_LINUX_VAR_SYSTEM_DIRS:
+        return f"\\\\{parts[0]}\\{parts[1]}\\var\\{subpath[1]}"
+    if top == "mnt":
+        if len(subpath) == 1:
+            return f"\\\\{parts[0]}\\{parts[1]}\\mnt"
+        if subpath[1] in ("wsl", "wslg") or (
+            len(subpath[1]) == 1 and subpath[1].isascii() and subpath[1].isalpha()
+        ):
+            return f"\\\\{parts[0]}\\{parts[1]}\\mnt\\{subpath[1]}"
     return None
 
 
@@ -151,8 +190,11 @@ def _denied_prefix(path: str) -> str | None:
     # /run is carved out so Linux removable media stays usable.
     if denied == "/run" and is_linux_run_media_path(path):
         denied = None
-    if denied is None and platform.system() == "Linux":
-        return _wsl_windows_system_dir(path)
+    if denied is None:
+        if platform.system() == "Linux":
+            return _wsl_windows_system_dir(path)
+        if platform.system() == "Windows":
+            return _windows_wsl_linux_system_dir(path)
     return denied
 
 
