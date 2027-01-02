@@ -835,6 +835,22 @@ def test_ods_reads_typed_values_without_text(tmp_path):
     )
 
 
+def test_ods_distinguishes_stored_percentages_from_plain_ratios(tmp_path):
+    path = _odf(
+        tmp_path / "rates.ods",
+        '<office:spreadsheet><table:table table:name="Rates"><table:table-row>'
+        '<table:table-cell office:value-type="percentage" office:value="0.125"/>'
+        '<table:table-cell office:value-type="float" office:value="0.125"/>'
+        '<table:table-cell office:value-type="percentage" office:value="-0.055"/>'
+        '<table:table-cell office:value-type="percentage" office:value="1.625"/>'
+        '<table:table-cell office:value-type="percentage" office:value="0"/>'
+        '<table:table-cell office:value-type="percentage" office:value="0.125">'
+        "<text:p>12,50 %</text:p></table:table-cell>"
+        "</table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: Rates\n12.5% | 0.125 | -5.5% | 162.5% | 0% | 12,50 %"
+
+
 # Dates, times and durations match what openpyxl reads back from the same cells.
 @pytest.mark.parametrize(
     "serial, number_format, expected",
