@@ -122,7 +122,7 @@ def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional
     if tensors is None:
         raise ValueError("no complete GGUF tensor table in the header read")
     shapes = {str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors}
-    return _dit_family(classify_tensors(shapes))
+    return _dit_family(classify_tensors(shapes, gguf = True))
 
 
 def prefetch_for_pick(

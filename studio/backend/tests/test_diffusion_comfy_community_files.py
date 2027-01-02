@@ -768,10 +768,12 @@ def test_an_unsupported_model_is_refused_before_its_download(tmp_path, monkeypat
 
 def test_a_local_twinflow_gguf_is_still_a_z_image_model(tmp_path, monkeypatch):
     from core.inference.diffusion_content import inspect_checkpoint, refusal_for
+    from core.inference.gguf_header_facts import header_facts
 
     _hub_gguf(monkeypatch, _TWIN_FLOW, tmp_path)
     assert inspect_checkpoint(str(tmp_path / "x.gguf")).family == "z-image"
     assert refusal_for(str(tmp_path / "x.gguf"), "image") is None
+    assert header_facts(tmp_path / "x.gguf").family == "z-image"
 
 
 def test_a_wan_model_of_another_size_is_left_to_the_load(monkeypatch):
