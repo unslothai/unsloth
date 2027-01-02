@@ -449,3 +449,44 @@ test("a slow vLLM or remote Unsloth holds one request, whoever asks", async () =
     globalThis.fetch = realFetch;
   }
 });
+
+test("the models.dev list is downloaded only for a provider that bills per token", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    asked.push(String(input));
+    return Response.json({ fetched_at: Date.now() / 1000, providers: {} });
+  }) as typeof fetch;
+  const downloads = async (...providers: [string, string][]) => {
+    catalog.setModelsDevCatalog({ fetched_at: 0, providers: {} });
+    asked.length = 0;
+    await refreshProviderModelCatalogs(
+      providers.map(([providerType, baseUrl]) => ({ id: providerType, providerType, baseUrl })),
+    );
+    return asked.filter((url) => url.includes("/model-catalog")).length;
+  };
+  const chatgpt: [string, string] = ["openai_codex", "https://chatgpt.com/backend-api"];
+  try {
+    assert.equal(await downloads(), 0);
+    for (const free of [
+      chatgpt,
+      ["claude_agent", ""],
+      ["github_copilot", "https://github.com"],
+      ["opencode_go", "https://opencode.ai/inference/go/v1"],
+      ["ollama", "https://my-tunnel.example.com/v1"],
+      ["custom", "http://192.168.1.20:8000/v1"],
+      ["openai", "http://localhost:1234/v1"],
+    ] as [string, string][]) {
+      assert.equal(await downloads(free), 0, free[0]);
+    }
+    assert.equal(await downloads(["openai", "https://api.openai.com/v1"]), 1);
+    assert.equal(await downloads(chatgpt, ["openrouter", "https://openrouter.ai/api/v1"]), 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    catalog.setModelsDevCatalog({ fetched_at: 0, providers: {} });
+  }
+});
