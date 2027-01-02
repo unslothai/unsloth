@@ -7120,6 +7120,7 @@ def _unsloth_vllm_trl_merge_unpacks(generation):
 
 def _unsloth_vllm_generation_sync_merged(generation):
     if not _unsloth_vllm_generation_merges_out_of_place(generation):
+        # Our merge turns these layers into 16-bit ones and our unmerge restores them: TRL's sync is right.
         if _unsloth_vllm_trl_merge_unpacks(generation):
             return False
         # Before TRL merges: a bitsandbytes merge rounds most of the LoRA away and changes the base for good.
