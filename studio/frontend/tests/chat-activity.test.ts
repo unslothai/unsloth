@@ -114,3 +114,9 @@ test("a call that moved to the background follows its task, even once the call i
   assert.deepEqual(activity.tasksWithoutCall([task, orphan], calls), [orphan]);
   assert.equal(activity.taskActivityState({ ...task, state: "finished", exitCode: 3 }), "failed");
 });
+
+test("an edit counts its lines once it is done, not for every piece of its arguments", () => {
+  const args = { path: "a.py", edits: [{ old_string: "a\nb", new_string: "a\nc\nd" }] };
+  assert.equal(activity.describeCall("edit_file", args).delta, undefined);
+  assert.deepEqual(activity.describeCall("edit_file", args, "ok").delta, [2, 1]);
+});

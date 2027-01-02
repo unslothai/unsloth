@@ -22,6 +22,7 @@ import {
   editsByFile,
   editsOfTurn,
   foundEdits,
+  keepSameEdits,
   replyIds,
   withNetChanges,
 } from "../lib/chat-edits";
@@ -88,12 +89,13 @@ export function EditsBridge() {
       if (!current) return;
       const net = await getNetChanges(threadId, files, latestReply).catch(() => null);
       if (!current) return;
+      const shownNow = useEditsStore.getState();
       useEditsStore.setState(
         net
           ? {
               ...listed,
-              files: withNetChanges(files, net.files.map(withCutOffNote)),
-              latest: withNetChanges(listed.latest, net.latest.map(withCutOffNote)),
+              files: keepSameEdits(shownNow.files, withNetChanges(files, net.files.map(withCutOffNote))),
+              latest: keepSameEdits(shownNow.latest, withNetChanges(listed.latest, net.latest.map(withCutOffNote))),
             }
           : listed,
       );

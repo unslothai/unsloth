@@ -12,6 +12,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocale, useT } from "@/i18n";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { keepSame } from "@/lib/keep-same";
 import { openExternalLink } from "@/lib/open-link";
 import { titleWhenCut } from "@/lib/title-when-cut";
 import { toast } from "@/lib/toast";
@@ -362,7 +363,7 @@ export function GitHistory({
     const loaded = last?.of === of ? last.commits.length : 0;
     const limit = Math.min(MOST_AT_ONCE, Math.max(PAGE, loaded));
     gitLog(projectId, { skip: 0, limit, query, every }, controller.signal).then(
-      (read) => setLog({ ...read, of }),
+      (read) => setLog((was) => keepSame(was, { ...read, of })),
       (error) => {
         if (controller.signal.aborted || loaded) return;
         setLog({
