@@ -1540,7 +1540,6 @@ _SAMPLER_CHOICE_FLAGS = frozenset(
     }
 )
 _SAMPLER_CHOICE_FIELDS = (
-    "samplers",
     "mirostat",
     "adaptive_target",
     "adaptive_decay",
@@ -1559,7 +1558,10 @@ def _request_draws_from_whole_vocab_under_grammar(payload: Mapping[str, Any], ch
     temperature, top_k, top_p, min_p = values
     if temperature <= 0 or top_k > 0 or top_p < 1 or min_p > 0:
         return False
-    if any(payload.get(key) for key in _SAMPLER_CHOICE_FIELDS):
+    # An empty list of samplers is a choice too.
+    if payload.get("samplers") is not None or any(
+        payload.get(key) for key in _SAMPLER_CHOICE_FIELDS
+    ):
         return False
     if payload.get("grammar") or payload.get("json_schema") is not None:
         return True

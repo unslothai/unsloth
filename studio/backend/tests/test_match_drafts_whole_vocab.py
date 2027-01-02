@@ -89,6 +89,7 @@ def test_the_slow_request_asks_for_matching(server, fields):
         {"tools": _TOOLS, "min_p": None},
         {"tools": _TOOLS, "temperature": 0},
         {"tools": _TOOLS, "samplers": ["top_k"]},
+        {"grammar": 'root ::= "a"', "samplers": []},
         {"tools": _TOOLS, "mirostat": 2},
         {"tools": _TOOLS, "adaptive_target": 0.5},
         {"tools": _TOOLS, "logprobs": True},
