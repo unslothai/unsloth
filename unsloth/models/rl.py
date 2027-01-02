@@ -3764,8 +3764,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "    pass\n"
                 "else:\n"
                 "    if pads_rows(data_collator):\n"
-                "        train_dataset = drop_padding(train_dataset, processing_class)\n"
-                "        eval_dataset = drop_padding(eval_dataset, processing_class)\n"
+                "        from unsloth.models._own_collator import padding_settings\n"
+                "        _padding_settings = padding_settings(data_collator, args, train_dataset)\n"
+                "        train_dataset = drop_padding(train_dataset, processing_class, **_padding_settings)\n"
+                "        eval_dataset = drop_padding(eval_dataset, processing_class, **_padding_settings)\n"
             )
             max_length_check = (
                 "if 'max_length' not in locals() and not hasattr(args, 'max_length'):\n"
@@ -4175,7 +4177,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "if (formatting_func if 'formatting_func' in locals() else None) is None:\n"
                 "    warn_unread_pictures(model, data_collator, train_dataset, "
                 "eval_dataset if 'eval_dataset' in locals() else None)\n"
-                "from unsloth.models._own_collator import plain_rows_collator\n"
+                "from unsloth.models._own_collator import label_masked_evals, plain_rows_collator\n"
+                "if 'eval_dataset' in locals(): eval_dataset = label_masked_evals(data_collator, args, train_dataset, eval_dataset)\n"
                 "_plain_collator = plain_rows_collator(data_collator, args, __tokenizer)\n"
             )
         data_collator_check += (

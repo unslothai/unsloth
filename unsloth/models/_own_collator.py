@@ -3,6 +3,7 @@
 
 from collections.abc import Mapping
 from functools import partial
+from inspect import signature
 
 
 def is_own_collator(collator, base):
@@ -139,6 +140,78 @@ def _completion_only(args, train_columns):
     """As in TRL, the training rows decide for the evaluation too."""
     wanted = getattr(args, "completion_only_loss", None)
     return "prompt" in train_columns and "completion" in train_columns if wanted is None else wanted
+
+
+def padding_settings(collator, args, train_dataset):
+    """What `drop_padding` has to know, so that the shorter rows still fit this collator."""
+    from unsloth_zoo.padded_rows import drop_padding
+
+    from ._utils import _unsloth_dataset_column_names
+
+    if "collator" not in signature(drop_padding).parameters:
+        return {}
+    return {
+        "collator": collator,
+        "completion_only": bool(
+            _completion_only(args, _unsloth_dataset_column_names(train_dataset))
+        ),
+        "keeps_columns": getattr(args, "remove_unused_columns", True) is False,
+    }
+
+
+def _label_masked(batch, masks):
+    columns = [
+        [row.tolist() if hasattr(row, "tolist") else row for row in batch[name]]
+        for name in ("input_ids", *masks)
+    ]
+    return {
+        "labels": [
+            [token if all(bits) else -100 for token, *bits in zip(*row)] for row in zip(*columns)
+        ]
+    }
+
+
+def label_masked_evals(collator, args, train_dataset, eval_dataset):
+    """Masks of tokenized evaluation rows that TRL would drop, or leave to a collator that cannot pad them, become labels."""
+    from transformers import DataCollatorForSeq2Seq
+    from trl import SFTTrainer
+
+    from ._utils import _unsloth_dataset_column_names
+
+    train_columns = _unsloth_dataset_column_names(train_dataset)
+    prepared = "labels" not in train_columns or hasattr(
+        SFTTrainer, "_reject_skip_prepare_without_labels"
+    )
+    if (
+        eval_dataset is None
+        or (prepared and not _skips_preparation(args))
+        # A user's own collator may not pad labels, unless it gets them in training too.
+        or not (
+            _is_stock(collator)
+            or ("labels" in train_columns and isinstance(collator, DataCollatorForSeq2Seq))
+        )
+    ):
+        return eval_dataset
+    names = _mask_names(_completion_only(args, train_columns))
+
+    def labelled(rows):
+        columns = _unsloth_dataset_column_names(rows)
+        masks = [name for name in names if name in columns]
+        if not hasattr(rows, "map") or getattr(rows, "_format_type", None) == "custom":
+            return rows
+        if not masks or "labels" in columns or "input_ids" not in columns:
+            return rows
+        return rows.map(
+            _label_masked,
+            batched = True,
+            fn_kwargs = {"masks": masks},
+            remove_columns = masks if _is_stock(collator) else None,
+        )
+
+    if isinstance(eval_dataset, dict):
+        made = {name: labelled(rows) for name, rows in eval_dataset.items()}
+        return made if any(made[name] is not eval_dataset[name] for name in made) else eval_dataset
+    return labelled(eval_dataset)
 
 
 def let_processor_pad(collator):
