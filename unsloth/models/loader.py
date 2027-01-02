@@ -1609,6 +1609,17 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
     layers, hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ((), ()))
 
+    def kernel_layers():
+        # kernels.use_kernelized_func keeps a private function module on each layer.
+        # kernelize visits these too, but they are absent from model.modules().
+        for layer in model.modules():
+            yield layer
+            funcs = vars(layer).get("_kernel_funcs")
+            if isinstance(funcs, dict):
+                for func in funcs.values():
+                    if getattr(type(func), "kernel_layer_name", None):
+                        yield func
+
     def is_hub(m, forward):
         return (
             getattr(forward, "__self__", None) is m
@@ -1618,7 +1629,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
 
     if default is model and any(
         "_kernel_repo" in m.__dict__ and layers.get(m) is not m.__dict__["_kernel_repo"]
-        for m in model.modules()
+        for m in kernel_layers()
     ):
         # Another kernelize (kernels.kernelize, an explicitly kernelized child) bound Hub layers since the load.
         _HUB_KERNEL_FORWARDS.pop(model, None)
@@ -1627,7 +1638,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     # kernelize, and the reset after a failed one, drop instance-level forwards; a load without kernels keeps them.
     forwards = [
         (m, name, m.__dict__[name])
-        for m in model.modules()
+        for m in kernel_layers()
         for name in ("forward", "_old_forward")
         if name in m.__dict__ and not is_hub(m, m.__dict__[name])
     ]
@@ -1648,7 +1659,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         overrides = {id(forward) for _, _, forward in forwards}
         bound = [
             (m, forward)
-            for m in model.modules()
+            for m in kernel_layers()
             if "_kernel_repo" in m.__dict__
             for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
             if getattr(forward, "__self__", None) is m
@@ -1658,7 +1669,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         if default is model:
             # A restored override replaced the kernel: a stale marker would read as another kernelize next switch.
             kernelized = {m for m, _ in bound}
-            for m in model.modules():
+            for m in kernel_layers():
                 if "_kernel_repo" in m.__dict__ and m not in kernelized:
                     del m.__dict__["_kernel_repo"]
         _HUB_KERNEL_FORWARDS[model] = (
@@ -1679,7 +1690,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     for module, name, forward in forwards:
         setattr(module, name, forward)
     # reset_kernels skips a layer whose kernel_condition no longer holds: unbind the old kernel left on it.
-    for m in model.modules():
+    for m in kernel_layers():
         for name in ("forward", "_old_forward") if "_kernel_repo" in m.__dict__ else ():
             forward = m.__dict__.get(name)
             if is_hub(m, forward):
