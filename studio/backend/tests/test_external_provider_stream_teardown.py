@@ -89,11 +89,13 @@ class _Body(httpx.AsyncByteStream):
     ):
         self.chunks, self.read_error, self.close_error = chunks, read_error, close_error
         self.hang, self.closed = hang, 0
+        self.hanging = asyncio.Event()
 
     async def __aiter__(self):
         for chunk in self.chunks:
             yield chunk
         if self.hang:
+            self.hanging.set()
             await asyncio.sleep(60)
         if self.read_error:
             raise self.read_error
@@ -177,7 +179,7 @@ def test_a_cancelled_request_closes_the_connection(monkeypatch, case, close_erro
                 pass
 
         task = asyncio.create_task(read())
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(body.hanging.wait(), 30)
         assert not body.closed
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
