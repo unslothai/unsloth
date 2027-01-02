@@ -455,16 +455,14 @@ def test_unreachable_port_returns_none():
 
 
 def test_backend_not_loaded_short_circuits():
-    backend = _make_backend(_free_port(), loaded = False)
-    t0 = time.perf_counter()
-    sync = backend.detect_audio_type()
-    sync_t = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    threaded = asyncio.run(asyncio.to_thread(backend.detect_audio_type))
-    threaded_t = time.perf_counter() - t0
-    assert sync is threaded is None
-    assert sync_t < 0.05
-    assert threaded_t < 0.05
+    # The server would answer "snac", so None shows that it was not asked.
+    with FakeLlamaServer(
+        detok_map = {128258: "<custom_token_99>", 128259: "<custom_token_98>"}
+    ) as srv:
+        assert _make_backend(srv.port).detect_audio_type() == "snac"
+        backend = _make_backend(srv.port, loaded = False)
+        assert backend.detect_audio_type() is None
+        assert asyncio.run(asyncio.to_thread(backend.detect_audio_type)) is None
 
 
 def test_50_concurrent_probes_complete_without_deadlock():

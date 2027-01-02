@@ -56,11 +56,12 @@ def _fits(
     drafter = DRAFTER,
     gpus = ((0, 16100),),
     arch = "nemochonk",
+    total = 16304,
 ):
     backend = B.__new__(B)
     backend._architecture = arch
     return backend._nemochonk_rocm_cache_fits(
-        "llama-server", model, drafter, list(gpus), FILE_BYTES
+        "llama-server", model, drafter, list(gpus), {0: total}, FILE_BYTES
     )
 
 
@@ -93,6 +94,7 @@ def test_other_machines_stay(card, state):
         {"drafter": None},
         {"drafter": DRAFTER.replace("Q8_0", "BF16")},
         {"gpus": ((0, 24000),)},
+        {"total": 32752},  # a Radeon AI PRO R9700 that other programs half fill
         {"gpus": ((0, 12000),)},
         {"gpus": ((0, 16100), (1, 16100))},
         {"arch": "qwen4exp"},
