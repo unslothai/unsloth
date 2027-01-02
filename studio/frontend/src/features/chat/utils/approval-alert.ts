@@ -51,11 +51,11 @@ export function alertApprovalNeeded(
   stillWaiting: () => boolean,
   inBackground: () => boolean,
 ): void {
-  if (!stillWaiting()) return;
-  const { chimeWhenApprovalNeeded, notifyWhenApprovalNeeded } =
-    useChatPreferencesStore.getState();
-  if (chimeWhenApprovalNeeded) void playApprovalChime(stillWaiting);
-  if (notifyWhenApprovalNeeded && inBackground()) {
-    sendApprovalNotification(() => stillWaiting() && inBackground());
-  }
+  const preferences = useChatPreferencesStore.getState;
+  // Asked again once the audio is awake or the notification can go out: a switch may be off by then.
+  const chimeWanted = () => stillWaiting() && preferences().chimeWhenApprovalNeeded;
+  const notificationWanted = () =>
+    stillWaiting() && preferences().notifyWhenApprovalNeeded && inBackground();
+  if (chimeWanted()) void playApprovalChime(chimeWanted);
+  if (notificationWanted()) sendApprovalNotification(notificationWanted);
 }
