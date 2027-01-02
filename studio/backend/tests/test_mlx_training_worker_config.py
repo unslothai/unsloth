@@ -712,8 +712,6 @@ def _tokenized(*rows):
 
 
 def _mask_after_reply(calls):
-    """As the zoo: trains what follows the response marker, here the token REPLY."""
-
     def mask(
         trainer,
         return_function = False,
@@ -804,7 +802,6 @@ def test_evaluation_rows_with_labels_are_kept_from_the_masker():
         AnswerMask(_mask_after_reply([]), _tokenized(CHAT), evaluation, 8)(trainer)
         assert trainer.eval_seen is seen and trainer.eval_dataset is evaluation
 
-    # A stream cannot be kept from it, so its labels must leave something to train.
     events, applied = _mask_tokenized(
         _tokenized(CHAT), labelled.to_iterable_dataset(), dataset_streaming = True
     )

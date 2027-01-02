@@ -2807,7 +2807,6 @@ def _mlx_zoo_collates_video():
 
 
 def _mlx_zoo_masks_token_ids():
-    """Older ones mask only rows they tokenized from text themselves."""
     import inspect
 
     from unsloth_zoo.mlx import trainer as mlx_trainer
@@ -4270,7 +4269,6 @@ def _run_mlx_training(
         )
     ):
         _send("status", status_message = "Configuring response-only training...")
-        # An exception here is a real masking failure and must fail the run.
         from utils.datasets.completion_masking import apply_completion_masking
 
         mask_rows, not_masked = train_on_responses_only, None
@@ -4290,7 +4288,7 @@ def _run_mlx_training(
                 dataset_template = dataset_template,
             )
         except Exception as e:
-            # Token ids that cannot be masked train in full, as long as nothing was masked yet.
+            # Falls back to full sequences only if masking never started.
             if getattr(mask_rows, "started", True):
                 raise
             masking_applied = False

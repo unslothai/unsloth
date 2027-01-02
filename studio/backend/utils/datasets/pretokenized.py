@@ -411,8 +411,6 @@ def _keeps_own_labels(rows) -> bool:
 
 
 class AnswerMask:
-    """train_on_responses_only for tokenized rows. Raises before it changes the trainer when a split has no answer to train."""
-
     def __init__(self, train_on_responses_only, train_dataset, eval_dataset, max_seq_length):
         self.train_on_responses_only = train_on_responses_only
         self.splits = {"training": train_dataset, "evaluation": eval_dataset}
@@ -436,7 +434,7 @@ class AnswerMask:
         self.started = True
         if not _keeps_own_labels(self.splits["evaluation"]):
             return self.train_on_responses_only(trainer, **kwargs)
-        # The zoo masks on top of an evaluation row's labels, but keeps those of rows set afterwards.
+        # The zoo would mask over evaluation rows' own labels, so hide them while it runs.
         rows, trainer.eval_dataset = trainer.eval_dataset, None
         try:
             return self.train_on_responses_only(trainer, **kwargs)
@@ -452,14 +450,12 @@ class AnswerMask:
             # MLX does not apply a completion_mask unless it is told to.
             ids, given = row["input_ids"], effective_labels(row, completion_only_loss = False)
         else:
-            return True  # neither: left to the masking itself
+            return True
         whole = list(ids)
         ids = whole[: self.max_seq_length]
         if len(ids) < 2:
             return False
         kept = [mask({"input_ids": [ids]})["labels"][0], given]
         if len(whole) > len(ids):
-            # Only the end of a chat tells which answers lost their reasoning and do not train.
             kept.append(mask({"input_ids": [whole]})["labels"][0])
-        # The first token is never predicted.
         return any(-100 not in labels for labels in itertools.islice(zip(*kept), 1, None))
