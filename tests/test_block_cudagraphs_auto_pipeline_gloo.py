@@ -259,11 +259,11 @@ def test_layers_that_reentrant_checkpointing_runs_without_gradients_still_decide
         assert res["sft_checkpointed"]["steps"][-1] == ["graphs"], res["sft_checkpointed"]
 
 
-def test_checkpointed_pairs_are_not_padded_for_graphs_that_never_come(ranks):
+def test_checkpointed_pairs_replay_graphs_too(ranks):
     for res in ranks:
         pairs = res["pairs_checkpointed"]
-        assert pairs["phase"] == "off" and "checkpointed" in pairs["why"], pairs
-        assert pairs["rows"] == [100, 112] + [100] * 10, pairs
+        assert pairs["phase"] == "on" and pairs["steps"][-1] == ["graphs"], pairs
+        assert set(pairs["rows"][1:]) == {112}, pairs
 
 
 @pytest.mark.parametrize(
