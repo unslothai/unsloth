@@ -2009,6 +2009,7 @@ try:
         _reserved_flash_attn_state,
         _swa_full_from_args_or_env,
         detect_reasoning_flags,
+        match_drafts_from_whole_vocab,
         paravirtual_normalized_request,
     )
     from core.inference.llama_server_args import (
@@ -2077,6 +2078,7 @@ except ImportError:
         _reserved_flash_attn_state,
         _swa_full_from_args_or_env,
         detect_reasoning_flags,
+        match_drafts_from_whole_vocab,
         paravirtual_normalized_request,
     )
     from core.inference.llama_server_args import (
@@ -48391,6 +48393,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         _gguf_sampling_identifier(llama_backend, body.get("model")),
         getattr(llama_backend, "hf_variant", None),
     )
+    match_drafts_from_whole_vocab(body, llama_backend, chat = False)
     is_stream = body.get("stream", False)
     prompt_text = _flatten_monitor_prompt(body.get("prompt", ""))
     monitor_model = _monitor_active_model() or str(
@@ -57215,6 +57218,7 @@ async def _anthropic_passthrough_stream(
         stream_options = {"include_usage": True},
         markup = getattr(llama_backend, "markup_profile", None),
     )
+    match_drafts_from_whole_vocab(body, llama_backend)
     _report_stopping_word(body)
     answer_stops = _take_answer_stops(body, llama_backend, enable_thinking)
 
@@ -57676,6 +57680,7 @@ async def _anthropic_passthrough_non_streaming(
         backend_ctx = llama_backend.context_length,
         markup = getattr(llama_backend, "markup_profile", None),
     )
+    match_drafts_from_whole_vocab(body, llama_backend)
     _report_stopping_word(body)
     answer_stops = _take_answer_stops(body, llama_backend, enable_thinking)
     await _resize_thought_budget(body, llama_backend, payload, thinking_budget_tokens)
@@ -58399,6 +58404,7 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    match_drafts_from_whole_vocab(body, llama_backend)
     body.update(_gguf_base_model_fields(getattr(payload, "use_adapter", None), llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
@@ -60036,6 +60042,7 @@ async def _outgrows_torch_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        local_only = not allow_network or bool(request.local_files_only),
         gpu_ordinal = gpu_ordinal,
         memory_picked = memory_is_picked(request),
     )

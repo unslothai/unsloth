@@ -195,6 +195,8 @@ def test_build_without_the_switches_is_left_alone(plans):
             SHARE,
             LOGITS_PRESERVE,
             PICTURES,
+            "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+            "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY",
         )
     }
     assert on == stock

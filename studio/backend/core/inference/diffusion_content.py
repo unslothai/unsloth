@@ -40,13 +40,15 @@ SAME_ARCH_VARIANTS: dict[str, frozenset[str]] = {
 }
 
 
-def _video_family_names() -> frozenset[str]:
-    from .video_families import _FAMILIES
-    return frozenset(fam.name for fam in _FAMILIES)
-
+from .video_families import (
+    HV15_UPSCALER_REFUSAL,
+    LTX2_AUDIO_ONLY_REFUSAL,
+    OVI_REFUSAL,
+    _FAMILIES as _VIDEO_REGISTRY,
+)
 
 # Every video registry name; the registries are torch-free.
-_VIDEO_FAMILIES = _video_family_names()
+_VIDEO_FAMILIES = frozenset(fam.name for fam in _VIDEO_REGISTRY)
 
 _MAX_SAFETENSORS_HEADER = 128 * 1024 * 1024
 
@@ -62,6 +64,7 @@ class CheckpointInfo:
     # denoiser + text encoder(s) + VAE in one file (an SDXL checkpoint, or its stable-diffusion.cpp GGUF)
     whole_pipeline: bool = False
     hint: str = ""
+    refusal: str = ""
 
 
 CHROMA_RADIANCE = "a Chroma1-Radiance (pixel-space) diffusion transformer (not supported)"
@@ -213,8 +216,13 @@ def is_ltx25_dit_keys(keys) -> bool:
     return has_weight and f"{ff}.bias" not in names
 
 
-def _dit(family: Optional[str], what: str, layout: str) -> CheckpointInfo:
-    return CheckpointInfo(ROLE_DIT, family, family_page(family), what, layout)
+def _dit(
+    family: Optional[str],
+    what: str,
+    layout: str,
+    refusal: str = "",
+) -> CheckpointInfo:
+    return CheckpointInfo(ROLE_DIT, family, family_page(family), what, layout, refusal = refusal)
 
 
 def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[CheckpointInfo]:
@@ -270,7 +278,12 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
         if "single_blocks" in tops:
             return _dit("hunyuanimage-2.1", "a HunyuanImage-2.1 diffusion transformer", "comfy")
         if _dim(s, "img_in.proj.weight", 1) == 98:
-            return _dit(None, "a HunyuanVideo-1.5 upscaler (not supported)", "comfy")
+            return _dit(
+                None,
+                "a HunyuanVideo-1.5 video upscaler (not supported)",
+                "comfy",
+                HV15_UPSCALER_REFUSAL,
+            )
         if "cond_special_token_embedding" in tops:
             return _dit(None, "a Capybara video diffusion transformer (not supported)", "comfy")
         return _dit("hunyuanvideo-1.5", "a HunyuanVideo-1.5 diffusion transformer", "comfy")
@@ -348,6 +361,13 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
         or "av_cross_attn_audio_scale_shift" in tops
         or "audio_caption_projection" in tops
     ):
+        if not tops & {"patchify_proj", "proj_in"}:
+            return _dit(
+                None,
+                "the audio half of an LTX-2 transformer (not supported)",
+                "comfy",
+                LTX2_AUDIO_ONLY_REFUSAL,
+            )
         if is_ltx25_dit_keys(keys):
             # Its own family: the LTX-2 assembly cannot build this DiT (no FFN bias), so the name never routes it there.
             return CheckpointInfo(
@@ -365,6 +385,33 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
         )
     if "patchify_proj" in tops and "transformer_blocks" in tops:
         return _dit(None, "an LTX-Video (v0.9) diffusion transformer (not supported)", "comfy")
+
+    if (
+        tops == {"velocity_model"}
+        and any(k.startswith("velocity_model.transformer_blocks.0.audio_attn1.") for k in keys)
+        and not any(k.startswith("velocity_model.transformer_blocks.0.attn1.") for k in keys)
+    ):
+        return _dit(
+            None,
+            "the audio half of an LTX-2 transformer (not supported)",
+            "comfy",
+            LTX2_AUDIO_ONLY_REFUSAL,
+        )
+
+    if (
+        "video_model" in tops
+        and "audio_model" in tops
+        and "video_model.patch_embedding.weight" in s
+    ) or (
+        tops == {"audio_model"}
+        and any(k.startswith("audio_model.blocks.0.cross_attn.") and "_fusion." in k for k in keys)
+    ):
+        return _dit(
+            None,
+            "an Ovi audio-video diffusion transformer (not supported)",
+            "comfy",
+            OVI_REFUSAL,
+        )
 
     if (
         "patch_embedding" in tops
@@ -387,6 +434,15 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
             )
         if any(k.startswith(("vace_", "motion_encoder", "face_")) for k in tops):
             return _dit(None, "a Wan VACE/Animate diffusion transformer (not supported)", layout)
+        if "audio_model" in tops or any(
+            k.startswith("blocks.0.cross_attn.") and "_fusion." in k for k in keys
+        ):
+            return _dit(
+                None,
+                "an Ovi audio-video diffusion transformer (not supported)",
+                layout,
+                OVI_REFUSAL,
+            )
         if in_ch == 48 and width == 3072:
             return _dit("wan2.2-ti2v-5b", "a Wan2.2 TI2V-5B diffusion transformer", layout)
         if in_ch == 16 and width == 5120:
@@ -410,6 +466,13 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
         and ("cond_type_embed" in tops or "image_embedder" in tops)
         and ("context_embedder_2" in tops or "x_embedder" in tops)
     ):
+        if _dim(s, "x_embedder.proj.weight", 1) == 98:
+            return _dit(
+                None,
+                "a HunyuanVideo-1.5 video upscaler (not supported)",
+                "diffusers",
+                HV15_UPSCALER_REFUSAL,
+            )
         return _dit("hunyuanvideo-1.5", "a HunyuanVideo-1.5 diffusion transformer", "diffusers")
     if {
         "transformer_blocks",
@@ -598,7 +661,15 @@ def classify_tensors(
         if info is not None:
             layout = "gguf" if arch else ("checkpoint" if bundled else info.layout)
             return CheckpointInfo(
-                info.role, info.family, info.page, info.what, layout, info.variant, whole_pipeline
+                info.role,
+                info.family,
+                info.page,
+                info.what,
+                layout,
+                info.variant,
+                whole_pipeline,
+                info.hint,
+                info.refusal,
             )
 
     te = _match_text_encoder(keys)
@@ -722,6 +793,8 @@ def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional
 def unsupported_model_refusal(info: CheckpointInfo, name: str) -> Optional[str]:
     if info.role != ROLE_DIT or info.family:
         return None
+    if info.refusal:
+        return info.refusal
     return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
 
 
