@@ -13412,6 +13412,7 @@ _MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_KEEPS_LONG_CTX = {
     120: (frozenset({"qwen4exp"}), None, (30 * 1024, 33 * 1024)),
     86: (_INKLING2_ARCHS, "linux", (22 * 1024, 25 * 1024)),
+    89: (_INKLING2_ARCHS, "linux", (22 * 1024, 25 * 1024)),
 }
 # Cards with more memory are shared by several programs.
 _MMPROJ_KEEPS_CHATS_MAX_MIB = 33 * 1024
