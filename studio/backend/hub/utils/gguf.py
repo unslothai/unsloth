@@ -249,6 +249,14 @@ def iter_gguf_files(directory: Path, recursive: bool = False):
             continue
 
 
+def _checkpoint_quant(name: str) -> tuple[str, ...]:
+    folders = name.replace("\\", "/").split("/")[:-1]
+    return (
+        extract_quant_label(name).upper(),
+        *(folder for folder in folders if not _is_quant_directory(folder)),
+    )
+
+
 def pick_best_gguf(filenames: list[str]) -> Optional[str]:
     gguf_files = [
         name
@@ -263,23 +271,18 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
     ]
     if not gguf_files:
         return None
-    tagged = _gguf_names.in_tagged_quant_folder
-
-    def checkpoint_folders(name: str) -> list[str]:
-        folders = name.replace("\\", "/").split("/")[:-1]
-        return [folder for folder in folders if not _is_quant_directory(folder)]
-
+    # A plain build wins over the tagged one of its checkpoint ("Q4_K_M-Paired/").
+    tagged = {name for name in gguf_files if _gguf_names.in_tagged_quant_folder(name)}
+    if tagged:
+        plain = {_checkpoint_quant(name) for name in gguf_files if name not in tagged}
+        gguf_files = [
+            name
+            for name in gguf_files
+            if name not in tagged or _checkpoint_quant(name) not in plain
+        ]
     by_quant: dict[str, str] = {}
     for name in gguf_files:
-        quant = extract_quant_label(name).upper()
-        best = by_quant.setdefault(quant, name)
-        # "Q4_K_M-Paired/" sorts ahead of "Q4_K_M/", which wins.
-        if (
-            tagged(best)
-            and not tagged(name)
-            and checkpoint_folders(best) == checkpoint_folders(name)
-        ):
-            by_quant[quant] = name
+        by_quant.setdefault(extract_quant_label(name).upper(), name)
     for quant in GGUF_QUANT_PREFERENCE:
         filename = by_quant.get(quant.upper())
         if filename is None:
@@ -294,8 +297,7 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
             ]
             filename = _first_mainline_loadable(quantized) or filename
         return filename
-    kept = set(by_quant.values())
-    return _first_mainline_loadable([n for n in gguf_files if n in kept or not tagged(n)])
+    return _first_mainline_loadable(gguf_files)
 
 
 def _first_mainline_loadable(names: list[str]) -> Optional[str]:
