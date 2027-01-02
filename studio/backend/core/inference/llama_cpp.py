@@ -20846,8 +20846,8 @@ _ROCM_SPILL_PROMPT_ROOM_MIB = 576
 # With less than a quarter of the experts in the cache, each layer of a prompt is copied to the card, and llama.cpp leaves
 # these copies (936 MiB for NemoChonk) out of that count: 576 ended at 44 MiB in a long second chat.
 _ROCM_SPILL_COPIES_PROMPT_ROOM_MIB = 1280
-# With both, 1,228 MiB stayed free at 152,000 tokens (an R9700 held to 24 GB); the smaller drafter batch gives back 4.7 GB.
-_ROCM_SPILL_NEMOCHONK_MIB = 512
+# The least it reserves then. An R9700 with both chats full kept 512 MiB free held to 24 GB, 317 held to 20 (1093: 197).
+_ROCM_SPILL_NEMOCHONK_MIB = 1216
 
 
 def _rocm_spills_moe(
@@ -20871,13 +20871,17 @@ def _rocm_spills_moe(
 
 
 def _rocm_spill_fit_target_argv(
-    cmd: Sequence[str], arch: Optional[str], hidden_mib: int, total_mib: int
+    cmd: Sequence[str],
+    arch: Optional[str],
+    hidden_mib: int,
+    total_mib: int,
+    least_mib: int = 0,
 ) -> Optional[list[str]]:
     """The extra reserve of Qwen4's drafter for every launch of _rocm_spills_moe."""
     share = int(max(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib))
     deepseek = arch == _DSV41_BOS_SINK_GUARD_ARCH
     more = _ROCM_SPILL_DEEPSEEK_MIB if deepseek else _SPILLED_MOE_MTP_SCRATCH_MIB
-    want = min(int(_LLAMA_FIT_TARGET_DEFAULT_MIB), share) + more + hidden_mib
+    want = max(min(int(_LLAMA_FIT_TARGET_DEFAULT_MIB), share) + more, least_mib) + hidden_mib
     if sys.platform == "win32":
         want += _WINDOWS_RADEON_UNSEEN_MIB
     have = _single_device_fit_margin(cmd, None)
@@ -56546,7 +56550,7 @@ class LlamaCppBackend:
                     total_mib,
                     free_mib,
                 ):
-                    extra = hidden
+                    least = 0
                     self._rocm_prompt_room_mib = _ROCM_SPILL_PROMPT_ROOM_MIB + hidden
                     if (
                         arch in _NEMOCHONK_ARCHS
@@ -56554,12 +56558,14 @@ class LlamaCppBackend:
                         and _moe_cache_on(cmd, env)
                     ):
                         self._rocm_prompt_room_mib = _ROCM_SPILL_COPIES_PROMPT_ROOM_MIB + hidden
-                        extra += _ROCM_SPILL_NEMOCHONK_MIB
+                        least = _ROCM_SPILL_NEMOCHONK_MIB
                         raised = _rocm_spill_draft_ubatch_argv(raised or cmd, env)
                     if sys.platform == "win32":
                         self._rocm_prompt_room_mib += _WINDOWS_RADEON_UNSEEN_MIB
                     raised = (
-                        _rocm_spill_fit_target_argv(raised or cmd, arch, extra, total_mib[0])
+                        _rocm_spill_fit_target_argv(
+                            raised or cmd, arch, hidden, total_mib[0], least
+                        )
                         or raised
                     )
         elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):

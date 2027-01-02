@@ -453,10 +453,15 @@ def test_nemochonk_beside_an_expert_cache(monkeypatch, platform, hidden, extra, 
     model = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
     cmd = [*_card16("736", model = model), "--spec-type", "draft-mtp", *extra]
     out = b._cache_fit_target_spawn_argv(cmd, {}, (0,), ())
-    assert out[out.index("--fit-target") + 1] == str((1728 if room == 1280 else 1216) + hidden)
+    assert out[out.index("--fit-target") + 1] == str(1216 + hidden)
     assert b._rocm_prompt_room_env({}) == {L._LM_POOL_ENV: str(room + hidden)}
     assert L.last_flag_text(out, ("--spec-draft-n-ubatch",)) == batch
     assert out.count("--spec-draft-n-ubatch") == (batch is not None)
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (20320,), (20464,)
+    small = ["613" if x == "736" else x for x in cmd]
+    out = b._cache_fit_target_spawn_argv(small, {}, (0,), ())
+    want = 1216 if room == 1280 else 1093  # the copies of a cached launch left 197 MiB with 1093
+    assert out[out.index("--fit-target") + 1] == str(want + hidden)
     b._detected_gpu_free_mib, b._detected_gpu_total_mib = (32480,), (32624,)
     out = b._cache_fit_target_spawn_argv(cmd, {}, (0,), ())
     assert out == [
