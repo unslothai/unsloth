@@ -363,6 +363,7 @@ def test_stored_padding_is_never_a_target(tmp_path, used, train, evals, config, 
     from unsloth.models import _block_compile, llama
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llama, "get_current_device", lambda: "cpu")
+        patch.setenv("UNSLOTH_DROP_ROW_PADDING", "0")
         trainer = _padded_trainer(tmp_path, used, train, evals, **config)
         patch.setattr(_block_compile, "_CUDAGRAPH_MODE", "on" if graphs else "off")
         tokenizer = trainer.processing_class
