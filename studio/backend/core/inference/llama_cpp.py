@@ -13401,7 +13401,13 @@ _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
 _MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
 _MMPROJ_KEEPS_CTX_SHARE = 0.75
 # Timed with the projector in RAM: there also a long context gives way, for 10% more.
-_MMPROJ_KEEPS_LONG_CTX = {120: frozenset({"qwen4exp"}), 86: _INKLING2_ARCHS}
+# CUDA compute capability: models, system (None: Linux and Windows) and MiB of the whole card.
+_MMPROJ_KEEPS_LONG_CTX = {
+    120: (frozenset({"qwen4exp"}), None, (30 * 1024, 33 * 1024)),
+    86: (_INKLING2_ARCHS, "linux", (22 * 1024, 25 * 1024)),
+}
+# Cards with more memory are shared by several programs.
+_MMPROJ_KEEPS_CHATS_MAX_MIB = 33 * 1024
 _MMPROJ_KEEPS_LONG_CTX_SHARE = 0.9
 # Whole on an NVIDIA card with a context this far under the goal, Auto keeps some experts in RAM instead.
 _LEAST_CTX_ENV = "UNSLOTH_MOE_LEAST_CONTEXT"
@@ -72827,6 +72833,17 @@ class LlamaCppBackend:
                             / max(1, _kv_bytes(_projector_ctx))
                         )
                     _projector_today = _this_plan._replace(ctx = max(0, _projector_ctx))
+                    _projector_cuda = self._mtp_draft_gpu_backend(binary) == "cuda"
+                    _projector_card_mib = max(
+                        (_probed_total_by_idx.get(i) or 0 for i, _f in gpus), default = 0
+                    )
+
+                    def _projector_on_timed_cards() -> bool:
+                        return not _is_wsl() and not (
+                            _projector_cuda
+                            and any("Laptop" in (self._cuda_card_name(i) or "") for i, _f in gpus)
+                        )
+
                     _projector_costs_chats = bool(
                         intent.n_parallel_from_default
                         and _extra_args_n_parallel(intent.extra_args, {})
@@ -72834,6 +72851,14 @@ class LlamaCppBackend:
                         and _this_plan.drafter
                         and _this_plan.slots < _AS_AUTO_DEFAULT_SLOTS
                         and _projector_today.ctx >= _KV_STEP_AUTO_TARGET_CTX
+                        and _projector_card_mib <= _MMPROJ_KEEPS_CHATS_MAX_MIB
+                        and _projector_on_timed_cards()
+                    )
+                    _long_archs, _long_system, _long_mib = _MMPROJ_KEEPS_LONG_CTX.get(
+                        self._single_cuda_gpu_sm(gpus[0][0])
+                        if _projector_cuda and len(gpus) == 1
+                        else None,
+                        ((), None, (0, 0)),
                     )
                     _long_ctx_gives_way = bool(
                         _this_plan.drafter
@@ -72845,16 +72870,11 @@ class LlamaCppBackend:
                         # Windows was timed with 8-bit K/V.
                         and not (_this_plan.full_kv and sys.platform == "win32")
                         and _this_plan.ctx < (self._context_length or 0)
-                        and len(gpus) == 1
-                        # Not timed in WSL2, where Qwen4 has its own room on these cards.
-                        and not _is_wsl()
-                        and self._architecture
-                        in _MMPROJ_KEEPS_LONG_CTX.get(
-                            self._single_cuda_gpu_sm(gpus[0][0])
-                            if self._mtp_draft_gpu_backend(binary) == "cuda"
-                            else None,
-                            (),
-                        )
+                        and self._architecture in _long_archs
+                        and sys.platform == (_long_system or sys.platform)
+                        and _long_mib[0] <= _projector_card_mib <= _long_mib[1]
+                        # In WSL2 Qwen4 has its own room on these cards.
+                        and _projector_on_timed_cards()
                     )
                     _projector_costs_ctx = (
                         # Without a finished plan _kv_bytes may not exist.
