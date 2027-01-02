@@ -595,6 +595,8 @@ export interface DiffusionDownloadPlan {
     download_dir?: string | null;
   }[];
   download_dir?: string | null;
+  /** A MiniMax-H3 file whose name does not say which mode it was made for. */
+  h3_task_open?: boolean;
   folder_notice?: string | null;
   total_bytes: number;
   required_bytes?: number;

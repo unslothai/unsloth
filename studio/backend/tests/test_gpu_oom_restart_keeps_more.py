@@ -338,6 +338,20 @@ def test_the_restart_takes_the_first_plan_that_keeps_enough(tmp_path, sizes, sta
     assert h.last(respawn, "-c") == str(sizes[started])
 
 
+@pytest.mark.parametrize("enough", [True, False])
+def test_where_no_plan_keeps_enough_the_drafter_goes(tmp_path, enough):
+    backend, intent, plans = _special_backend(
+        tmp_path, lambda reserve: 1815 + enough * int(reserve)
+    )
+    backend._gpu_oom_can_drop_drafter = True
+    if enough:
+        _strike_and_respawn(backend, intent)
+        return
+    with pytest.raises(llama_cpp._ReloadWithoutDrafter):
+        _strike_and_respawn(backend, intent)
+    assert plans == [0, 1024, 1536, 2048, 2560]
+
+
 @pytest.mark.parametrize("gave_up, started", [(True, 2), (False, 0)])
 def test_a_second_restart_keeps_half_of_the_first(tmp_path, gave_up, started):
     # Studio's own second restart has too little context and enough room; one chat less has both.

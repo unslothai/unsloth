@@ -344,6 +344,44 @@ def test_only_automatic_starts_ask_for_three_points(tmp_path, monkeypatch, by_ha
     assert asked == [points]
 
 
+# Muse Glimmer UD-Q4_K_XL with pictures, 24 GB free, four chats set by hand: rewind points per chat (16 / 8 bit) and RAM.
+@pytest.mark.parametrize(
+    "points, host", [((7, 14), 23040), ((15, 29), 21504)], ids = ["48 GB", "96 GB"]
+)
+@pytest.mark.parametrize(
+    "arch, by_default, want",
+    [
+        ("muse-glimmer", False, ("8192", None)),
+        ("muse-glimmer", True, ("26880", "q8_0")),
+        ("gemma4", False, ("26880", "q8_0")),
+    ],
+)
+def test_muse_stays_at_16_bit_when_the_chats_are_set_by_hand(
+    tmp_path, monkeypatch, points, host, arch, by_default, want
+):
+    full, half = _curve((20517, 20928, 21284, 21800)), _curve((20511, 20733, 20937, 21200))
+    chosen = L._metal_short_context
+
+    def layout(n, quant):
+        return (half if quant else full), points[quant], 41.4 if quant else 78
+
+    def choose_by_these(*_a, q8, **_k):
+        return chosen(
+            7424, 65536, 4, budget = 20889, host = host, pressure = 1, fewer = False, q8 = q8, layout = layout
+        )
+
+    monkeypatch.setattr(L, "_metal_short_context", choose_by_these)
+    monkeypatch.setattr(L, "_metal_q8_shape", lambda *a: True)
+    monkeypatch.setattr(L.LlamaCppBackend, "_kv_step_head_dims_ok", lambda self: True)
+    # A property: the load clears what it read from the last model.
+    model = property(lambda self: arch, lambda self, value: None)
+    monkeypatch.setattr(L.LlamaCppBackend, "_architecture", model, raising = False)
+    cmd = _launch_beside_little_memory(
+        tmp_path, monkeypatch, 0, n_parallel = 4, n_parallel_from_default = by_default
+    )["cmd"]
+    assert (guard._ctx_values(cmd)[-1], L._last_flag_value(cmd, {"--cache-type-k"})) == want
+
+
 @pytest.mark.parametrize("planned, by_ram, want", [(3, 2, 3), (1, 2, 1), (5, 2, 3), (3, 8, 3)])
 def test_the_launch_gets_the_planned_rewind_points(tmp_path, monkeypatch, planned, by_ram, want):
     plan = L._MetalContext(8192, 1, False, planned, 463)
