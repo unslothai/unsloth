@@ -187,14 +187,14 @@ def _set_used_memory(device: dict[str, Any], used_bytes: Optional[int]) -> None:
     total = device.get("memory_total_gb") or device.get("vram_total_gb")
     if not total:
         return
+    # The picker's fit reads the free figure: keep the one it had, which /api/system would take from the new use.
+    if device.get("vram_free_gb") is None and device.get("vram_used_gb") is not None:
+        device["vram_free_gb"] = round(total - device["vram_used_gb"], 2)
     if used_bytes is None:
         device.update(vram_used_gb = None, vram_utilization_pct = None)
         return
     used = min(used_bytes / 1024**3, total)
     device.update(vram_used_gb = round(used, 2), vram_utilization_pct = round(used / total * 100, 1))
-    # vram_free_bytes stays: the estimates copy the split llama.cpp makes from Vulkan's own figure.
-    if device.get("vram_free_gb") is not None:
-        device["vram_free_gb"] = min(device["vram_free_gb"], round(total - used, 2))
 
 
 def linux_card(pci_id: Any) -> dict[str, float]:

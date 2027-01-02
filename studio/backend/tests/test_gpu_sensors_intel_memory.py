@@ -106,7 +106,7 @@ def test_an_intel_card_shows_what_the_programs_hold(linux, driver, lines, used):
     linux.opens(44, 3, *lines, client = 9, target = "/home/me/renderD128")
     device = _arc()
     assert _fill(device) == [used + 1.0]
-    assert device["vram_free_gb"] == 16.0 - used - 1.0
+    assert device["vram_free_gb"] == 14.4
     assert device["vram_utilization_pct"] == round((used + 1.0) / 16 * 100, 1)
     assert device["vram_free_bytes"] == int(14.4 * GIB)
 
@@ -118,9 +118,7 @@ def test_two_tiles_add_up_and_never_pass_the_total(linux):
     assert _fill(_arc()) == [6.0]
     linux.opens(42, 5, "drm-resident-vram0:\t40960 MiB", client = 8)
     linux.now += 60
-    device = _arc()
-    assert _fill(device) == [16.0]
-    assert device["vram_free_gb"] == 0
+    assert _fill(_arc()) == [16.0]
 
 
 @posix_only
@@ -215,12 +213,12 @@ def test_torch_xpu_shows_the_same_number_on_the_monitor_only(linux, monkeypatch)
         device = row(used)
         with gpu_sensors.card_sensors():
             hw._add_torch_card_sensors([device], [""])
-        return device["vram_used_gb"]
+        return device["vram_used_gb"], device.get("vram_free_gb")
 
-    assert (shown(0.0), shown(2.5)) == (None, 2.5)
+    assert (shown(0.0), shown(2.5)) == ((None, 16.0), (2.5, None))
     linux.opens(41, 5, "drm-resident-vram0:\t8192 MiB")
     linux.now += 60
-    assert shown(0.0) == 8.0
+    assert (shown(0.0), shown(2.5)) == ((8.0, 16.0), (8.0, 13.5))
     launch = row(0.0)
     hw._add_torch_card_sensors([launch], [""])
     assert launch == row(0.0)
@@ -243,5 +241,43 @@ def test_windows_reads_the_adapter_of_a_card_but_not_of_an_integrated_gpu(monkey
     card = _arc(name = "Intel(R) Arc(TM) A770 Graphics", pci_id = "")
     igpu = _arc(name = "Intel(R) UHD Graphics", pci_id = "", shared_memory = True, vram_used_gb = None)
     assert _fill(card, igpu) == [12.0, None]
+    assert card["vram_free_gb"] == 14.4
     used.clear()
     assert _fill(_arc(name = "Intel(R) Arc(TM) A770 Graphics", pci_id = "")) == [1.6]
+
+
+@posix_only
+@pytest.mark.parametrize("held", [None, 8192])
+def test_system_info_keeps_the_free_memory_the_picker_reads(linux, monkeypatch, held):
+    import logging
+
+    import main
+    import utils.hardware as public
+
+    linux.card(ARC, "xe")
+    if held:
+        linux.opens(41, 5, f"drm-resident-vram0:\t{held} MiB")
+    inventory = {"index": 0, "index_kind": "relative", "memory_total_gb": 16.0}
+
+    def utilization():
+        row = {"index": 0, "index_kind": "relative", "vram_used_gb": 0.5, "vram_total_gb": 16.0}
+        gpu_sensors._set_used_memory(row, gpu_sensors._drm_used_bytes().get(ARC))
+        return {"backend": "xpu", "devices": [row]}
+
+    monkeypatch.setattr(main, "_system_gpu_cache", None)
+    monkeypatch.setattr(
+        public,
+        "get_backend_visible_gpu_info",
+        lambda: {"available": True, "backend": "xpu", "devices": [dict(inventory)]},
+    )
+    monkeypatch.setattr(public, "get_visible_gpu_utilization", utilization)
+    for name in (
+        "get_vulkan_inference_gpu_info",
+        "get_cross_vendor_inference_gpu_info",
+        "get_apple_metal_inference_gpu_info",
+    ):
+        monkeypatch.setattr(public, name, lambda: None)
+    monkeypatch.setattr(public, "get_mixed_vulkan_inference_gpu_info", lambda info: None)
+    monkeypatch.setattr(main, "_gguf_pin_support", lambda logger, refresh: (False, False))
+    card = main._get_cached_system_gpu_info(logging.getLogger(__name__))[0]["devices"][0]
+    assert (card["vram_used_gb"], card["vram_free_gb"]) == (held and held / 1024, 15.5)
