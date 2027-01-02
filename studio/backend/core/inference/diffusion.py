@@ -1350,7 +1350,7 @@ def _second_file_refusal(
     if str(picked).lower().endswith(".safetensors") and str(second_ref).lower().endswith(
         ".safetensors"
     ):
-        from .diffusion_comfy_quant import foreign_quant_error, has_comfy_quant_marks
+        from .diffusion_comfy_quant import foreign_quant_error, header_stores_quantized_weights
         second_header, second_meta = cached_safetensors_header(
             str(Path(second_ref).parent) if is_local else repo_id,
             Path(second_ref).name if is_local else second_ref,
@@ -1363,9 +1363,17 @@ def _second_file_refusal(
             first_header, first_meta = cached_safetensors_header(repo_id, picked, hf_token)
             if first_header or first_meta:
                 plain_fp8 = _single_file_plain_fp8_native(fam, lora = lora)
-                if has_comfy_quant_marks(
+                first_quant = header_stores_quantized_weights(
                     first_header, first_meta, plain_fp8 = plain_fp8
-                ) != has_comfy_quant_marks(second_header, second_meta, plain_fp8 = plain_fp8):
+                )
+                second_quant = header_stores_quantized_weights(
+                    second_header, second_meta, plain_fp8 = plain_fp8
+                )
+                if (
+                    first_quant is not None
+                    and second_quant is not None
+                    and first_quant != second_quant
+                ):
                     return _ideogram4_precision_mismatch(second_ref)
     return None
 
@@ -16961,6 +16969,7 @@ class DiffusionBackend:
                                 )
                                 _install_gguf_dim_restore(logger)
                             anima_conditioner = None
+                            _read_quantized = None
                             if is_anima_family(fam):
                                 from .diffusion_anima import load_anima_single_file
                                 transformer, anima_conditioner = load_anima_single_file(
@@ -17077,12 +17086,31 @@ class DiffusionBackend:
                                 )
                                 if second_path:
                                     second_scan = self._ideogram4_second_scan(
-                                        second_path, comfy_scan, kind
+                                        second_path,
+                                        comfy_scan,
+                                        kind,
+                                        plain_fp8 = _single_file_plain_fp8_native(
+                                            fam, lora = _has_active_lora(loras)
+                                        ),
                                     )
                                     if second_scan is not None:
-                                        second_transformer = _read_quantized(
-                                            second_path, second_scan
-                                        )
+                                        if _read_quantized is not None:
+                                            second_transformer = _read_quantized(
+                                                second_path, second_scan
+                                            )
+                                        else:
+                                            second_transformer = _ideogram_sizes_in_words(
+                                                lambda p, s: load_comfy_quant_transformer(
+                                                    transformer_cls,
+                                                    p,
+                                                    s,
+                                                    sf_kwargs,
+                                                    int8_backend = None,
+                                                    family = fam.name,
+                                                    target = target,
+                                                    logger = logger,
+                                                )
+                                            )(second_path, second_scan)
                                     else:
                                         second_transformer = _ideogram_from_single_file(
                                             transformer_cls, second_path, sf_kwargs
@@ -20103,15 +20131,20 @@ class DiffusionBackend:
             return None
 
     @staticmethod
-    def _ideogram4_second_scan(path: str, first_scan: Any, kind: str) -> Any:
+    def _ideogram4_second_scan(
+        path: str,
+        first_scan: Any,
+        kind: str,
+        *,
+        plain_fp8: Optional[bool] = None,
+    ) -> Any:
         if inspect_checkpoint(path).family != IDEOGRAM4_FAMILY_NAME:
             raise ValueError(_not_ideogram4(path))
-        scan = (
-            refuse_comfy_quant(path, plain_fp8 = bool(getattr(first_scan, "plain_fp8", False)))
-            if kind == "single_file"
-            else None
+        use_plain_fp8 = (
+            bool(getattr(first_scan, "plain_fp8", False)) if plain_fp8 is None else bool(plain_fp8)
         )
-        if (scan is None) != (first_scan is None):
+        scan = refuse_comfy_quant(path, plain_fp8 = use_plain_fp8) if kind == "single_file" else None
+        if bool(scan and scan.layers) != bool(first_scan and first_scan.layers):
             raise ValueError(_ideogram4_precision_mismatch(path))
         return scan
 

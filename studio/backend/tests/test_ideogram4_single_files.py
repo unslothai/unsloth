@@ -525,10 +525,16 @@ def test_predownload_refuses_bad_second_file_with_zero_extra_hub_requests(monkey
     plain_tensors = {
         k: types.SimpleNamespace(dtype = "BF16", shape = list(v)) for k, v in base_shapes.items()
     }
-    quant_tensors = {
+    marked_tensors = {
         **plain_tensors,
         "layers.0.attention.qkv.weight_scale": types.SimpleNamespace(dtype = "F32", shape = [1]),
         "layers.0.attention.qkv.comfy_quant": types.SimpleNamespace(dtype = "U8", shape = [16]),
+    }
+    quant_tensors = {
+        **marked_tensors,
+        "layers.0.attention.qkv.weight": types.SimpleNamespace(
+            dtype = "F8_E4M3", shape = list(base_shapes["layers.0.attention.qkv.weight"])
+        ),
     }
     foreign_tensors = {
         **plain_tensors,
@@ -574,6 +580,13 @@ def test_predownload_refuses_bad_second_file_with_zero_extra_hub_requests(monkey
     reason, calls = run_hub_case(quant_tensors, quant_tensors)
     assert reason is None and calls == [first_name, second_name]
 
+    reason, calls = run_hub_case(marked_tensors, plain_tensors)
+    assert reason is None and calls == [first_name, second_name]
+
+    reason, calls = run_hub_case(marked_tensors, quant_tensors)
+    assert reason and "stored in different ways" in reason
+    assert calls == [first_name, second_name]
+
     reason, _ = run_hub_case(plain_tensors, foreign_tensors)
     assert reason is not None
 
@@ -591,6 +604,7 @@ def test_predownload_refuses_bad_second_file_with_zero_extra_hub_requests(monkey
     plain_state = {k: torch.zeros(1, dtype = torch.bfloat16) for k in base_shapes}
     quant_state = {
         **plain_state,
+        "layers.0.attention.qkv.weight": torch.zeros((4, 4), dtype = torch.float8_e4m3fn),
         "layers.0.attention.qkv.weight_scale": torch.ones(1),
         "layers.0.attention.qkv.comfy_quant": shared._mark(format = "float8_e4m3fn"),
     }
@@ -689,3 +703,75 @@ def test_second_file_pinned_in_load_and_memory_plan(tiny, reference, tmp_path, m
         assert np.array_equal(np.asarray(out["images"][0]).astype(int), reference)
     finally:
         backend.unload()
+
+
+@pytest.mark.parametrize("marked_first", [True, False])
+def test_marked_bf16_pairs_with_clean_bf16_and_refuses_quantized(
+    tiny, reference, tmp_path, marked_first
+):
+    import numpy as np
+    import shutil
+    from core.inference import diffusion_comfy_quant as cq
+
+    fam4 = fams.detect_family("", override = "ideogram-4")
+    pair_dir = tmp_path / ("marked_first" if marked_first else "clean_first")
+    pair_dir.mkdir()
+    first = pair_dir / "ideogram4_pair.safetensors"
+    second = pair_dir / "ideogram4_unconditional_pair.safetensors"
+    src_first = (
+        tiny
+        / "files"
+        / ("marked" if marked_first else "bf16")
+        / ("ideogram4_marked.safetensors" if marked_first else "ideogram4_bf16.safetensors")
+    )
+    src_second = (
+        tiny
+        / "files"
+        / ("bf16" if marked_first else "marked")
+        / (
+            "ideogram4_unconditional_bf16.safetensors"
+            if marked_first
+            else "ideogram4_unconditional_marked.safetensors"
+        )
+    )
+    shutil.copy(src_first, first)
+    shutil.copy(src_second, second)
+    assert d._second_file_refusal(fam4, str(pair_dir), first.name, None, None) is None
+    image, family = _draw(
+        pair_dir,
+        gguf_filename = first.name,
+        base_repo = str(tiny / "base"),
+        family_override = "ideogram-4",
+    )
+    assert family == "ideogram-4"
+    assert np.array_equal(image, reference)
+
+    mismatch_dir = tmp_path / ("marked_vs_fp8" if marked_first else "fp8_vs_marked")
+    mismatch_dir.mkdir()
+    m_first = mismatch_dir / "ideogram4_mix.safetensors"
+    m_second = mismatch_dir / "ideogram4_unconditional_mix.safetensors"
+    shutil.copy(
+        tiny
+        / "files"
+        / ("marked" if marked_first else "fp8_scaled")
+        / ("ideogram4_marked.safetensors" if marked_first else "ideogram4_fp8_scaled.safetensors"),
+        m_first,
+    )
+    shutil.copy(
+        tiny
+        / "files"
+        / ("fp8_scaled" if marked_first else "marked")
+        / (
+            "ideogram4_unconditional_fp8_scaled.safetensors"
+            if marked_first
+            else "ideogram4_unconditional_marked.safetensors"
+        ),
+        m_second,
+    )
+    refusal = d._second_file_refusal(fam4, str(mismatch_dir), m_first.name, None, None)
+    assert refusal is not None and "different ways" in refusal
+    first_scan = cq.refuse_comfy_quant(str(m_first), plain_fp8 = True)
+    with pytest.raises(ValueError, match = "different ways"):
+        d.DiffusionBackend._ideogram4_second_scan(
+            str(m_second), first_scan, "single_file", plain_fp8 = True
+        )
