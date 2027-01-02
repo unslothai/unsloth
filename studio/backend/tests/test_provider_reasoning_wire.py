@@ -357,6 +357,5 @@ def test_every_mistral_model_the_snapshot_gives_an_effort_ladder_is_on_the_wire_
     for model, efforts in sorted(snapshot.items()):
         spec = ep_mod._mistral_thinking_spec(model)
         assert spec.style != "disabled", f"{model} is offered a ladder but sends nothing"
-        # Only the overlap with CATALOG_REASONING_WIRE.mistral is selectable.
-        for effort in set(efforts) & set(spec.efforts):
+        for effort in efforts if spec.style == "reasoning_effort" else ():
             assert _body("mistral", model, reasoning_effort = effort)["reasoning_effort"] == effort

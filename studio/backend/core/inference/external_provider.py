@@ -918,7 +918,7 @@ _MISTRAL_THINKING_SPECS = (
         style = "prompt_mode",
     ),
     _MistralThinkingSpec(
-        # Must mirror catalog reasoning ids or the Thinking control renders dead; zai-glm-5-2 is a partner.
+        # Must mirror catalog reasoning ids or the Thinking control renders dead.
         models = (
             "mistral-small-latest",
             "mistral-small-2603",
@@ -926,7 +926,6 @@ _MISTRAL_THINKING_SPECS = (
             "mistral-medium-2604",
             "mistral-medium-3-5",
             "mistral-vibe-cli-latest",
-            "zai-glm-5-2",
         ),
         style = "reasoning_effort",
         efforts = ("none", "high"),
@@ -949,7 +948,7 @@ _MISTRAL_THINKING_SPECS = (
         efforts = ("low", "high", "max"),
     ),
     _MistralThinkingSpec(
-        models = ("deepseek-v4-1-flash-1017",),
+        models = ("deepseek-v4-1-flash-1017", "zai-glm-5-2"),
         style = "reasoning_effort",
         efforts = ("none", "low", "high", "max"),
     ),
