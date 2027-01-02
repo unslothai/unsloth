@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import time
 
 import pytest
@@ -120,6 +121,70 @@ def _gallery_pngs(
             return files
         time.sleep(0.02)
     raise AssertionError(f"gallery never reached {count} PNGs: {sorted(gallery.iterdir())}")
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gpt-image-1", "gpt-image-2.5-sunburst", "openai/gpt-image-2.6-flare", "chatgpt-image-latest"],
+)
+def test_a_gpt_image_name_is_answered_with_the_bytes(client, gallery, model):
+    reply = _post(client, model = model, n = 2)
+    assert reply.status_code == 200
+    data = reply.json()["data"]
+    assert len(data) == 2 and all(set(item) == {"b64_json"} for item in data)
+    assert {base64.b64decode(item["b64_json"]) for item in data} == {
+        png.read_bytes() for png in _gallery_pngs(gallery, 2)
+    }
+
+
+def test_other_names_and_an_asked_format_keep_the_link(client):
+    gpt = "gpt-image-2"
+    assert set(_post(client, model = gpt, response_format = None).json()["data"][0]) == {"b64_json"}
+    assert set(_post(client, model = gpt, response_format = "url").json()["data"][0]) == {"url"}
+    for other in ("dall-e-3", "other/gpt-image-2", "gpt-image", "unsloth/Z-Image-Turbo-GGUF", None):
+        assert set(_post(client, model = other).json()["data"][0]) == {"url"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"model": "dall-e-3", "n": 1, "size": "512x512", "response_format": "b64_json"},
+        {"model": "unsloth/Z-Image-Turbo-GGUF", "response_format": "b64_json"},
+        {"model": "gpt-image-1.5", "n": 1, "size": "auto", "quality": "high", "moderation": "low"},
+    ],
+    ids = ["Open WebUI", "a local name", "SillyTavern"],
+)
+def test_what_other_programs_send_is_answered_with_what_they_read(client, body):
+    reply = _post(client, **body)
+    assert reply.headers["content-type"].startswith("application/json")
+    assert base64.b64decode(reply.json()["data"][0]["b64_json"]).startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("asked, sent", [({}, "PNG"), ({"output_format": "jpeg"}, "JPEG")])
+def test_a_streamed_image_arrives_as_the_completed_event(client, gallery, asked, sent):
+    reply = _post(client, model = "gpt-image-2", stream = True, n = 2, **asked)
+    assert reply.status_code == 200
+    assert reply.headers["content-type"].startswith("text/event-stream")
+    events = [json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: ")]
+    assert [e["type"] for e in events] == ["image_generation.completed"] * 2
+    for event in events:
+        with Image.open(io.BytesIO(base64.b64decode(event["b64_json"]))) as image:
+            assert image.format == sent == event["output_format"].upper()
+            assert event["size"] == f"{image.width}x{image.height}"
+    _gallery_pngs(gallery, 2)
+
+
+def test_a_client_that_saves_only_partial_images_gets_the_picture(client):
+    reply = _post(client, model = "gpt-image-2", stream = True, partial_images = 2)
+    partial, done = (
+        json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: ")
+    )
+    assert partial.pop("partial_image_index") == 0
+    assert (partial.pop("type"), done.pop("type")) == (
+        "image_generation.partial_image",
+        "image_generation.completed",
+    )
+    assert partial == done
 
 
 def test_default_b64_is_the_gallery_png_without_reading_it_back(client, gallery, monkeypatch):

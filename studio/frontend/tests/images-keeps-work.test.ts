@@ -51,7 +51,7 @@ test("a restored ControlNet the loaded model does not offer is not sent", () => 
 test("a size is fitted to a model's limits, never to the lack of a model", () => {
   const page = readSrc(PAGE);
   assert.match(page, /const limitsKey =\s*external \|\| status\?\.loaded \? `[^`]+` : null;/);
-  assert.match(page, /if \(limitsKey !== null && limitsKey !== fittedLimits\) \{/);
+  assert.match(page, /const refit = limitsKey !== null && limitsKey !== fittedLimits;/);
   assert.deepEqual(fitSize(1024, 1024, DEFAULT_SIZE_LIMITS), { width: 1024, height: 1024 });
 });
 

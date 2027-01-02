@@ -22,6 +22,7 @@ from typing import Any, Optional
 from core.inference import gallery_flags, image_sources, png_encode, temporary_media
 from loggers import get_logger
 from utils.account_context import is_owner_context
+from utils.image_files import has_transparency
 from utils.paths import ensure_account_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -337,6 +338,11 @@ def image_path(image_id: str) -> Optional[Path]:
     return path if path.is_file() else None
 
 
+def png_b64(image: Any, meta: dict[str, Any]) -> str:
+    """The bytes that save() writes, for an answer that needs no gallery."""
+    return base64.b64encode(_png_bytes(image, _recipe(meta))).decode("ascii")
+
+
 def image_b64(image_id: str) -> Optional[str]:
     path = image_path(image_id)
     if path is None:
@@ -430,7 +436,7 @@ def thumbnail(path: Path, size: int) -> bytes:
     with Image.open(path) as im:
         im.thumbnail((size, size), Image.LANCZOS)
         if im.mode not in ("RGB", "RGBA"):
-            im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
+            im = im.convert("RGBA" if has_transparency(im) else "RGB")
         buf = io.BytesIO()
         im.save(buf, format = "WEBP", quality = 85, method = 4)
     return buf.getvalue()

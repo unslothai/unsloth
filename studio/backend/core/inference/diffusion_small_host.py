@@ -206,6 +206,10 @@ def spill_bytes_for(numels: list) -> int:
 _ST_DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32"}
 
 
+def dtype_of_tag(tag: str) -> str:
+    return _ST_DTYPES.get(str(tag), str(tag).lower())
+
+
 def _safetensors_bytes_by_dtype(path: Path, keep: tuple[str, ...] = ()) -> dict[str, int]:
     return _header_sizes(path, keep)[0]
 
@@ -224,7 +228,7 @@ def _header_sizes(path: Path, keep: tuple[str, ...] = ()) -> tuple[dict[str, int
             continue
         try:
             start, end = meta["data_offsets"]
-            key = _ST_DTYPES.get(str(meta.get("dtype")), str(meta.get("dtype")).lower())
+            key = dtype_of_tag(meta.get("dtype"))
             out[key] = out.get(key, 0) + int(end) - int(start)
             if keep and any(f".{k}." in f".{name}." for k in keep):
                 out["kept"] = out.get("kept", 0) + int(end) - int(start)

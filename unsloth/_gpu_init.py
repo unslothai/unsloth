@@ -388,6 +388,12 @@ except ModuleNotFoundError:
 except:
     raise
 
+# Before anything compiles: compiled code is made again when the thread count changes.
+from ._cpu_thread_limit import keep_torch_within_the_cpu_limit
+
+keep_torch_within_the_cpu_limit()
+del keep_torch_within_the_cpu_limit
+
 try:
     from .import_fixes import fix_torch_compiler_disable_unless_decode
     fix_torch_compiler_disable_unless_decode()
@@ -631,6 +637,10 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256.
 fix_rocm_wide_head_sdpa()
 fix_rocm_flash_backward_layout()
+from ._slow_half import float32_products_on_gtx16
+
+# Before the attention patch, which also takes the cards found here.
+float32_products_on_gtx16()
 from ._gtx10_attention import attend_in_float32_on_gtx10
 
 attend_in_float32_on_gtx10()

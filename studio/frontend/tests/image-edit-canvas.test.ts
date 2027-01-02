@@ -6,6 +6,7 @@ import test from "node:test";
 import { pause } from "../src/components/file-viewer/file-text.ts";
 import * as geometry from "../src/features/images/edit-bar/edit-geometry.ts";
 import * as imageFit from "../src/lib/image-fit.ts";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type FakeBlob = { type: string; quality?: number; size: number };
@@ -13,6 +14,7 @@ type Drawn = { picture: unknown; redrawn: boolean };
 type Tools = {
   toPng: (canvas: unknown) => Promise<string>;
   toDataUrl: (canvas: unknown) => Promise<string>;
+  vanishesOnWhite: (picture: unknown) => boolean;
   flattened: (picture: unknown) => unknown;
   onWhite: (picture: unknown) => unknown;
   erasedFrom: (picture: unknown, edited: unknown, strokes: object[]) => Promise<Drawn>;
@@ -106,4 +108,19 @@ test("a light logo without a background goes on black, a dark one and marks stay
     assert.equal(await first(() => tools.flattened(canvas())), backdrop);
     assert.equal(await first(() => tools.onWhite(canvas())), "#fff");
   }
+});
+
+test("a JPEG gets black behind a cut-out only where white would hide it", () => {
+  for (const [pixel, hidden] of [
+    [[255, 255, 255, 255], true],
+    [[250, 244, 236, 60], true],
+    [[215, 210, 205, 255], false],
+    [[20, 20, 20, 255], false],
+    [[255, 255, 255, 0], false],
+  ] as const) {
+    const { tools, canvas } = page(undefined, undefined, [...pixel]);
+    assert.equal(tools.vanishesOnWhite(canvas()), hidden, String(pixel));
+  }
+  const src = readSrc("features/images/images-page.tsx");
+  assert.match(src, /original\[25\] === 6 && vanishesOnWhite\(el\) \? "#000000" : "#ffffff"/);
 });

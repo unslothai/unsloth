@@ -379,6 +379,14 @@ def _dspark_auto_build_gate_open(request):
 
 
 @pytest.fixture(autouse = True)
+def _no_windows_driver_answer_left_by_another_test():
+    module = sys.modules.get("core.inference.llama_cpp")
+    answers = getattr(getattr(module, "LlamaCppBackend", None), "_SYSMEM_FALLBACK_RISK", None)
+    if answers:
+        answers.clear()
+
+
+@pytest.fixture(autouse = True)
 def _no_compile_answer_left_by_another_test():
     """Cached per process: a test posing as Windows would answer for all later ones."""
     module = sys.modules.get("core.inference.diffusion_speed")
@@ -592,7 +600,20 @@ def _forget_multigpu_card_names():
 
 
 @pytest.fixture(autouse = True)
-def _forget_hub_unreachable_verdict():
+def _forget_hub_unreachable_verdict(monkeypatch):
+    reach = sys.modules.get("core.inference.hub_reachability")
+    if reach is not None:
+        # clear() alone does not stop a thread that an earlier test left running.
+        older = set(threading.enumerate()) - {threading.current_thread()}
+        note = reach.note_hub_failure
+
+        def _note_hub_failure(exc, at = None):
+            if threading.current_thread() in older:
+                return reach.connection_failed(exc)
+            return note(exc, at)
+
+        monkeypatch.setattr(reach, "note_hub_failure", _note_hub_failure)
+
     def _forget():
         reach = sys.modules.get("core.inference.hub_reachability")
         if reach is not None:

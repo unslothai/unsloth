@@ -63,6 +63,8 @@ class _Hub:
         self.fetched: dict[tuple[str, str], int] = {}
         self.gated: set[str] = set()
         self.xet: dict[str, str] = {}
+        self.ranges = False
+        self.digests = True
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -88,7 +90,9 @@ class _Hub:
             def _entry(self, path, data):
                 lfs = {"sha256": _sha(data), "oid": _sha(data), "size": len(data), "pointerSize": 1}
                 entry = {"type": "file", "path": path, "oid": "0" * 40, "size": len(data)}
-                return {**entry, "lfs": lfs} if len(data) > 1000 else entry
+                if _sha(data) in hub.xet:
+                    entry["xetHash"] = hub.xet[_sha(data)]
+                return {**entry, "lfs": lfs} if hub.digests and len(data) > 1000 else entry
 
             def do_GET(self):
                 parts = unquote(urlsplit(self.path).path).split("/")
@@ -113,12 +117,18 @@ class _Hub:
                 data = hub.files.get(repo, {}).get(name)
                 if data is None:
                     return self._json({}, 404, X_Error_Code = "EntryNotFound")
-                self.send_response(200)
+                wanted = self.headers.get("Range") if hub.ranges else None
+                self.send_response(206 if wanted else 200)
                 self.send_header("X-Repo-Commit", REV[repo])
                 self.send_header("ETag", f'"{_sha(data)}"')
                 if _sha(data) in hub.xet:
                     self.send_header("X-Xet-Hash", hub.xet[_sha(data)])
                     self.send_header("X-Xet-Refresh-Route", f"{hub.url}/xet")
+                if wanted:
+                    start, _, end = wanted.removeprefix("bytes=").partition("-")
+                    total, end = len(data), int(end or len(data) - 1)
+                    data = data[int(start) : end + 1]
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 if self.command == "GET":
@@ -174,6 +184,7 @@ def _download(
     ok = True,
     xet = False,
     free = None,
+    no_store = False,
 ):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "HUGGING", "UNSLOTH_"))}
     env.update(
@@ -181,6 +192,7 @@ def _download(
         HF_HOME = str(tmp_path / "home"),
         HF_HUB_CACHE = str(tmp_path / "hub"),
         HF_HUB_DISABLE_XET = "0" if xet else "1",
+        HF_HUB_DISABLE_SHARED_BLOBS = "1" if no_store else "0",
         HF_HUB_DISABLE_TELEMETRY = "1",
         UNSLOTH_STUDIO_HOME = str(tmp_path / "studio"),
         NO_PROXY = "127.0.0.1",
@@ -425,3 +437,125 @@ def test_the_read_shows_as_progress(monkeypatch, tmp_path):
     assert snapshot_progress._bytes_checked(registry, "k") == 0
     download_heartbeat.HeartbeatWriter(download_heartbeat.checked_path(77)).add(5)
     assert snapshot_progress._bytes_checked(registry, "k") == 5
+
+
+@pytest.fixture
+def window(tmp_path, hub, monkeypatch):
+    """The server beside the downloads of this file: one cache, one Hub, no symlinks."""
+    from huggingface_hub import constants, file_download
+    from hub.utils import state_dir
+    from utils import hf_cache_settings
+
+    root = tmp_path / "hub"
+    root.mkdir()
+    monkeypatch.setattr(constants, "ENDPOINT", hub.url)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(root))
+    monkeypatch.setattr(file_download, "are_symlinks_supported", lambda *_: False)
+    monkeypatch.setattr(shared_files, "_hub_caches", lambda root: [root])
+    monkeypatch.setattr(shared_files, "_hub_files", {})
+    monkeypatch.setattr(shared_files, "_WINDOW_WAIT_SECONDS", 60)
+    state = tmp_path / "window-state"
+    state.mkdir()
+    monkeypatch.setattr(state_dir, "state_root", lambda create = False: state)
+    size = sum(map(len, FILES[B].values()))
+    entry = {"repo_id": B, "files": list(FILES[B]), "bytes": size, "checkpoint": True}
+    return SimpleNamespace(plan = {"entries": [entry], "total_bytes": size}, size = size, root = root)
+
+
+def test_the_window_names_what_the_download_fetches(tmp_path, hub, window):
+    assert shared_files.less_shared_files(window.plan) == window.plan
+    _download(tmp_path, hub, A)
+    plan = shared_files.less_shared_files(window.plan, "")
+    whole = shared_files.shared_repo_bytes(B)
+    _download(tmp_path, hub, B)
+    fetched = sum(n for (repo, _name), n in hub.fetched.items() if repo == B)
+    assert plan["total_bytes"] == plan["entries"][0]["bytes"] == fetched
+    assert whole == (len(ENCODER) + len(VAE), fetched)
+    assert plan["entries"][0]["shared_bytes"] == window.size - fetched == len(ENCODER) + len(VAE)
+    # Now it has the files itself, and a plan leaves those out before.
+    assert shared_files.less_shared_files(window.plan) == window.plan
+
+
+@pytest.mark.parametrize("known, linked", [("f" * 64, True), (None, False)])
+def test_an_older_file_of_the_model_with_the_same_size(tmp_path, hub, window, known, linked):
+    from hub.utils import snapshot_reuse
+
+    _download(tmp_path, hub, A)
+    name, commit = "vae/vae.safetensors", "9" * 40
+    old = window.root / f"models--{B.replace('/', '--')}" / "snapshots" / commit / name
+    old.parent.mkdir(parents = True)
+    old.write_bytes(bytes(len(VAE)))
+    if known:
+        snapshot_reuse._remember_digests({f"hub|{B}|{commit}|{name}": known})
+    shared = shared_files.less_shared_files(window.plan)["entries"][0]["shared_bytes"]
+    assert shared == len(ENCODER) + (len(VAE) if linked else 0)
+
+
+def test_a_file_that_is_shared_whole_is_still_a_download(tmp_path, hub, window):
+    _download(tmp_path, hub, A)
+    entry = {"repo_id": B, "files": ["vae/vae.safetensors"], "bytes": len(VAE)}
+    plan = shared_files.less_shared_files({"entries": [entry], "total_bytes": len(VAE)})
+    assert plan["total_bytes"] == 1 and plan["entries"][0]["shared_bytes"] == len(VAE)
+
+
+@pytest.mark.parametrize("why", ["symlinks", "no hard links", "slow", "offline"])
+def test_the_window_names_the_full_size_when_the_file_will_be_fetched(
+    tmp_path, hub, window, monkeypatch, why
+):
+    from huggingface_hub import file_download
+
+    _download(tmp_path, hub, A)
+    if why == "symlinks":
+        monkeypatch.setattr(file_download, "are_symlinks_supported", lambda *_: True)
+    elif why == "no hard links":
+
+        def refused(*_args, **_kwargs):
+            raise OSError("no hard links here")
+
+        monkeypatch.setattr(os, "link", refused)
+    elif why == "slow":
+        hold = threading.Event()
+        monkeypatch.setattr(shared_files, "_WINDOW_WAIT_SECONDS", 0.2)
+        monkeypatch.setattr(shared_files, "files_to_share", lambda _root: hold.wait(20) and {})
+    else:
+        hub.server.shutdown()
+        hub.server.server_close()
+    assert shared_files.less_shared_files(window.plan) == window.plan
+    if why == "slow":
+        hold.set()
+
+
+def test_the_hub_is_asked_once_for_the_next_windows(tmp_path, hub, window, monkeypatch):
+    from huggingface_hub import HfApi
+
+    _download(tmp_path, hub, A)
+    asked = []
+    real = HfApi.get_paths_info
+    monkeypatch.setattr(
+        HfApi, "get_paths_info", lambda *a, **k: asked.append(a[1]) or real(*a, **k)
+    )
+    first = shared_files.less_shared_files(window.plan)
+    assert asked == [B, A]
+    assert shared_files.less_shared_files(window.plan) == first
+    assert asked == [B, A]
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_damaged_file_never_starts_a_download_that_cannot_fit(
+    tmp_path, hub, window, monkeypatch, damaged
+):
+    _download(tmp_path, hub, A)
+    named = shared_files.less_shared_files(window.plan)["total_bytes"]
+    if damaged:
+        encoder = _snapshot(tmp_path, A) / "text_encoder/model.safetensors"
+        encoder.chmod(0o644)
+        encoder.write_bytes(bytes(len(ENCODER)))
+    free = f"from utils import download_capacity as d\nd.download_free_bytes = lambda _p: {named}\n"
+    monkeypatch.setitem(
+        globals(), "_WORKER", _WORKER.replace("from hub.workers", free + "from hub.workers", 1)
+    )
+    said = _download(tmp_path, hub, B, ok = not damaged)
+    fetched = sum(n for (repo, _name), n in hub.fetched.items() if repo == B)
+    assert fetched == (0 if damaged else named)
+    assert ("Not enough disk space" in said) is damaged

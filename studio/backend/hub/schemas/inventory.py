@@ -89,9 +89,9 @@ class GgufVariantDetail(BaseModel):
     download_remaining_bytes: Optional[int] = Field(
         None,
         description = (
-            "Bytes a resume still has to fetch: the total minus what is already on disk "
-            "and reusable. Set only on a partial variant; null when not partial or when "
-            "the plan cannot be resolved."
+            "Bytes still to fetch: the total minus what is already on disk and reusable. "
+            "Set on a partial variant, and on one that shares files with another model on "
+            "this PC; null otherwise or when the plan cannot be resolved."
         ),
     )
     downloaded: bool = Field(

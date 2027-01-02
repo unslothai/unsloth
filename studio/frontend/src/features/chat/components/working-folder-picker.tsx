@@ -18,11 +18,11 @@ import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { GitBranchIcon } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { getProjectFolderAccess } from "../api/chat-api";
 import {
   type WorkingFolderSelection,
   useDesktopFolderPick,
 } from "../hooks/use-desktop-folder-pick";
+import { useServerFolderPick } from "../hooks/use-server-folder-pick";
 import { folderName } from "../lib/folder-path";
 
 const FolderBrowser = lazy(() =>
@@ -30,30 +30,6 @@ const FolderBrowser = lazy(() =>
     "@/features/model-picker/components/model-selector/folder-browser"
   ).then((module) => ({ default: module.FolderBrowser })),
 );
-
-let serverPickAllowed: Promise<boolean> | null = null;
-
-function useServerFolderPick(enabled: boolean): boolean {
-  const [allowed, setAllowed] = useState(false);
-  useEffect(() => {
-    if (!enabled) return;
-    let live = true;
-    serverPickAllowed ??= getProjectFolderAccess().then(
-      (access) => access.serverPath,
-      () => {
-        serverPickAllowed = null;
-        return false;
-      },
-    );
-    void serverPickAllowed.then((value) => {
-      if (live) setAllowed(value);
-    });
-    return () => {
-      live = false;
-    };
-  }, [enabled]);
-  return enabled && allowed;
-}
 
 export type WorkingFolderDetail = {
   path?: string | null;

@@ -128,6 +128,20 @@ def test_mlx_streams_a_hub_dataset(tmp_path):
     assert any("Streaming dataset" in s for s in events.statuses())
 
 
+def test_mlx_streams_a_local_dataset(tmp_path):
+    rows = _rows(tmp_path)
+    evals = tmp_path / "eval.jsonl"
+    evals.write_bytes(rows.read_bytes())
+    events, _ = _train(
+        tmp_path,
+        "stream_local",
+        local_eval_datasets = [str(evals)],
+        eval_steps = 0.5,
+        dataset_streaming = True,
+    )
+    assert any("Streaming local files" in s for s in events.statuses())
+
+
 def _chats(tmp_path, cut):
     """10 chats that fit, and `cut` more whose answer starts past the maximum length."""
     path = tmp_path / f"chats_{cut}.jsonl"
@@ -176,3 +190,30 @@ def test_mlx_epochs_count_only_the_chats_that_are_left(tmp_path):
 def test_mlx_fixed_steps_ignore_the_chats_that_were_left_out(tmp_path):
     events, _ = _train_chats(tmp_path, "fixed", 3, max_steps = 4)
     assert [step[:2] for step in _curve(events)] == [(i, 4) for i in range(1, 5)]
+
+
+@pytest.mark.parametrize("masks", [False, True])
+def test_mlx_trains_a_prompt_completion_pair_as_the_chat_it_shows(tmp_path, masks):
+    pairs = [(f"Add {i} and {i}.", f"{i} plus {i} is {2 * i}.") for i in range(8)]
+    files = {
+        "pair": [{"prompt": p, "completion": c} for p, c in pairs],
+        "chat": [
+            {"messages": [{"role": "user", "content": p}, {"role": "assistant", "content": c}]}
+            for p, c in pairs
+        ],
+    }
+    curves = {}
+    for name, rows in files.items():
+        path = tmp_path / f"{name}.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding = "utf-8")
+        events, _ = _train(
+            tmp_path,
+            name,
+            local_datasets = [str(path)],
+            format_type = "auto",
+            train_on_completions = masks,
+            max_steps = 4,
+        )
+        curves[name] = [step[2] for step in _curve(events)]
+    assert len(curves["pair"]) == 4
+    assert curves["pair"] == pytest.approx(curves["chat"], rel = 1e-4)

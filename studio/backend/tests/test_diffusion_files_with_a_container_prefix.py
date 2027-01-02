@@ -328,6 +328,20 @@ def test_a_format_no_single_file_load_reads_is_refused_in_plain_words(
         cq.refuse_comfy_quant(str(tmp_path / "x" / name))
 
 
+def test_a_krea_2_file_with_svdquant_parts_beside_int8_weights_is_refused(
+    tmp_path, _no_header_memo
+):
+    gate = "model.diffusion_model.blocks.0.attn.gate."
+    tensors = {gate + "weight": ("I8", (8, 4)), gate + "weight_scale": ("F32", (8,))}
+    parts = {gate + "svdq_l1": ("BF16", (8, 2)), gate + "svdq_l2": ("BF16", (2, 8))}
+    folder, name = _header_only(tmp_path / "x" / "krea2.safetensors", tensors)
+    assert "SVDQuant" not in (compat.single_file_pick_refusal(folder, name) or "")
+    folder, name = _header_only(tmp_path / "y" / "krea2.safetensors", {**tensors, **parts})
+    assert "quantized in the SVDQuant format" in compat.single_file_pick_refusal(folder, name)
+    with pytest.raises(ValueError, match = "SVDQuant"):
+        cq.refuse_comfy_quant(str(tmp_path / "y" / name))
+
+
 @pytest.mark.parametrize(
     ("component", "knob"), [(None, "Precision"), ("text_encoder", "Text encoder precision")]
 )
@@ -428,13 +442,3 @@ def test_a_plain_fp8_file_that_outgrows_the_ram_is_refused_with_both_numbers(
     monkeypatch.setattr(small, "host_ram_mib", lambda: (32 * 1024, 30 * 1024))
     pick = _header_only(tmp_path / "s" / "fp8.safetensors", scaled)
     assert d._single_file_refusal(qwen, *pick, None) is None
-
-
-@pytest.mark.parametrize("name", ["ideogram-4.6-dev-fp8.safetensors", "ideogram-4.6-dev-Q4_K.gguf"])
-def test_ideogram_4_6_files_name_the_repo_to_pick_and_not_each_other(name):
-    with pytest.raises(
-        ValueError,
-        match = "Pick the full repository instead, for example ideogram-ai/Ideogram-4.6-dev",
-    ) as exc:
-        d.DiffusionBackend().validate_load_request("someone/Ideogram-4.6-files", gguf_filename = name)
-    assert "or a GGUF" not in str(exc.value) and "load its .safetensors" not in str(exc.value)

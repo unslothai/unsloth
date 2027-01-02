@@ -174,8 +174,15 @@ class _Files:
 class _Writer:
     """The header goes in front, so `header` bytes are left there; the format allows unused ones to stay blank."""
 
-    def __init__(self, folder, variant, header):
+    def __init__(
+        self,
+        folder,
+        variant,
+        header,
+        limit = None,
+    ):
         self.folder, self.variant, self.left = folder, variant, header
+        self.limit = min(limit or SHARD_BYTES, SHARD_BYTES)
         self.file, self.total, self.parts = None, 0, []
         os.makedirs(folder, exist_ok = True)
 
@@ -210,7 +217,7 @@ class _Writer:
             self.file.write(chunk)
 
     def _begin(self, name, size, dtype, shape):
-        if self.file is not None and self.size and self.size + size > SHARD_BYTES:
+        if self.file is not None and self.size and self.size + size > self.limit:
             self.flush()
         if self.file is None:
             path = os.path.join(self.folder, f"unfinished-{len(self.parts)}.safetensors")
@@ -839,6 +846,7 @@ def export(
     trust_remote_code = False,
     variant = "",
     folder_is_temporary = False,
+    max_shard_size = None,
 ):
     """Quantizes `folder` into `out`; returns how many layers `keep_lora` changed. `CannotStream`: nothing written."""
     import torch
@@ -897,7 +905,7 @@ def export(
     print(f"Unsloth: quantizing {len(todo)} layers one at a time from the files.", flush = True)
 
     header = _header_bytes(files, taken, todo)
-    writer, done, kept, on_cpu, full = _Writer(out, variant, header), set(), 0, 0, 0
+    writer, done, kept, on_cpu, full = _Writer(out, variant, header, max_shard_size), set(), 0, 0, 0
     left, reading, freed = _bytes_left(files, taken) if folder_is_temporary else {}, None, 0
     try:
         with torch.no_grad():

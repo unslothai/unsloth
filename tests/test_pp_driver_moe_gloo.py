@@ -83,8 +83,9 @@ def test_pp2_moe_dpo_compiles_every_layer_of_long_runs_only(tmp_path):
         assert log.count("without torch.compile") == (not compiled[0])
         return compiled[0]
 
+    long = 2500  # four layers of DPO
     assert not run("short", 60)
-    assert run("long", 150)
+    assert run("long", long)
     saved = dict(resume = str(tmp_path / "long_run" / "checkpoint-2"))
-    assert not run("resumed", 151, **saved)
-    assert run("resumed_long", 152, **saved)
+    assert not run("resumed", long + 1, **saved)
+    assert run("resumed_long", long + 2, **saved)

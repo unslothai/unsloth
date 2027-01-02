@@ -905,6 +905,8 @@ def test_load_state_dict_tracks_dtensor_state_on_host():
 
 def test_pinned_state_asks_for_exact_pinned_blocks(monkeypatch):
     # Asked once, before the first pinned buffer; never for pageable state.
+    # A set limit: on a full CI runner the free RAM would allow no pinned buffer.
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
     module = _module()
     calls = []
     fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")

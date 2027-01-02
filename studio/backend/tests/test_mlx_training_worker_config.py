@@ -542,6 +542,40 @@ def test_activate_transformers_version_or_warn_silent_on_success(monkeypatch):
     assert warnings_logged == [], "should not warn when activation succeeds"
 
 
+@pytest.mark.parametrize(
+    "overrides, kept",
+    [
+        ({}, ["text"]),
+        ({"train_on_completions": False}, ["text"]),
+        ({"dataset_final_format": "raw_text"}, ["text"]),
+        ({"is_vlm": True}, ["text", "prompt", "completion"]),
+    ],
+)
+def test_mlx_trainer_gets_the_text_without_the_pair_beside_it(overrides, kept):
+    from datasets import Dataset
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
+    block = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "not is_vlm"
+        and "without_columns_read_before_text(" in ast.unparse(node)
+    )
+    rows = Dataset.from_dict({"text": ["shown"], "prompt": ["Hi"], "completion": ["Hello!"]})
+    namespace = {
+        "config": {"train_on_completions": overrides.get("train_on_completions", True)},
+        "format_type": "auto",
+        "dataset_final_format": overrides.get("dataset_final_format", "chatml_conversations"),
+        "is_vlm": overrides.get("is_vlm", False),
+        "dataset": rows,
+        "eval_dataset": rows,
+    }
+    exec(compile(ast.Module(body = [block], type_ignores = []), "<pair>", "exec"), namespace)
+    assert namespace["dataset"].column_names == kept
+    assert namespace["eval_dataset"].column_names == kept
+
+
 def _masking_block():
     """The whole `if train_on_completions ...:` block from _run_mlx_training."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))

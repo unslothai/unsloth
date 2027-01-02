@@ -13,6 +13,8 @@ from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 
+from kernel_copy import load_kernel_copy  # noqa: E402
+
 _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 
@@ -40,6 +42,11 @@ needs_compiled_blocks = pytest.mark.skipif(
 
 def _load(name = "_block_compile"):
     # By file path: importing the unsloth package needs an accelerator.
+    if name == "_gdn_op":
+        mod = sys.modules[f"_u{name}"] = load_kernel_copy(
+            os.path.join(_DIR, f"{name}.py"), f"_u{name}"
+        )
+        return mod
     spec = importlib.util.spec_from_file_location(f"_u{name}", os.path.join(_DIR, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -2688,6 +2695,7 @@ def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
 
 
 def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
+    pytest.importorskip("triton")
     M = _load()
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -3566,10 +3574,11 @@ def test_gdn_op_name_pins_its_fake_meta():
     g = torch.empty(2, 64, 16, device = "meta")
     A = [tuple(shape) for shape, _ in M._chunk_meta(q, q, v, g)][-1]
     published = {
-        "unsloth::qwen3_5_gdn_chunk": (2, 64, 4, 64),
-        "unsloth::qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
+        "qwen3_5_gdn_chunk": (2, 64, 4, 64),
+        "qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
     }
-    assert published[M._gdn_chunk._qualname] == A, (M._gdn_chunk._qualname, A)
+    name = M._gdn_chunk._qualname.split("::")[1]
+    assert published[name] == A, (name, A)
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "fla kernels need a GPU")
@@ -3691,7 +3700,7 @@ def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
     # Trainer gc.freeze()s the heap before routing, and gc.get_referrers skips frozen objects.
     import gc
 
-    if gc.get_freeze_count():
+    if gc.get_freeze_count() > 2048:
         pytest.skip("the heap is already frozen")
     M = _load()
     chunk = types.ModuleType("fake_frozen.fla.ops.gated_delta_rule.chunk")
@@ -3703,7 +3712,7 @@ def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
     gc.freeze()
     try:
         assert M._route_fla_kernel() >= 1
-        assert gc.get_freeze_count() > 0
+        assert gc.get_freeze_count() > 2048
     finally:
         gc.unfreeze()
     assert getattr(modeling.torch_chunk_gated_delta_rule, "_unsloth_block_adapter", False)

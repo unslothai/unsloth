@@ -94,7 +94,7 @@ test("while a render runs the page offers Queue beside Stop, and Generate queues
   assert.match(page, /if \(generateButton\.action === "queue"\) return void handleQueue\(\);/);
   assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*else if /);
   assert.match(page, /queueWaiting,\s*canQueue,\s*computerProblem,/);
-  assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\), modelShown\)/);
+  assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(taken\), modelShown\)/);
   assert.match(page, /const sent = generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\},\s*external \? null : modelShown,?\s*\);/);
 });
 

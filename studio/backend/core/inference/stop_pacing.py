@@ -112,6 +112,13 @@ def paced_check(
     return before_call
 
 
+def stop_if_asked(module: Any) -> None:
+    """For code that runs a module's weights without calling the module, which skips its hooks."""
+    for hook in tuple(module._forward_pre_hooks.values()):
+        if getattr(hook, "_unsloth_stop", False):
+            hook()
+
+
 @contextlib.contextmanager
 def stop_before_calls(
     modules: Iterable[Any],
@@ -120,6 +127,7 @@ def stop_before_calls(
     long_call_s: Optional[float] = None,
 ):
     before_call = paced_check(check_cancel, record_event, long_call_s)
+    before_call._unsloth_stop = True
     handles: list = []
     for module in modules:
         register = getattr(module, "register_forward_pre_hook", None)

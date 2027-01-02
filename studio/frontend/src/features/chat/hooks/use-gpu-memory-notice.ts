@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { getInferenceStatus } from "../api/chat-api";
 import { isExternalModelId } from "../external-providers";
 import {
+  type PictureCause,
   type SqueezeCause,
   reloadsTheSlowModel,
   watchGpuMemory,
@@ -18,6 +19,12 @@ const DESCRIPTIONS = {
   own: "gpuMemoryNotice.ownDescription",
   left_over: "gpuMemoryNotice.reloadDescription",
 } as const satisfies Record<SqueezeCause, string>;
+
+const PICTURE_DESCRIPTIONS = {
+  other: "gpuMemoryNotice.pictureDescription",
+  own: "gpuMemoryNotice.pictureOwnDescription",
+  no_room: "gpuMemoryNotice.pictureNoRoomDescription",
+} as const satisfies Record<PictureCause, string>;
 
 let reloadModel: (() => void) | null = null;
 
@@ -63,6 +70,13 @@ export function useGpuMemoryNotice(): void {
                     },
                   }
                 : undefined,
+          }),
+        (cause, mib) =>
+          toast.warning(t("gpuMemoryNotice.pictureTitle"), {
+            id: "gpu-memory-pictures",
+            description: t(PICTURE_DESCRIPTIONS[cause], { mib }),
+            duration: 20_000,
+            closeButton: true,
           }),
       ),
     [t],

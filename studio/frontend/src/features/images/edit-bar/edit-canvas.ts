@@ -17,6 +17,7 @@ import {
   cutKey,
   grownArea,
   hasShape,
+  inkLuma,
   isLoop,
   keepClear,
   lightInk,
@@ -100,7 +101,7 @@ export async function originalUrl(blob: Blob, picture: HTMLCanvasElement): Promi
   return kept ? blobToDataUrl(blob) : toDataUrl(picture);
 }
 
-function resized(picture: HTMLCanvasElement, to: { width: number; height: number }): HTMLCanvasElement {
+function resized(picture: HTMLCanvasElement | HTMLImageElement, to: { width: number; height: number }): HTMLCanvasElement {
   const canvas = blankCanvas(to.width, to.height);
   const ctx = context(canvas);
   ctx.imageSmoothingQuality = "high";
@@ -119,7 +120,11 @@ function copyOf(picture: HTMLCanvasElement): [HTMLCanvasElement, CanvasRendering
 export const flattened = (picture: HTMLCanvasElement): HTMLCanvasElement =>
   onBackdrop(picture, lightInk(pixelsOf(resized(picture, probeSize(picture)))) ? "#000" : "#fff");
 
-const probeSize = ({ width, height }: HTMLCanvasElement) =>
+/** A white logo; a light product photo still shows on white. */
+export const vanishesOnWhite = (picture: HTMLCanvasElement | HTMLImageElement): boolean =>
+  inkLuma(pixelsOf(resized(picture, probeSize(picture)))) > 235;
+
+const probeSize = ({ width, height }: { width: number; height: number }) =>
   fitWithinMaxSide(width, height, 256) ?? { width, height };
 
 export const onWhite = (picture: HTMLCanvasElement): HTMLCanvasElement => onBackdrop(picture, "#fff");

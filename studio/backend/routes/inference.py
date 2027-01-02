@@ -101,8 +101,12 @@ from utils.lazy_model import BaseModel
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
-from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
-from utils.models.checkpoints import is_full_finetune_output
+from utils.models.model_config import (
+    _ACTIVE_SIZE_RE,
+    extract_model_total_size_b,
+    gguf_source_name,
+)
+from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,
@@ -201,7 +205,7 @@ from core.inference.tool_stream_exec import TOOL_APPROVAL_FLUSH_DELAY_S
 from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
-from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
+from core.inference.sd_cpp_args import ENGINE_RESTARTS_HINT, LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
@@ -2005,6 +2009,7 @@ try:
         _reserved_flash_attn_state,
         _swa_full_from_args_or_env,
         detect_reasoning_flags,
+        match_drafts_from_whole_vocab,
         paravirtual_normalized_request,
     )
     from core.inference.llama_server_args import (
@@ -2073,6 +2078,7 @@ except ImportError:
         _reserved_flash_attn_state,
         _swa_full_from_args_or_env,
         detect_reasoning_flags,
+        match_drafts_from_whole_vocab,
         paravirtual_normalized_request,
     )
     from core.inference.llama_server_args import (
@@ -4047,6 +4053,7 @@ from models.inference import (
     LoadProgressResponse,
     UnloadResponse,
     InferenceStatusResponse,
+    PictureMemory,
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
@@ -6567,7 +6574,13 @@ class _LlamaUpstream:
         body,
         path: Optional[str] = None,
     ):
-        from core.inference.llama_cpp import with_current_reasoning_budget
+        from core.inference.llama_cpp import (
+            with_cache_of_its_side,
+            with_current_reasoning_budget,
+        )
+
+        if (path or self._path).endswith("/completions"):
+            body = with_cache_of_its_side(self._backend, body)
         if (path or self._path) != "/v1/chat/completions":
             return body
         return with_current_reasoning_budget(self._backend, body)
@@ -7210,13 +7223,16 @@ def _build_tool_action_nudge(
             file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
-    app_notes = mcp_server_notes(tools, compact = compact)
+    # MoE models: gate compact notes on total size, not active size.
+    total_size_b = extract_model_total_size_b(model_name)
+    compact_notes = brief or (total_size_b is not None and total_size_b < 9)
+    app_notes = mcp_server_notes(tools, compact = compact_notes)
     if not (has_web or has_code or has_artifact or has_research or has_skills):
         return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
-        compact = compact,
+        compact = compact_notes,
     )
     if skill_sections is not None and has_skills and skill_tip:
         skill_sections.append(skill_tip)
@@ -16298,6 +16314,7 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
             adapter_cfg = json.load(f)
         if not isinstance(adapter_cfg, dict):
             return load_in_4bit
+        adapter_cfg = with_run_precision(config.path, adapter_cfg)
     except Exception as e:
         logger.warning(f"Could not read adapter_config.json: {e}")
         return load_in_4bit
@@ -27569,8 +27586,12 @@ async def get_api_monitor(
     current_subject: str = Depends(get_current_subject),
     window_seconds: int = 0,
     since: Optional[float] = None,
+    known: Optional[str] = None,
 ):
-    """Return recent OpenAI-compatible API activity for Unsloth."""
+    """Return recent OpenAI-compatible API activity for Unsloth.
+
+    ``known`` is the ``entries_token`` the caller holds; while it matches, ``entries`` is left empty.
+    """
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
         lambda: (
@@ -27596,6 +27617,13 @@ async def get_api_monitor(
         operating_status = "ready"
     else:
         operating_status = "idle"
+    entries = api_monitor.snapshot(include_details = False, subject = current_subject)
+    held = {}
+    if known is not None:
+        token = _hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+        held = {"entries_token": token, "entries_unchanged": token == known}
+        if token == known:
+            entries = []
     return {
         "status": operating_status,
         # The browser clock may differ; the monitor dates snapshots against this.
@@ -27606,7 +27634,8 @@ async def get_api_monitor(
         "queue": queue,
         "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
-        "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
+        "entries": entries,
+        **held,
         **(
             {"activity": api_monitor.activity(current_subject, window_seconds, since)}
             if window_seconds > 0
@@ -28146,6 +28175,11 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                         response.gpu_memory_squeeze_cause = model_slots.in_slot(
                             other, _slot_memory_squeeze_cause
                         )
+                    shown = response.picture_memory
+                    if shown is None or not shown.missing_mib:
+                        pictures = model_slots.in_slot(other, _slot_picture_memory)
+                        if pictures or (shown is None and pictures is not None):
+                            response.picture_memory = PictureMemory(**pictures)
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -28272,6 +28306,10 @@ def _slot_memory_squeezed() -> Optional[bool]:
 
 def _slot_memory_squeeze_cause() -> Optional[str]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
+
+
+def _slot_picture_memory() -> Optional[dict]:
+    return getattr(get_llama_cpp_backend(), "picture_memory", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28470,6 +28508,7 @@ async def _slot_status(current_subject: str):
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
                 gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
+                picture_memory = _slot_picture_memory(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -28950,6 +28989,7 @@ async def _generate_tts_wav(
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
+        base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         gen = lambda: llama_backend.generate_audio_response(
             text = text,
             audio_type = llama_backend._audio_type,
@@ -28967,6 +29007,7 @@ async def _generate_tts_wav(
             cancel_event = _audio_cancel,
             stats_holder = stats_holder,
             audio_options = payload.audio_options,
+            **base_fields,
         )
     else:
         backend = await asyncio.to_thread(get_inference_backend)
@@ -29179,6 +29220,9 @@ async def audio_download_plan(
             request.model_path,
             request.hf_token,
         )
+        from hub.utils.shared_files import less_shared_files
+
+        plan = await asyncio.to_thread(less_shared_files, plan, request.hf_token)
         return DiffusionDownloadPlanResponse(**plan)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from exc
@@ -31102,13 +31146,16 @@ async def openai_audio_transcriptions(
     prompt: Optional[str] = Form(None),
     options: Optional[str] = Form(None),
     device: Optional[Literal["auto", "cpu", "gpu"]] = Form(None),
+    stream: Optional[bool] = Form(None),
     current_subject: str = Depends(get_current_subject),
 ):
     """OpenAI-compatible speech-to-text (POST /v1/audio/transcriptions).
 
     With ``provider_id`` set, the request is proxied to that saved connection.
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
-    selecting the default. ``response_format`` supports ``json``, ``text`` and
+    selecting the default. OpenAI's ``gpt-*transcribe*`` names select the loaded model, else the
+    default. ``stream`` sends OpenAI's events once the text is complete (``whisper-1`` ignores it,
+    as at OpenAI). ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
     and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
     a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
@@ -31122,6 +31169,12 @@ async def openai_audio_transcriptions(
                 f"Unsupported response_format '{response_format}'. "
                 "Use 'json', 'text', 'verbose_json' or 'diarized_json'."
             ),
+        )
+    as_events = stream is True and model != "whisper-1"
+    if as_events and fmt == "verbose_json":
+        _raise_unsupported_openai_parameter(
+            "stream",
+            "A streamed transcription is 'json', 'text' or 'diarized_json', not 'verbose_json'.",
         )
     prompt = prompt.strip() or None if isinstance(prompt, str) else None
     runtime_options = _parse_stt_options(options) if isinstance(options, str) else {}
@@ -31154,12 +31207,16 @@ async def openai_audio_transcriptions(
                 prompt = prompt,
             )
             api_monitor.set_reply(monitor_id, _external_transcript_preview(response))
-        return response
+        return _transcript_events(response) if as_events else response
     from core.inference import audio_inputs, stt_capabilities, stt_details
 
     # OpenAI's whisper-1 placeholder means the default model, not a sidecar id.
     sidecar_model = None if model in (None, "", "whisper-1") else model
-    engine = _stt_engine_for_model(sidecar_model)
+    if sidecar_model and _OPENAI_TRANSCRIBE_NAME.fullmatch(sidecar_model.strip()):
+        prompt, language = _openai_transcribe_hints(await request.form(), prompt, language)
+        sidecar_model, engine = await asyncio.to_thread(_loaded_stt_model)
+    else:
+        engine = _stt_engine_for_model(sidecar_model)
     # A direct call passes the raw Form default.
     granularities = timestamp_granularities if isinstance(timestamp_granularities, list) else []
     if granularities and fmt != "verbose_json":
@@ -31259,14 +31316,15 @@ async def openai_audio_transcriptions(
         api_monitor.set_reply(monitor_id, text)
 
     if fmt == "text":
-        return PlainTextResponse(content = text)
+        response = PlainTextResponse(content = text)
+        return _transcript_events(response) if as_events else response
     _duration = result.get("duration")
     # Not a guess: duration is None only for a clip with no samples.
     duration = float(_duration) if isinstance(_duration, (int, float)) else 0.0
     segments = result.get("segments") or []
     if fmt == "diarized_json":
         labels = {s["id"]: s["label"] for s in result.get("speakers") or ()}
-        return JSONResponse(
+        response = JSONResponse(
             content = {
                 "task": "transcribe",
                 "duration": duration,
@@ -31284,6 +31342,7 @@ async def openai_audio_transcriptions(
                 ],
             }
         )
+        return _transcript_events(response) if as_events else response
     if fmt == "verbose_json":
         content = {"task": "transcribe", "language": detected, "duration": duration, "text": text}
         if segments:
@@ -31311,7 +31370,8 @@ async def openai_audio_transcriptions(
         if result.get("speaker_turns"):
             content["speaker_turns"] = result["speaker_turns"]
         return JSONResponse(content = content)
-    return JSONResponse(content = {"text": text})
+    response = JSONResponse(content = {"text": text})
+    return _transcript_events(response) if as_events else response
 
 
 @router.post("/audio/translations")
@@ -31390,6 +31450,78 @@ async def openai_audio_translations(
             }
         )
     return JSONResponse(content = {"text": text})
+
+
+_OPENAI_TRANSCRIBE_NAME = _re.compile(
+    r"(?:openai/)?gpt-(?:4o-(?:mini-)?)?transcribe(?:-diarize)?(?:-\d{4}-\d{2}-\d{2})?",
+    _re.IGNORECASE,
+)
+
+
+def _loaded_stt_model() -> tuple[Optional[str], Optional[str]]:
+    from core.inference.stt_registry import STT_ENGINES
+    for engine in STT_ENGINES:
+        model = _stt_resident_model(engine)
+        if model and not account_access.resident_hidden(f"stt:{engine}", model):
+            return model, engine
+    return None, None
+
+
+def _openai_transcribe_hints(
+    form, prompt: Optional[str], language: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    from core.inference.stt_capabilities import vocabulary_words_prompt
+
+    def sent(name: str) -> list[str]:
+        values = [*form.getlist(name), *form.getlist(f"{name}[]")]
+        return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+    if sent("include"):
+        _raise_unsupported_openai_parameter(
+            "include", "Local transcription returns no log probabilities. Omit include."
+        )
+    for name in ("known_speaker_names", "known_speaker_references"):
+        if sent(name):
+            _raise_unsupported_openai_parameter(
+                name, f"Local transcription cannot match known speakers. Omit {name}."
+            )
+    keywords = vocabulary_words_prompt(", ".join(sent("keywords")))
+    languages = sent("languages")
+    if not (isinstance(language, str) and language.strip()) and len(languages) == 1:
+        language = languages[0]
+    return " ".join(filter(None, (prompt, keywords))) or None, language
+
+
+def _openai_events(events: list[dict]) -> Response:
+    return Response(
+        "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache"},
+    )
+
+
+def _transcript_events(response: Response) -> Response:
+    segments = []
+    if "json" in (response.media_type or "").lower():
+        try:
+            body = json.loads(response.body)
+            text = body["text"]
+        except (ValueError, KeyError, TypeError):
+            text = None
+        if not isinstance(text, str):
+            # A connection's error sent with status 200 must not look like an empty transcript.
+            return response
+        if isinstance(body.get("segments"), list):
+            segments = [s for s in body["segments"] if isinstance(s, dict)]
+    else:
+        text = _external_transcript_preview(response)
+    return _openai_events(
+        [
+            {"type": "transcript.text.delta", "delta": text},
+            *({**s, "type": "transcript.text.segment"} for s in segments),
+            {"type": "transcript.text.done", "text": text},
+        ]
+    )
 
 
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
@@ -31812,6 +31944,7 @@ def _audio_cpp_runtime_status() -> dict:
 async def stt_status(
     model: Optional[str] = None,
     check_transformers: bool = True,
+    resident_only: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
@@ -31820,6 +31953,7 @@ async def stt_status(
     custom Hugging Face repository beyond the curated defaults.
     ``check_transformers = false`` leaves out the check that imports PyTorch and
     Transformers: Transformers ``available`` is then null, for not checked.
+    ``resident_only`` answers from memory with only what each engine holds.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -31846,6 +31980,24 @@ async def stt_status(
     ggml = stt_ggml_sidecar.get_ggml_stt_sidecar()
     mtmd = stt_mtmd_sidecar.get_mtmd_stt_sidecar()
     audiocpp = stt_audiocpp_sidecar.get_audio_cpp_stt_sidecar()
+    if resident_only:
+        status = {
+            engine: {
+                "loaded_model": holder.loaded_model,
+                "loading": holder.is_loading(),
+                "device": holder.device,
+            }
+            for engine, holder in (
+                ("transformers", sidecar),
+                ("mtmd", mtmd),
+                ("gguf", ggml),
+                ("audiocpp", audiocpp),
+            )
+        }
+        status.update(status["transformers"])
+        if account_access.managed_account():
+            status = await asyncio.to_thread(_account_stt_status, status)
+        return status
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
@@ -40511,6 +40663,7 @@ async def produce_openai_chat_completions(
     normalized_stop = _normalize_stop_sequences(payload.stop)
 
     if using_gguf:
+        gguf_base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         if "audio" in (payload.modalities or ()):
             raise HTTPException(status_code = 400, detail = "The loaded model cannot answer in speech.")
         # Never expose the absolute .gguf path.
@@ -41776,6 +41929,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
+                    **gguf_base_fields,
                     reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
@@ -42753,6 +42907,7 @@ async def produce_openai_chat_completions(
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
                 reasoning_provenance = _gguf_think_prov,
+                **gguf_base_fields,
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,
@@ -45711,6 +45866,8 @@ from core.inference.tools import (
     _NEAR_PATH_SEGMENTS,
     _SNAPSHOT_SKIP_DIRS,
     _deeper_walk_skips_dir,
+    _is_app_data,
+    _is_app_file,
     _is_compiled,
     _servable_segment,
     _user_path_parts,
@@ -45768,6 +45925,9 @@ def _listing_walk(
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
         parent = f"{relative}/".replace(os.sep, "/") if relative else ""
+        if _is_app_data(parent[:-1], entries):
+            dirs[:] = []
+            continue
         dirs[:] = (
             []
             if depth >= limit - 1
@@ -45789,6 +45949,8 @@ def _listing_walk(
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
             if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
+                continue
+            if _is_app_file(parent[:-1], entry):
                 continue
             path = os.path.join(base, entry)
             try:
@@ -48317,6 +48479,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         from routes.managed_engine_chat import managed_engine_completions
         return await managed_engine_completions(request, current_subject, engine_backend, body)
     _raise_ignored_completions_params(body)
+    body.update(_gguf_base_model_fields(body.get("use_adapter"), llama_backend))
 
     # No claim here: middleware claims on 2xx, and llama-server may still reject a valid body.
 
@@ -48331,6 +48494,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         _gguf_sampling_identifier(llama_backend, body.get("model")),
         getattr(llama_backend, "hf_variant", None),
     )
+    match_drafts_from_whole_vocab(body, llama_backend, chat = False)
     is_stream = body.get("stream", False)
     prompt_text = _flatten_monitor_prompt(body.get("prompt", ""))
     monitor_model = _monitor_active_model() or str(
@@ -57155,6 +57319,7 @@ async def _anthropic_passthrough_stream(
         stream_options = {"include_usage": True},
         markup = getattr(llama_backend, "markup_profile", None),
     )
+    match_drafts_from_whole_vocab(body, llama_backend)
     _report_stopping_word(body)
     answer_stops = _take_answer_stops(body, llama_backend, enable_thinking)
 
@@ -57616,6 +57781,7 @@ async def _anthropic_passthrough_non_streaming(
         backend_ctx = llama_backend.context_length,
         markup = getattr(llama_backend, "markup_profile", None),
     )
+    match_drafts_from_whole_vocab(body, llama_backend)
     _report_stopping_word(body)
     answer_stops = _take_answer_stops(body, llama_backend, enable_thinking)
     await _resize_thought_budget(body, llama_backend, payload, thinking_budget_tokens)
@@ -58269,6 +58435,14 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _gguf_base_model_fields(use_adapter, llama_backend) -> dict:
+    from core.inference.llama_cpp import base_model_fields
+    try:
+        return base_model_fields(llama_backend, use_adapter)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -58331,6 +58505,8 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    match_drafts_from_whole_vocab(body, llama_backend)
+    body.update(_gguf_base_model_fields(getattr(payload, "use_adapter", None), llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
@@ -59954,7 +60130,7 @@ async def _outgrows_torch_kwarg(
     allow_network: bool = True,
     gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.mac_native_route import gguf_outgrows_torch, memory_is_picked
     outgrows = await asyncio.to_thread(
         gguf_outgrows_torch,
         fam,
@@ -59967,7 +60143,9 @@ async def _outgrows_torch_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        local_only = not allow_network or bool(request.local_files_only),
         gpu_ordinal = gpu_ordinal,
+        memory_picked = memory_is_picked(request),
     )
     return {"outgrows_torch": True} if outgrows else {}
 
@@ -60005,21 +60183,33 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         return
     if not reason:
         from core.inference.diffusion_compat import flux2_inner_dim_for_pick
-        from core.inference.diffusion_lora import native_lora_refusal
+        from core.inference.diffusion_lora import _CACHE_ONLY, native_lora_refusal
 
         name, token = getattr(fam, "name", None), request.hf_token
         width = None
         if name == "flux.2-klein":
-            width = flux2_inner_dim_for_pick(request.model_path, request.gguf_filename, token)
+            width = flux2_inner_dim_for_pick(
+                request.model_path,
+                request.gguf_filename,
+                token,
+                allow_network = not _CACHE_ONLY.get(),
+            )
         reason = native_lora_refusal(request.loras, name, token, width)
     if reason:
         raise HTTPException(status_code = 400, detail = reason)
 
 
-async def _refuse_loras_in_time(refuse: Any, request: DiffusionLoadRequest, fam: Any) -> None:
+async def _refuse_loras_in_time(
+    refuse: Any,
+    request: DiffusionLoadRequest,
+    fam: Any,
+    allow_network: bool = True,
+) -> None:
     """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
+    from core.inference.diffusion_lora import cache_only_loras
     try:
-        await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
+        with nullcontext() if allow_network else cache_only_loras():
+            await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
     except asyncio.TimeoutError:
         logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
@@ -60266,6 +60456,8 @@ async def diffusion_download_plan(
                             int8 = hosted_int8,
                             speed_mode = request.speed_mode,
                             gpu_ordinal = gpu_ordinal,
+                            repos = tuple(entry["repo_id"] for entry in plan["entries"]),
+                            download_dir = plan.get("download_dir"),
                         ),
                     )
             from core.inference.diffusion import _memory_request_forces_offload
@@ -60723,9 +60915,9 @@ async def load_diffusion_model_gated(
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
-                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
+                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam, allow_network)
             else:
-                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
+                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam, allow_network)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -60884,9 +61076,9 @@ async def load_diffusion_model_gated(
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
-                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
+                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam, allow_network)
                 else:
-                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
+                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam, allow_network)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -61346,6 +61538,7 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
         "quant of this model.",
     ),
+    ((ENGINE_RESTARTS_HINT.lower(),), ENGINE_RESTARTS_HINT),
     (
         ("sd-server connection lost", "sd-cli exited", "process exited", "ggml_abort", "signal"),
         "The native image renderer stopped unexpectedly. Switch the engine to diffusers, or see "
@@ -61552,6 +61745,8 @@ async def _external_image_generation(
         untrack_current_media_request,
         untrack_current_request,
     )
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     if request is not None:
         untrack_current_request(request.scope)
@@ -61641,6 +61836,7 @@ async def _external_image_generation(
                 detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
             )
 
+    await require_gallery_available("images")
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
@@ -61855,7 +62051,7 @@ async def _external_image_generation(
             records = await asyncio.to_thread(_persist, images)
         except Exception as exc:
             logger.error("diffusion.persist_failed: %s", exc)
-            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+            raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
 
     def _settled(finishing: asyncio.Task) -> None:
@@ -62393,6 +62589,19 @@ def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, in
     return condition_srgb(clean, in_place = True)
 
 
+_RECIPE_KEYS_IF_SET = (
+    "cfg_interval_end",
+    "shift",
+    "base_shift",
+    "max_shift",
+    "embeddings",
+    "edit_match_source",
+    "mask_blur",
+    "inpaint_only_masked",
+    "inpaint_padding",
+)
+
+
 def _snapback_edit(
     request: DiffusionGenerateRequest, result: dict, image: Any
 ) -> tuple[Any, dict[str, bool]]:
@@ -62465,7 +62674,11 @@ def _serial_image_ticket():
         _serial_image_stops.remove(entry)
 
 
-def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str]) -> bool:
+def _photo_is_a_reference(
+    request: DiffusionGenerateRequest,
+    workflows: list[str],
+    native: bool = False,
+) -> bool:
     """A run that names no workflow: does the loaded model read its photo as an edit or a reference?"""
     if request.init_image is None:
         return False
@@ -62473,10 +62686,9 @@ def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str
         return True
     if request.mask_image is not None or (request.upscale or 0) > 1:
         return False
-    # Where the engine can also redraw a photo (img2img), only extra photos make it a reference run.
-    return "reference" in workflows and (
-        bool(request.reference_images) or "img2img" not in workflows
-    )
+    # sd.cpp redraws a photo by default; PyTorch only with a strength.
+    redraws = "img2img" in workflows and (native or request.strength is not None)
+    return "reference" in workflows and (bool(request.reference_images) or not redraws)
 
 
 async def _generate_diffusion_image_run(
@@ -62507,10 +62719,13 @@ async def _generate_diffusion_image_run(
     )
     from core.inference.diffusion_lora import LoraReloadRequiredError
     from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     backend = get_active_diffusion_engine()
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_adapters, request)
+    await require_gallery_available("images")
     detailer = (
         await asyncio.to_thread(_detailer_settings, backend, request.detailer)
         if request.detailer is not None
@@ -62650,17 +62865,7 @@ async def _generate_diffusion_image_run(
                         "variation_strength": result.get("variation_strength"),
                         **{
                             key: result[key]
-                            for key in (
-                                "cfg_interval_end",
-                                "shift",
-                                "base_shift",
-                                "max_shift",
-                                "embeddings",
-                                "edit_match_source",
-                                "mask_blur",
-                                "inpaint_only_masked",
-                                "inpaint_padding",
-                            )
+                            for key in _RECIPE_KEYS_IF_SET
                             if result.get(key) not in (None, [])
                         },
                         **(
@@ -62750,7 +62955,9 @@ async def _generate_diffusion_image_run(
             loaded = status is not None and status.get("loaded")
             size = default_txt2img_size(status) if loaded and request.init_image is None else None
             workflows = list(status.get("workflows") or []) if loaded else []
-            conditioned = _photo_is_a_reference(request, workflows)
+            conditioned = _photo_is_a_reference(
+                request, workflows, loaded and status.get("engine") == "sd_cpp"
+            )
             size_omitted = size_unset and conditioned
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
@@ -62962,7 +63169,7 @@ async def _generate_diffusion_image_run(
             records = await asyncio.to_thread(_persist)
     except Exception as exc:
         logger.error("diffusion.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 2 if detailer is not None else 1
 
@@ -64078,6 +64285,7 @@ async def chat_image_model_list(
                 if model.pick.model_kind == "gguf"
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
+                max_condition_images = model.max_condition_images,
             )
             for model in chat_image_models(EDITS if edits else DRAWS)
         ]
@@ -65559,6 +65767,9 @@ async def mask_segment(
 _IMAGE_SIZE_RE = _re.compile(r"^(\d{1,5})\s*x\s*(\d{1,5})$")
 _IMAGE_DIM_MIN, _IMAGE_DIM_MAX = 256, 2048
 _NO_IMAGE_MODEL_MSG = "No image model loaded. Load an image model first."
+_OPENAI_GPT_IMAGE_NAME = _re.compile(
+    r"(?:openai/)?(?:gpt-image-\d[a-z0-9.-]*|chatgpt-image-latest)", _re.IGNORECASE
+)
 
 
 def _parse_openai_image_size(size: str) -> tuple[int, int]:
@@ -65706,34 +65917,19 @@ async def get_gallery_image_signed_url(
     return {"url": f"/api/inference/images/gallery/{image_id}/file-signed?token={token}"}
 
 
-@router.post(
-    "/images/generations",
-    response_model = ImageGenerationResponse,
-    response_model_exclude_none = True,
-)
-@account_access.gpu_busy_route
-async def openai_image_generations(
-    body: ImageGenerationRequest,
-    request: Request,
-    current_subject: str = Depends(get_current_subject),
-    hf_token: Optional[str] = Depends(get_hf_token),
-):
-    """OpenAI-compatible text-to-image (POST /v1/images/generations).
-
-    Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs (default) or base64 PNGs per ``response_format``. Steps
-    and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
-    seed, negative_prompt), else they default per loaded model.
-
-    With media auto-switch on, ``model`` names the image model to serve on and is loaded
-    when it is not the resident one; with it off ``model`` stays informational."""
-    if body.stream:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body(
-                "Streaming image generation is not supported.", status = 400, param = "stream"
-            ),
+def _validate_openai_image_request(
+    body: ImageGenerationRequest, request: Request
+) -> tuple[int, int]:
+    named_format = "response_format" in body.model_fields_set
+    if body.stream and named_format and body.response_format == "url":
+        _raise_unsupported_openai_parameter(
+            "response_format",
+            "A streamed image is always b64_json. Omit response_format or stream.",
         )
+    if body.stream or (
+        not named_format and _OPENAI_GPT_IMAGE_NAME.fullmatch((body.model or "").strip())
+    ):
+        body.response_format = "b64_json"
     if body.output_format != "png":
         # data[].url serves the gallery PNG, so jpeg/webp is returned only as b64_json.
         if "response_format" not in body.model_fields_set or body.response_format is None:
@@ -65774,11 +65970,36 @@ async def openai_image_generations(
             ),
         )
     try:
-        width, height = _openai_image_dims(body)
+        return _openai_image_dims(body)
     except ValueError as exc:
         raise HTTPException(
             status_code = 400, detail = openai_error_body(str(exc), status = 400, param = "size")
         )
+
+
+@router.post(
+    "/images/generations",
+    response_model = ImageGenerationResponse,
+    response_model_exclude_none = True,
+)
+@account_access.gpu_busy_route
+async def openai_image_generations(
+    body: ImageGenerationRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    hf_token: Optional[str] = Depends(get_hf_token),
+):
+    """OpenAI-compatible text-to-image (POST /v1/images/generations).
+
+    Generates ``n`` images from ``prompt`` on the loaded diffusion model and
+    returns them as URLs (default) or base64 PNGs per ``response_format``; GPT Image names
+    default to base64. ``stream`` sends OpenAI's events once the images are finished. Steps
+    and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
+    seed, negative_prompt), else they default per loaded model.
+
+    With media auto-switch on, ``model`` names the image model to serve on and is loaded
+    when it is not the resident one; with it off ``model`` stays informational."""
+    width, height = _validate_openai_image_request(body, request)
     # Wrap the whole handler, or a failure leaves a raw (possibly path) label on the monitor row.
     async with _monitored_media_request(
         request,
@@ -65786,9 +66007,102 @@ async def openai_image_generations(
         prompt = body.prompt,
         subject = current_subject,
     ) as monitor_id:
-        return await _generate_openai_images(
+        images = await _generate_openai_images(
             body, request, current_subject, hf_token, monitor_id, width, height
         )
+    if not body.stream:
+        return images
+    return _openai_image_events(images, body, "image_generation", f"{width}x{height}")
+
+
+def _openai_image_events(
+    images: ImageGenerationResponse,
+    body: ImageGenerationRequest,
+    kind: str,
+    size: Optional[str] = None,
+) -> Response:
+    events = []
+    for index, image in enumerate(images.data):
+        event = {
+            "b64_json": image.b64_json,
+            "created_at": images.created,
+            "size": size or _encoded_image_size(image.b64_json),
+            "quality": "auto",
+            "background": "auto",
+            "output_format": body.output_format,
+        }
+        if body.partial_images:
+            # OpenAI's own example saves only the partial images, so the finished one is sent as such too.
+            partial = {"type": f"{kind}.partial_image", "partial_image_index": index}
+            events.append({**partial, **event})
+        events.append({"type": f"{kind}.completed", **event})
+    return _openai_events(events)
+
+
+def _encoded_image_size(b64_json: str) -> str:
+    from PIL import Image
+    with Image.open(io.BytesIO(base64.b64decode(b64_json))) as image:
+        return f"{image.width}x{image.height}"
+
+
+@router.post(
+    "/images/edits",
+    response_model = ImageGenerationResponse,
+    response_model_exclude_none = True,
+)
+@account_access.gpu_busy_route
+async def openai_image_edits(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    hf_token: Optional[str] = Depends(get_hf_token),
+):
+    """OpenAI-compatible photo editing (POST /v1/images/edits).
+
+    A form with one or more ``image`` (or ``image[]``) files, or JSON with ``images`` as data URLs,
+    plus ``prompt`` and the fields of /v1/images/generations. Without ``size``, or with "auto", the
+    picture keeps the shape of the first photo. ``mask`` is a picture whose transparent part is
+    changed; the result then has the size of the photo. quality, moderation, input_fidelity,
+    background, user and strength are accepted and have no effect."""
+    from fastapi.exceptions import RequestValidationError
+
+    from core.inference import openai_image_edits
+
+    try:
+        fields, edit = await openai_image_edits.read_request(request)
+        body = ImageGenerationRequest.model_validate(fields)
+        DiffusionGenerateRequest(
+            prompt = body.prompt,
+            init_image = edit.photos[0],
+            reference_images = list(edit.photos[1:]) or None,
+            mask_image = edit.mask,
+        )
+    except openai_image_edits.EditRequestError as exc:
+        raise _image_edit_refusal(exc) from None
+    except ValidationError as exc:
+        # The error handler reads the field's name behind "body".
+        errors = [{**error, "loc": ("body", *error["loc"])} for error in exc.errors()]
+        raise RequestValidationError(errors) from None
+    width, height = _validate_openai_image_request(body, request)
+    if body.width is None and body.height is None and body.size.strip().lower() in ("", "auto"):
+        width = height = None
+    async with _monitored_media_request(
+        request,
+        model = public_model_id(body.model) or body.model,
+        prompt = body.prompt,
+        subject = current_subject,
+    ) as monitor_id:
+        images = await _generate_openai_images(
+            body, request, current_subject, hf_token, monitor_id, width, height, edit = edit
+        )
+    if not body.stream:
+        return images
+    return await asyncio.to_thread(_openai_image_events, images, body, "image_edit")
+
+
+def _image_edit_refusal(exc: Any) -> HTTPException:
+    return HTTPException(
+        status_code = 400, detail = openai_error_body(str(exc), status = 400, param = exc.param)
+    )
 
 
 def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tuple[str, float]]:
@@ -66332,14 +66646,24 @@ async def _generate_openai_images(
     current_subject: str,
     hf_token: Optional[str],
     monitor_id: Optional[str],
-    width: int,
-    height: int,
+    width: Optional[int],
+    height: Optional[int],
+    *,
+    edit: Any = None,
 ):
-    from core.inference import image_gallery
+    from core.inference import image_gallery, image_sources
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference import openai_image_edits
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
+    from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import LocationUnavailable, save_failure
 
+    want_b64 = body.response_format == "b64_json"
+    if not want_b64:
+        # A link leads to the gallery. Base64 is answered without it.
+        await require_gallery_available("images")
     # Before the loaded check: auto-switch may bring up the requested model.
     await maybe_auto_switch_media_model(
         body.model,
@@ -66347,6 +66671,7 @@ async def _generate_openai_images(
         current_subject = current_subject,
         openai_errors = True,
         hf_token = hf_token,
+        **({"edit": edit} if edit is not None else {}),
     )
     _note_image_account()
     generation_started = time.perf_counter()
@@ -66380,12 +66705,21 @@ async def _generate_openai_images(
                 await asyncio.to_thread(account_access.require_media_adapters, body)
 
         workflows = status.get("workflows") or []
-        if workflows and "txt2img" not in workflows:
+        edit_kwargs: dict[str, Any] = {}
+        if edit is not None:
+            served = str(status.get("display_repo_id") or status.get("repo_id") or "")
+            try:
+                edit_kwargs = openai_image_edits.generate_kwargs(
+                    edit, status, public_model_id(served) or "The loaded model"
+                )
+            except openai_image_edits.EditRequestError as exc:
+                raise _image_edit_refusal(exc) from None
+        elif workflows and "txt2img" not in workflows:
             raise HTTPException(
                 status_code = 400,
                 detail = openai_error_body(
                     "The loaded image model is edit-only (it requires an input image); "
-                    "load a text-to-image model to use this endpoint.",
+                    "send the photo to /v1/images/edits, or load a text-to-image model to use this endpoint.",
                     status = 400,
                     param = "model",
                 ),
@@ -66407,18 +66741,19 @@ async def _generate_openai_images(
         reset_media_generation_progress("image")
         try:
             with account_access.media_generation("diffusion"):
-                result = await _batched_openai_images(
-                    backend,
-                    status,
-                    body,
-                    width,
-                    height,
-                    steps,
-                    guidance,
-                    expected_load,
-                    loras,
-                    expected_load_loras,
-                )
+                if edit is None:
+                    result = await _batched_openai_images(
+                        backend,
+                        status,
+                        body,
+                        width,
+                        height,
+                        steps,
+                        guidance,
+                        expected_load,
+                        loras,
+                        expected_load_loras,
+                    )
                 if result is None:
                     result = await _image_generate_in_thread(
                         backend.generate,
@@ -66435,6 +66770,7 @@ async def _generate_openai_images(
                         # Only when set, so engines without the parameter keep their call shape.
                         **({"loras": loras} if loras else {}),
                         **_live_preview_kwarg(backend.generate, False),
+                        **edit_kwargs,
                     )
             break
         except DiffusionModelReplacedError:
@@ -66472,6 +66808,10 @@ async def _generate_openai_images(
                     status_code = 400,
                     detail = openai_error_body(str(exc), status = 400, param = "size"),
                 )
+            if edit is not None and isinstance(exc, FallbackLoadRefusedError):
+                raise exc.http from exc
+            if edit is not None and isinstance(exc, ValueError):
+                raise _image_edit_refusal(openai_image_edits.EditRequestError(str(exc))) from None
             logger.error("openai_images.generate_failed: %s", exc)
             _reload_after_a_failed_render()
             raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc))
@@ -66481,7 +66821,6 @@ async def _generate_openai_images(
     _served_repo = str(result.get("repo_id") or "")
     api_monitor.relabel(monitor_id, public_model_id(_served_repo) or _served_repo)
     created = int(time.time())
-    want_b64 = body.response_format == "b64_json"
     recipe = {
         **({"engine": result["engine"]} if result.get("engine") else {}),
         "prompt": body.prompt,
@@ -66512,6 +66851,21 @@ async def _generate_openai_images(
         "workflow": result.get("workflow"),
         "created_at": float(created),
     }
+    if edit is not None:
+        recipe["reference_image_count"] = len(edit.photos) - 1 or None
+        recipe["localized_edit"] = result.get("localized_edit")
+        recipe["reference_resolution"] = result.get("reference_resolution")
+        recipe["strength"] = edit_kwargs.get("strength")
+        recipe.update(
+            {k: result[k] for k in _RECIPE_KEYS_IF_SET if result.get(k) not in (None, [])}
+        )
+
+        def _restore_unchanged() -> list:
+            photo = DiffusionGenerateRequest(prompt = body.prompt, init_image = edit.photos[0])
+            return [_snapback_edit(photo, result, image) for image in result["images"]]
+
+        restored = await asyncio.to_thread(_restore_unchanged)
+        result = {**result, "images": [image for image, _ in restored]}
     per_image_seeds = result.get("seeds")
 
     def _gallery_saves() -> list:
@@ -66528,6 +66882,15 @@ async def _generate_openai_images(
                     image,
                     {
                         **recipe,
+                        **(
+                            {
+                                "width": getattr(image, "width", None) or width,
+                                "height": getattr(image, "height", None) or height,
+                                **restored[index][1],
+                            }
+                            if edit is not None
+                            else {}
+                        ),
                         "batch_index": index,
                         "seed": seed,
                         "batch_seed": result["seed"],
@@ -66537,11 +66900,36 @@ async def _generate_openai_images(
             )
         return saves
 
+    def _gallery_records() -> Iterator[dict]:
+        with image_sources.saving():
+            if edit is not None:
+                marks = edit_kwargs.get("localized_edit")
+                recipe["sources"] = image_sources.record(
+                    image_gallery.gallery_dir(),
+                    init_image = edit.photos[0],
+                    mask_image = edit_kwargs.get("mask_image"),
+                    marks = marks.image if marks else None,
+                    reference_images = edit.photos[1:],
+                )
+            yield from image_gallery.save_many(_gallery_saves())
+
     def _persist() -> list[ImageGenerationData]:
+        try:
+            return _saved()
+        except LocationUnavailable as exc:
+            if not want_b64:
+                raise
+            logger.error("openai_images.persist_failed: %s", exc)
+            return [
+                ImageGenerationData(b64_json = image_gallery.png_b64(image, meta))
+                for image, meta in _gallery_saves()
+            ]
+
+    def _saved() -> list[ImageGenerationData]:
         items: list[ImageGenerationData] = []
         _yield_to_next_render(backend)
         with image_gallery.keep_written_bytes() as written:
-            for record in image_gallery.save_many(_gallery_saves()):
+            for record in _gallery_records():
                 if want_b64:
                     png = written.pop(record["id"], None)
                     encoded = (
@@ -66563,7 +66951,7 @@ async def _generate_openai_images(
         _diffusion_persist_active += 1
         try:
             with account_access.media_generation("diffusion"):
-                await asyncio.to_thread(lambda: list(image_gallery.save_many(_gallery_saves())))
+                await asyncio.to_thread(lambda: list(_gallery_records()))
         except Exception as exc:  # noqa: BLE001 (the client already has its image)
             logger.error("openai_images.persist_failed: %s", exc)
         finally:
@@ -66609,7 +66997,7 @@ async def _generate_openai_images(
             data = await asyncio.to_thread(_persist)
     except Exception as exc:  # noqa: BLE001
         logger.error("openai_images.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 1
 
