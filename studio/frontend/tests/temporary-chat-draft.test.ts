@@ -863,6 +863,38 @@ test("a follow-up typed while the first temporary message is sent stays, and New
   assert.deepEqual([tab.props.incognito, tab.shown(), written], [false, [""], []]);
 });
 
+for (const share of [false, true]) {
+  test(`a temporary follow-up stays in memory across page visits (sharing=${share})`, async () => {
+    const tab = await openTab({ share });
+    if (share) {
+      await tab.type("ordinary shared draft");
+      tab.save();
+    }
+    await tab.press();
+    await tab.type("first question");
+    await tab.send();
+    tab.sent("local-new");
+    await tab.update({ remoteId: "local-new" });
+
+    written.length = 0;
+    await tab.type("private follow-up");
+    const paste = createPastedTextFile(PASTE);
+    await tab.attach(paste);
+    for (let visit = 0; visit < 2; visit++) {
+      await tab.visitPage();
+      tab.save();
+      assert.deepEqual(tab.shown(), ["private follow-up", paste.name].sort());
+      assert.deepEqual(written, []);
+    }
+
+    await tab.open({ new: "nonce-2" });
+    tab.save();
+    assert.deepEqual(tab.shown(), [share ? "ordinary shared draft" : ""]);
+    assert.equal(tab.props.incognito, false);
+    assert.deepEqual(written.filter(isPrivate), []);
+  });
+}
+
 test("in a chat with messages the button starts a clean one and leaves the New chat draft alone", async () => {
   const tab = await withPrivateDraft();
   const before = stored().sort();

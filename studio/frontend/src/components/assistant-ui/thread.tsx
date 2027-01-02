@@ -4232,9 +4232,26 @@ const Composer: FC<{
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
   const detached = useInDetachedChat();
-  const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
-  // A `?q=` chat keeps its own slot until saved, so it never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
+  // Leaving Chat resets the toggle while this composer stays mounted. Remember
+  // the original address because New chat can briefly still show the old ID.
+  const temporaryThread = threadListItemRemoteId && isThreadIncognito(threadListItemRemoteId)
+    ? threadListItemRemoteId
+    : null;
+  const temporaryChat = useRef<{ id: string; nonce: string } | null>(null);
+  useEffect(() => {
+    if (!temporaryThread) temporaryChat.current = null;
+    else if (newChatNonce && temporaryChat.current?.id !== temporaryThread) {
+      temporaryChat.current = { id: temporaryThread, nonce: newChatNonce };
+    }
+  }, [temporaryThread, newChatNonce]);
+  const incognito =
+    useChatRuntimeStore((s) => s.incognito) ||
+    detached ||
+    (temporaryChat.current !== null &&
+      temporaryChat.current.id === temporaryThread &&
+      temporaryChat.current.nonce === newChatNonce);
+  // A `?q=` chat keeps its own slot until saved, so it never overwrites another unsent draft.
   const draftQueryId =
     !threadListItemRemoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
   const temporaryId =
