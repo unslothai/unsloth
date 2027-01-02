@@ -296,7 +296,6 @@ def test_the_first_packed_batch_is_compared_before_anything_compiles(packing_mod
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_first_check_leaves_no_weights_without_a_gradient(fails, packing_module, monkeypatch):
-    """Torch <= 2.10 would reuse the weights cast here in a later pass of the same autocast."""
     _block_compile(monkeypatch, [])
     monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     layer, x = torch.nn.Linear(4, 4), torch.ones(2, 4)

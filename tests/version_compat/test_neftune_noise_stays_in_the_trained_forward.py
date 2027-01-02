@@ -151,7 +151,7 @@ def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path, m
     import unsloth.models._block_compile  # noqa: F401
     import unsloth.models._load_env as load_env
 
-    # With these two GRPO makes both packing checks, whatever the files before this one left behind.
+    # Compile stays on, so GRPO makes both packing checks whatever earlier files left behind.
     monkeypatch.setattr(load_env, "load_disables_compile", lambda model: False)
     trainer, seen = _train(name, tmp_path, **options)
     assert seen == {("default", True, True)} | {(adapters, False, False) for adapters in scored}

@@ -963,7 +963,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
         )
         return None
     finally:
-        # Weights that autocast cast here have no gradient: older torch reuses them in the pass that trains.
+        # Torch <= 2.10 reuses these autocast-cast weights (no grad) in the training pass.
         torch.clear_autocast_cache()
     scored = (
         torch.arange(shape[1], device = device)[None] < torch.tensor(targets, device = device)[:, None]
