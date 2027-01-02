@@ -1,5 +1,4 @@
-//! The macOS app, File, View, Go and Help menus. The renderer enables only actions it can handle now.
-//! Windows and Linux draw theirs in the title bar (titlebar-menus.tsx) and call the commands below.
+//! The macOS menus. Windows and Linux draw theirs in titlebar-menus.tsx.
 
 #[cfg(target_os = "macos")]
 use tauri::{menu::MenuItem, Manager};
@@ -161,7 +160,7 @@ pub fn setup_app_menus(
     }
 
     let mut actions = Vec::new();
-    // Named after the app, so found by position: About stays first, the native rest follows ours.
+    // Named after the app, so found by position.
     if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
         let native = app_menu.items()?;
         for item in native.iter().skip(1) {
@@ -318,14 +317,12 @@ fn set_item_accelerator(
     Ok(())
 }
 
-/// The same guarded confirmation path as the tray's Quit.
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
 pub fn quit_app(app: tauri::AppHandle) {
     crate::request_quit(&app);
 }
 
-/// A page cannot paste for itself. This raises a real paste event, so images and files arrive too.
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
 pub fn paste_into_main_window(webview: tauri::Webview) -> Result<(), String> {

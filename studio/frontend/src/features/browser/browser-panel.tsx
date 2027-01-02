@@ -2971,7 +2971,7 @@ export const BrowserPanel = memo(function BrowserPanel({
           event.preventDefault();
           const panel = event.currentTarget;
           useBrowserStore.getState().closeTab(activeTabId);
-          // Focus left with the tab; the next Ctrl+W must find the panel again.
+          // Or the next Ctrl+W misses the panel.
           requestAnimationFrame(() =>
             panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus(),
           );

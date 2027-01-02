@@ -27,7 +27,6 @@ test("Windows and Linux offer every action of the macOS menus", () => {
 
 test("the shell commands the menus call exist off macOS", () => {
   for (const command of ["quit_app", "paste_into_main_window"]) {
-    // \s+ spans the CRLF of a Windows checkout.
     assert.match(
       APP_MENU,
       new RegExp(

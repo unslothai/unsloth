@@ -138,7 +138,7 @@ function runWindowAction(action: WindowAction): void {
   const failed = (error: unknown) => console.error(`Could not run ${action}`, error);
   switch (action) {
     case "close-window":
-      // The caption button's close, so close-to-tray and quit confirmations still apply.
+      // Not destroy: close-to-tray and quit confirmations must still apply.
       void import("@tauri-apps/api/window")
         .then(({ getCurrentWindow }) => getCurrentWindow().close())
         .catch(failed);
@@ -154,7 +154,6 @@ function runWindowAction(action: WindowAction): void {
   }
 }
 
-/** macOS answers these from its native menu; the rest of the chords shown have their own listeners. */
 const MENU_KEYS: [chord: string, run: () => unknown][] = [
   ["Mod+KeyO", () => runAppMenuAction("open-folder")],
   ["Mod+BracketLeft", () => runAppMenuAction("back")],
@@ -221,7 +220,6 @@ export function TitlebarMenus({ onClosed }: { onClosed?: () => void }): ReactEle
       data-slot="window-titlebar-menus"
       data-wallpaper-chrome-controls=""
       data-window-chrome=""
-      // Menus that do not fit wrap out of sight rather than run under the window controls.
       className="pointer-events-none absolute left-[calc(102px+4px*var(--ui-space-scale,1))] right-[calc(var(--studio-window-control-inset,138px)+8px)] z-[1] flex flex-wrap gap-x-1 overflow-clip"
       style={{ top: 6, height: 24 }}
       onPointerDownCapture={() => capture()}
@@ -247,7 +245,6 @@ export function TitlebarMenus({ onClosed }: { onClosed?: () => void }): ReactEle
                 if (openRef.current) return;
                 const run = pending.current;
                 pending.current = null;
-                // A click elsewhere already chose where the focus goes.
                 const { activeElement } = document;
                 if (!activeElement || activeElement === document.body) restoreEditTarget(target);
                 run?.();

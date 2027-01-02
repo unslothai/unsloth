@@ -11,7 +11,6 @@ import { runAppMenuAction, setAppMenuHandlers, useAppMenuState } from "./app-men
 
 export type { AppMenuAction } from "./app-menu-chords";
 
-/** macOS draws the menus natively; Windows and Linux draw them in the title bar. */
 const hasNativeMenus = isTauri && isMacPlatform();
 export const hasAppMenus = hasNativeMenus || shouldUseCustomWindowTitlebar();
 

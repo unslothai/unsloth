@@ -32,7 +32,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-// On demand: only Windows and Linux Desktop draw it, and it would weigh on every start.
+// Lazy: it would weigh on every start.
 const TitlebarMenus = lazy(() =>
   import("./titlebar-menus").then((module) => ({ default: module.TitlebarMenus })),
 );
@@ -608,7 +608,7 @@ export function WindowTitlebar({
           aria-hidden="true"
         />
         {showSidebarSurface && (
-          // A menu closed by key leaves no pointer or blur event to hide the full screen bar.
+          // A menu closed by key sends no event that hides the full screen bar.
           <Suspense fallback={null}>
             <TitlebarMenus onClosed={fullscreen ? scheduleHide : undefined} />
           </Suspense>

@@ -3,7 +3,6 @@
 
 let check: (() => void) | null = null;
 
-/** The updater lives above the app shell; menus reach it here without subscribing to its progress. */
 export function setDesktopUpdateCheck(next: () => void): () => void {
   check = next;
   return () => {

@@ -29,7 +29,6 @@ export function captureEditTarget(active: Element | null = document.activeElemen
   return { element, editable, selected: range !== null && !range.collapsed, range };
 }
 
-/** Text controls keep their own selection; anything else needs its range put back. */
 export function restoreEditTarget({ element, range }: EditTarget): void {
   if (element?.isConnected) element.focus({ preventScroll: true });
   if (!range?.startContainer.isConnected) return;
@@ -50,13 +49,12 @@ const HISTORY_KEYS = {
   redo: { key: "y", code: "KeyY" },
 } as const;
 
-/** `chordTaken`: the user gave that chord to a shortcut, so pressing it would run that instead. */
 export function runEditCommand(
   command: EditCommand,
   chordTaken: (chord: string) => boolean = () => false,
 ): void {
   if (command === "paste") {
-    // Only the shell may paste; it raises a real paste event, images and files included.
+    // Only the shell may paste.
     void import("@tauri-apps/api/core")
       .then(({ invoke }) => invoke("paste_into_main_window"))
       .catch((error: unknown) => console.error("Could not paste", error));
