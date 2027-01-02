@@ -902,11 +902,10 @@ def _number_text(value, as_label):
 
 
 def _shows_choices(dataset, question_column, text_column, as_label):
-    """(question, row, answer) -> question, with the row's options when the answer is only the name of one."""
     from core.training.grpo import find_choices, show_named_choice
 
     features = getattr(dataset, "features", None) or {}
-    # Reading the answers must not open the pictures of picture options.
+    # Reading the answers must not open picture options.
     dataset = dataset.select_columns(
         [name for name in dataset.column_names if "Image(" not in repr(features.get(name))]
     )
@@ -1036,7 +1035,7 @@ def convert_to_vlm_format(
                 current_instruction = empty_question_instruction(instruction_column, text_column)
             else:
                 shown = show_choices(current_instruction, sample, text_data)
-                # Options that are only "<image>" must not ask for more pictures than the row has.
+                # Add options only if their <image> count fits the instruction or the row's pictures.
                 if shown.count("<image>") in (current_instruction.count("<image>"), len(images)):
                     current_instruction = shown
                 if (

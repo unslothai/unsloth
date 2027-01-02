@@ -1995,7 +1995,7 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
 
 
 def find_choices(dataset, answer_col: str, prompt_columns: tuple[str, ...]):
-    """Yields (columns with the options, how the answers name one: see _choice_labels), best first."""
+    """Yields (option columns, how the answers name one), best first."""
     from utils.datasets.format_detection import option_columns
 
     columns = dataset.column_names
@@ -2011,7 +2011,6 @@ def find_choices(dataset, answer_col: str, prompt_columns: tuple[str, ...]):
 
 
 def _shows_inline(prompt: str, label: str, text: str) -> bool:
-    """ "What color? A. red B. blue" on one line; Chinese and Japanese put no space around "A、红"."""
     label = rf"{_re.escape(label)}[.):\]、．。：）]+"
     text = _re.sub(rf"(?i)^[(\[（]?{label}(?!\d)\s*", "", text)
     word = "[A-Za-z0-9_]"
@@ -2020,7 +2019,6 @@ def _shows_inline(prompt: str, label: str, text: str) -> bool:
 
 
 def show_named_choice(prompt: str, row, columns, kind: Optional[str], answer: str) -> str:
-    """Adds the options when the answer is only the letter or number of one; without a kind, a letter counts."""
     options = _options_cell(row, columns)
     # Tables saved with pandas name an empty cell "nan".
     while (
@@ -2033,7 +2031,7 @@ def show_named_choice(prompt: str, row, columns, kind: Optional[str], answer: st
     names = _option_names(kind, labels, texts) or ()
     if kind == "text" or name not in (label.casefold() for label in names):
         return prompt
-    # Options "A", "B", ... stand in the picture.
+    # Letter-only options ("A", "B") are already in the picture.
     if name.isalpha() and name in (_normalize_text(text, False).strip("()") for text in texts):
         return prompt
     if all(_shows_inline(prompt, label, text) for label, text in zip(names, texts)):
