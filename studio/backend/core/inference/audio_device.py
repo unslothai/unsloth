@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -20,7 +21,9 @@ __all__ = [
     "audio_device_env_locked",
     "audio_device_forces_cpu",
     "mask_accelerators_for_cpu_audio",
+    "mask_accelerators_for_gpu_audio",
     "normalize_audio_device",
+    "parse_audio_gpu_index",
     "stt_auto_yields_gpu",
     "stt_device_default",
     "stt_device_forces_cpu",
@@ -32,6 +35,15 @@ _CPU_ALIASES = frozenset({"cpu", "ram", "cpu_ram", "system", "system_ram"})
 _GPU_ALIASES = frozenset(
     {"gpu", "cuda", "rocm", "hip", "xpu", "mps", "metal", "accelerator", "accel"}
 )
+_GPU_INDEX_RE = re.compile(r"^(?:gpu|cuda|rocm|hip|xpu):(\d+)$")
+
+
+def parse_audio_gpu_index(value: Optional[str]) -> Optional[int]:
+    """Return the explicit GPU index for ``gpu:<n>`` / ``cuda:<n>`` preferences, or None."""
+    raw = os.environ.get("UNSLOTH_AUDIO_DEVICE") if value is None else value
+    text = str(raw or "").strip().lower()
+    match = _GPU_INDEX_RE.match(text)
+    return int(match.group(1)) if match else None
 
 
 def normalize_audio_device(value: Optional[str]) -> str:
@@ -40,7 +52,7 @@ def normalize_audio_device(value: Optional[str]) -> str:
         return "auto"
     if text in _CPU_ALIASES:
         return "cpu"
-    if text in _GPU_ALIASES:
+    if text in _GPU_ALIASES or _GPU_INDEX_RE.match(text):
         return "gpu"
     if text == "auto":
         return "auto"
@@ -181,3 +193,11 @@ def mask_accelerators_for_cpu_audio(env: dict) -> None:
 
     env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
     env["HIP_VISIBLE_DEVICES"] = "-1"
+
+
+def mask_accelerators_for_gpu_audio(env: dict, gpu_index: int) -> None:
+    """Pin an audio subprocess to a specific GPU index; mutates env."""
+    idx = str(gpu_index)
+    env["CUDA_VISIBLE_DEVICES"] = idx
+    env["HIP_VISIBLE_DEVICES"] = idx
+    env["ZE_AFFINITY_MASK"] = idx
