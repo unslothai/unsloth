@@ -264,23 +264,24 @@ def local_gguf_companion_state(roots: tuple[str, ...]) -> tuple:
     return tuple(state)
 
 
-def _legacy_variant_aliases(variants) -> tuple[tuple[str, str], ...]:
-    """Never raises: one raise would drop the whole repo."""
+def _legacy_variant_aliases(variants, on_disk = ()) -> tuple[tuple[str, str], ...]:
+    """on_disk adds incomplete builds, which keep their names. Never raises: that drops the repo."""
     try:
+        from hub.utils.gguf import bare_quant_alias, is_tagged_root_build
         from utils.models.model_config import _extract_quant_label, _qualified_variant_name
 
-        current = {str(v.quant).lower() for v in variants if getattr(v, "quant", None)}
+        current = {str(v.quant).lower() for v in (*variants, *on_disk) if getattr(v, "quant", None)}
         seen: dict[str, Optional[str]] = {}
         for variant in variants:
             quant = getattr(variant, "quant", None)
             filename = getattr(variant, "filename", None)
             if not quant or not filename:
                 continue
-            legacy = _qualified_variant_name(filename, _extract_quant_label(filename))
-            key = str(legacy).lower()
-            if not key or key in current:
-                continue
-            seen[key] = None if key in seen else str(quant)
+            names = {_qualified_variant_name(filename, _extract_quant_label(filename)).lower()}
+            if is_tagged_root_build(str(quant)):
+                names.add(bare_quant_alias(str(quant)).lower())
+            for key in names - current - {""}:
+                seen[key] = None if key in seen else str(quant)
         return tuple((legacy, quant) for legacy, quant in seen.items() if quant is not None)
     except Exception:
         return ()
@@ -331,6 +332,7 @@ def _local_gguf_entry(
                 return None
             return _LocalGgufEntry(loader_id, str(p), (), preferred_file = selected)
         cache_repo_dir = None
+        on_disk = ()
         if getattr(info, "source", None) == "hf_cache":
             try:
                 if p.name.startswith("models--") and (p / "snapshots").is_dir():
@@ -351,6 +353,7 @@ def _local_gguf_entry(
             else:
                 selected_variants, _has_vision, complete, load_dir = selected
                 variants, _ = list_local_gguf_variants(str(load_dir), require_existing_files = True)
+                on_disk = variants
                 complete_keys = {str(quant).casefold() for quant in complete}
                 complete_files = {
                     str(variant.filename).casefold()
@@ -368,6 +371,7 @@ def _local_gguf_entry(
         else:
             load_dir = _resolve_load_dir(p) if p.name.startswith("models--") else p
             variants, _ = list_local_gguf_variants(str(load_dir), require_existing_files = True)
+            on_disk = variants
         if exact_snapshot:
             from hub.utils.gguf import list_local_gguf_variants as inventory_variants
             from hub.utils.inventory_scan import complete_snapshot_variants
@@ -447,7 +451,7 @@ def _local_gguf_entry(
             str(load_dir),
             quants,
             repo_level_companions = cache_repo_dir is not None,
-            aliases = _legacy_variant_aliases(variants),
+            aliases = _legacy_variant_aliases(variants, on_disk),
             withheld = withheld,
             build_aliases = _build_family_aliases(variants) if cache_repo_dir is None else (),
             exact_builds = cache_repo_dir is None,

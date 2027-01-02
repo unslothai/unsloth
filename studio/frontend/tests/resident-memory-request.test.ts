@@ -65,6 +65,7 @@ test("pending controls cannot change the loaded placement or memory requirements
   );
   assert.deepEqual(request, {
     modelPath: "model",
+    loaded: true,
     ggufVariant: "Q4_K_M",
     engramPrecision: "IQ4_NL",
     hfToken: undefined,

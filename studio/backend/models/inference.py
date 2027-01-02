@@ -1297,6 +1297,11 @@ class EstimateMemoryRequest(BaseModel):
         "carrying its own quantization is priced at its shards, and asking for 4 "
         "bits on top can make it unsizable, because the real load refuses that.",
     )
+    loaded: bool = Field(
+        False,
+        description = "These are the settings of the GGUF that is running now, so price what its "
+        "launch settled on (context, slots, batches, drafter). Ignored if it is not loaded.",
+    )
     cache_type_kv: Optional[str] = Field(
         None,
         description = "KV cache dtype to price. The biggest lever on this estimate at "
@@ -7090,6 +7095,9 @@ class DiffusionLoadProgressResponse(BaseModel):
     bytes_downloaded: int = Field(0, description = "Bytes present in the HF cache so far")
     bytes_total: int = Field(0, description = "Estimated total bytes to download (0 = unknown)")
     fraction: float = Field(0.0, description = "bytes_downloaded / bytes_total, clamped to [0,1]")
+    waiting_for_hub: bool = Field(
+        False, description = "Hugging Face does not answer; the load asks again after a pause"
+    )
     error: Optional[str] = Field(None, description = "Failure message when phase is 'error'")
     error_code: Optional[str] = Field(
         None,
@@ -9798,6 +9806,9 @@ class VideoLoadProgressResponse(BaseModel):
     downloaded_bytes: int = Field(0, description = "Bytes present in the HF cache so far")
     expected_bytes: Optional[int] = Field(
         None, description = "Estimated total bytes to download (null = unknown)"
+    )
+    waiting_for_hub: bool = Field(
+        False, description = "Hugging Face does not answer; the load asks again after a pause"
     )
     error: Optional[str] = Field(None, description = "Failure message when phase is 'error'")
     error_code: Optional[str] = Field(

@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -633,3 +634,276 @@ def test_segmenter_in_a_previous_models_folder_keeps_the_default_variant(segment
     segmenter["known"].append(previous)
     variant, path = diffusion_segment._resolve_active()
     assert variant.id == diffusion_segment.DEFAULT_VARIANT and path == str(snapshot)
+
+
+@pytest.fixture
+def embedder(caches, monkeypatch):
+    from core.rag import embed_llama_server
+
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(caches["active"]))
+    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _repo: "Q4_K_M")
+    return embed_llama_server.LlamaServerBackend
+
+
+_EMBED_REPO, _EMBED_FILE = "org/embed-gguf", "embed-Q4_K_M.gguf"
+
+
+@pytest.mark.parametrize("layout", ["previous Models folder", "custom folder", "custom HF_HOME"])
+def test_gguf_embedder_outside_the_models_folder_is_found(
+    caches, embedder, monkeypatch, tmp_path, layout
+):
+    from routes import settings
+    from utils import embedding_model_settings
+
+    monkeypatch.setattr(embedding_model_settings, "get_stored_gguf_files", lambda _m: [_EMBED_FILE])
+    folder = tmp_path / "other"
+    hub = folder if layout == "custom folder" else folder / "hub"
+    if layout == "previous Models folder":
+        caches["known"].append(hub)
+    else:
+        _register(caches, folder)
+    _hub_tree(caches["active"], _EMBED_REPO, {"embed-Q8_0.gguf": b"GGUF"})
+    path = str(_hub_tree(hub, _EMBED_REPO, {_EMBED_FILE: b"GGUF"}) / _EMBED_FILE)
+
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == path
+    assert embedder._planned_family_path("embed", _EMBED_REPO) == path
+    assert embedder._is_planned_family("embed", _EMBED_REPO, path) is True
+    assert settings._cached_embedding_gguf_files(_EMBED_REPO, [_EMBED_FILE]) is True
+
+
+def test_settings_reports_a_gguf_embedder_in_another_folder_as_on_device(
+    caches, embedder, monkeypatch, tmp_path
+):
+    from routes import settings
+
+    monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "Q4_K_M")
+    _hub_tree(caches["active"], _EMBED_REPO, {"embed-Q8_0.gguf": b"GGUF"})
+    _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"12345"})
+    _register(caches, tmp_path / "custom")
+    files = settings._cached_embedding_gguf_family("org/embed", _EMBED_REPO)
+    assert files == [_EMBED_FILE]
+    assert settings._cached_embedding_gguf_family_size(_EMBED_REPO, files) == 5
+
+
+def test_embedder_is_found_right_after_the_models_folder_changed(
+    caches, embedder, monkeypatch, tmp_path
+):
+    old, new = caches["active"], tmp_path / "new"
+    new.mkdir()
+    snapshot = _hub_tree(old, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    assert embedder._resolve_cached_gguf("org/missing") is None
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(new))
+    monkeypatch.setattr(stt_sidecar, "_active_hf_hub_cache", lambda: new)
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_embedder_is_found_in_the_startup_folder_after_a_reset(
+    caches, embedder, monkeypatch, tmp_path
+):
+    startup, default = caches["active"], tmp_path / "default"
+    caches["known"].extend([default, startup])
+    snapshot = _hub_tree(startup, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(default))
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+@pytest.fixture
+def offline_save(caches, embedder, monkeypatch):
+    from routes import settings
+    from utils import utils as backend_utils
+
+    monkeypatch.setattr(backend_utils, "_hf_cache_roots", lambda: [caches["active"]])
+    monkeypatch.setattr(backend_utils, "hf_env_offline", lambda: True)
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
+    monkeypatch.setattr(settings, "cached_read_refused", lambda *_a, **_k: False)
+    monkeypatch.setattr(settings, "cache_reads_authorized", lambda *_a, **_k: True)
+    monkeypatch.setattr("utils.models.is_embedding_model", lambda *_a, **_k: False)
+    monkeypatch.setattr(settings, "set_rag_embedding_model", lambda *_a, **_k: None)
+    monkeypatch.setattr(settings, "_embedding_model_response", lambda: "saved")
+
+    def save(repo, force = False):
+        payload = settings.EmbeddingModelPayload(embedding_model = repo, force = force)
+        try:
+            return settings.update_embedding_model(payload, True, "admin")
+        except settings.HTTPException as exc:
+            return exc.status_code
+
+    return save
+
+
+_ST_REPO = "org/st-embedder"
+_SAFE_ST = {"config.json": b"{}", "model.safetensors": b"ST"}
+_PICKLE_ST = {"config.json": b"{}", "pytorch_model.bin": b"PK"}
+
+
+@pytest.mark.parametrize(("files", "result"), [(_SAFE_ST, "saved"), (_PICKLE_ST, 403)])
+def test_offline_save_scans_the_copy_the_loader_opens(
+    caches, offline_save, tmp_path, files, result
+):
+    _hub_tree(tmp_path / "custom", _ST_REPO, files)
+    _register(caches, tmp_path / "custom")
+    assert offline_save(_ST_REPO) == result
+
+
+@pytest.mark.parametrize("target", ["elsewhere", "models--org--bundle/snapshots/abc/embedder"])
+@pytest.mark.parametrize("where", ["active", "custom"])
+def test_offline_save_never_trusts_pickles_linked_into_a_cache(
+    caches, offline_save, tmp_path, where, target
+):
+    from utils.utils import cached_st_source
+
+    root = caches["active"] if where == "active" else tmp_path / "custom"
+    snapshot = _hub_tree(root, _ST_REPO, _PICKLE_ST)
+    linked = tmp_path / target
+    linked.parent.mkdir(parents = True, exist_ok = True)
+    snapshot.rename(linked)
+    try:
+        snapshot.symlink_to(linked, target_is_directory = True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    if where == "custom":
+        _register(caches, root)
+        assert cached_st_source(_ST_REPO) is None
+    assert offline_save(_ST_REPO, force = where == "active") != "saved"
+
+
+def test_offline_save_of_a_local_folder_ignores_a_hub_repo_of_that_name(
+    caches, offline_save, monkeypatch, tmp_path
+):
+    _hub_tree(caches["active"], _ST_REPO, _PICKLE_ST)
+    monkeypatch.chdir(tmp_path)
+    local = tmp_path / _ST_REPO
+    local.mkdir(parents = True)
+    for name, data in _SAFE_ST.items():
+        (local / name).write_bytes(data)
+    assert offline_save(_ST_REPO, force = True) == "saved"
+
+
+def test_embedder_repo_folder_spelled_in_another_case_is_found(caches, embedder, tmp_path):
+    snapshot = _hub_tree(tmp_path / "custom", "Org/Embed-GGUF", {_EMBED_FILE: b"GGUF"})
+    _register(caches, tmp_path / "custom")
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_a_repo_folder_the_pickle_scan_would_not_recognise_is_skipped(caches, embedder, tmp_path):
+    snapshot = _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    repo_dir = snapshot.parent.parent
+    repo_dir.rename(repo_dir.with_name(repo_dir.name.replace("models--", "MODELS--")))
+    _register(caches, tmp_path / "custom")
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
+
+
+@pytest.mark.parametrize("ref", ["../outside", "a\\b", "..", "C:outside", "abc\x00def", ""])
+def test_embedder_ref_cannot_leave_its_repo_folder(caches, embedder, tmp_path, ref):
+    snapshot = _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    (snapshot.parent.parent / "outside").mkdir()
+    (snapshot.parent.parent / "outside" / _EMBED_FILE).write_bytes(b"GGUF")
+    (snapshot.parent.parent / "refs" / "main").write_text(ref)
+    _register(caches, tmp_path / "custom")
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
+
+
+@pytest.mark.parametrize("where", ["active", "previous"])
+def test_embedder_is_found_in_a_cache_that_cannot_be_listed(
+    caches, embedder, monkeypatch, tmp_path, where
+):
+    root = caches["active"] if where == "active" else tmp_path / "previous" / "hub"
+    if where == "previous":
+        caches["known"].append(root)
+    snapshot = _hub_tree(root, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    monkeypatch.setattr(model_cache_search, "_list_entries", lambda *_a: [])
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_a_repo_with_the_usual_spelling_is_found_without_listing_its_cache(
+    caches, embedder, monkeypatch, tmp_path
+):
+    if tmp_path.with_name(tmp_path.name.swapcase()).exists():
+        pytest.skip("this disk ignores case")
+    snapshot = _hub_tree(caches["active"], _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    monkeypatch.setattr(model_cache_search, "_list_entries", None)
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_an_embedder_lookup_stops_at_its_budget_and_later_ones_get_past_hung_folders(
+    caches, embedder, monkeypatch, tmp_path
+):
+    from hub.services.models import local_inventory
+
+    monkeypatch.setattr(model_cache_search, "_SNAPSHOT_SEARCH_BUDGET_S", 0.3)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.6)
+    hung = [tmp_path / name for name in ("one", "two")]
+    good = tmp_path / "good"
+    snapshot = _hub_tree(good / "hub", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    for folder in (*hung, good):
+        folder.mkdir(exist_ok = True)
+        _register(caches, folder)
+    release = threading.Event()
+    real = model_cache_search._build_custom_folder_listing
+    monkeypatch.setattr(
+        model_cache_search,
+        "_build_custom_folder_listing",
+        lambda path, *a: release.wait(_HANG_S) if path in hung else real(path, *a),
+    )
+    try:
+        assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
+        assert str(hung[1]) not in local_inventory._custom_folder_scans
+        later = (embedder._resolve_cached_gguf(_EMBED_REPO) for _ in range(20))
+        assert next(filter(None, later), None) == str(snapshot / _EMBED_FILE)
+    finally:
+        release.set()
+        for folder in hung:
+            _, scan = local_inventory._custom_folder_scans[str(folder)]
+            scan.exception(timeout = 5)
+
+
+def test_one_settings_lookup_shares_its_search_budget(caches, embedder, monkeypatch):
+    from routes import settings
+
+    given, clock = [], [100.0]
+
+    def search(*args):
+        given.append(args[3] - clock[0])
+        clock[0] += 3
+
+    monkeypatch.setattr(model_cache_search, "search_other_locations", search)
+    monkeypatch.setattr(model_cache_search, "time", SimpleNamespace(monotonic = lambda: clock[0]))
+
+    @settings._with_embedding_resolve_budget
+    def lookup():
+        embedder._resolve_cached_gguf(_EMBED_REPO)
+        clock[0] += 12  # a slow Hub answer
+        settings._cached_embedding_gguf([_EMBED_REPO], require_variant = True)
+
+    lookup()
+    embedder._resolve_cached_gguf(_EMBED_REPO)
+    budget = model_cache_search._SNAPSHOT_SEARCH_BUDGET_S
+    assert given == [budget, budget - 3, budget]
+
+
+def test_reranker_in_a_custom_folder_is_found(caches, embedder, tmp_path):
+    from core.rag import reranker
+
+    files = {reranker.model_file(): b"GGUF"}
+    snapshot = _hub_tree(tmp_path / "custom" / "hub", reranker.RERANK_REPO, files)
+    _register(caches, tmp_path / "custom")
+    assert reranker._model_path() == str(snapshot / reranker.model_file())
+
+
+def test_safetensors_embedder_in_a_previous_folder_is_found(
+    caches, embedder, monkeypatch, tmp_path
+):
+    from routes import settings
+    from utils import utils as backend_utils
+
+    repo = "org/st-embedder"
+    monkeypatch.setattr(backend_utils, "_hf_cache_roots", lambda: [caches["active"]])
+    monkeypatch.setattr(settings, "_st_backend_available", lambda: True)
+    _hub_tree(caches["active"], repo, {"config.json": b"{}"})
+    previous = tmp_path / "previous" / "hub"
+    snapshot = _hub_tree(previous, repo, {"config.json": b"{}", "model.safetensors": b"ST"})
+    caches["known"].append(previous)
+
+    assert backend_utils.cached_st_source(repo) == (repo, snapshot)
+    assert settings._safetensors_plan(repo, None) == (repo, ["model.safetensors"])
+    assert backend_utils.hf_cache_snapshot_dir_for_repo(repo) != snapshot

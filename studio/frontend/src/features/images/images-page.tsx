@@ -1174,6 +1174,15 @@ const LOAD_TOAST_CLASSNAMES = {
 } as const;
 
 function loadStatus(p: DiffusionLoadProgress) {
+  if (p.waiting_for_hub) {
+    return {
+      title: "Waiting for Hugging Face…",
+      brief: "Waiting for Hugging Face",
+      message: "Hugging Face does not answer. Trying again for a few minutes.",
+      progressPercent: null,
+      progressLabel: null,
+    };
+  }
   if (p.phase === "saving_chat_context") {
     return {
       title: "Saving chat context…",
@@ -4271,7 +4280,7 @@ export function ImagesPage({
         return;
       }
       // Include bytes_total: the estimate lands as a 0->real jump while the rest holds.
-      const sig = `${p.phase}:${p.bytes_downloaded}:${p.bytes_total}`;
+      const sig = `${p.phase}:${p.waiting_for_hub ?? false}:${p.bytes_downloaded}:${p.bytes_total}`;
       if (sig !== lastLoadSig.current) {
         lastLoadSig.current = sig;
         loadToast.update(p);
@@ -8782,6 +8791,7 @@ export function ImagesPage({
                 }
                 lead={runTile}
                 examples={IMAGE_EXAMPLES}
+                made={images}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readSource(file, workOn)}
                 onPick={pickStripItem}

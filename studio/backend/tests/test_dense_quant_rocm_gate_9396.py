@@ -112,6 +112,27 @@ def test_layerwise_fp8_text_encoder_still_supported_on_rocm(monkeypatch):
     assert dp.te_quant_supported(_target(), dp.TE_QUANT_FP8) is True
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_fp16_rocm_stores_the_encoder_in_fp8_only_on_request(monkeypatch, platform):
+    torch = _stub_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
+    monkeypatch.setattr("sys.platform", platform)
+
+    def target(dtype = "float16", backend = "rocm"):
+        return types.SimpleNamespace(
+            device = "cuda", backend = backend, dtype = getattr(torch, dtype, dtype)
+        )
+
+    assert dp.fp8_te_on_request(target(), "fp8")
+    assert not dp.te_quant_supported(target(), "fp8")
+    for requested in (None, "auto", "int8", "fp8_dynamic", dp.AutoTeQuant("fp8")):
+        assert not dp.fp8_te_on_request(target(), requested)
+    assert not dp.fp8_te_on_request(target(dtype = "bfloat16"), "fp8")
+    assert not dp.fp8_te_on_request(target(dtype = "float32"), "fp8")
+    assert not dp.fp8_te_on_request(target(backend = "cuda"), "fp8")
+    del torch.float8_e4m3fn
+    assert not dp.fp8_te_on_request(target(), "fp8")
+
+
 @pytest.mark.parametrize("mode", [dp.TE_QUANT_INT8, dp.TE_QUANT_FP8_DYNAMIC, dp.TE_QUANT_NVFP4])
 def test_torchao_text_encoder_modes_still_supported_on_cuda(monkeypatch, mode):
     _stub_torch(monkeypatch, hip = None, version_str = "2.10.0+cu128", cc = (10, 0))

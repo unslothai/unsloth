@@ -4974,6 +4974,10 @@ export const de = {
       fineTuneExport: "Chats als Trainingsdaten verwenden",
       fineTuneExportDescription:
         "Erstellen Sie aus Ihren Chats einen JSONL-Datensatz für das Fine-Tuning. Laden Sie ihn in „Trainieren“, verfeinern Sie ihn in „Rezepte“ oder exportieren Sie ihn.",
+      fineTuneIncludes:
+        "Enthält Gedankengänge, Tool-Aufrufe und deren Ergebnisse, aber nicht die Liste der verfügbaren Tools.",
+      fineTuneLimits:
+        "Viele Modelle behalten Gedankengänge nur in der letzten Antwort eines Chats. Lange Tool-Ergebnisse können die Kontextlänge überschreiten, der Rest wird abgeschnitten. „Tokens ansehen“ in „Trainieren“ zeigt, was trainiert wird.",
       fineTuneExportAction: "JSONL exportieren",
       fineTuneRunAction: "Ausführen",
       fineTuneExportingAction: "Wird exportiert...",

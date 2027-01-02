@@ -6217,7 +6217,9 @@ def _add_torch_card_sensors(devices: list[Dict[str, Any]], names: list[str]) -> 
             if platform.system() == "Windows":
                 gpu_sensors.fill_by_name(devices, names)
             elif len(devices) == 1:
-                devices[0].update(gpu_sensors.linux_card(_lone_intel_xpu_pci_id()))
+                pci_id = _lone_intel_xpu_pci_id()
+                devices[0].update(gpu_sensors.linux_card(pci_id))
+                gpu_sensors.fill_intel_memory(devices[0], pci_id)
         elif IS_ROCM and devices and devices[0].get("index_kind") == "physical":
             pci_by_index = _rocm_linux_pci_by_index(devices, allow_numeric_mask = True)
             for dev in devices:

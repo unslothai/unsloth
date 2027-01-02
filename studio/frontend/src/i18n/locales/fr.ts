@@ -4975,6 +4975,10 @@ export const fr = {
       fineTuneExport: "Utiliser les discussions comme données d'entraînement",
       fineTuneExportDescription:
         "Créez un jeu de données JSONL de fine-tuning à partir de vos discussions. Chargez-le dans Entraîner, affinez-le dans Recettes ou exportez-le.",
+      fineTuneIncludes:
+        "Inclut le raisonnement, les appels d'outils et leurs résultats, mais pas la liste des outils disponibles.",
+      fineTuneLimits:
+        "De nombreux modèles ne gardent le raisonnement que dans la dernière réponse d'une discussion. De longs résultats d'outils peuvent dépasser la longueur du contexte, et le reste est coupé. « Voir les tokens » dans Entraîner montre ce qui est entraîné.",
       fineTuneExportAction: "Exporter en JSONL",
       fineTuneRunAction: "Exécuter",
       fineTuneExportingAction: "Exportation...",

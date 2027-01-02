@@ -91,7 +91,7 @@ def test_cuda_arch_lists_never_match_a_rocm_device(monkeypatch):
     for arch, pinned in (
         ("gfx1151", True),
         ("gfx1200", True),
-        ("gfx1201", False),
+        ("gfx1201", True),
         ("gfx1100", False),
     ):
         _on_rocm(monkeypatch, arch)

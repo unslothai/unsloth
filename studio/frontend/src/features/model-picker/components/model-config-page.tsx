@@ -4038,6 +4038,7 @@ export function ModelConfigPage({
     })
       ? {
           modelPath: target.id,
+          loaded: pricingResident && target.isGguf && !residentModelLoading,
           loadIn4bit: localMlxCheckpoint
             ? !runtimeConfig.mlxPreserveDtype && runtimeConfig.loadIn4bit !== false
             : undefined,

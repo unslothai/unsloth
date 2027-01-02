@@ -513,6 +513,13 @@ export function patchJob(key: string, patch: Partial<ManagedDownload>): void {
   setState((state) => {
     const job = state.jobs[key];
     if (!job) return state;
+    if (
+      (Object.keys(patch) as (keyof ManagedDownload)[]).every((field) =>
+        Object.is(job[field], patch[field]),
+      )
+    ) {
+      return state;
+    }
     const nextJob = {
       ...job,
       ...patch,

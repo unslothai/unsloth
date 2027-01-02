@@ -6503,8 +6503,25 @@ def _torchao_gather_options(model, arguments):
 
 
 def _shard_bytes(max_shard_size):
-    from transformers.utils.hub import convert_file_size_to_int
-    return convert_file_size_to_int(max_shard_size)
+    if isinstance(max_shard_size, str):
+        found = re.fullmatch(
+            r"(\d+(?:\.\d+)?)\s*(?:([KMGT])(I?)B)?", max_shard_size.strip(), flags = re.IGNORECASE
+        )
+        if found is None:
+            raise ValueError(
+                f"Unsloth: `max_shard_size = {max_shard_size!r}` is not a size. Use an integer or e.g. '5GB'."
+            )
+        number, unit, binary = found.groups()
+        power = " KMGT".index(unit.upper()) if unit else 0
+        max_shard_size = float(number) * (1024 if binary else 1000) ** power
+    return int(max_shard_size or 0) or 5 * 10**9
+
+
+def _quantized_shard_bytes(merge_kwargs):
+    """The merge streams only if told "5GB"."""
+    size = _shard_bytes(merge_kwargs.get("max_shard_size"))
+    merge_kwargs["max_shard_size"] = "5GB" if size == 5 * 10**9 else size
+    return size
 
 
 # The dense writer reads the model's own weights, so a supplied state dict would be ignored.
@@ -10654,6 +10671,15 @@ def unsloth_generic_save(
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
+            # The 16-bit merge keeps the files of the base model. An older unsloth_zoo has no such argument.
+            import inspect
+
+            merge_parameters = inspect.signature(merge_and_overwrite_lora).parameters
+            shard_size = (
+                {"max_shard_size": _shard_bytes(max_shard_size)}
+                if in_place and "max_shard_size" in merge_parameters
+                else {}
+            )
             with (
                 relative,
                 _unmerge_flags_on_error(streamed),
@@ -10671,6 +10697,7 @@ def unsloth_generic_save(
                     output_dtype = dtype,
                     low_disk_space_usage = True,
                     use_temp_file = False,
+                    **shard_size,
                 )
             if reuse_gguf:
                 # A new folder, as the temporary one is readable by its owner only.
@@ -12228,6 +12255,7 @@ def _unsloth_save_compressed_tensors(
     # Only the main process exports; other ranks return at once rather than race on dirs or run pip installs.
     if not is_main_process:
         return None
+    shard_bytes = _quantized_shard_bytes(merge_kwargs)
     if needs_calibration:
         from unsloth._compressed_quantize import refuse_unloadable_experts
         refuse_unloadable_experts(model)
@@ -12414,6 +12442,7 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
+        cmd += ["--max-shard-size", str(shard_bytes)]
         free_merge = os.environ.get("UNSLOTH_EXPORT_FREE_MERGE", "1").strip().lower()
         if free_merge not in ("0", "false", "no", "off") and (
             work_tmp is not None or _TEMPORARY_MERGE.get() == os.path.realpath(local_dir)
@@ -12593,6 +12622,7 @@ def _unsloth_save_torchao(
 
     if not is_main_process:
         return None
+    shard_bytes = _quantized_shard_bytes(merge_kwargs)
     if _attached_mtp_head(model) is not None:
         # The reload below drops native MTP tensors.
         print(
@@ -12744,7 +12774,11 @@ def _unsloth_save_torchao(
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         with _replaces_the_other_layout(out_dir):
-            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+            quantized_model.save_pretrained(
+                out_dir,
+                safe_serialization = safe_serialization,
+                max_shard_size = shard_bytes,
+            )
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(

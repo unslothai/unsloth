@@ -4939,6 +4939,10 @@ export const ptBR = {
       fineTuneExport: "Usar chats como dados de treino",
       fineTuneExportDescription:
         "Crie um dataset JSONL de fine-tuning a partir dos seus chats. Carregue-o em Treinar, refine-o em Receitas ou exporte-o.",
+      fineTuneIncludes:
+        "Inclui o raciocínio, as chamadas de ferramentas e seus resultados, mas não a lista de ferramentas disponíveis.",
+      fineTuneLimits:
+        "Muitos modelos mantêm o raciocínio apenas na última resposta de um chat. Resultados longos de ferramentas podem passar do tamanho do contexto, e o restante é cortado. Ver tokens em Treinar mostra o que é treinado.",
       fineTuneExportAction: "Exportar JSONL",
       fineTuneRunAction: "Executar",
       fineTuneExportingAction: "Exportando...",

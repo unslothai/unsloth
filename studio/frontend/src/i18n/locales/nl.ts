@@ -5239,6 +5239,10 @@ export const nl = {
       fineTuneExport: "Chats gebruiken als trainingsgegevens",
       fineTuneExportDescription:
         "Maak een JSONL-dataset voor finetuning van je chats. Laad deze in Trainen, verfijn in Recepten of exporteer.",
+      fineTuneIncludes:
+        "Bevat redenering, toolaanroepen en toolresultaten, maar niet de lijst met beschikbare tools.",
+      fineTuneLimits:
+        "Veel modellen bewaren redenering alleen in het laatste antwoord van een chat. Lange toolresultaten kunnen de contextlengte overschrijden, en de rest wordt afgekapt. Voorbeeld van tokens in Trainen laat zien wat er wordt getraind.",
       fineTuneExportAction: "JSONL exporteren",
       fineTuneRunAction: "Uitvoeren",
       fineTuneExportingAction: "Exporteren...",

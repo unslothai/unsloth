@@ -126,6 +126,7 @@ import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import { liveThreadBranch } from "../utils/live-thread-head";
 import { unwrapPastedTextContent } from "../utils/pasted-text.ts";
+import { trainingToolPart } from "../utils/training-tool-part";
 import {
   CONVERSATION_MARKDOWN_MIME_TYPE,
   buildConversationMarkdown,
@@ -468,10 +469,13 @@ type OAIToolCall = {
 
 type OAIMessage =
   | { role: "user" | "system"; content: string | OAIContentPart[] }
-  | { role: "assistant"; content: string | null; tool_calls?: OAIToolCall[] }
+  | { role: "assistant"; content: string | null; reasoning_content?: string; tool_calls?: OAIToolCall[] }
   | { role: "tool"; tool_call_id: string; name: string; content: string };
 
-function messageToOpenAI(msg: { role: unknown; content: unknown; attachments?: unknown }): OAIMessage[] {
+function messageToOpenAI(
+  msg: { role: unknown; content: unknown; attachments?: unknown },
+  { reasoningField = false }: { reasoningField?: boolean } = {},
+): OAIMessage[] {
   const role = (msg.role as string) ?? "user";
   const blocks = Array.isArray(msg.content) ? msg.content : [];
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -492,6 +496,7 @@ function messageToOpenAI(msg: { role: unknown; content: unknown; attachments?: u
   if (role === "assistant") {
     const out: OAIMessage[] = [];
     let textParts: string[] = [];
+    let reasoning: string[] = [];
     let toolCalls: OAIToolCall[] = [];
     let toolResults: OAIMessage[] = [];
     let callCount = 0;
@@ -499,13 +504,15 @@ function messageToOpenAI(msg: { role: unknown; content: unknown; attachments?: u
 
     const flush = () => {
       const content = textParts.join("\n\n") || null;
+      const thought = reasoning.length > 0 ? { reasoning_content: reasoning.join("\n\n") } : {};
       out.push(
         toolCalls.length > 0
-          ? { role: "assistant", content, tool_calls: toolCalls }
-          : { role: "assistant", content: content ?? "" },
+          ? { role: "assistant", content, ...thought, tool_calls: toolCalls }
+          : { role: "assistant", content: content ?? "", ...thought },
         ...toolResults,
       );
       textParts = [];
+      reasoning = [];
       toolCalls = [];
       toolResults = [];
       roundId = null;
@@ -522,15 +529,23 @@ function messageToOpenAI(msg: { role: unknown; content: unknown; attachments?: u
         pushText(p.text);
       } else if (p.type === "reasoning" || p.type === "thinking") {
         const t = typeof p.thinking === "string" ? p.thinking : typeof p.text === "string" ? p.text : "";
-        if (t) pushText(`<thinking>\n${t}\n</thinking>`);
+        if (!reasoningField) {
+          if (t) pushText(`<thinking>\n${t}\n</thinking>`);
+        } else if (t.trim()) {
+          // Reasoning after a tool result belongs to the next turn.
+          if (toolResults.length > 0) flush();
+          reasoning.push(t);
+        }
       } else if (p.type === "image" && typeof p.image === "string" && p.image) {
-        pushText("[image attachment]");
+        if (!reasoningField) pushText("[image attachment]");
       } else if (p.type === "tool-call") {
         const callRoundId = codexLocalToolRoundId(p.provenance);
         // A completed local call with no round (a forced recall) is its own exchange, as in the chat adapter.
+        // Training takes every call with no round so: batched, the second would not see the first's result.
         const ownPair =
           callRoundId === null &&
-          (p.provenance as { source?: unknown } | undefined)?.source === "local" &&
+          (reasoningField ||
+            (p.provenance as { source?: unknown } | undefined)?.source === "local") &&
           p.result !== undefined &&
           p.result !== null;
         if (toolCalls.length > 0 && (ownPair || startsNewCodexToolRound(roundId, callRoundId))) flush();
@@ -553,7 +568,7 @@ function messageToOpenAI(msg: { role: unknown; content: unknown; attachments?: u
       }
     }
 
-    if (out.length === 0 || textParts.length > 0 || toolCalls.length > 0) flush();
+    if (out.length === 0 || textParts.length > 0 || reasoning.length > 0 || toolCalls.length > 0) flush();
     return out;
   }
 
@@ -1253,11 +1268,15 @@ export async function bulkExportConversationsByScope(
   }
 }
 
-// One JSONL line per conversation, string-only content in system/user/assistant turns: the training tab detects this as ChatML natively and it works with train-on-completions masking. Reasoning, tool calls and images are dropped for clean SFT targets.
+// One JSONL line per conversation, string-only content: the training tab detects this as ChatML natively and it works with train-on-completions masking. Images are dropped.
 
 export type FineTuneMessage = {
-  role: "system" | "user" | "assistant";
-  content: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  reasoning_content?: string;
+  tool_calls?: OAIToolCall[];
+  tool_call_id?: string;
+  name?: string;
 };
 
 const FINE_TUNE_ROLES = new Set(["system", "user", "assistant"]);
@@ -1300,8 +1319,12 @@ function mergeSameRoleTurns(turns: FineTuneMessage[]): FineTuneMessage[] {
   const merged: FineTuneMessage[] = [];
   for (const turn of turns) {
     const last = merged[merged.length - 1];
-    if (last && last.role === turn.role) {
-      last.content += `\n\n${turn.content}`;
+    // Tool calls and their results stay separate messages.
+    if (last && last.role === turn.role && turn.role !== "tool" && !last.tool_calls) {
+      last.content = [last.content, turn.content].filter(Boolean).join("\n\n");
+      const reasoning = [last.reasoning_content, turn.reasoning_content].filter(Boolean);
+      if (reasoning.length > 0) last.reasoning_content = reasoning.join("\n\n");
+      if (turn.tool_calls) last.tool_calls = turn.tool_calls;
     } else {
       merged.push({ ...turn });
     }
@@ -1309,9 +1332,56 @@ function mergeSameRoleTurns(turns: FineTuneMessage[]): FineTuneMessage[] {
   return merged;
 }
 
+const AGENT_STEPS = new Set(["reasoning", "thinking", "tool-call"]);
+
+const hasAgentSteps = (content: unknown): content is { type: string }[] =>
+  Array.isArray(content) && content.some((b) => AGENT_STEPS.has(b?.type));
+
+/** An assistant message as its reply, reasoning, tool calls and their results. */
+function assistantAgentTurns(msg: {
+  role: unknown;
+  content: { type: string }[];
+  attachments?: unknown;
+}): FineTuneMessage[] {
+  const messages = messageToOpenAI(
+    { ...msg, content: msg.content.filter(Boolean).map(trainingToolPart) },
+    { reasoningField: true },
+  );
+  return messages.flatMap((m, index): FineTuneMessage[] => {
+    if (m.role === "tool") return [m];
+    if (m.role !== "assistant") return [];
+    const content = withoutSourceMarks(m.content ?? "").trim();
+    // A call that never got a result cannot be trained on. Ids can repeat across
+    // rounds, so only the results that follow this turn answer its calls.
+    const results: Array<string | undefined> = [];
+    for (const next of messages.slice(index + 1)) {
+      if (next.role !== "tool") break;
+      results.push(next.tool_call_id);
+    }
+    const calls = (m.tool_calls ?? []).filter((call) => {
+      const at = results.indexOf(call.id);
+      if (at >= 0) results.splice(at, 1);
+      return at >= 0;
+    });
+    if (!content && calls.length === 0) return [];
+    return [
+      {
+        role: "assistant",
+        // DeepSeek templates skip the calls of a turn whose content is a string.
+        content: content || null,
+        ...(m.reasoning_content
+          ? { reasoning_content: withoutSourceMarks(m.reasoning_content) }
+          : {}),
+        ...(calls.length > 0 ? { tool_calls: calls } : {}),
+      },
+    ];
+  });
+}
+
 /** Merges same-role turns and drops leading assistant and trailing non-assistant turns. */
 function messagesToFineTuneTurns(
   messages: Array<{ role: unknown; content: unknown; attachments?: unknown }>,
+  keepAgentSteps: boolean,
 ): { turns: FineTuneMessage[] | null; mediaOnlyExchanges: number } {
   const raw: FineTuneMessage[] = [];
   let dropExchange = false;
@@ -1333,7 +1403,12 @@ function messagesToFineTuneTurns(
       dropExchange = true;
       mediaOnlyExchanges += 1;
     }
-    if ((dropExchange && role !== "system") || !content) continue;
+    if (dropExchange && role !== "system") continue;
+    if (keepAgentSteps && role === "assistant" && hasAgentSteps(msg.content)) {
+      raw.push(...assistantAgentTurns({ ...msg, content: msg.content }));
+      continue;
+    }
+    if (!content) continue;
     raw.push({ role, content });
   }
   const firstUser = raw.findIndex((t) => t.role === "user");
@@ -1341,8 +1416,16 @@ function messagesToFineTuneTurns(
   const turns = mergeSameRoleTurns(
     raw.filter((t, i) => i >= firstUser || t.role === "system"),
   );
-  while (turns.length > 0 && turns[turns.length - 1].role !== "assistant") {
-    turns.pop();
+  // A conversation must end on a reply, not on a tool call or its result.
+  while (
+    turns.length > 0 &&
+    (turns[turns.length - 1].role !== "assistant" || turns[turns.length - 1].tool_calls)
+  ) {
+    const { tool_calls, reasoning_content, content } = turns.pop()!;
+    // Keep what the reply said before a call it never followed up on.
+    if (tool_calls && content) {
+      turns.push({ role: "assistant", content, ...(reasoning_content ? { reasoning_content } : {}) });
+    }
   }
   const hasUser = turns.some((t) => t.role === "user");
   const hasAssistant = turns.some((t) => t.role === "assistant");
@@ -1358,7 +1441,7 @@ export type FineTuneExportResult = {
 
 export type FineTuneFormat = "openai" | "sharegpt" | "alpaca";
 
-const SHAREGPT_FROM: Record<FineTuneMessage["role"], string> = {
+const SHAREGPT_FROM: Record<Exclude<FineTuneMessage["role"], "tool">, string> = {
   system: "system",
   user: "human",
   assistant: "gpt",
@@ -1373,8 +1456,8 @@ function turnsToFineTuneLines(
     return [
       JSON.stringify({
         conversations: turns.map((t) => ({
-          from: SHAREGPT_FROM[t.role],
-          value: t.content,
+          from: SHAREGPT_FROM[t.role as keyof typeof SHAREGPT_FROM],
+          value: t.content ?? "",
         })),
       }),
     ];
@@ -1385,12 +1468,13 @@ function turnsToFineTuneLines(
     let system = "";
     let pendingUser: string | null = null;
     for (const t of turns) {
+      const text = t.content ?? "";
       if (t.role === "system") {
-        system = system ? `${system}\n\n${t.content}` : t.content;
+        system = system ? `${system}\n\n${text}` : text;
         continue;
       }
       if (t.role === "user") {
-        pendingUser = t.content;
+        pendingUser = text;
         continue;
       }
       if (pendingUser === null) continue;
@@ -1401,10 +1485,10 @@ function turnsToFineTuneLines(
         JSON.stringify({
           instruction: pendingUser,
           input: inputParts.join("\n\n"),
-          output: t.content,
+          output: text,
         }),
       );
-      context.push(`User: ${pendingUser}`, `Assistant: ${t.content}`);
+      context.push(`User: ${pendingUser}`, `Assistant: ${text}`);
       pendingUser = null;
     }
     return lines;
@@ -1439,10 +1523,11 @@ export async function buildFineTuneJsonl(
           headId: branchHeadId(id, liveBranch, raw),
         }) as typeof raw)
       : raw;
-    const { turns, mediaOnlyExchanges: mediaOnly } = messagesToFineTuneTurns([
-      ...instructions,
-      ...ordered,
-    ]);
+    // ShareGPT and Alpaca have no shape for tool calls, so they stay text only.
+    const { turns, mediaOnlyExchanges: mediaOnly } = messagesToFineTuneTurns(
+      [...instructions, ...ordered],
+      format === "openai",
+    );
     const converted = turns ? turnsToFineTuneLines(turns, format) : [];
     mediaOnlyExchanges += mediaOnly;
     if (converted.length === 0) {
