@@ -54,6 +54,17 @@ def test_agent_text_still_points_at_load_model():
         assert "<<" not in json.dumps([t.description, t.inputSchema, t.outputSchema]), name
 
 
+def test_gpu_selection_is_optional_for_agents_and_hidden_from_chat():
+    agent = _texts(AGENT)
+    for name in ("load_model", "plan_load"):
+        schema = agent[name].inputSchema
+        ids = schema["properties"]["gpu_ids"]
+        assert ids["type"] == "array" and ids["minItems"] == 1
+        assert ids["items"] == {"type": "integer", "minimum": 0}
+        assert "gpu_ids" not in schema.get("required", [])
+    assert "gpu_ids" not in _texts(CHAT)["load_model"].inputSchema["properties"]
+
+
 def test_a_profile_withholds_by_the_facts_tools_declare():
     narrow = CallerProfile("narrow", refused = frozenset({OUTLIVES_CALL}))
     assert surface(narrow) == surface(AGENT) - {"start_training", "export_model"}

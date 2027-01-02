@@ -911,3 +911,27 @@ for the job.
   an account. Anyone with a key who knows the id can read that job's status.
 - Models can be unloaded between calls when an idle timeout is set. Tools then
   say to load the model again.
+
+### Explicit LLM GPU placement
+
+The agent versions of `plan_load` and `load_model` accept an optional
+`gpu_ids` list for `kind="llm"`. After checking the current Studio GPU picker,
+pass `[0]` for one card or `[0, 1]` for a pool of cards. The list must be nonempty
+and contain unique, non-negative integers; booleans, strings and fractional
+values are refused. Omit the field or pass `null` to preserve existing placement
+behavior, including saved load settings. It cannot be combined with
+`device="cpu"` or `gpu_layers=0`.
+
+CUDA and ROCm IDs are physical GPU indices; Vulkan uses ggml device ordinals.
+Backend visibility and hardware constraints still apply. A pool makes those
+cards eligible; a GGUF fitter may use only the subset that fits the model.
+This requests placement and does not verify which cards hold the model.
+Check runtime telemetry after loading.
+
+`plan_load` forwards the pool to the memory estimator as `selected_gpu_ids`;
+`load_model` forwards it to the load API as `gpu_ids`. Planning does not load
+anything, and its eviction predictions retain their existing upper bounds.
+For independent models, use distinct model IDs, enable Keep multiple models
+loaded and plan each subsequent load with `alongside=true`. Check evictions
+before continuing. GPU selection does not add duplicate-model aliases or
+override eviction settings.

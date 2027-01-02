@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import json
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -192,6 +193,35 @@ def test_variants_sizes_and_the_gpu_estimate(monkeypatch):
         monkeypatch, _world("off", []), "plan_load", {"model": QWEN, "variant": "Q2_K"}
     )
     assert missing["isError"] is True and "no GGUF variant Q2_K" in missing["content"][0]["text"]
+
+
+@pytest.mark.parametrize("ids", [[0], [1], [2], [0, 1]])
+def test_gpu_pool_reaches_the_estimate_schema(monkeypatch, ids):
+    from models.inference import EstimateMemoryRequest
+
+    requested = []
+
+    def estimate(request, body):
+        parsed = EstimateMemoryRequest.model_validate(json.loads(body))
+        requested.append(parsed.selected_gpu_ids)
+        return {"available": True, "gpu_bytes": 1234}
+
+    routes = {
+        **_world("off", []),
+        ("POST", "/api/inference/estimate-memory"): estimate,
+    }
+    result, studio = run_tool(monkeypatch, routes, "plan_load", {"model": QWEN, "gpu_ids": ids})
+    assert result["structuredContent"]["est_gpu_bytes"] == 1234
+    assert requested == [ids]
+    assert not bodies(studio, "/api/inference/load")
+
+
+@pytest.mark.parametrize("args", [{}, {"gpu_ids": None}])
+def test_automatic_plan_does_not_send_a_gpu_pool(monkeypatch, args):
+    result, studio = run_tool(monkeypatch, _world("off", []), "plan_load", {"model": QWEN, **args})
+    assert result["structuredContent"]["est_gpu_bytes"] == 1234
+    (body,) = bodies(studio, "/api/inference/estimate-memory")
+    assert "selected_gpu_ids" not in body and "gpu_ids" not in body
 
 
 def test_another_variant_of_a_resident_repo_is_a_new_load(monkeypatch):

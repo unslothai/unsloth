@@ -862,7 +862,7 @@ def test_a_chat_load_asking_for_a_variant_never_follows_another_load(monkeypatch
     assert len(bodies(studio, "/api/inference/load")) == 1
 
 
-@pytest.mark.parametrize("args", [{"max_seq_length": 0}, {"load_in_4bit": True}])
+@pytest.mark.parametrize("args", [{"max_seq_length": 0}, {"load_in_4bit": True}, {"gpu_ids": [0]}])
 def test_a_chat_load_with_an_explicit_choice_never_follows_another_load(
     monkeypatch, fast_polls, args
 ):
@@ -873,7 +873,7 @@ def test_a_chat_load_with_an_explicit_choice_never_follows_another_load(
     assert len(bodies(studio, "/api/inference/load")) == 1
 
 
-@pytest.mark.parametrize("args", [{"max_seq_length": 0}, {"load_in_4bit": True}])
+@pytest.mark.parametrize("args", [{"max_seq_length": 0}, {"load_in_4bit": True}, {"gpu_ids": [0]}])
 def test_an_explicit_choice_is_not_the_same_job_as_an_unset_one(monkeypatch, fast_polls, args):
     studio = fake_studio({**PAYLOADS, LOAD: slow(LOADED, 0.3)})
     with session(monkeypatch, studio) as call:
@@ -884,6 +884,20 @@ def test_an_explicit_choice_is_not_the_same_job_as_an_unset_one(monkeypatch, fas
             call("get_job", {"kind": "load", "id": early["job_id"], "wait_s": 30})
     sent = bodies(studio, "/api/inference/load")
     assert [body.get(name) for body in sent for name in args] == [None, *args.values()]
+
+
+def test_load_jobs_distinguish_gpu_pools_and_follow_an_identical_request(monkeypatch, fast_polls):
+    studio = fake_studio({**PAYLOADS, LOAD: slow(LOADED, 0.3), STATUS_ROUTE: EMPTY_STATUS})
+    with session(monkeypatch, studio) as call:
+        first = call("load_model", {"model": LLM, "gpu_ids": [0], "wait_s": 0})["structuredContent"]
+        second = call("load_model", {"model": LLM, "gpu_ids": [1], "wait_s": 0})[
+            "structuredContent"
+        ]
+        same = call("load_model", {"model": LLM, "gpu_ids": [1], "wait_s": 0})["structuredContent"]
+        assert first["job_id"] != second["job_id"] == same["job_id"]
+        for early in (first, second):
+            call("get_job", {"kind": "load", "id": early["job_id"], "wait_s": 30})
+    assert [body["gpu_ids"] for body in bodies(studio, "/api/inference/load")] == [[0], [1]]
 
 
 def test_one_failed_status_read_does_not_end_a_followed_load(monkeypatch, fast_polls):

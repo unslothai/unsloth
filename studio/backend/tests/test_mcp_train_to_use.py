@@ -198,7 +198,8 @@ def test_a_gguf_export_loads_on_the_cpu_as_gguf(monkeypatch):
     assert (body["gpu_layers"], body["speculative_type"]) == (0, "off")
 
 
-def test_a_gguf_export_with_no_quant_in_its_name_needs_a_variant_to_place(monkeypatch):
+@pytest.mark.parametrize("placement", [{"device": "cpu"}, {"gpu_ids": [0]}])
+def test_a_gguf_export_with_no_quant_in_its_name_needs_a_variant_to_place(monkeypatch, placement):
     unnamed = {
         "display_name": "assistant",
         "adapter_path": f"{EXPORTS}/assistant/model.gguf",
@@ -206,11 +207,18 @@ def test_a_gguf_export_with_no_quant_in_its_name_needs_a_variant_to_place(monkey
         "export_type": "gguf",
     }
     routes = {**_routes(), ("GET", "/api/models/loras"): {**LORAS, "loras": [unnamed]}}
-    args = {"export": "assistant", "device": "cpu"}
+    args = {"export": "assistant", **placement}
     result, studio = run_tool(monkeypatch, routes, "load_model", args)
     assert result["isError"] is True
     assert "Pass variant" in result["content"][0]["text"]
     assert bodies(studio, "/api/inference/load") == []
+
+
+@pytest.mark.parametrize("args", [{"checkpoint": "qwen-lora"}, {"export": "qwen-GGUF"}])
+def test_trained_models_forward_the_requested_gpu_pool(monkeypatch, args):
+    output, body, _studio = _load(monkeypatch, {**args, "gpu_ids": [0, 1]})
+    assert output["loaded"] is True
+    assert body["gpu_ids"] == [0, 1]
 
 
 def test_a_checkpoint_is_not_placed_on_the_cpu(monkeypatch):

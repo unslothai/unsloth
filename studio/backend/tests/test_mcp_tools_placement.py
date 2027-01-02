@@ -161,6 +161,49 @@ def test_cpu_fields_follow_the_listing_not_the_name(monkeypatch, model, kind):
     assert {key: body.get(key) for key in CPU} == CPU
 
 
+@pytest.mark.parametrize("ids", [[0], [1], [2], [0, 1]])
+def test_gpu_pool_reaches_load(monkeypatch, ids):
+    routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}
+    args = {"model": QWEN, "gpu_ids": ids, "alongside": True}
+    result, _studio, (body,) = _load(monkeypatch, args, routes)
+    assert result["structuredContent"]["loaded"] is True
+    assert body["gpu_ids"] == ids
+    assert body["alongside"] is True
+
+
+@pytest.mark.parametrize("tool", ["load_model", "plan_load"])
+@pytest.mark.parametrize("ids", [[], [-1], [0, 0], [True], ["0"], [0.5], [1.0]])
+def test_invalid_gpu_ids_are_refused_before_a_post(monkeypatch, tool, ids):
+    routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}
+    result, studio = run_tool(monkeypatch, routes, tool, {"model": QWEN, "gpu_ids": ids})
+    assert result["isError"] is True
+    assert not [call for call in studio.state.calls if call[0] == "POST"]
+
+
+@pytest.mark.parametrize("tool", ["load_model", "plan_load"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        *[{"kind": kind} for kind in ("image", "video", "stt", "tts", "audio")],
+        {"device": "cpu"},
+        {"gpu_layers": 0},
+    ],
+)
+def test_gpu_ids_are_refused_for_incompatible_placement(monkeypatch, tool, args):
+    routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}
+    result, studio = run_tool(monkeypatch, routes, tool, {"model": QWEN, "gpu_ids": [0], **args})
+    assert result["isError"] is True and "gpu_ids" in str(result["content"])
+    assert not [call for call in studio.state.calls if call[0] == "POST"]
+
+
+@pytest.mark.parametrize("args", [{}, {"gpu_ids": None}])
+def test_automatic_load_does_not_send_a_gpu_pool(monkeypatch, args):
+    routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}
+    result, _studio, (body,) = _load(monkeypatch, {"model": QWEN, **args}, routes)
+    assert result["structuredContent"]["loaded"] is True
+    assert "gpu_ids" not in body
+
+
 def test_kv_cache_and_gpu_layers(monkeypatch):
     args = {"model": QWEN, "kv_cache_type": "q8_0", "gpu_layers": 20, "alongside": False}
     routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}

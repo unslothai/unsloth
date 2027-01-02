@@ -101,6 +101,13 @@ GpuLayers = Annotated[
         description = "GGUF models: how many layers to put on the GPU (0 runs on the CPU); unset lets Unsloth Studio fit as many as it can.",
     ),
 ]
+GpuIds = Annotated[
+    Optional[list[Annotated[int, Field(strict = True, ge = 0)]]],
+    Field(
+        min_length = 1,
+        description = "LLM only: GPU placement pool, e.g. [0] or [0, 1]. Use unique indices from Studio's GPU picker: physical CUDA/ROCm indices, ggml ordinals for Vulkan. The backend may use a subset of the pool. Omit to preserve existing placement settings; incompatible with device='cpu' or gpu_layers=0.",
+    ),
+]
 
 PLAN_S = 60
 
@@ -551,6 +558,7 @@ _CHAT_HIDDEN = {
         "alongside",
         "kv_cache_type",
         "gpu_layers",
+        "gpu_ids",
         "device",
         "wait_s",
         "speed_mode",
@@ -713,6 +721,7 @@ async def load_model(
     alongside: Alongside = None,
     kv_cache_type: KvCacheType = None,
     gpu_layers: GpuLayers = None,
+    gpu_ids: GpuIds = None,
     hf_token: Optional[str] = None,
     wait_s: Annotated[
         Optional[int],
@@ -729,6 +738,7 @@ async def load_model(
     """Load a model, downloading it first if needed.
     ``model``: an id from list_models or a Hugging Face repo id; ``variant``: a GGUF quantization such as Q4_K_M.
     ``kind`` is inferred when unset; "llm" covers chat, vision, embedding and audio models, "stt" is speech-to-text.
+    ``gpu_ids`` selects an LLM GPU pool, e.g. [2] or [0, 1]; omit for existing placement settings. It requests placement, not verified residency.
     ``max_seq_length`` 0 lets Unsloth Studio choose. An unset llm setting comes from the model's saved settings. ``hf_token``: for gated repos.
     A load still running after ``wait_s`` seconds returns ``loaded`` false and a ``job_id``: follow it with get_job(kind="load", id=job_id, wait_s=…)<<cancel: , stop it with cancel(kind="load", id=job_id)>>. Repeating the call follows the same load.
     It may unload other models: ``evicted`` lists them, ``evicted_slots`` their kinds."""
@@ -757,7 +767,12 @@ async def load_model(
         kind,
         model,
         catalog,
-        refused = {"checkpoint": checkpoint, "export": export, "hf_token": hf_token},
+        refused = {
+            "gpu_ids": gpu_ids,
+            "checkpoint": checkpoint,
+            "export": export,
+            "hf_token": hf_token,
+        },
     )
     trained = await trained_models.resolve_by(
         deadline,
@@ -781,12 +796,15 @@ async def load_model(
         "alongside": alongside,
         "kv_cache_type": kv_cache_type,
         "gpu_layers": gpu_layers,
+        "gpu_ids": gpu_ids,
     }
     if trained:
         variant = trained.gguf_variant or variant
-        if trained.unplaced_gguf and (device is not None or gpu_layers is not None):
+        if trained.unplaced_gguf and (
+            device is not None or gpu_layers is not None or gpu_ids is not None
+        ):
             raise ToolError(
-                f"Pass variant (the export's quantization, such as Q4_K_M) to load {trained.name} with device or gpu_layers."
+                f"Pass variant (the export's quantization, such as Q4_K_M) to load {trained.name} with device, gpu_layers or gpu_ids."
             )
         if kind == "llm" and device == "cpu" and not trained.gguf_variant:
             raise ToolError(placement.CPU_NEEDS_GGUF)
@@ -895,6 +913,7 @@ async def plan_load(
     h3_task: H3Task = None,
     hf_token: Optional[str] = None,
     gpu_layers: GpuLayers = None,
+    gpu_ids: GpuIds = None,
     kv_cache_type: KvCacheType = None,
 ) -> PlanLoadResult:
     """Preview a load_model call (same arguments), or list a GGUF repo's quantizations, without loading or downloading.
@@ -928,6 +947,7 @@ async def plan_load(
             ),
             hf_token = hf_token,
             gpu_layers = gpu_layers,
+            gpu_ids = gpu_ids,
             kv_cache_type = kv_cache_type,
         )
 
