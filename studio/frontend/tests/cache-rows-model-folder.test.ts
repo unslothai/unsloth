@@ -183,7 +183,15 @@ function driveRows(options: {
       bumpInventoryVersion: () => undefined,
       getInventoryVersion: options.version,
     },
-    "@/i18n": { useT: () => (key: string) => key },
+    "@/i18n": {
+      useT: () => (key: string, values?: { size: string }) =>
+        key === "settings.resources.storage.caches.confirmDescription"
+          ? en.settings.resources.storage.caches.confirmDescription.replace(
+              "{size}",
+              values?.size ?? "",
+            )
+          : key,
+    },
     "@/lib/toast": {
       toast: {
         success: () => undefined,
@@ -277,6 +285,26 @@ const inventory = (path: string) => ({
 const settle = async () => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
+
+test("the Hub row reports model savings separately and disables Clear for datasets alone", async () => {
+  for (const count of [1, 0]) {
+    const data = inventory("/hub");
+    Object.assign(data.caches[0], {
+      sizeBytes: 150 + count * 44,
+      clearEntryCount: count,
+      clearSizeBytes: count * 44,
+    });
+    const render = driveRows({ load: async () => data, version: () => 0 });
+    render();
+    await settle();
+    click(buttons(render(), DETAILS)[0]);
+    const tree = render();
+    assert.equal(buttons(tree, CLEAR_ONE)[0].props?.disabled, count === 0);
+    const labels = [...walk(tree)].map((element) => element.props?.children);
+    assert.ok(labels.includes(count ? "194 B" : "150 B"));
+    if (count) assert.ok(labels.includes("This frees about 44 B."));
+  }
+});
 
 test("the newest measurement wins, whatever order the walks finish in", async () => {
   const pending: ((value: unknown) => void)[] = [];
