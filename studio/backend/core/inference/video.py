@@ -15813,18 +15813,24 @@ class VideoBackend:
             from .diffusion_download_pool import download_workers, run_downloads
 
             def _fetch(name: str, event: threading.Event) -> str:
-                return hf_hub_download_with_xet_fallback(
+                return hub_reachability.fetch_patiently(
+                    lambda: hf_hub_download_with_xet_fallback(
+                        base,
+                        name,
+                        hf_token,
+                        revision = revision,
+                        cancel_event = event,
+                        reuse_other_cache_root = True,
+                    ),
                     base,
-                    name,
-                    hf_token,
-                    revision = revision,
-                    cancel_event = event,
-                    reuse_other_cache_root = True,
+                    event,
                 )
 
             def _fetch_or_try_again(name: str, event: threading.Event) -> str:
                 try:
                     return _fetch(name, event)
+                except hub_reachability.HubSilentError:
+                    raise
                 except Exception:  # noqa: BLE001
                     if event.is_set() or cancel.is_set() or self._state is None:
                         raise
@@ -15881,6 +15887,8 @@ class VideoBackend:
             from .diffusion_offline_source import loads_only_by_folder
 
             cached = _offline_copy()
+            if cached is None and isinstance(exc, hub_reachability.HubSilentError):
+                raise
             return cached if cached and loads_only_by_folder(cached) else None
 
     def _cache_bytes(self, repo_id: Optional[str]) -> int:

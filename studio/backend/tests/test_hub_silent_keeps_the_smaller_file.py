@@ -408,24 +408,76 @@ def test_the_page_shows_the_wait_and_cancel_ends_it(
     assert not told and not {DIT, TE, int8} & set(hub.asked)
 
 
+@pytest.mark.parametrize("silent", [3, 10_000])
+@pytest.mark.parametrize("repo, hosted, int8, settings", PICKS)
+def test_an_ordinary_file_is_asked_for_again(
+    hub, card, monkeypatch, repo, hosted, int8, settings, silent
+):
+    vae = "vae/diffusion_pytorch_model.safetensors"
+    hub.files[vae] = (httpx.RemoteProtocolError, silent)
+    told, error = _load(monkeypatch, repo, **settings)
+    assert DIT not in hub.asked and (told is None) is (silent > 5)
+    if silent > 5:
+        assert "Hugging Face does not answer now" in error and "16-bit" not in error
+    else:
+        assert error is None and hub.asked.count(vae) == 4
+
+
+def test_two_downloads_at_once_show_the_wait_and_stop_together(hub, card, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "2")
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (60.0,) * 5)
+    hub.files["vae/diffusion_pytorch_model.safetensors"] = (503, 10_000)
+    backend, told = _backend(monkeypatch, KLEIN)
+    backend.begin_load(KLEIN)
+    end = time.monotonic() + 30
+    while not backend.load_progress().get("waiting_for_hub"):
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    cancel = backend._cancel_event
+    backend.unload()
+    while hub_reachability.waiting_for_answer(cancel):
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    assert not told
+
+
+def test_a_file_here_is_not_asked_for_while_the_hub_gives_no_answer(hub, card, monkeypatch):
+    from core.inference import hub_pause
+
+    monkeypatch.setattr(hub_pause, "_pauses", {})
+    hub_pause.note_failure("anyone", hub_pause.FILES, httpx.ReadTimeout("no answer"))
+    hub.put(KLEIN, [name for name in REPOS[KLEIN] if name != DIT])
+    hub.put(KLEIN_INT8, REPOS[KLEIN_INT8])
+    told, error = _load(monkeypatch, KLEIN)
+    assert error is None and told["_pipeline_prequant_planned"] == "int8"
+    assert hub.listed == [] and hub.fetched == []
+
+
 def test_the_pauses_outlast_a_minute_of_errors_and_end(monkeypatch):
     now = [0.0]
     monkeypatch.setattr(hub_reachability.time, "monotonic", lambda: now[0])
     cancel = threading.Event()
     monkeypatch.setattr(cancel, "wait", lambda s: now.__setitem__(0, now[0] + s))
 
-    def asked(takes, until):
+    def asked(
+        takes,
+        until,
+        download = False,
+    ):
         now[0] = 0.0
 
         def ask():
-            now[0] += takes
+            now[0] += takes.pop(0) if isinstance(takes, list) else takes
             if now[0] < until:
                 raise _error(503)
             return now[0]
 
-        return hub_reachability.until_answered(ask, cancel, hub_reachability.hub_unanswered)
+        return hub_reachability.until_answered(
+            ask, cancel, hub_reachability.hub_unanswered, download
+        )
 
     assert asked(0.1, 60) < 65
+    assert asked([600, 1, 1], 602, True) < 620  # a download that broke off after ten minutes
     with pytest.raises(httpx.HTTPStatusError):
         asked(30, 10_000)
     assert now[0] < 130

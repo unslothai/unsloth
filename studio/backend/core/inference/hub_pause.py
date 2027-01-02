@@ -93,6 +93,14 @@ def holding(who: str, kind: str) -> Optional[_Pause]:
     return pause if pause is not None and time.monotonic() < pause.until else None
 
 
+def no_answer_lately() -> bool:
+    """A question timed out or could not connect in the last minutes, and none was answered since."""
+    with _lock:
+        pauses = list(_pauses.values())
+    now = time.monotonic()
+    return any(pause.everything and not pause.answers and now < pause.until for pause in pauses)
+
+
 def note_answer(who: str, kind: str, status: int, headers: Any, took: float) -> None:
     if status == 429 or status >= 500:
         _hold(who, kind, _seconds(status, headers), f"answered {status}")

@@ -13,6 +13,7 @@ from .hub_reachability import only_looks
 
 MAX_PROBE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 20.0
+CACHED_TIMEOUT_SECONDS = 5.0  # The file is on this computer and loads without an answer.
 
 ReadRange = Callable[[int, int], bytes]
 

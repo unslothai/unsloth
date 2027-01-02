@@ -95,10 +95,14 @@ def hub_unanswered(exc: BaseException) -> bool:
 
 
 class HubSilentError(RuntimeError):
-    def __init__(self, repo_id: str) -> None:
+    def __init__(
+        self,
+        repo_id: str,
+        has_larger: bool = True,
+    ) -> None:
         super().__init__(
-            f"{repo_id} could not be downloaded: Hugging Face does not answer now, so try again later. "
-            "The larger 16-bit files were not downloaded in its place."
+            f"{repo_id} could not be downloaded: Hugging Face does not answer now, so try again later."
+            + " The larger 16-bit files were not downloaded in its place." * has_larger
         )
 
 
@@ -130,6 +134,9 @@ def waiting_for_answer(cancel: threading.Event) -> bool:
 
 @contextlib.contextmanager
 def _shown(cancel: threading.Event) -> Iterator[None]:
+    # Parallel downloads stop on an event of their own.
+    load = _load.get()
+    cancel = cancel if load is None else load.cancel
     with _lock:
         _waiting[cancel] = _waiting.get(cancel, 0) + 1
     try:
@@ -148,7 +155,7 @@ def until_answered(
     download: bool = True,
 ) -> Any:
     """Asks again after growing pauses while ``unanswered``; raises the last failure."""
-    give_up = time.monotonic() + PATIENCE_SECONDS
+    started = time.monotonic()
 
     def asked_again() -> Any:
         # A download that started again shows its own progress.
@@ -159,7 +166,9 @@ def until_answered(
         try:
             return asked_again() if n else ask()
         except Exception as exc:
-            if not unanswered(exc) or time.monotonic() + pause > give_up:
+            if download and not n:
+                started = time.monotonic()  # minutes of downloading were no wait
+            if not unanswered(exc) or time.monotonic() + pause > started + PATIENCE_SECONDS:
                 raise
             with _shown(cancel):
                 if cancel.wait(pause):
@@ -237,21 +246,36 @@ def ask_patiently(
     repo_id: str,
     here: Optional[Callable[[], Any]] = None,
     unanswered: Callable[[BaseException], bool] = hub_unanswered,
+    cancel: Optional[threading.Event] = None,
 ) -> Any:
     """``here``: the file is on this computer, so the load needs no answer."""
     load = _load.get()
     if load is None:
         return ask()
+    cancel = cancel or load.cancel
 
     def again(exc: BaseException) -> bool:
         return load.asks_again and load.missed(unanswered(exc), here)
 
     try:
-        return until_answered(ask, load.cancel, again, unanswered is not hub_unanswered)
+        return until_answered(ask, cancel, again, unanswered is not hub_unanswered)
     except Exception as exc:
-        if not load.cancel.is_set() and load.missed(unanswered(exc), here):
+        if not cancel.is_set() and load.missed(unanswered(exc), here):
             load.silent = repo_id
         raise
+
+
+def fetch_patiently(fetch: Callable[[], Any], repo_id: str, cancel: threading.Event) -> Any:
+    """A file that every way of loading needs."""
+    load = _load.get()
+    if load is None or not load.asks_again:
+        return fetch()
+    try:
+        return until_answered(fetch, cancel, download_unanswered)
+    except Exception as exc:
+        if cancel.is_set() or not download_unanswered(exc):
+            raise
+        raise HubSilentError(repo_id, has_larger = False) from exc
 
 
 def endpoint() -> str:
@@ -318,6 +342,12 @@ def model_info(
     """Pass skip_when_unreachable=False when the answer decides what loads; ``here`` as in ask_patiently."""
     if skip_when_unreachable:
         return _ask_model_info(api, repo_id, True, kwargs)
+    if here is not None:
+        from .hub_pause import no_answer_lately
+        if no_answer_lately() and here():
+            silent = ConnectionError(f"{endpoint()} gave no answer a moment ago")
+            note_hub_failure(silent)
+            raise HubUnreachableError(str(silent))
     later = {"timeout": PATIENT_TIMEOUT_SECONDS, **kwargs} if _is_hf_api(api) else kwargs
     tries = iter((kwargs,))
     return ask_patiently(

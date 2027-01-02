@@ -9135,6 +9135,7 @@ class DiffusionBackend:
                 ),
                 repo,
                 unanswered = hub_reachability.download_unanswered,
+                cancel = cancel,
             )
         except Exception as exc:  # noqa: BLE001 -- load_pipeline re-resolves and falls back or reports disk full
             if cancel.is_set() or (isinstance(exc, RuntimeError) and str(exc) == "Cancelled"):
@@ -9165,26 +9166,28 @@ class DiffusionBackend:
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         fetch_gguf = bool(gguf_filename) and not Path(repo_id).expanduser().exists()
 
-        def _fetch_gguf(event: threading.Event) -> str:
-            return hf_hub_download_with_xet_fallback(
-                repo_id,
-                gguf_filename,
+        def _fetch(repo: str, name: str, event: threading.Event, **options: Any) -> str:
+            fetch = functools.partial(
+                hf_hub_download_with_xet_fallback,
+                repo,
+                name,
                 hf_token,
                 cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
-                gguf_header_delta = True,
+                **options,
+            )
+            return (
+                fetch()
+                if local_files_only
+                else hub_reachability.fetch_patiently(fetch, repo, event)
             )
 
+        def _fetch_gguf(event: threading.Event) -> str:
+            return _fetch(repo_id, gguf_filename, event, gguf_header_delta = True)
+
         def _fetch_base_file(rfilename: str, event: threading.Event) -> str:
-            return hf_hub_download_with_xet_fallback(
-                base,
-                rfilename,
-                hf_token,
-                cancel_event = event,
-                reuse_other_cache_root = True,
-                local_files_only = local_files_only,
-            )
+            return _fetch(base, rfilename, event)
 
         hosted = _HOSTED_PREFETCH_FILES.get()
         dit_entry, te_entries = hosted if hosted is not None else (None, ())

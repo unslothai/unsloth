@@ -1178,7 +1178,7 @@ function loadStatus(p: DiffusionLoadProgress) {
     return {
       title: "Waiting for Hugging Face…",
       brief: "Waiting for Hugging Face",
-      message: "Hugging Face does not answer. Trying again for up to two minutes.",
+      message: "Hugging Face does not answer. Trying again for a few minutes.",
       progressPercent: null,
       progressLabel: null,
     };
