@@ -9895,8 +9895,12 @@ def _windows_cuda_fit_extra_mib(
     reserved_delta_mib: float,
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
+    below_step: Optional[list[int]] = None,
 ) -> float:
-    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
+    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2).
+
+    ``below_step`` gets the memory of other programs where it is too little for that.
+    """
     min_gap_mib = 0
     if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
@@ -9927,13 +9931,15 @@ def _windows_cuda_fit_extra_mib(
         or not 0 < free[0] <= total_mib
     ):
         return 0.0
-    # Leave llama.cpp's 1024 MiB free device-wide; the Windows floor or a lower VRAM slider may cover part.
-    if min_gap_mib and free[0] - device_free_mib <= min_gap_mib:
-        return 0.0
-    gap = free[0] - device_free_mib - reserved_delta_mib
     # The full gap could ask for more than CUDA has free, so leave at least the floor for placement.
     margin = _LLAMA_FIT_TARGET_DEFAULT_MIB + reserved_delta_mib + pending_mib
-    return max(0.0, min(gap, free[0] - margin - _VRAM_FLOOR_RESERVE_MIB))
+    most = free[0] - margin - _VRAM_FLOOR_RESERVE_MIB
+    # Leave llama.cpp's 1024 MiB free device-wide; the Windows floor or a lower VRAM slider may cover part.
+    if min_gap_mib and free[0] - device_free_mib <= min_gap_mib:
+        if below_step is not None:
+            below_step.append(max(0, int(min(free[0] - device_free_mib, most))))
+        return 0.0
+    return max(0.0, min(free[0] - device_free_mib - reserved_delta_mib, most))
 
 
 _WINDOWS_PROMPT_FLOOR_ENV = "UNSLOTH_WINDOWS_PROMPT_FLOOR"
@@ -14990,6 +14996,18 @@ def _fit_target_lowered_argv(cmd: Sequence[str], by_mib: float) -> list[str]:
     at = next(k for k, a in enumerate(out) if a in ("--fit-target", "-fitt"))
     out[at + 1] = str(max(0, int(target - by_mib)))
     return out
+
+
+def _hidden_memory_argv(cmd: Sequence[str], env: Mapping[str, str], hidden_mib: int) -> list[str]:
+    """The reserve of an expert cache holds at least llama.cpp's own 1024 MiB and what CUDA counts too much."""
+    target = _single_device_fit_margin(cmd, None)
+    now = _LLAMA_FIT_TARGET_DEFAULT_MIB if target is None else target
+    more = int(_LLAMA_FIT_TARGET_DEFAULT_MIB + hidden_mib - now)
+    if more <= 0 or not _moe_cache_on(cmd, env) or not fit_is_effectively_on(cmd, env):
+        return list(cmd)
+    if target is None:
+        return [*cmd, "--fit-target", str(int(now + more))]
+    return _fit_target_lowered_argv(cmd, -more)
 
 
 def _single_device_fit_margin(
@@ -57398,6 +57416,7 @@ class LlamaCppBackend:
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
             _cuda_own_context_mib = 0
             _cuda_fit_raise_mib = 0.0
+            _cuda_hidden_mib = 0
             _fit_withdrawn_mib = 0.0
             # None once llama.cpp refused to load with it.
             _prompt_raise_mib: Optional[float] = 0.0
@@ -72545,9 +72564,15 @@ class LlamaCppBackend:
                     and not _sidecar_fit_reserve_eligible_mib
                 ):
                     _pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2])
+                    _below_step: list[int] = []
                     _extra_mib = _windows_cuda_fit_extra_mib(
-                        *_windows_fit_probe, extra_args, pending_mib = _pending_mib
+                        *_windows_fit_probe,
+                        extra_args,
+                        pending_mib = _pending_mib,
+                        below_step = _below_step,
                     )
+                    if not _is_wsl():
+                        _cuda_hidden_mib = sum(_below_step)
                     if _extra_mib:
                         _fit_target_delta_mib += _extra_mib
                         if _cuda_fit_counts_others():
@@ -77175,7 +77200,7 @@ class LlamaCppBackend:
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     nonlocal _spill_chain_batch_pair, _warmup_halvings
                     nonlocal _cuda_own_context_mib, _cuda_fit_raise_mib, _fit_withdrawn_mib
-                    nonlocal _prompt_raise_mib
+                    nonlocal _prompt_raise_mib, _cuda_hidden_mib
                     nonlocal n_ubatch
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
@@ -78706,6 +78731,19 @@ class LlamaCppBackend:
                                 _KV_RESIDENT_MIN_CTX,
                                 _QWEN4_8GB_LONG_CTX_SWITCH,
                             )
+                        _before_hidden = _spawn_argv
+                        if _cuda_hidden_mib and not _spawn_cpu_only:
+                            _spawn_argv = _hidden_memory_argv(
+                                _spawn_argv, _attempt_env, _cuda_hidden_mib
+                            )
+                        _holds_hidden = _spawn_argv != _before_hidden
+                        if _holds_hidden:
+                            logger.info(
+                                "CUDA under WDDM: --fit-target %s also holds the %d MiB that other programs use "
+                                "on this card.",
+                                _last_flag_value(_spawn_argv, {"--fit-target"}),
+                                _cuda_hidden_mib,
+                            )
                         if (
                             (_as_auto_trial or _as_auto_open or _nemochonk_again)
                             and not label
@@ -79019,7 +79057,7 @@ class LlamaCppBackend:
                             continue
                         # Slow beats refused: llama.cpp loads nothing it cannot place within the margin.
                         if (
-                            (_prompt_raise_mib or _cuda_fit_raise_mib)
+                            (_prompt_raise_mib or _cuda_fit_raise_mib or _holds_hidden)
                             and _startup_crashed
                             and any(
                                 marker in line
@@ -79036,6 +79074,14 @@ class LlamaCppBackend:
                                     self._llama_log_path,
                                 )
                                 _prompt_raise_mib = None
+                                continue
+                            if _holds_hidden:
+                                logger.warning(
+                                    "llama-server refused to load beside the programs that use this card; "
+                                    "retrying with its plain reserve. Crash log: %s",
+                                    self._llama_log_path,
+                                )
+                                _cuda_hidden_mib = 0
                                 continue
                             logger.warning(
                                 "llama-server refused to load beside the programs that use this card; "
