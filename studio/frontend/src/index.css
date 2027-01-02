@@ -10156,6 +10156,9 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	&[data-viewport-backdrop-tone="strong"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.6); }
 	&[data-viewport-backdrop-tone="dense"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.3); }
 
+	/* Above the strip below, which would take its clicks. */
+	& > [data-slot="window-titlebar-menus"] { z-index: 92; }
+
 	& > [data-slot="window-titlebar-drag"] {
 		container-type: inline-size;
 		z-index: 91;

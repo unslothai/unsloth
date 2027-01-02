@@ -2624,6 +2624,10 @@ fn main() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
+            #[cfg(not(target_os = "macos"))]
+            app_menu::quit_app,
+            #[cfg(not(target_os = "macos"))]
+            app_menu::paste_into_main_window,
             appimage_webkit::missing_media_codec_packages,
             #[cfg(windows)]
             window_visibility::main_window_covered,

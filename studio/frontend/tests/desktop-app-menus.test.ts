@@ -26,12 +26,13 @@ const rowsOf = (table: string) =>
   [...APP_MENU.match(new RegExp(`const ${table}: &\\[Row\\] = &\\[([\\s\\S]*?)\\];`))![1].matchAll(
     /Row::Action\(\s*"([a-z-]+)"/g,
   )].map((m) => m[1]);
+const appActions = rowsOf("APP_ROWS");
 const fileActions = rowsOf("FILE_ROWS");
 const viewActions = rowsOf("VIEW_ROWS");
 const goActions = rowsOf("GO_ROWS");
 const settingsActions = rowsOf("SETTINGS_ROWS");
 const helpActions = rowsOf("HELP_ROWS");
-const rustActions = [...fileActions, ...viewActions, ...goActions, ...helpActions];
+const rustActions = [...appActions, ...fileActions, ...viewActions, ...goActions, ...helpActions];
 const HELP = readSrc("components/help-actions.ts");
 const actionsOf = (source: string, type: string) =>
   [...source.match(new RegExp(`export type ${type} =([^;]+);`))![1].matchAll(/"([a-z-]+)"/g)].map(
@@ -41,9 +42,12 @@ assert.match(CHORDS, /export type AppMenuAction =\s*\| HelpAction/);
 const hookActions = [...actionsOf(CHORDS, "AppMenuAction"), ...actionsOf(HELP, "HelpAction")];
 
 test("the menus and the renderer name the same actions", () => {
-  assert.deepEqual(fileActions, ["new-chat", "new-temporary-chat", "open-folder"]);
+  assert.deepEqual(appActions, ["open-settings", "check-for-updates", "log-out"]);
+  assert.deepEqual(fileActions, ["new-chat", "new-temporary-chat", "new-project", "open-folder"]);
   assert.deepEqual(viewActions, [
     "toggle-sidebar",
+    "toggle-side-panel",
+    "new-browser-tab",
     "find",
     "previous-chat",
     "next-chat",
@@ -109,7 +113,7 @@ test("both sides use the same event and command names", () => {
 
 test("items start disabled and the renderer disables them when it goes away", () => {
   assert.match(APP_MENU, /\.enabled\(false\)/);
-  assert.match(HOOK, /return \(\) => sync\(\[\]\)/);
+  assert.match(HOOK, /setAppMenuHandlers\(\{\}\);\s*if \(hasNativeMenus\) sync\(\[\]\)/);
 });
 
 test("the shortcuts shown match the web shortcuts they stand for", () => {
@@ -196,7 +200,7 @@ test("every menu item stays disabled while the desktop app is not showing the ap
   assert.match(provider, /const showApp = canMountApp && appShellReady;/);
   assert.match(ROOT, /\}, desktopShellReady && !updatePopupOpen\);/);
   assert.match(hook, /const enabled = ready\s*\?/);
-  assert.match(hook, /latest\.current = ready \? handlers : \{\};/);
+  assert.match(hook, /setAppMenuHandlers\(ready \? handlers : \{\}\);/);
 });
 
 test("Open Folder is disabled until the open in progress finishes", () => {
@@ -244,7 +248,8 @@ test("menu chords follow the user's bindings and never steal a web shortcut's ch
       .replace("+]", "+BracketRight")
       .replace("+=", "+Equal")
       .replace(/\+-$/, "+Minus")
-      .replace("+/", "+Slash");
+      .replace("+/", "+Slash")
+      .replace("+,", "+Comma");
   for (const action of rustActions) {
     const accel = rustAccel(action);
     assert.equal(defaults[action as keyof typeof defaults], accel ? native(accel) : null, action);
@@ -286,7 +291,7 @@ test("menu items for web shortcuts follow a mounted handler, and honour claims",
   assert.match(hook, /\(triggers\.get\(id\) \?\? \[\]\)\.some\(\(t\) => t\.claims\(\)\)/);
   assert.match(hook, /attributeFilter: \["aria-hidden", "inert"\]/);
   assert.match(hook, /modalObserver\.observe\(document\.body, \{ childList: true \}\)/);
-  for (const id of ["toggleSidebar", "findInPage", "previousChat", "nextChat"]) {
+  for (const id of ["toggleSidebar", "toggleSidePanel", "newBrowserTab", "logOut", "findInPage", "previousChat", "nextChat"]) {
     assert.ok(ROOT.includes(`useShortcutAvailable("${id}", hasAppMenus)`), `${id} enables its item`);
   }
 });

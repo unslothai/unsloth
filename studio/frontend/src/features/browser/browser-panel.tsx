@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CLOSE_CHORD, menuKeyPressed } from "@/components/tauri/menu-keys";
 import { shouldUseCustomWindowTitlebar } from "@/components/tauri/window-titlebar";
 import { ATTACHMENT_PAGE_SCALES } from "@/components/assistant-ui/attachment-viewer-meta";
 import { ScaleMenu } from "@/components/media-viewer";
@@ -790,7 +791,7 @@ function TabStrip({
                     activateTab(tab.id);
                 }}
                 className={cn(
-                  "group/tab relative flex h-[calc(32px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "group/tab relative flex h-[var(--studio-browser-tab-height,calc(32px*var(--ui-space-scale,1)))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   active
                     ? "bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] text-foreground dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
                     : "text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",
@@ -2966,6 +2967,16 @@ export const BrowserPanel = memo(function BrowserPanel({
       // The chat's find skips the browser's chrome; the page is searched as its own target.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       onKeyDown={(event) => {
+        if (activeTabId && shouldUseCustomWindowTitlebar() && menuKeyPressed(event.nativeEvent, CLOSE_CHORD)) {
+          event.preventDefault();
+          const panel = event.currentTarget;
+          useBrowserStore.getState().closeTab(activeTabId);
+          // Or the next Ctrl+W misses the panel.
+          requestAnimationFrame(() =>
+            panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus(),
+          );
+          return;
+        }
         if (
           (event.metaKey || event.ctrlKey) &&
           !event.shiftKey &&

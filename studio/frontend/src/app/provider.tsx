@@ -70,6 +70,7 @@ import {
   getDesktopFullscreen,
   subscribeDesktopFullscreen,
 } from "@/lib/desktop-fullscreen";
+import { setDesktopUpdateCheck } from "@/lib/desktop-update-check";
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
 import { listenForSavedFiles } from "@/lib/saved-file-toast";
@@ -599,6 +600,10 @@ function TauriUpdateLayer({
   const isUpdating =
     update.updating || (update.status === "error" && !update.dismissed);
 
+  const checkForUpdateRef = useRef(update.checkForUpdate);
+  checkForUpdateRef.current = update.checkForUpdate;
+  useEffect(() => setDesktopUpdateCheck(() => void checkForUpdateRef.current()), []);
+
   const wasUpdatingRef = useRef(false);
   useEffect(() => {
     const wasUpdating = wasUpdatingRef.current;
@@ -710,21 +715,24 @@ const MAC_NATIVE_CHROME_STYLE = {
 
 const CUSTOM_CHROME_STYLE = {
   "--studio-titlebar-height": "0px",
-  "--studio-custom-titlebar-height": "34px",
-  "--studio-desktop-titlebar-height": "34px",
+  "--studio-custom-titlebar-height": "36px",
+  "--studio-desktop-titlebar-height": "36px",
   "--studio-sidebar-expanded-width": "17.5rem",
   "--studio-sidebar-collapsed-width": "3rem",
   "--studio-collapsed-chat-controls-inset": "12px",
-  "--studio-startup-top-inset": "42px",
-  "--studio-content-top-inset": "34px",
-  "--studio-non-chat-content-top-inset": "34px",
-  "--studio-non-chat-scroller-top": "34px",
-  "--studio-chat-scroller-top": "34px",
-  "--studio-hidden-route-top-inset": "34px",
-  "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
+  "--studio-collapsed-new-chat-inset": "4px",
+  "--studio-startup-top-inset": "44px",
+  "--studio-content-top-inset": "36px",
+  "--studio-non-chat-content-top-inset": "36px",
+  "--studio-non-chat-scroller-top": "36px",
+  "--studio-chat-scroller-top": "36px",
+  "--studio-hidden-route-top-inset": "36px",
+  "--studio-chat-header-height": "calc(46px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(8px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
   "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-left-inset": "calc(4px * var(--ui-space-scale, 1))",
+  "--studio-browser-tab-height": "calc(28px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
   "--studio-window-control-inset": "138px",
 } as CSSProperties;
@@ -758,7 +766,7 @@ function DesktopChromeVarsEffect({
       value === null
         ? el.style.removeProperty(name)
         : el.style.setProperty(name, value);
-    const customTop = customTitlebarHidden ? "0px" : "34px";
+    const customTop = customTitlebarHidden ? "0px" : "36px";
     set("--studio-custom-titlebar-height", usesCustomTitlebar ? customTop : null);
     set(
       "--studio-mac-titlebar-height",

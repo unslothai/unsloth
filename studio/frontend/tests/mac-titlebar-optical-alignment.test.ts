@@ -25,7 +25,7 @@ test("mac titlebar navigation shifts buttons with centered glyphs", async () => 
 
   assert.match(
     titlebar,
-    /const iconClass = customTitlebar\s*\?\s*"size-\[18px\]"\s*:\s*"size-icon !size-\[calc\(var\(--icon-size\)\+1px\)\]";/,
+    /const iconClass = customTitlebar\s*\?\s*"size-4"\s*:\s*"size-icon !size-\[calc\(var\(--icon-size\)\+1px\)\]";/,
   );
   assert.equal(titlebar.split("className={iconClass}").length - 1, 3);
 });

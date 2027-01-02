@@ -6410,10 +6410,8 @@ export function AppSidebar() {
             <div
               data-tauri-drag-region={usesNativeMacTitlebar || undefined}
               className={cn(
-                "relative z-10 flex items-center gap-[calc(8.5px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:hidden",
-                usesDesktopTitlebar
-                  ? "justify-between pl-4 pr-3"
-                  : "justify-between",
+                "relative z-10 flex items-center justify-between gap-[calc(8.5px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:hidden",
+                usesCustomTitlebar ? "pl-4 pr-4" : usesNativeMacTitlebar && "pl-4 pr-3",
                 usesCustomTitlebar && "h-[var(--studio-chat-control-height,34px)]",
               )}
             >
@@ -6545,7 +6543,11 @@ export function AppSidebar() {
         className={cn(
           "group-data-[collapsible=icon]:px-0 shrink-0 transition-[padding]",
           rowPadding,
-          usesDesktopTitlebar ? "pt-[calc(11px*var(--ui-space-scale,1))]" : "pt-[calc(5px*var(--ui-space-scale,1))]",
+          usesCustomTitlebar
+            ? "pt-[calc(16px*var(--ui-space-scale,1))]"
+            : usesNativeMacTitlebar
+              ? "pt-[calc(11px*var(--ui-space-scale,1))]"
+              : "pt-[calc(5px*var(--ui-space-scale,1))]",
           scrolled ? "pb-[calc(5px*var(--ui-space-scale,1))]" : "pb-px",
         )}
       >

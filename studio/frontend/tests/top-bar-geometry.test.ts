@@ -26,11 +26,13 @@ const SURFACES = {
   "windows and linux": desktopStyle("CUSTOM_CHROME_STYLE"),
 };
 
+const HEADER = { web: 44, mac: 44, "windows and linux": 46 };
+
 test("every surface has one bar height with the same space above and below its controls", () => {
-  for (const [surface, source] of Object.entries(SURFACES)) {
+  for (const [surface, source] of Object.entries(SURFACES) as [keyof typeof SURFACES, string][]) {
     const header = px(source, "--studio-chat-header-height");
     const control = px(source, "--studio-chat-control-height");
-    assert.equal(header, 44, surface);
+    assert.equal(header, HEADER[surface], surface);
     assert.equal(control, 30, surface);
     assert.equal(px(source, "--studio-chat-header-padding-top"), (header - control) / 2, surface);
   }
