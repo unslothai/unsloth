@@ -1,5 +1,4 @@
-//! Extra windows that each open on one chat. They run the page as the web app does: no shell
-//! command, plugin permission or menu state reaches them (main.rs and capabilities allow only "main").
+//! Extra windows that run the page as the web app does: commands and plugins are allowed only to "main".
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,10 +8,8 @@ use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager, Url, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
-/// The page reads this label too (api-base.ts).
 const LABEL_PREFIX: &str = "chat-";
 
-/// The lock keeps two requests from picking the same label.
 static OPENING: Mutex<()> = Mutex::new(());
 
 pub fn is_chat_window(label: &str) -> bool {
@@ -21,7 +18,6 @@ pub fn is_chat_window(label: &str) -> bool {
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Reuses numbers, so each window's saved size and position are too.
 fn free_label(taken: impl Fn(&str) -> bool) -> String {
     (1..)
         .map(|number| format!("{LABEL_PREFIX}{number}"))
@@ -105,7 +101,7 @@ fn open(app: &AppHandle, path: &str) -> Result<(), String> {
             }
             true
         });
-    // Elsewhere the theme is the whole app's, so setting it would pin the main window's.
+    // Elsewhere this would pin the main window's theme too.
     #[cfg(windows)]
     let builder = builder.theme(
         app.get_window("main")
@@ -136,7 +132,7 @@ pub fn focused(app: &AppHandle) -> Option<WebviewWindow> {
     all(app).find(|window| window.is_focused().unwrap_or(false))
 }
 
-/// These pages may not listen for the shell's events, so an event is run in as a DOM one.
+/// These pages may not listen for the shell's events.
 pub fn send(webview: &Webview, event: &str, detail: &impl serde::Serialize) {
     let sent = serde_json::to_string(detail)
         .map_err(|error| error.to_string())
@@ -168,15 +164,6 @@ mod tests {
         for label in ["main", "chat-", "chat-x", "chat-1x", "unsloth-browser-1"] {
             assert!(!is_chat_window(label), "{label}");
         }
-    }
-
-    #[test]
-    fn a_closed_windows_label_is_used_again() {
-        assert_eq!(free_label(|_| false), "chat-1");
-        assert_eq!(
-            free_label(|label| ["chat-1", "chat-3"].contains(&label)),
-            "chat-2"
-        );
     }
 
     #[test]

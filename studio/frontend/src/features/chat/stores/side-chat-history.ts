@@ -21,7 +21,7 @@ export type SideChatSession = {
   repo?: unknown;
   fileSessions?: string[];
   temporary?: boolean;
-  /** Set on a copy of the main chat: the last message it was copied up to, or "" if that was still being written. */
+  /** The last main chat message this was copied up to, or "" if that was still being written. */
   copyOf?: string;
 };
 
@@ -529,7 +529,6 @@ export function clearSideChatMessages(tabId: string, clear: () => void): void {
   deleteSideChat(id);
 }
 
-/** The copy of the main chat a tab shows, if that is what it shows. */
 export function tabSideChatCopy(tabId: string): SideChatSession | undefined {
   const { open, sessions } = useSideChatHistory.getState();
   return sessions.find(({ id, copyOf }) => id === open[tabId] && copyOf !== undefined);

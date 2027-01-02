@@ -23,7 +23,6 @@ const FILE_MANAGERS = {
   files: "chatMenu.files",
 } as const;
 
-/** `show` brings the chat on screen when it is not already. */
 export function OpenInItems({
   item,
   show,

@@ -104,7 +104,6 @@ export function MainThreadBridge() {
   return null;
 }
 
-// What each mounted side chat shows instead of its own; false while it is answering.
 const sideChatSwitches = new Map<string, (session: SideChatSession) => boolean>();
 
 function copyBeside(chat: string, main: ReturnType<ThreadRuntime["export"]>, running: boolean): void {
@@ -113,7 +112,6 @@ function copyBeside(chat: string, main: ReturnType<ThreadRuntime["export"]>, run
   const active = () => useBrowserStore.getState().activeTabId as string;
   const before = tabSideChatCopy(active());
   const head = (before?.repo as typeof main | undefined)?.headId;
-  // Nothing was said on either side since the last copy.
   if (before?.copyOf && before.copyOf === main.headId && head?.startsWith(`${before.id}-`)) return;
   const id = newSideChatId();
   const repo = repoCopy(main, id);
@@ -587,7 +585,7 @@ function SideChatInstance({ tabId, chat, projectId, active, onPickerOpen }: { ta
   const slot = useSideChatSlots((state) => state.slots[tabId]);
   const chatRef = useRef(chat);
   chatRef.current = chat;
-  // A copy holds the main chat's messages already.
+  // A copy holds these already: the model would read them twice.
   const readMessages = useCallback(
     () =>
       useBrowserStore.getState().chat === chatRef.current && !tabSideChatCopy(tabId)

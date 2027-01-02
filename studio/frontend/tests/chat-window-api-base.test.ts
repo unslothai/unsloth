@@ -6,17 +6,15 @@ import test from "node:test";
 
 type ApiBase = typeof import("../src/lib/api-base.ts");
 
-async function inWindow(label: string, port: string | null) {
-  const stored = new Map(port ? [["unsloth_desktop_port", port]] : []);
-  const listeners: ((event: { key: string }) => void)[] = [];
+async function inWindow(label: string, stored: Map<string, string>) {
+  let changed = () => {};
   const globals = globalThis as Record<string, unknown>;
   globals.window = {
     location: { protocol: "tauri:", href: "tauri://localhost/chat" },
     __TAURI_INTERNALS__: { metadata: { currentWebview: { label } } },
-    addEventListener: (
-      _type: string,
-      listener: (event: { key: string }) => void,
-    ) => listeners.push(listener),
+    addEventListener: (_type: string, listener: (event: { key: string }) => void) => {
+      changed = () => listener({ key: "unsloth_desktop_port" });
+    },
   };
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -26,34 +24,20 @@ async function inWindow(label: string, port: string | null) {
     },
   });
   const api = (await import(`../src/lib/api-base.ts?${label}`)) as ApiBase;
-  return {
-    api,
-    stored,
-    changed: () => {
-      for (const listener of listeners)
-        listener({ key: "unsloth_desktop_port" });
-    },
-  };
+  return { api, changed: () => changed() };
 }
 
-test("the main window is the desktop shell and leaves the backend's port for the others", async () => {
-  const { api, stored } = await inWindow("main", null);
+test("a chat window is the web app on the main window's backend port, and follows it", async () => {
+  const stored = new Map<string, string>();
+  const main = await inWindow("main", stored);
+  main.api.setApiBase(8890);
+  const { api, changed } = await inWindow("chat-1", stored);
   assert.deepEqual(
-    [api.isTauri, api.isChatWindow, api.inDesktopApp],
-    [true, false, true],
-  );
-  api.setApiBase(8890);
-  assert.equal(stored.get("unsloth_desktop_port"), "8890");
-});
-
-test("a chat window is the web app on that port, and follows it when the backend moves", async () => {
-  const { api, stored, changed } = await inWindow("chat-1", "8890");
-  assert.deepEqual(
-    [api.isTauri, api.isChatWindow, api.inDesktopApp],
-    [false, true, true],
+    [main.api.isTauri, main.api.isChatWindow, api.isTauri, api.isChatWindow, api.inDesktopApp],
+    [true, false, false, true, true],
   );
   assert.equal(api.getApiBase(), "http://127.0.0.1:8890");
-  stored.set("unsloth_desktop_port", "8891");
+  main.api.setApiBase(8891);
   changed();
   assert.equal(api.getApiBase(), "http://127.0.0.1:8891");
 });

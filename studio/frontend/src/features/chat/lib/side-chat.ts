@@ -286,7 +286,6 @@ export function repoWhileRunning<T>(given: T, partial = false): T {
   } as T;
 }
 
-/** New ids, so no two messages on the page share one. */
 export function repoCopy<T>(given: T, id: string): T {
   const repo = repoWhileRunning(given, true) as Repo;
   const ids = new Map(repo.messages.map(({ message }, index) => [message.id, `${id}-${index}`]));

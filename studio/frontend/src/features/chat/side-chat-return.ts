@@ -51,7 +51,6 @@ export function sendToMainChat(origin: string, text: string): boolean {
 
 export const useSideChatInbox = create<{ byTab: Record<string, string[]> }>(() => ({ byTab: {} }));
 
-/** The chat whose conversation MainThreadBridge copies into a side chat once it is on screen. */
 export const useSplitView = create<{ chat: string | null }>(() => ({ chat: null }));
 
 let giveUp: ReturnType<typeof setTimeout> | undefined;
@@ -66,7 +65,6 @@ export function openSplitView(chat: string): void {
   useSplitView.setState({ chat });
   giveUp = setTimeout(() => {
     endSplitView();
-    // It has no messages to copy.
     const browser = useBrowserStore.getState();
     if (browser.chat === chat) browser.openSurface({ surface: "side" });
   }, 10_000);

@@ -64,7 +64,7 @@ export function useAppMenuActions(
     };
   }, []);
 
-  // macOS has one menu bar for every window, and sends a focused chat window its actions this way.
+  // How a focused chat window gets its actions from the macOS menu bar.
   useEffect(() => {
     if (!isChatWindow) return;
     const run = (event: Event) => void runAppMenuAction((event as CustomEvent<AppMenuAction>).detail);

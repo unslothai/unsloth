@@ -11,7 +11,7 @@ function detectTauri(): boolean {
   )
 }
 
-/** One of the desktop app's extra windows (chat_windows.rs): the web app, with no shell commands to call. */
+/** A desktop window with no shell commands to call (chat_windows.rs). */
 function detectChatWindow(): boolean {
   if (typeof window === 'undefined') return false
   const shell = (window as { __TAURI_INTERNALS__?: { metadata?: { currentWebview?: { label?: string } } } })
@@ -35,7 +35,6 @@ export function resetApiBase() {
   apiBase = initialApiBase
 }
 
-// The main window finds the backend, and may find it on another port after a restart.
 const PORT_KEY = 'unsloth_desktop_port'
 
 export function setApiBase(port: number) {
@@ -44,7 +43,6 @@ export function setApiBase(port: number) {
   try {
     localStorage.setItem(PORT_KEY, String(port))
   } catch {
-    // Only chat windows need it.
   }
 }
 
