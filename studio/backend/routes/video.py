@@ -151,19 +151,42 @@ def _derived_h3_task(gguf_filename: Optional[str], kind: str) -> Optional[str]:
         from core.inference.video_minimax_h3 import h3_transformer_task
         from pathlib import Path as _Path
 
+        from utils.gguf_names import is_h3_gguf
+
         name = _Path(gguf_filename).name.lower()
-        return h3_transformer_task(name) if name.startswith("minimax_h3_") else None
+        return (
+            h3_transformer_task(name)
+            if is_h3_gguf(name) or name.startswith("minimax_h3_")
+            else None
+        )
     except Exception:  # noqa: BLE001 -- a probe failure must not fail the load
         return None
 
 
 def _h3_task_is_open(fam, kind: str, request: VideoLoadRequest) -> bool:
     """A MiniMax-H3 file whose name names no mode: both modes have the same layers, so the user has to say."""
-    if getattr(fam, "name", None) != "minimax-h3" or kind != "single_file" or request.h3_task:
+    if getattr(fam, "name", None) != "minimax-h3" or request.h3_task:
+        return False
+    if kind == "gguf":
+        from utils.gguf_names import h3_named_task
+        return h3_named_task(request.gguf_filename) is None
+    if kind != "single_file":
         return False
     from core.inference.video_minimax_h3_comfy import h3_comfy_fixed_task
 
     return h3_comfy_fixed_task(request.gguf_filename) is None
+
+
+async def _read_hub_header_for_pick(request, allow_network: bool = True) -> None:
+    from core.inference.diffusion_hub_evidence import prefetch_video_pick
+    await asyncio.to_thread(
+        prefetch_video_pick,
+        request.model_path,
+        request.gguf_filename,
+        request.family_override,
+        request.hf_token,
+        allow_network,
+    )
 
 
 def _guard_video_load_against_training() -> None:
@@ -285,6 +308,7 @@ async def video_download_plan(
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
         kind = await _fill_default_gguf(request, kind, local_files_only = False)
+        await _read_hub_header_for_pick(request)
         fam = await asyncio.to_thread(
             backend.validate_load_request,
             request.model_path,
@@ -565,6 +589,7 @@ async def load_video_model_gated(
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
         kind = await _fill_default_gguf(request, kind, local_files_only = not allow_network)
+        await _read_hub_header_for_pick(request, allow_network)
         # Validate cheaply BEFORE touching the GPU so an unloadable pick can't evict chat then 400.
         fam = await asyncio.to_thread(
             backend.validate_load_request,
@@ -616,6 +641,7 @@ async def load_video_model_gated(
                 h3_gguf_host_shortfall,
                 request.model_path,
                 request.gguf_filename,
+                h3_task = request.h3_task,
                 memory_mode = request.memory_mode,
                 gpu_ordinal = gpu_ordinal,
                 hf_token = request.hf_token,
