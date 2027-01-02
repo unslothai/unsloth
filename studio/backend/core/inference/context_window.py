@@ -625,7 +625,9 @@ def _compacted_arguments(
                 else ""
             )
             # `old_string` names text the edit removed, so "already written" would be false.
-            leaf_phrase = _COMPLETED_NEUTRAL_PHRASE if key == "old_string" else phrase
+            leaf_phrase = (
+                _COMPLETED_NEUTRAL_PHRASE if key == "old_string" and not refused else phrase
+            )
             return f"<{len(value)} chars {leaf_phrase.format(where = where)}>"
         if isinstance(value, dict):
             return {inner: _shrink(item, inner) for inner, item in value.items()}
@@ -705,6 +707,8 @@ def _reply_proves_a_write(name: str, content: object) -> bool:
     lowered = content.lower()
     if any(marker in lowered for marker in _INCONCLUSIVE_REPLY_MARKERS):
         return False
+    if _is_edit_receipt(content):
+        return True
     head = content[:200].strip().lower()
     return not any(marker in head for marker in _FAILED_REPLY_MARKERS)
 
@@ -822,9 +826,25 @@ _DID_NOT_RUN_MARKERS = (
     "this call did not run",
 )
 
+_EDIT_RECEIPT_RE = re.compile(
+    r"^(?:Edited [^\r\n]+ \([1-9]\d* replacements?\)|Created [^\r\n]+ \(\d+ lines?\))$"
+)
+_EDIT_RECEIPT_PREFIXES = ("Edited ", "Created ")
+_EDIT_RECEIPT_SUFFIXES = (" replacement)", " replacements)", " line)", " lines)")
+
+
+def _is_edit_receipt(content: str) -> bool:
+    if not content.startswith(_EDIT_RECEIPT_PREFIXES):
+        return False
+    end = content.find("\n")
+    first_line = (content if end < 0 else content[:end]).rstrip("\r")
+    return first_line.endswith(_EDIT_RECEIPT_SUFFIXES) and bool(_EDIT_RECEIPT_RE.match(first_line))
+
 
 def _reply_shows_execution(content: object) -> bool:
     if not isinstance(content, str):
+        return True
+    if _is_edit_receipt(content):
         return True
     head = content[:200].strip().lower()
     return not any(marker in head for marker in _DID_NOT_RUN_MARKERS)

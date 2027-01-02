@@ -1042,3 +1042,228 @@ def test_a_short_estimate_bisects_up_to_the_fewest_newest_calls_that_fit():
     fitted, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
     assert compacted == 2 and tried == [1, 2]
     assert first_changed_message(messages, fitted) == 3
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "nothing ran",
+        "could not be read",
+        "Nothing was written.",
+        "raise ValueError('error')",
+        "traceback",
+    ],
+)
+def test_a_successful_edit_with_nearby_did_not_run_text_is_not_refused(phrase):
+    from core.inference.tools import _edit_file_receipt
+
+    old = "debug = False"
+    new = "debug = True\n" + "# test case\n" * 100
+    before = f'notice = "{phrase}"\n{old}\n'
+    result = _edit_file_receipt(before, old, new, "demo.py", 1, before.index(old))
+
+    messages = [
+        {"role": "user", "content": "Edit the file"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": old, "new_string": new}],
+                )
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": result},
+    ]
+
+    fitted, compacted = compact_completed_tool_arguments(messages)
+
+    assert compacted == 1
+    replayed = json.loads(_replayed_arguments(fitted))
+    assert "refused before it ran" not in json.dumps(fitted)
+    assert "already written to demo.py" in replayed["edits"][0]["new_string"]
+    assert len(replayed["edits"][0]["new_string"]) < len(new)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "nothing ran",
+        "could not be read",
+        "Nothing was written.",
+    ],
+)
+def test_turn_record_status_for_successful_edit_with_nearby_did_not_run_text(phrase):
+    from core.inference import turn_record as tr
+    from core.inference.tools import _edit_file_receipt
+
+    old = "debug = False"
+    new = "debug = True\n" + "# test case\n" * 100
+    before = f'notice = "{phrase}"\n{old}\n'
+    result = _edit_file_receipt(before, old, new, "demo.py", 1, before.index(old))
+
+    call = _call(
+        "c1",
+        "edit_file",
+        path = "demo.py",
+        edits = [{"old_string": old, "new_string": new}],
+    )
+    exchange = tr._exchange(call, "", result)
+    notes = tr._Notes([exchange], [], False)
+    host, reply = notes.messages(notes.texts({}))
+
+    assert tr._status(exchange).startswith("finished")
+    assert "finished" in reply["content"]
+    replayed = json.loads(host["tool_calls"][0]["function"]["arguments"])
+    assert "already written to demo.py" in replayed["edits"][0]["new_string"]
+    assert "refused before it ran" not in host["tool_calls"][0]["function"]["arguments"]
+
+
+@pytest.mark.parametrize(
+    "path, receipt",
+    [
+        ("./error_handler.py", "Edited ./error_handler.py (1 replacement)\n@@ -1 +1 @@\n-a\n+b"),
+        ("./nothing ran.txt", "Edited ./nothing ran.txt (2 replacements)\n@@ -1 +1 @@\n-a\n+b"),
+        (
+            "demo.py",
+            'Edited demo.py (1 replacement)\r\n@@ -1 +1 @@\r\n notice = "Nothing was written."\r\n-a\r\n+b',
+        ),
+        (
+            "demo.py",
+            "Created demo.py (2 lines)\n\ndemo.py has a syntax error now and will not run: line 2: invalid syntax\n"
+            'Lines 1 to 2 of demo.py are now:\nnotice = "Nothing was written."\ndef broken(:\n',
+        ),
+    ],
+)
+def test_successful_edit_receipts_survive_marker_names_crlf_and_create_syntax_errors(path, receipt):
+    body = "x" * 1200
+    messages = [
+        {"role": "user", "content": "Edit the file"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call("c1", "edit_file", path = path, edits = [{"old_string": "a", "new_string": body}])
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": receipt},
+    ]
+
+    fitted, compacted = compact_completed_tool_arguments(messages)
+
+    assert compacted == 1
+    replayed = json.loads(_replayed_arguments(fitted))
+    assert f"already written to {path}" in replayed["edits"][0]["new_string"]
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        "Edited demo.py (1 replacement)\n@@ -1 +1 @@\n-a\n+b\n\n... (truncated to 40 chars for the model; 500 chars total)",
+        "Created demo.py (2 lines)\nThe other 1 edit(s) of this call were not made.",
+    ],
+)
+def test_inconclusive_edit_receipts_stay_executed_but_neutral(receipt):
+    body = "x" * 1200
+    messages = [
+        {"role": "user", "content": "Edit the file"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": "a", "new_string": body}],
+                )
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": receipt},
+    ]
+
+    fitted, compacted = compact_completed_tool_arguments(messages)
+
+    assert compacted == 1
+    replayed = json.loads(_replayed_arguments(fitted))
+    assert "the call already ran" in replayed["edits"][0]["new_string"]
+    assert "already written" not in replayed["edits"][0]["new_string"]
+
+
+@pytest.mark.parametrize("length", [120, 1200])
+def test_a_refused_edit_file_elides_both_old_and_new_as_refused(length):
+    old_string = "a" * length
+    new_string = "b" * length
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": old_string, "new_string": new_string}],
+                )
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": "edit_file",
+            "content": "The user declined to run this tool call.",
+        },
+    ]
+
+    fitted = compact_refused_tool_arguments(messages, "c1")
+
+    replayed = json.dumps(fitted)
+    assert old_string not in replayed
+    assert new_string not in replayed
+    assert "refused before it ran" in replayed
+    assert replayed.count("refused before it ran") >= 2
+    assert "the call already ran" not in replayed
+
+    if length >= 1024:
+        compacted_declined, count = compact_completed_tool_arguments(messages, declined = True)
+        assert count == 1
+        declined_json = json.dumps(compacted_declined)
+        assert declined_json.count("refused before it ran") >= 2
+        assert "the call already ran" not in declined_json
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Error: edit 1's 'old_string' was not found in demo.py. "
+        "It must match the file byte for byte, including indentation. Nothing was written.",
+        "Error: failed after Edited demo.py (1 replacement). Nothing was written.",
+        "Edited demo.py (0 replacements)\nNothing was written.",
+    ],
+)
+def test_a_genuine_edit_failure_is_not_compacted(error):
+    long_string = "x" * 8000
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": "missing", "new_string": long_string}],
+                )
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": error},
+    ]
+
+    fitted, compacted = compact_completed_tool_arguments(messages)
+
+    assert compacted == 0
+    assert fitted is messages
+    assert long_string in json.dumps(fitted)

@@ -213,6 +213,28 @@ def test_a_call_that_did_not_run_was_not_made_before(told):
     assert ran_before({"terminal"}, _ARGS, _answered("two"))
 
 
+def test_an_edit_receipt_quoting_a_refusal_still_counts_as_run():
+    before = 'notice = "nothing ran"\ndebug = False\n'
+    receipt = tools._edit_file_receipt(
+        before, "debug = False", "debug = True", "demo.py", 1, before.index("debug = False")
+    )
+    edit_args = {
+        "path": "demo.py",
+        "edits": [{"old_string": "debug = False", "new_string": "debug = True"}],
+    }
+    chat = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "function": {"name": "edit_file", "arguments": json.dumps(edit_args)}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": receipt},
+    ]
+    assert ran_before({"edit_file"}, edit_args, chat)
+
+
 def test_a_long_page_is_read_quickly_and_hostile_text_does_not_stall():
     page = "The python page tells how the terminal prints one word after another.\n" * 6_000
     hostile = "terminal{" + "a" * 200_000 + 'terminal{"command":' * 5_000
