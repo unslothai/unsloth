@@ -301,11 +301,29 @@ def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
 
 
 @pytest.fixture(autouse = True)
-def _no_hub_pause_left_by_an_earlier_test():
+def _no_hub_pause_left_by_an_earlier_test(monkeypatch):
     """With one a load takes the file on the disk without asking."""
     module = sys.modules.get("core.inference.hub_pause")
     if module is not None:
-        module._pauses.clear()
+        older = set(threading.enumerate()) - {threading.current_thread()}
+        note_failure = module.note_failure
+        note_answer = module.note_answer
+
+        def _note_failure(*args, **kwargs):
+            if threading.current_thread() not in older:
+                return note_failure(*args, **kwargs)
+
+        def _note_answer(*args, **kwargs):
+            if threading.current_thread() not in older:
+                return note_answer(*args, **kwargs)
+
+        monkeypatch.setattr(module, "note_failure", _note_failure)
+        monkeypatch.setattr(module, "note_answer", _note_answer)
+        module.reset()
+    yield
+    module = sys.modules.get("core.inference.hub_pause")
+    if module is not None:
+        module.reset()
 
 
 @pytest.fixture(autouse = True)
