@@ -10944,7 +10944,9 @@ def _apple_long_ctx(
     budget: int,
     host: float,
     pressure: Optional[int],
+    one_chat: Optional[Callable[[int], float]] = None,
 ) -> int:
+    """MiB. host holds a full store of saved chats; with one_chat the oldest give way first, so only the size of one counts."""
     first, four, step, unpriced = _APPLE_LONG_CTX.get(profile, (0, 0, 0, 0))
     # Pressure above 1 means macOS is short of memory now; used swap does not, as macOS keeps old pages there for days.
     if not first or total < first * 1024 or pressure != 1 or min(available, budget) <= 0:
@@ -10958,7 +10960,11 @@ def _apple_long_ctx(
         if base <= 0 or growth <= 0:
             continue
         peak = base + unpriced + max(growth, step * (scale - 1)) + 2048
-        if peak <= 0.85 * budget and peak + host <= available - max(8192, 0.2 * total):
+        store = _LLAMA_CACHE_RAM_DEFAULT_MIB
+        kept = min(store, max(1024, one_chat(ctx))) if one_chat else store
+        if peak <= 0.85 * budget and peak + host - store + kept <= available - max(
+            8192, 0.2 * total
+        ):
             return ctx
     return _APPLE_AUTO_CTX
 
@@ -26143,6 +26149,22 @@ def _metal_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     ) and _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_METAL_LIB_GLOBS, _METAL_ATTENTION_RUNS_ENV)
 
 
+_MAC_CHATS_GIVE_WAY_ENV = "LLAMA_SERVER_RAM_GUARD_MAC"
+_MAC_CHATS_GIVE_WAY_SWITCH = "UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY"
+_MAC_CHATS_GIVE_WAY_GLOBS = ("llama-server", *_LLAMA_SERVER_IMPL_LIB_NAMES)
+
+
+def _mac_saved_chats_give_way(binary: str) -> bool:
+    return (
+        sys.platform == "darwin"
+        and _moe_switch(_MAC_CHATS_GIVE_WAY_SWITCH) != "off"
+        and os.environ.get(_MAC_CHATS_GIVE_WAY_ENV, "1") in ("1", "2")
+        and _lib_reads_env(
+            _llama_lib_dir(binary), _MAC_CHATS_GIVE_WAY_GLOBS, _MAC_CHATS_GIVE_WAY_ENV
+        )
+    )
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -28580,9 +28602,9 @@ _PIN_OPT_INS = (
     # A Mac with about 4 GB free wrote 19 GB to swap for the saved chats of the server, 0.7 GB with this: the oldest go at macOS's
     # first memory warning and are read again when they come back.
     _PinOptIn(
-        "LLAMA_SERVER_RAM_GUARD_MAC",
-        "UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY",
-        ("llama-server", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _MAC_CHATS_GIVE_WAY_ENV,
+        _MAC_CHATS_GIVE_WAY_SWITCH,
+        _MAC_CHATS_GIVE_WAY_GLOBS,
         None,
         backends = frozenset({"metal"}),
         host = lambda: sys.platform == "darwin",
@@ -65964,20 +65986,27 @@ class LlamaCppBackend:
                                         swa_full = swa_full,
                                         flash_attn = planned_flash_attn,
                                     )
-                                    _long_saved = (
-                                        _long_point
-                                        * n_parallel
-                                        * effective_ctx_checkpoints_for_caps(
-                                            server_caps,
-                                            extra_args,
-                                            ctx_checkpoints,
-                                            per_checkpoint_bytes = _long_point,
-                                            n_parallel = n_parallel,
-                                            total_host_bytes = (self._host_memory_capacity_mib() or 0)
-                                            * _mib
-                                            or None,
-                                        )
+                                    _long_points = _long_point * effective_ctx_checkpoints_for_caps(
+                                        server_caps,
+                                        extra_args,
+                                        ctx_checkpoints,
+                                        per_checkpoint_bytes = _long_point,
+                                        n_parallel = n_parallel,
+                                        total_host_bytes = (self._host_memory_capacity_mib() or 0)
+                                        * _mib
+                                        or None,
                                     )
+                                    _long_saved = _long_points * n_parallel
+
+                                    def _long_one_chat(c):
+                                        kv = self._estimate_kv_cache_bytes(
+                                            c,
+                                            cache_type_kv,
+                                            swa_full = swa_full,
+                                            flash_attn = planned_flash_attn,
+                                        )
+                                        return (kv + _long_points) / _mib if kv > 0 else math.inf
+
                                     _long_budget = min(
                                         _apple_resident_budget_mib,
                                         _apple_wired_left_mib(_apple_wired_headroom_bytes() or 0),
@@ -66011,6 +66040,9 @@ class LlamaCppBackend:
                                             pressure = _apple_sysctl(
                                                 "kern.memorystatus_vm_pressure_level"
                                             ),
+                                            one_chat = _long_one_chat
+                                            if _mac_saved_chats_give_way(binary)
+                                            else None,
                                         )
                                         if _long_saved > 0
                                         else effective_ctx

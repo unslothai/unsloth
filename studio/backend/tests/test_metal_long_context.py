@@ -55,6 +55,65 @@ def test_other_open_programs_make_it_shorter():
     assert _rule(gib = 64, available = 60416 - 20480) == 65536
 
 
+def test_one_saved_chat_counts_where_old_ones_give_way():
+    # Per 65,536 tokens, MiB: one chat of NemoChonk 720 and 810 for its rewind points.
+    nemo = dict(
+        profile = NEMO,
+        step = 720,
+        gib = 64,
+        host = 8192 + 1024 + 4 * 810,
+    )
+    one = lambda c: 810 + 720 * c / 65536
+    price = lambda c: 24000 + 720 * (c // 65536 - 1)
+    fits = lambda ctx, kept: price(65536) + max(price(ctx) - price(65536), 896 * (ctx // 65536 - 1))
+    for ctx in (131072, 262144):
+        need = fits(ctx, 0) + 2048 + 1024 + 4 * 810 + 0.2 * 64 * 1024
+        for chat, store in (
+            (None, 8192),
+            (one, one(ctx)),
+            (lambda c: 0, 1024),
+            (lambda c: 1e9, 8192),
+        ):
+            for more, got in ((1, ctx), (-1, ctx // 2)):
+                room = dict(available = need + store + more, budget = 90000, price = price)
+                result = _rule(**nemo, **room, ceiling = ctx, one_chat = chat)
+                assert result == (got if ctx == 131072 or more > 0 else 131072)
+
+
+@pytest.mark.parametrize("give_way, ctx", [(True, 262144), (False, 131072)])
+def test_a_server_that_drops_old_chats_gets_the_longer_context(mac, monkeypatch, give_way, ctx):
+    mac.state.update(total = 64 * GIB, available = 60 * GIB)
+    monkeypatch.setattr(lc, "_mac_saved_chats_give_way", lambda binary: give_way)
+    assert mac.start() == ctx
+
+
+@pytest.mark.parametrize(
+    "platform, reads, switch, typed, want",
+    [
+        ("darwin", True, None, None, True),
+        ("darwin", False, None, None, False),
+        ("darwin", True, "0", None, False),
+        ("darwin", True, "never", None, False),
+        ("darwin", True, None, "0", False),
+        ("linux", True, None, None, False),
+    ],
+)
+def test_old_chats_give_way_only_where_the_server_can(
+    tmp_path, monkeypatch, platform, reads, switch, typed, want
+):
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"\0LLAMA_SERVER_RAM_GUARD_MAC\0" if reads else b"\0nothing\0")
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    for name, value in (
+        ("UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY", switch),
+        ("LLAMA_SERVER_RAM_GUARD_MAC", typed),
+    ):
+        monkeypatch.delenv(name, raising = False)
+        if value:
+            monkeypatch.setenv(name, value)
+    assert lc._mac_saved_chats_give_way(str(server)) is want
+
+
 def test_the_drafter_and_the_work_memory_are_counted():
     # Measured: 262,144 tokens took 10,383 MiB more than 65,536.
     reserve = 0.2 * 128 * 1024
