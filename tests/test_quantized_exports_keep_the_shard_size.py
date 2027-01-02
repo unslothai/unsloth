@@ -57,15 +57,22 @@ def _tokenizer():
 
 def _files(folder):
     """{file name: bytes of its tensors}. The size limit does not count the header."""
-    sizes = {}
+    sizes, names = {}, {}
     for path in Path(folder).glob("*model*"):
         if path.suffix == ".safetensors":
             with open(path, "rb") as file:
                 header = json.loads(file.read(int.from_bytes(file.read(8), "little")))
             header.pop("__metadata__", None)
             sizes[path.name] = max(x["data_offsets"][1] for x in header.values())
+            names.update(dict.fromkeys(header, path.name))
         elif path.suffix == ".bin":
-            sizes[path.name] = sum(map(_bytes, torch.load(path, weights_only = False).values()))
+            state = torch.load(path, weights_only = False)
+            sizes[path.name] = sum(map(_bytes, state.values()))
+            names.update(dict.fromkeys(state, path.name))
+    indexes = list(Path(folder).glob("*.index.json"))
+    assert len(indexes) == (len(sizes) > 1)
+    for index in indexes:
+        assert json.loads(index.read_text())["weight_map"] == names
     return sizes
 
 
@@ -80,9 +87,6 @@ def _in_small_files(folder, limit = LIMIT):
     sizes = _files(folder)
     assert len(sizes) > 2, sizes
     assert max(sizes.values()) <= limit, sizes
-    index = next(x for x in os.listdir(folder) if x.endswith(".index.json"))
-    weight_map = json.loads(Path(folder, index).read_text())["weight_map"]
-    assert set(weight_map.values()) == set(sizes)
 
 
 def _reloads_alike(one, other):
@@ -107,19 +111,24 @@ def test_torchao_export(tmp_path, save, kind):
     pytest.importorskip("torchao")
     from packaging.version import Version
 
-    folders = {}
-    for size in (LIMIT, "30KB", None):
-        folders[size] = save._unsloth_save_torchao(
+    def export(size, name):
+        return save._unsloth_save_torchao(
             _model(),
-            str(tmp_path / f"out-{size}"),
+            str(tmp_path / name),
             _tokenizer(),
             kind = kind,
             suffix = f"torchao-{kind}",
             max_shard_size = size,
         )
+
+    folders = {size: export(size, f"out-{size}") for size in (LIMIT, "30KB", None)}
     _in_small_files(folders[LIMIT])
     assert _files(folders["30KB"]) == _files(folders[LIMIT])
     assert len(_files(folders[None])) == 1
+    # Into the folder of the other layout: no file and no index of it is left.
+    for size, name in ((None, f"out-{LIMIT}"), (LIMIT, f"out-{LIMIT}"), (LIMIT, "out-None")):
+        assert _files(export(size, name)) == _files(folders["30KB" if size else None])
+    folders[None] = export(None, "out-None")
     if kind == "fp8" and Version(transformers.__version__) < Version("5"):
         return  # Transformers 4 cannot read TorchAO's FP8 safetensors, whatever their size.
     _reloads_alike(folders[LIMIT], folders[None])
@@ -151,11 +160,46 @@ def test_the_limit_reaches_the_4bit_merge(tmp_path, monkeypatch, method, new_zoo
         model, None, str(tmp_path / "out"), save_method = method, max_shard_size = "3MB"
     )
     # A 16-bit merge keeps the files of the base model.
-    assert seen == ["3MB" if new_zoo and "4bit" in method else None]
+    assert seen == [3 * 10**6 if new_zoo and "4bit" in method else None]
+
+
+def test_sizes():
+    from unsloth.save import _shard_bytes
+
+    want = {
+        "3MB": 3e6,
+        "1.5 gb": 1.5e9,
+        "1TB": 1e12,
+        "5GiB": 5 * 2**30,
+        " 7KB ": 7e3,
+        "123": 123,
+        4: 4,
+    }
+    want.update({None: 5e9, 0: 5e9, "0": 5e9, "0GB": 5e9})
+    assert {size: _shard_bytes(size) for size in want} == want
+    for wrong in ("", "GB", "5XB", "-1GB", "1.2.3GB"):
+        with pytest.raises(ValueError, match = "is not a size"):
+            _shard_bytes(wrong)
+
+
+@pytest.mark.parametrize("kind", ["torchao", "compressed_tensors"])
+def test_a_wrong_size_fails_before_the_merge(tmp_path, monkeypatch, save, kind):
+    monkeypatch.setattr(save, "unsloth_generic_save", lambda **kwargs: pytest.fail("merged"))
+    given = (
+        dict(kind = "fp8")
+        if kind == "torchao"
+        else dict(scheme = "FP8_DYNAMIC", needs_calibration = False)
+    )
+    if kind == "torchao":
+        pytest.importorskip("torchao")
+    with pytest.raises(ValueError, match = "is not a size"):
+        getattr(save, f"_unsloth_save_{kind}")(
+            _model(), str(tmp_path / "out"), None, suffix = "x", max_shard_size = "5 gigs", **given
+        )
 
 
 @pytest.mark.parametrize("push", [False, True])
-@pytest.mark.parametrize("size, want", [("3MB", 3 * 10**6), (4096, 4096), (None, 5 * 10**9)])
+@pytest.mark.parametrize("size, want", [("1.5GB", 15 * 10**8), (4096, 4096), (None, 5 * 10**9)])
 def test_the_limit_reaches_llm_compressor(tmp_path, monkeypatch, save, size, want, push):
     import unsloth.models.quantized_base_export as quantized_base_export
 
