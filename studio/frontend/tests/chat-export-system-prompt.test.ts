@@ -514,6 +514,27 @@ test("a result does not answer a later call that reuses its id", async () => {
   assert.equal(messages[3].tool_calls, undefined);
 });
 
+test("calls of one round stay in one message", async () => {
+  const provenance = { source: "local", round_id: 1 };
+  const call = { type: "tool-call", toolName: "lookup", args: {}, provenance };
+  const content = [
+    { ...call, toolCallId: "c1", result: "one" },
+    { ...call, toolCallId: "c2", result: "two" },
+    { type: "text", text: "done" },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  const messages = JSON.parse(line).messages;
+  assert.deepEqual(messages.map((m: { role: string }) => m.role), ["user", "assistant", "tool", "tool", "assistant"]);
+  assert.equal(messages[1].tool_calls.length, 2);
+});
+
 test("a reply that stops after a tool result keeps what it said", async () => {
   const content = [
     { type: "text", text: "Checking." },
@@ -539,6 +560,7 @@ test("a hosted tool call is exported without its replay data and picture bytes",
   const content = [
     { type: "tool-call", toolCallId: "c1", toolName: "web_search", args, argsText: JSON.stringify(args), result: "Cats" },
     { type: "tool-call", toolCallId: "c2", toolName: "image_generation", args: { google: "kept" }, result: { image_b64: "AAAA", size: "1x1" } },
+    { type: "tool-call", toolCallId: "c3", toolName: "code_execution", args: {}, result: { text: "Plotted", images: ["data:image/png;base64,AAAA"], sessionId: "s", files: [] } },
     { type: "image", image: "data:image/png;base64,AAAA" },
     { type: "text", text: "Here." },
   ];
@@ -550,12 +572,13 @@ test("a hosted tool call is exported without its replay data and picture bytes",
   });
 
   const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
-  const [, calls, first, second, reply] = JSON.parse(line).messages;
   assert.deepEqual(
-    calls.tool_calls.map((c: { function: { arguments: string } }) => c.function.arguments),
-    ['{"query":"cats"}', '{"google":"kept"}'],
+    JSON.parse(line).messages.slice(1).map(
+      (m: { content: string; tool_calls?: { function: { arguments: string } }[] }) =>
+        m.tool_calls?.map((c) => c.function.arguments) ?? m.content,
+    ),
+    [['{"query":"cats"}'], "Cats", ['{"google":"kept"}'], '{"size":"1x1"}', ["{}"], "Plotted", "Here."],
   );
-  assert.deepEqual([first.content, second.content, reply.content], ["Cats", '{"size":"1x1"}', "Here."]);
 });
 
 test("a reply without reasoning or tools is exported as before", async () => {

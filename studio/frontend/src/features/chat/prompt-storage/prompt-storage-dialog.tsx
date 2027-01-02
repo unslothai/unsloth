@@ -541,9 +541,11 @@ function messageToOpenAI(
       } else if (p.type === "tool-call") {
         const callRoundId = codexLocalToolRoundId(p.provenance);
         // A completed local call with no round (a forced recall) is its own exchange, as in the chat adapter.
+        // Training takes every call with no round so: batched, the second would not see the first's result.
         const ownPair =
           callRoundId === null &&
-          (p.provenance as { source?: unknown } | undefined)?.source === "local" &&
+          (reasoningField ||
+            (p.provenance as { source?: unknown } | undefined)?.source === "local") &&
           p.result !== undefined &&
           p.result !== null;
         if (toolCalls.length > 0 && (ownPair || startsNewCodexToolRound(roundId, callRoundId))) flush();

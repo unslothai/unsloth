@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  IMAGE_SENTINEL_TOOLS,
+  isSandboxToolResult,
+} from "../../../components/assistant-ui/sandbox-files.ts";
+
 // Replay data that cloud providers keep in the arguments; `google` can hold a whole picture as base64.
 const REPLAY_ARGUMENTS = new Set([
   "_server_tool",
@@ -27,7 +32,11 @@ const without = (
 /** A content part with only what the model itself wrote or read in a tool call. */
 export function trainingToolPart<T extends { type: string }>(part: T): T {
   if (part.type !== "tool-call") return part;
-  const { args, result } = part as T & { args?: unknown; result?: unknown };
+  const { args, result, toolName } = part as T & {
+    args?: unknown;
+    result?: unknown;
+    toolName?: string;
+  };
   const clean: Record<string, unknown> = { ...part };
   if (
     isObject(args) &&
@@ -38,6 +47,8 @@ export function trainingToolPart<T extends { type: string }>(part: T): T {
   }
   if (isObject(result) && typeof result.image_b64 === "string") {
     clean.result = without(result, (key) => key === "image_b64");
+  } else if (IMAGE_SENTINEL_TOOLS.has(toolName ?? "") && isSandboxToolResult(result)) {
+    clean.result = result.text;
   }
   return clean as T;
 }
