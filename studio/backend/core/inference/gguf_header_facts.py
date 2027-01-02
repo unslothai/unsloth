@@ -63,7 +63,7 @@ def read_facts(f: Any) -> Optional[GgufHeaderFacts]:
     shapes = {
         name: list(reversed(dims)) for name, dims in zip(stored, drop_padded_dims(stored.values()))
     }
-    info = classify_tensors(shapes, meta)
+    info = classify_tensors(shapes, meta, gguf = True)
     return GgufHeaderFacts(
         family = info.family if info.role == ROLE_DIT else None,
         reshaped = sum(
@@ -100,6 +100,13 @@ def engine_reads_reshaped_tensors() -> bool:
         return not any(mark in tag for mark in ENGINES_WITHOUT_TRUE_SHAPES)
     except Exception:  # noqa: BLE001
         return False
+
+
+def pick_facts(path: Any, repo_id: str, filename: Optional[str]) -> Optional[GgufHeaderFacts]:
+    if path:
+        return header_facts(path)
+    from .diffusion_hub_evidence import cached_gguf_header
+    return cached_gguf_header(repo_id, filename)
 
 
 def reshaped_refusal(name: Any, facts: Optional[GgufHeaderFacts], instead: str) -> Optional[str]:

@@ -79,6 +79,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     *("LLAMA_PROMPT_ONE_PASS_MIN",) * 6,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -272,6 +273,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # 24 GB
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
+    "LLAMA_SERVER_RAM_GUARD_MAC",
     "LLAMA_SERVER_PROMPT_SHARE",
     *("LLAMA_SERVER_WRITE_SHARE",) * 3,
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -8817,3 +8819,20 @@ def test_the_metal_kernels_of_inkling_mini(tmp_path, monkeypatch, args):
     assert _mac_run(server, args, arch = "inkling2_loop") == want
     monkeypatch.setenv("UNSLOTH_METAL_JOINED_KERNELS", "off")
     assert _mac_run(server, args, arch = "inkling2_loop") == ([], {})
+
+
+@pytest.mark.parametrize("arch", ["gemma4", "qwen4exp", "nemochonk", "qwen35"])
+def test_saved_chats_give_way_on_every_mac(tmp_path, monkeypatch, arch):
+    guard = "LLAMA_SERVER_RAM_GUARD_MAC"
+    server = _build(tmp_path, {"libllama-server-impl.dylib": (guard,)})
+    _mac(monkeypatch, "Apple M1", "14.0")
+    on = ([guard], {guard: "1"})
+    assert _run(server, [], arch = arch, backend = "metal", n_gpus = None) == on
+    kept = _run(server, [], {guard: "0"}, arch = arch, backend = "metal", n_gpus = None)
+    assert kept == ([], {guard: "0"})
+    assert _run(server, [], arch = arch, backend = "cpu", n_gpus = None) == ([], {})
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY", "off")
+        assert _run(server, [], arch = arch, backend = "metal", n_gpus = None) == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert _run(server, [], arch = arch, backend = "metal", n_gpus = None) == ([], {})

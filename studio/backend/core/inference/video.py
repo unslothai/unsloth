@@ -1354,14 +1354,9 @@ def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int
 
 
 def _h3_gguf_header(repo_id: str, filename: Optional[str]) -> Any:
-    from .gguf_header_facts import header_facts
-
+    from .gguf_header_facts import pick_facts
     path = _cached_checkpoint_file(repo_id, filename) if filename else None
-    if path is not None:
-        return header_facts(path)
-    from .diffusion_hub_evidence import cached_video_gguf
-
-    return cached_video_gguf(repo_id, filename)
+    return pick_facts(path, repo_id, filename)
 
 
 def _check_h3_gguf_pick(repo_id: str, filename: Optional[str]) -> None:
@@ -1383,7 +1378,10 @@ def _loads_as_h3_denoiser(repo_id: str, filename: Optional[str]) -> bool:
     if is_h3_comfy_name(filename):
         return True
     path = _cached_checkpoint_file(repo_id, filename) if filename else None
-    return path is not None and is_h3_comfy_file(str(path))
+    if path is None:
+        from .diffusion_hub_evidence import cached_video_family
+        return cached_video_family(repo_id, filename) == "minimax-h3"
+    return is_h3_comfy_file(str(path))
 
 
 def _h3_single_file_task(
@@ -3903,10 +3901,12 @@ def _resolve_load_family_with_source(
             fam = detect_video_family("", override = name)
         return fam, by_content
     if fam is None and gguf_filename:
-        from .diffusion_hub_evidence import cached_video_gguf
-        header = cached_video_gguf(repo_id, gguf_filename)
-        if header is not None and header.family:
-            return detect_video_family("", override = header.family), True
+        from .diffusion_hub_evidence import cached_gguf_header, cached_video_family
+
+        header = cached_gguf_header(repo_id, gguf_filename)
+        found = header.family if header else cached_video_family(repo_id, gguf_filename)
+        if found:
+            return detect_video_family("", override = found), True
     return fam, False
 
 
@@ -19614,7 +19614,7 @@ class VideoBackend:
             raise ValueError("MiniMax-H3 Diffusers loading requires the pipeline artifact.")
         comfy_scan = None
         if comfy_checkpoint:
-            from .video_minimax_h3_comfy import h3_comfy_fixed_task
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task, h3_comfy_task
 
             comfy_scan = refuse_comfy_quant(comfy_checkpoint)
             if comfy_scan is None:
@@ -19626,7 +19626,7 @@ class VideoBackend:
                     f"'{Path(comfy_checkpoint).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-            h3_task = file_task or h3_task or "fl2va"
+            h3_task = file_task or h3_task or h3_comfy_task(comfy_checkpoint)
         umem_target = target if target is not None else self._device_target()
         # Kept before the tri-state rewrite; an unset request must not read back as a pin.
         transformer_quant_requested = transformer_quant

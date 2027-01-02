@@ -125,7 +125,7 @@ def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
 
 
 def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
-    """sd.cpp writes MiniMax-H3-Image GGUFs with the unrunnable arch hyvid."""
+    """MiniMax-H3-Image GGUFs name another model's arch: hyvid from sd.cpp, wan from other converters."""
     try:
         from core.inference.diffusion_families import detect_family_for_pick
         for hint in name_hints:
@@ -273,6 +273,10 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
         whole = _whole_pipeline_gguf_task(path)
         if whole is not None:
             return whole
+    if arch is None or arch.lower() == "ideogram":
+        ideogram = _ideogram_gguf_task(path)
+        if ideogram is not None:
+            return ideogram
     task = _arch_to_task(arch, name_hints = name_hints)
     if task in (None, _UNSUPPORTED_DIFFUSION_TASK):
         from core.inference.diffusion_content import inspect_checkpoint
@@ -288,6 +292,24 @@ def _h3_video_task() -> Optional[str]:
         if _video_family_buildable(detect_video_family("", override = "minimax-h3"))
         else None
     )
+
+
+def _ideogram_gguf_task(path: str | Path) -> Optional[str]:
+    from core.inference.diffusion_content import inspect_checkpoint
+    from core.inference.diffusion_families import (
+        IDEOGRAM_VERSIONS,
+        detect_family,
+        family_gguf_loadable,
+    )
+
+    name = inspect_checkpoint(str(path)).family
+    if name not in IDEOGRAM_VERSIONS:
+        return None
+    family = detect_family("", override = name)
+    loadable = family_gguf_loadable(family) and _family_buildable_for_listing(
+        family, model_kind = "gguf"
+    )
+    return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
 
 
 def _whole_pipeline_gguf_task(path: str | Path) -> Optional[str]:
@@ -341,7 +363,7 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
         from core.inference.video_families import detect_video_family
         from core.inference.video_moe_pair import moe_pick_pairs
 
-        image = _foreign_arch_image_task(name_hints) if normalized == "minimax_h3" else None
+        image = _foreign_arch_image_task(name_hints)
         if image is not None:
             return image
         family = detect_video_family("", override = normalized)
@@ -804,7 +826,11 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
             return family, damaged
     if task == _UNSUPPORTED_DIFFUSION_TASK:
         return family, _unsupported_media_reason(file, family)
-    if family == "minimax-h3" and file is not None and model.model_format == "gguf":
+    if (
+        family in ("minimax-h3", "minimax-h3-image")
+        and file is not None
+        and model.model_format == "gguf"
+    ):
         from core.inference.gguf_header_facts import header_facts, reshaped_refusal
         return family, reshaped_refusal(
             name, header_facts(file), "Pick another file of this model."

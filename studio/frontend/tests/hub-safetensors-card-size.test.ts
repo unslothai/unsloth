@@ -24,8 +24,8 @@ const noop = () => undefined;
 
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
-function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>, shared: object | null = null) {
-  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string; picked?: string } = { whole: 0 };
+function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>, shared: object | null = null, choices?: { filename: string; bytes: number }[]) {
+  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string; picked?: string; runtime?: string } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
     new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
@@ -37,14 +37,14 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
         // The first state is the repository listing, answered here at once.
         useState: (init: unknown) =>
           states++ === 0
-            ? [{ key: "hf::org/model::", info: { weightsBytes: REPOSITORY, totalBytes: REPOSITORY } }, noop]
+            ? [{ key: `hf::${props.repoId ?? "org/model"}::`, info: { weightsBytes: REPOSITORY, totalBytes: REPOSITORY }, choices }, noop]
             : [init, noop],
       },
       "../lib/sdxl-checkpoints": parts,
       "../download-manager/required-assets": {
         formatDownloadBytes,
         sharedFilesNote,
-        imageCheckpointSelection: () => ({ active: undefined, selected: undefined }),
+        imageCheckpointSelection: (_repo: string, files?: object[]) => ({ active: undefined, selected: files?.[0] }),
       },
       "./media-download-choices": {
         MediaDownloadChoices: (choices: StubElement["props"]) => {
@@ -55,7 +55,8 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
       "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
       "../download-manager/hub-plan-progress": parts,
       "./use-required-assets-download": {
-        useRequiredAssetsDownload: ({ filename, loadedFile }: { filename?: string; loadedFile?: string }) => {
+        useRequiredAssetsDownload: ({ filename, loadedFile, runtime }: { filename?: string; loadedFile?: string; runtime?: string }) => {
+          seen.runtime = runtime;
           seen.asked = loadedFile;
           seen.picked = filename;
           return { plan, offer, checking: false, checkpointInstalled: false, dialog: null };
@@ -72,7 +73,7 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
       "../hooks/use-shared-bytes": { useSharedBytes: (repoId: string | null) => (repoId ? shared : null) },
       "../inventory": parts,
       "@/features/model-picker/components/model-selector/model-catalog": {
-        groupForRepoId: () => ({}),
+        groupForRepoId: (repoId: string) => (repoId === "org/packed" ? undefined : {}),
         IMAGE_CATALOG: [],
         loadSpecFor,
         VIDEO_CATALOG,
@@ -230,4 +231,137 @@ test("the plan of LTX-2.3 and LTX-2.5 is asked for the one file of the repositor
   // Nobody picked the file: as a pick it would start at once, without the window.
   assert.equal(card({ repoId: "Lightricks/LTX-2.5", assetRuntime: "video" }, plan).seen.picked, undefined);
   assert.match(card({ repoId: "Lightricks/LTX-2.3", assetRuntime: "video", isPartial: true, onRunPlanned: () => undefined }, plan).text, /^On device Safetensors 61\.4 GB Run$/);
+});
+
+test("a packed repository without a task on the Hub offers its image files, one without such files stays whole", () => {
+  const packed = { repoId: "org/packed", untagged: true };
+  const file = { filename: "diffusion_models/z_image_bf16.safetensors", bytes: 12.3e9 };
+  const offered = card(packed, { required_bytes: 20e9, total_bytes: 20e9 }, undefined, null, [file]);
+  assert.match(offered.text, /z_image_bf16\.safetensors 20\.0 GB Download/);
+  assert.deepEqual([offered.seen.picked, offered.seen.runtime], [file.filename, "images"]);
+  const whole = card(packed, undefined, undefined, null, []);
+  assert.equal(whole.text, "Safetensors 204 GB Download");
+  assert.equal(whole.seen.runtime, undefined);
+  assert.equal(card({ repoId: "org/packed" }, undefined, undefined, null, [file]).seen.picked, undefined);
+});
+
+test("model inspector keeps header guesses out of assetRuntime and wires header support across Hub lists", () => {
+  const inspector = readSrc("features/hub/catalog/model-inspector.tsx");
+  assert.match(inspector, /assetRuntime=\{tagPage \?\?/);
+  assert.match(inspector, /untagged=\{!tagPage && !model\.pipelineTag && !model\.task/);
+  assert.match(inspector, /revision=\{model\.revision\}/);
+  for (const rel of [
+    "features/hub/catalog/model-card.tsx",
+    "features/hub/catalog/models-catalog-rows.tsx",
+    "features/hub/catalog/models-table.tsx",
+  ]) {
+    assert.match(readSrc(rel), /useHeaderPage\(/, rel);
+  }
+});
+
+test("card discovery forgets stale revisions and saves confirmed files under the active revision", async () => {
+  const calls: string[] = [];
+  const effects: Array<() => void> = [];
+  const file = { filename: "diffusion_models/model.safetensors", bytes: 4e9 };
+  const runCard = async (info: { weightsBytes: number; totalBytes: number; revision?: string } | null, found: { filename: string; bytes: number }[], complete: boolean) => {
+    calls.length = 0;
+    effects.length = 0;
+    const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
+      new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
+      {
+        "react/jsx-runtime": jsx,
+        react: {
+          useEffect: (fn: () => void) => { effects.push(fn); },
+          useMemo: (make: () => unknown) => make(),
+          useState: (init: unknown) => [init, noop],
+        },
+        "../lib/sdxl-checkpoints": {
+          confirmedSdxlCheckpoints: async () => found,
+          confirmedCheckComplete: () => complete,
+          forgetSdxlCheckpoints: (repo: string, rev?: string) => calls.push(`forget:${repo}:${rev ?? ""}`),
+          rememberedSdxlCheckpoints: () => undefined,
+          rememberSdxlCheckpoints: (repo: string, _files: unknown, rev?: string) => calls.push(`remember:${repo}:${rev ?? ""}`),
+        },
+        "../download-manager/required-assets": {
+          formatDownloadBytes,
+          sharedFilesNote,
+          imageCheckpointSelection: () => ({ active: undefined, selected: undefined }),
+        },
+        "./media-download-choices": { MediaDownloadChoices: () => null },
+        "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
+        "../download-manager/hub-plan-progress": parts,
+        "./use-required-assets-download": {
+          useRequiredAssetsDownload: () => ({ plan: undefined, checking: false, checkpointInstalled: false, dialog: null }),
+        },
+        "@/features/media-catalog": { offerTitle },
+        "@/lib/hf-endpoint": { useHfEndpoint: () => "hf" },
+        "@/components/ui/tooltip": parts,
+        "../download-manager": {
+          useHttpPartialsResumable: () => true,
+          useRepoDownload: () => ({ progress: null, cancelling: false, repoPeerActive: false, setExpectedBytes: noop }),
+        },
+        "../hooks/use-online-status": { useOnlineStatus: () => true },
+        "../hooks/use-shared-bytes": { useSharedBytes: () => null },
+        "../inventory": parts,
+        "@/features/model-picker/components/model-selector/model-catalog": {
+          groupForRepoId: () => undefined,
+          IMAGE_CATALOG: [],
+          loadSpecFor,
+          VIDEO_CATALOG,
+        },
+        "../stores/inventory-events": { bumpInventoryVersion: noop },
+        "../lib/dataset-size": { fetchModelSize: async () => info },
+        "../lib/delete-blocker": { deleteBlocker: () => null },
+        "../lib/format": { formatBytes },
+        "../lib/token-fingerprint": { fingerprintToken: () => "" },
+        "../stores/hf-token-store": { useHfTokenStore: () => null },
+        "./dot-tag": { DotTag: () => null },
+        "./download-card": {
+          CardDivider: () => null,
+          DeleteConfirmDialog: () => null,
+          DownloadActionButton: () => null,
+          DownloadCard: part,
+          ModelRunActionButton: () => null,
+          useConfigureIntent: noop,
+        },
+        "./gguf-download-card": { QuantOptionsMenu: () => null },
+        "./mlx-update-action": { MlxUpdateAction: () => null, useMlxRootUpdate: () => false },
+        "./use-card-delete": { useCardDelete: () => ({ deleting: false, runDelete: noop }) },
+        "./delete-impact": {
+          DeleteImpactSummary: () => null,
+          deleteConfirmGate: () => ({}),
+          listedDependents: () => [],
+          useDeleteImpact: noop,
+        },
+        "./use-download-card-state": {
+          isRepoDownloadProgress: () => false,
+          useDownloadCardState: () => ({ starting: false, disabled: false, onClick: noop }),
+        },
+      },
+    );
+    renderToStaticMarkup(createElement(() => SafetensorsDownloadCard({
+      repoId: "org/packed",
+      isDownloaded: false,
+      isActive: false,
+      isLoadingThisModel: false,
+      untagged: true,
+    })));
+    for (const fn of effects) fn();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return [...calls];
+  };
+
+  assert.deepEqual(
+    await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-1" }, [file], true),
+    ["forget:org/packed:rev-1", "remember:org/packed:rev-1"],
+  );
+  assert.deepEqual(
+    await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-2" }, [], true),
+    ["forget:org/packed:rev-2", "forget:org/packed:"],
+  );
+  assert.deepEqual(
+    await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-2" }, [], false),
+    ["forget:org/packed:rev-2"],
+  );
 });

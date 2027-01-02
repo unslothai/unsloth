@@ -871,7 +871,7 @@ def foreign_quant_format(keys: Any) -> Optional[str]:
         return "bitsandbytes 4-bit"
     if any(end.startswith("_weight_") for end in ends):
         return "TorchAO"
-    if {"qweight", "wscales"} <= ends:
+    if {"qweight", "wscales"} <= ends or {"svdq_l1", "svdq_l2"} <= ends:
         return "SVDQuant"
     if {"scales", "biases"} <= ends:
         return "MLX"
