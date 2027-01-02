@@ -369,6 +369,8 @@ def test_each_file_of_a_run_finds_its_own_reference(load):
         (plain, rows, (["4", "4"], keys)),
         (rows, unkeyed, (keys, ["It is 1."])),
         (rows, renamed, (keys, ["1", "1"])),
+        (rows, [{**row, "ground_truth": None} for row in plain], (keys, ["4", "4"])),
+        (rows, [{**row, "ground_truth": "5"} for row in plain], (keys, ["5", "5"])),
     ):
         data, held, _ = load(train, evals, kind = "jsonl", grpo = GRPO)
         assert (list(data["answer"]), list(held["answer"])) == want
@@ -415,6 +417,9 @@ def test_training_that_does_not_read_the_answers_keeps_every_row(load):
     assert len(load(chats)[0]) == 8
     train, held, warnings = load(_multirc(), chats)
     assert (len(train), len(held), len(warnings)) == (4, 8, 1)
+    other = [{**_RIGHT, "label": 0}] * 3
+    train, held, _ = load(_multirc(), other, grpo = GRPO)
+    assert (len(train), len(held)) == (4, 3)
     train, _, _ = load(_multirc(), preference = {"method": "kto"})
     assert list(train["label"]) == [False, True] * 4
 
