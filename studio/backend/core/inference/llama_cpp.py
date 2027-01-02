@@ -26136,7 +26136,7 @@ _MAC_CHATS_GIVE_WAY_GLOBS = ("llama-server", *_LLAMA_SERVER_IMPL_LIB_NAMES)
 def _mac_saved_chats_give_way(binary: str) -> bool:
     return (
         sys.platform == "darwin"
-        and not _env_switch_off(_MAC_CHATS_GIVE_WAY_SWITCH)
+        and _moe_switch(_MAC_CHATS_GIVE_WAY_SWITCH) != "off"
         and os.environ.get(_MAC_CHATS_GIVE_WAY_ENV, "1") in ("1", "2")
         and _lib_reads_env(
             _llama_lib_dir(binary), _MAC_CHATS_GIVE_WAY_GLOBS, _MAC_CHATS_GIVE_WAY_ENV
