@@ -15,7 +15,7 @@ export interface PasteNode {
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; strike?: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
-  before?: string;
+  before?: string; sup?: boolean;
   table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
 };
@@ -31,7 +31,12 @@ const BLOCK = new Set([
   "P", "DIV", "SECTION", "ARTICLE", "MAIN", "ASIDE",
   "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
 ]);
-const INLINE = new Set(["SPAN", "A", "B", "STRONG", "I", "EM", "U", "S", "DEL", "STRIKE", "INS", "MARK", "SMALL", "FONT", "BDI"]);
+const NON_INLINE = new Set([
+  "NAV", "HEADER", "FOOTER", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE",
+  "UL", "OL", "LI", "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TD", "TH",
+  "PRE", "CODE", "BUTTON", "HR", "BR", "SUP", "SUB", "ADDRESS", "DETAILS",
+  "SUMMARY", "FIELDSET", "LEGEND", "FORM", "DIALOG", "HGROUP", "SEARCH", "MENU",
+]);
 const SCOPE = new Set(["ARTICLE", "ASIDE", "MAIN", "SECTION"]);
 const INDENT = "\u0001";
 const FENCE_OPEN = "\u0002";
@@ -105,27 +110,85 @@ const holdsBlocks = (node: PasteNode): boolean =>
 const raisedDigits = (digits: string) =>
   digits.replace(/./g, (c) => "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"["0123456789+-−".indexOf(c)]);
 
-const LINK = /\[([^[\]]*)\]\((?:https?|mailto):[^()\s]*\)/gi;
+const SUP_DIGITS = /^([+−-]?\d+)([ \t\u00a0]*)$/;
+const LINK = new RegExp(
+  `\\[([^[\\]\\\\${FENCE_OPEN}]*(?:(?:${FENCE_OPEN}[^${FENCE_CLOSE}]*${FENCE_CLOSE}|\\\\.)[^[\\]\\\\${FENCE_OPEN}]*)*)\\]\\((?:https?|mailto):[^()\\s]*\\)`,
+  "gi",
+);
+
+const isInline = (tag: string) => !BLOCK.has(tag) && !NON_INLINE.has(tag);
+
+function hasSup(node: PasteNode): boolean {
+  if (node.nodeType !== 1) return false;
+  const tag = node.nodeName.toUpperCase();
+  if (tag === "SUP") return true;
+  if (SKIP.has(tag) || tag === "CODE" || tag === "PRE") return false;
+  for (let i = 0; i < node.childNodes.length; i++) {
+    if (hasSup(node.childNodes[i])) return true;
+  }
+  return false;
+}
+
+const hasNoteLink = (node: PasteNode): boolean =>
+  elements(node).some(
+    (child) =>
+      child.nodeName.toUpperCase() === "A" ||
+      isNoteReference(attr(child, "class"), attr(child, "role")) ||
+      hasNoteLink(child),
+  );
+
+function visibleTail(value: string): string {
+  const plain = value.includes("](")
+    ? value.replace(LINK, (_, label: string) => label.replace(/\\([[\]])/g, "$1"))
+    : value;
+  const slice = plain.length > SUPERSCRIPT_BASE_CHARS * 4 ? plain.slice(-SUPERSCRIPT_BASE_CHARS * 4) : plain;
+  return slice.replace(PRIVATE, "").slice(-SUPERSCRIPT_BASE_CHARS);
+}
+
+function raiseSup(part: PasteNode, value: string, context: string, ctx: Ctx): string {
+  const plain = value.replace(MARKS, "");
+  const digits = SUP_DIGITS.exec(plain);
+  if (
+    !digits ||
+    isNoteReference(attr(part, "class"), attr(part, "role")) ||
+    hasNoteLink(part) ||
+    raiseSuperscript(context, plain) === plain
+  ) {
+    return value;
+  }
+  // Preserve the raised digits themselves: even a chapter note can look like a power.
+  if (ctx.math) ctx.math.converted = true;
+  const trail = digits[2];
+  return trail && value !== plain
+    ? `${raisedDigits(digits[1])}${FENCE_OPEN}${trail}${FENCE_CLOSE}`
+    : `${raisedDigits(digits[1])}${trail}`;
+}
+
+function lineTail(value: string): string {
+  const nl = value.lastIndexOf("\n");
+  return (nl >= 0 ? value.slice(nl + 1) : value).slice(-SUPERSCRIPT_BASE_CHARS);
+}
 
 function inlineParts(parts: PasteNode[], ctx: Ctx): string {
+  const inherited = ctx.before ?? "";
+  if (parts.length === 1) {
+    const part = parts[0];
+    if (part.nodeType !== 1) return convert(part, ctx);
+    const next = isInline(part.nodeName.toUpperCase()) ? inherited : "";
+    return convert(part, next === inherited ? ctx : { ...ctx, before: next });
+  }
   const values: string[] = [];
   let before = "";
-  for (const [i, part] of parts.entries()) {
-    const tag = part.nodeName.toUpperCase();
-    const context = ((ctx.before ?? "") + before).slice(-SUPERSCRIPT_BASE_CHARS);
-    const value = convert(part, { ...ctx, before: INLINE.has(tag) ? context : "" });
-    values.push(value);
-    if (
-      before && tag === "SUP" && /^[+−-]?\d+$/.test(value) &&
-      !isNoteReference(attr(part, "class"), attr(part, "role")) &&
-      !elements(part).some((child) => child.nodeName.toUpperCase() === "A") &&
-      raiseSuperscript(context, value) !== value
-    ) {
-      // Preserve the raised digits themselves: even a chapter note can look like a power.
-      values[i] = raisedDigits(value);
-      if (ctx.math) ctx.math.converted = true;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const tag = part.nodeType === 1 ? part.nodeName.toUpperCase() : "";
+    const context = lineTail(inherited + before);
+    const next = tag && isInline(tag) ? context : "";
+    const value = convert(part, tag && next !== inherited ? { ...ctx, before: next } : ctx);
+    values.push(before && tag === "SUP" ? raiseSup(part, value, context, ctx) : value);
+    if (i + 1 < parts.length && value) {
+      before = (before + visibleTail(value)).slice(-SUPERSCRIPT_BASE_CHARS);
     }
-    before = (before + value.replace(LINK, "$1").slice(-SUPERSCRIPT_BASE_CHARS).replace(PRIVATE, "")).slice(-SUPERSCRIPT_BASE_CHARS);
   }
   return values.join("");
 }
@@ -134,16 +197,26 @@ function children(node: PasteNode, ctx: Ctx): string {
   if (struck(node, ctx) && !holdsBlocks(node)) return wrap(STRIKE, children(node, { ...ctx, strike: true }));
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
-  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return inlineParts(parts, ctx);
+  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") {
+    return ctx.sup ? inlineParts(parts, ctx) : parts.map((part) => convert(part, ctx)).join("");
+  }
   // Button parts copy with no space, so add one where the parts are visibly apart.
   let said = "";
+  let before = "";
   const inner = parts.map((part, i) => {
-    const words = convert(part, ctx);
-    const next = words.trim() ? text(part) : words;
+    const tag = part.nodeType === 1 ? part.nodeName.toUpperCase() : "";
     const boxes = part.nodeType === 1 && parts[i - 1]?.nodeType === 1;
+    const joinedInline = !(flex || boxes) || !said || continues(said, text(part));
+    const nextBefore = ctx.sup && tag && isInline(tag) && joinedInline ? lineTail(before) : "";
+    let words = convert(part, nextBefore !== (ctx.before ?? "") ? { ...ctx, before: nextBefore } : ctx);
+    const next = words.trim() ? text(part) : words;
     const apart = (flex || boxes) && Boolean(said && next);
     const space = apart && !continues(said, next) ? " " : "";
+    if (ctx.sup && !space && before && tag === "SUP") words = raiseSup(part, words, lineTail(before), ctx);
     said = `${said}${apart ? "\n" : ""}${next}`.slice(-32);
+    if (ctx.sup && i + 1 < parts.length) {
+      before = (before + space + visibleTail(words)).slice(-SUPERSCRIPT_BASE_CHARS);
+    }
     return space + words;
   });
   return inner.join("");
@@ -578,7 +651,7 @@ function joined(marked: string): string {
 
 export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string {
   const math = requireMath ? { converted: false } : undefined;
-  const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
+  const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, sup: hasSup(root), math });
   if (math && !math.converted) return "";
   return joined(clean(result)).replace(ADJACENT_SPANS, `$1${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$1`).replace(
     FINAL,

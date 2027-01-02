@@ -93,7 +93,19 @@ test("ordinary HTML superscripts stay raised without assuming a note is an expon
   assert.equal(pasted("Note<sup class='reference'>3</sup>", "Note3",
     "Note", el("sup", { class: "reference" }, "3")), null);
   assert.equal(htmlNodeToMarkdown(el("p", "Note", el("sup", el("a", { href: "#ref" }, "3")))), "Note3");
+  assert.equal(htmlNodeToMarkdown(el("p", "Note", el("sup", el("span", el("a", { href: "#ref" }, "3"))))), "Note3");
+  assert.equal(htmlNodeToMarkdown(el("p", "Note", el("sup", el("span", { class: "reference" }, "3")))), "Note3");
   assert.equal(htmlNodeToMarkdown(el("code", "10", el("sup", "6"))), "`106`");
+  assert.equal(pasted('<div style="white-space:pre-wrap">10<sup>6</sup> ÷ 10<sup>3</sup></div>', "106 ÷ 103",
+    el("div", { style: "white-space:pre-wrap" }, "10", el("sup", "6"), " ÷ 10", el("sup", "3"))), "10⁶ ÷ 10³");
+  assert.equal(htmlNodeToMarkdown(el("p", "10", el("sup", "6 "), "÷ 10", el("sup", "3"))), "10⁶ ÷ 10³");
+  assert.equal(htmlNodeToMarkdown(el("p", el("a", { href: "https://shop.test/i" }, "[Sale] $5"), el("sup", "99"))), "[\\[Sale\\] $5](https://shop.test/i)99");
+  assert.equal(htmlNodeToMarkdown(el("p", "Item ", el("a", { href: "https://ex.org/fn" }, "[a] -"), el("sup", "1"))), "Item [\\[a\\] -](https://ex.org/fn)1");
+  assert.equal(pasted('$<data value="5.99">5<sup>99</sup></data>', "$599",
+    "$", el("data", { value: "5.99" }, "5", el("sup", "99"))), null);
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", "What is 10", el("sup", "6"), "?"))), "## What is 10⁶?");
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", { style: "display:flex" }, el("span", "$"), el("span", "5", el("sup", "99"))))), "## $599");
+  assert.equal(htmlNodeToMarkdown(el("p", "Currency $", el("br"), "10", el("sup", "24"))), "Currency $\n10²⁴");
 });
 
 test("a pasted number needs no heading or bold text to trigger KaTeX conversion", () => {
