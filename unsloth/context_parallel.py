@@ -1032,9 +1032,6 @@ def _inkling2_model(model) -> bool:
 
 
 def _shifted_targets_fault(forward) -> str:
-    """What context parallelism gets wrong with a loss written in this forward: "" for nothing, "cut" for one that
-    does not use `shift_labels`, "mean" for one that does not use `num_items_in_batch` either. An unreadable one
-    counts as good."""
     import inspect
 
     try:
@@ -1147,8 +1144,7 @@ def _decoder_layer_pre_forward_hook(_module, module_args, module_kwargs):
 
 
 def leave_flex_attention(model) -> str:
-    """Returns the attention taken instead, if any. The loader prefers flex for some models (Gemma 2 and 3), whose
-    block masks do not fit head shards."""
+    """Returns the attention taken instead, if any. Gemma 2 and 3's flex block masks do not fit head shards."""
     from transformers import PretrainedConfig
 
     from .models._utils import attention_used_in_training

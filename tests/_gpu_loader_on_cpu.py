@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""python _gpu_loader_on_cpu.py script.py args: the script with Unsloth's graphics card loader, which patches and
-compiles the model classes, and its trainer patches, on a machine without a card: only the check of the device type
-sees one."""
+"""Run script.py args with Unsloth's GPU loader on a machine without a card: only device_type.py's check sees one."""
 
 import os
 import runpy
@@ -35,7 +33,7 @@ def apply():
     cuda.mem_get_info = lambda *args, **kwargs: (20 << 30, _CARD.total_memory)
     import unsloth.context_parallel
 
-    unsloth.context_parallel.DEVICE_TYPE_TORCH = "cpu"  # where the exchanges between the ranks run
+    unsloth.context_parallel.DEVICE_TYPE_TORCH = "cpu"
 
 
 if __name__ == "__main__":
