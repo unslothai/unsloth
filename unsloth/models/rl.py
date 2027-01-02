@@ -3756,6 +3756,18 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         extra_args += length_check
 
         if trainer_file == "sft_trainer":
+            # TRL's collator gives every token a label, so padding already in the rows would be trained. Removed before
+            # the rows are cut to `max_length`, which would cut the text of rows padded on the left.
+            extra_args += (
+                "try:\n"
+                "    from unsloth_zoo.padded_rows import drop_padding, pads_rows\n"
+                "except ImportError:\n"
+                "    pass\n"
+                "else:\n"
+                "    if pads_rows(data_collator):\n"
+                "        train_dataset = drop_padding(train_dataset, processing_class)\n"
+                "        eval_dataset = drop_padding(eval_dataset, processing_class)\n"
+            )
             max_length_check = (
                 "if 'max_length' not in locals() and not hasattr(args, 'max_length'):\n"
                 "    pass\n"
