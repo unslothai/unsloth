@@ -668,6 +668,7 @@ import {
   resyncEvicted,
   toastEvicted,
 } from "@/lib/evicted-toast";
+import { askUserListing, startsChat } from "../utils/ask-user-latch";
 import {
   type OffloadCounts,
   expertSpillNote,
@@ -675,8 +676,21 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-function askUserTool(interactive = true): string[] {
-  return interactive && useChatPreferencesStore.getState().followUpQuestions ? [ASK_USER_TOOL_NAME] : [];
+type AskUserChat = {
+  threadId: string | null | undefined;
+  messages: readonly { role?: string }[];
+  // Token counts only read the listing; sends decide it.
+  remember?: boolean;
+};
+
+function askUserTurn(interactive: boolean, chat: AskUserChat) {
+  if (!interactive) return { listed: false, off: false };
+  const wanted = useChatPreferencesStore.getState().followUpQuestions;
+  return askUserListing(chat.threadId, wanted, startsChat(chat.messages), chat.remember);
+}
+
+function askUserTool(interactive: boolean, chat: AskUserChat): string[] {
+  return askUserTurn(interactive, chat).listed ? [ASK_USER_TOOL_NAME] : [];
 }
 
 // The tool stays listed: without it the server would read the whole chat again.
@@ -684,8 +698,11 @@ function noQuestionsField(
   messages: Parameters<typeof userTexts>[0],
   queued: boolean,
   interactive: boolean,
-): { no_questions?: "skipped" | "queued" } {
-  if (!askUserTool(interactive).length) return {};
+  threadId: string | null | undefined,
+): { no_questions?: "skipped" | "queued" | "off" } {
+  const turn = askUserTurn(interactive, { threadId, messages, remember: false });
+  if (!turn.listed) return {};
+  if (turn.off) return { no_questions: "off" };
   const last = [...messages].reverse().find((message) => message.role === "user");
   if (last && askUserSkipped(messageText(last.content), translate("askUser.skipMessage"))) return { no_questions: "skipped" };
   return queued ? { no_questions: "queued" } : {};
@@ -2854,7 +2871,7 @@ export async function buildLocalTokenCountExtras(
       ...computerTools,
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-      ...askUserTool(),
+      ...askUserTool(true, { threadId, messages, remember: false }),
       ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat),
     ],
     mcp_enabled: mcpEnabledForChat,
@@ -8130,7 +8147,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(!options.pairId),
+                      ...askUserTool(!options.pairId, { threadId: resolvedThreadId, messages }),
                       ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat)),
                     ],
                     mcp_enabled: mcpEnabledForChat,
@@ -8147,7 +8164,7 @@ export function createOpenAIStreamAdapter(
                         ? 9999
                         : runtime.toolCallTimeout * 60,
                     background_tool_calls: offersBackgroundTasks(resolvedThreadId),
-                    ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
+                    ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId, resolvedThreadId),
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
@@ -8363,7 +8380,7 @@ export function createOpenAIStreamAdapter(
                     ...computerTools,
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-                    ...askUserTool(!options.pairId),
+                    ...askUserTool(!options.pairId, { threadId: resolvedThreadId, messages }),
                     ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat)),
                   ],
                   mcp_enabled: mcpEnabledForChat,
@@ -8407,7 +8424,7 @@ export function createOpenAIStreamAdapter(
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
-                  ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
+                  ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId, resolvedThreadId),
                 }
               : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),

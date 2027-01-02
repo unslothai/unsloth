@@ -15175,6 +15175,7 @@ _NO_QUESTION_WHY = {
     "skipped": "the user skipped the last one and leaves the decision to you",
     "queued": "the user sent this message while you were still working and may be away",
     "asked": "you have already asked in your last replies",
+    "off": "the user turned off questions",
 }
 
 
