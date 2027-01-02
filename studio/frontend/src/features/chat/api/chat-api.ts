@@ -142,11 +142,12 @@ async function threadWriteFetch(
   init: RequestInit,
   affected: readonly string[] | null,
   caller?: AbortSignal,
+  request = authFetch,
 ): Promise<Response> {
   const timeout = disposableTimeoutSignal(THREAD_WRITE_TIMEOUT_MS);
   if (caller === undefined) {
     try {
-      const response = await authFetch(input, {
+      const response = await request(input, {
         ...init,
         signal: timeout.signal,
       });
@@ -164,7 +165,7 @@ async function threadWriteFetch(
   caller.addEventListener("abort", abort);
   timeout.signal.addEventListener("abort", abort);
   try {
-    const response = await authFetch(input, {
+    const response = await request(input, {
       ...init,
       signal: controller.signal,
     });
@@ -458,9 +459,10 @@ export async function listLoras(
 export async function getInferenceStatus(
   signal?: AbortSignal,
   model?: string,
+  request = authFetch,
 ): Promise<InferenceStatusResponse> {
   const query = model ? `?${new URLSearchParams({ model }).toString()}` : "";
-  const response = await authFetch(`/api/inference/status${query}`, { signal });
+  const response = await request(`/api/inference/status${query}`, { signal });
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
@@ -545,9 +547,10 @@ export interface ActiveGenerationsResponse {
 /** Unlike runningByThreadId, sees chats after a reload and in other tabs. */
 export async function getActiveGenerations(
   model?: string,
+  request = authFetch,
 ): Promise<ActiveGenerationsResponse> {
   const query = model ? `?model=${encodeURIComponent(model)}` : "";
-  const response = await authFetch(`/api/inference/active-generations${query}`);
+  const response = await request(`/api/inference/active-generations${query}`);
   return parseJsonOrThrow<ActiveGenerationsResponse>(response);
 }
 
@@ -559,9 +562,15 @@ export async function loadModel(
     beforeRequest?: () => Promise<void>;
     /** Chat ignores its own loads on reconcile, so name the slot's new runtime. */
     runtime?: ModelRuntime;
+    /** Recheck the initiating account at dispatch, including after a confirmation. */
+    request?: typeof authFetch;
+    active?: () => boolean;
+    /** Extra request headers, e.g. the benchmark lease a sweep's own loads carry. */
+    headers?: Record<string, string>;
   },
 ): Promise<LoadModelResponse> {
-  const preparedToken = await prepareHfTokenForUse(payload.hf_token);
+  const preparedToken = await prepareHfTokenForUse(payload.hf_token, options);
+  if (options?.active && !options.active()) throw new Error("Model selection account changed.");
   // Tagged so auto-load can tell user cancels from backend rejections.
   if (!preparedToken.proceed)
     throw Object.assign(new Error("Model load cancelled."), {
@@ -570,6 +579,7 @@ export async function loadModel(
   if (options?.signal?.aborted)
     throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
   await options?.beforeRequest?.();
+  if (options?.active && !options.active()) throw new Error("Model selection account changed.");
   options?.onRequestStart?.();
   // Announced after the token prompt so a cancelled load never shows a row.
   return withModelLoadNotice(
@@ -581,9 +591,9 @@ export async function loadModel(
       void checkDiskSpace();
       try {
         const load = async () => {
-          const response = await authFetch("/api/inference/load", {
+          const response = await (options?.request ?? authFetch)("/api/inference/load", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...options?.headers },
             body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
             signal: options?.signal,
           });
@@ -593,13 +603,14 @@ export async function loadModel(
           const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;
           if (!review) throw error;
           const { confirmGgufReview, ggufNotLoadedMessage } = await import("@/features/security");
-          if (await confirmGgufReview(review)) return load();
+          if (await confirmGgufReview(review, options?.request)) return load();
           throw new LoadModelError(
             ggufNotLoadedMessage(review.model_name),
             (error as LoadModelError).status,
             review,
           );
         });
+        if (options?.active && !options.active()) throw new Error("Model selection account changed.");
         showCarveoutAdvice(loaded.carveout_advice, loaded.model, payload.model_path);
         showLoadWarning(loaded.memory_warning);
         return loaded;
@@ -657,15 +668,16 @@ export interface ChatCountTokensResponse {
 
 export async function validateModel(
   payload: LoadModelRequest,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; request?: typeof authFetch; active?: () => boolean },
 ): Promise<ValidateModelResponse> {
-  const preparedToken = await prepareHfTokenForUse(payload.hf_token);
+  const preparedToken = await prepareHfTokenForUse(payload.hf_token, options);
+  if (options?.active && !options.active()) throw new Error("Model selection account changed.");
   if (!preparedToken.proceed)
     throw Object.assign(new Error("Model load cancelled."), {
       unslothUserCancelled: true,
     });
   options?.signal?.throwIfAborted();
-  const response = await authFetch("/api/inference/validate", {
+  const response = await (options?.request ?? authFetch)("/api/inference/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: options?.signal,
@@ -679,7 +691,7 @@ export async function fetchGgufStagedMetadata(payload: {
   gguf_variant?: string | null;
   hf_token?: string | null;
   nativePathToken?: string | null;
-}): Promise<{
+}, request = authFetch): Promise<{
   contextLength: number | null;
   layerCount: number | null;
   moeLayerCount: number | null;
@@ -704,7 +716,7 @@ export async function fetchGgufStagedMetadata(payload: {
       };
     }
   }
-  const response = await authFetch("/api/inference/validate", {
+  const response = await request("/api/inference/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -725,10 +737,14 @@ export async function fetchGgufStagedMetadata(payload: {
   };
 }
 
-export async function unloadModel(payload: UnloadModelRequest): Promise<void> {
-  const response = await authFetch("/api/inference/unload", {
+export async function unloadModel(
+  payload: UnloadModelRequest,
+  headers?: Record<string, string>,
+  request = authFetch,
+): Promise<void> {
+  const response = await request("/api/inference/unload", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(payload),
   });
   await parseJsonOrThrow<unknown>(response, "Model unload");
@@ -830,6 +846,7 @@ export async function getGgufDownloadProgress(
   expectedBytes: number,
   hfToken?: string | null,
   engramPrecision?: string | null,
+  request = authFetch,
 ): Promise<{
   downloaded_bytes: number;
   expected_bytes: number;
@@ -843,7 +860,7 @@ export async function getGgufDownloadProgress(
   if (engramPrecision) {
     params.set("engram_precision", engramPrecision);
   }
-  const response = await authFetch(
+  const response = await request(
     `/api/models/gguf-download-progress?${params}`,
     { headers: hubTokenHeader(hfToken) },
   );
@@ -864,10 +881,11 @@ export async function getDownloadProgress(
   repoId: string,
   hfToken?: string | null,
   mlxLoad = false,
+  request = authFetch,
 ): Promise<DownloadProgressResponse> {
   const params = new URLSearchParams({ repo_id: repoId });
   if (mlxLoad) params.set("mlx_load", "true");
-  const response = await authFetch(`/api/models/download-progress?${params}`, {
+  const response = await request(`/api/models/download-progress?${params}`, {
     headers: hubTokenHeader(hfToken),
   });
   return parseJsonOrThrow(response);
@@ -896,8 +914,8 @@ export interface LoadProgressResponse {
   warning?: string | null;
 }
 
-export async function getLoadProgress(): Promise<LoadProgressResponse> {
-  const response = await authFetch("/api/inference/load-progress");
+export async function getLoadProgress(request = authFetch): Promise<LoadProgressResponse> {
+  const response = await request("/api/inference/load-progress");
   return parseJsonOrThrow(response);
 }
 
@@ -1518,6 +1536,7 @@ export async function getThreadForkCounts(
 export async function deleteChatThreads(
   threadIds: string[],
   args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
+  request = authFetch,
 ): Promise<string[]> {
   if (threadIds.length === 0) return [];
   const response = await threadWriteFetch(
@@ -1532,6 +1551,8 @@ export async function deleteChatThreads(
       }),
     },
     threadIds,
+    undefined,
+    request,
   );
   const data = await parseJsonOrThrow<{ sandboxes_kept?: string[] }>(response);
   for (const threadId of threadIds) heldByThread.delete(threadId);

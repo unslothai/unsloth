@@ -10,6 +10,8 @@ import type { RemoteCodeScan } from "../types";
 
 interface ConfirmArgs {
   modelName: string;
+  request?: typeof import("@/features/auth").authFetch;
+  active?: () => boolean;
   hfToken?: string | null;
   preferLocalCache?: boolean;
   modelLocalPath?: string | null;
@@ -21,6 +23,8 @@ interface ConfirmArgs {
 
 export async function confirmRemoteCodeIfNeeded({
   modelName,
+  request,
+  active,
   hfToken,
   preferLocalCache,
   modelLocalPath,
@@ -32,6 +36,7 @@ export async function confirmRemoteCodeIfNeeded({
   let scan: RemoteCodeScan;
   try {
     scan = await getRemoteCodeScan(modelName, hfToken, {
+      request,
       preferLocalCache,
       modelLocalPath,
       modelSnapshotPath,
@@ -63,6 +68,7 @@ export async function confirmRemoteCodeIfNeeded({
     };
   }
 
+  if (active && !active()) return false;
   // auto_map models hit the dialog, so the flag is only set via approval.
   if (!scan.requiresTrustRemoteCode && scan.unsafeFiles.length === 0) {
     return true;
@@ -80,6 +86,7 @@ export async function confirmRemoteCodeIfNeeded({
   const confirmed = await useRemoteCodeConsentDialogStore
     .getState()
     .requestConsent(scan);
+  if (active && !active()) return false;
   if (!confirmed) {
     // A LoRA scan downloads adapter and base.
     const toPurge =
@@ -88,7 +95,7 @@ export async function confirmRemoteCodeIfNeeded({
         : scan.createdByScan
           ? [scan.modelName]
           : [];
-    for (const repo of toPurge) void discardRemoteCodeDownload(repo);
+    for (const repo of toPurge) void discardRemoteCodeDownload(repo, request);
     return false;
   }
   onApprove(scan.fingerprint);

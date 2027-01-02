@@ -17,6 +17,8 @@ export interface PreparedHfToken {
 
 interface PrepareHfTokenOptions {
   allowAnonymous?: boolean;
+  request?: typeof import("@/features/auth").authFetch;
+  active?: () => boolean;
 }
 
 const anonymousForSession = new Set<string>();
@@ -35,7 +37,7 @@ function dropExpiredValidations(now: number): void {
   }
 }
 
-function validateOncePerBurst(token: string): Promise<HfTokenValidationResult> {
+function validateOncePerBurst(token: string, send?: PrepareHfTokenOptions["request"]): Promise<HfTokenValidationResult> {
   const now = Date.now();
   dropExpiredValidations(now);
   const validAt = recentlyValid.get(token);
@@ -47,7 +49,7 @@ function validateOncePerBurst(token: string): Promise<HfTokenValidationResult> {
     return pending;
   }
   const generation = cacheGeneration;
-  const request = validateHfToken(token)
+  const request = validateHfToken(token, send)
     .then((result) => {
       if (result.status === "valid" && generation === cacheGeneration) {
         recentlyValid.set(token, Date.now());
@@ -115,10 +117,12 @@ export async function prepareHfTokenForUse(
 
   let validation: HfTokenValidationResult;
   try {
-    validation = await validateOncePerBurst(normalized);
+    validation = await validateOncePerBurst(normalized, options.request);
   } catch {
+    if (options.active && !options.active()) return { proceed: false, token: null };
     return { proceed: true, token: normalized };
   }
+  if (options.active && !options.active()) return { proceed: false, token: null };
   if (validation.status !== "invalid") {
     return { proceed: true, token: normalized };
   }
@@ -126,6 +130,7 @@ export async function prepareHfTokenForUse(
   const decision = await useHfTokenWarningStore
     .getState()
     .requestDecision(allowAnonymous);
+  if (options.active && !options.active()) return { proceed: false, token: null };
   if (decision === "anonymous") {
     anonymousForSession.add(normalized);
     const tokenStore = useHfTokenStore.getState();

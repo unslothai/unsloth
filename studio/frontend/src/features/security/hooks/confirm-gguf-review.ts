@@ -10,12 +10,13 @@ import { useRemoteCodeConsentDialogStore } from "../stores/remote-code-consent-d
 
 export async function confirmGgufReview(
   review: GgufReviewResponse,
+  request?: typeof import("@/features/auth").authFetch,
 ): Promise<boolean> {
   const confirmed = await useRemoteCodeConsentDialogStore
     .getState()
     .requestConsent(ggufReviewScan(review));
   if (!confirmed || !review.approvable) return false;
-  await approveGgufReview(review.fingerprint);
+  await approveGgufReview(review.fingerprint, request);
   return true;
 }
 

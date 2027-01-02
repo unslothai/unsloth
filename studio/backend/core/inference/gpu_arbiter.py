@@ -109,6 +109,15 @@ def refusal_for(
 
 
 def _evict_chat() -> None:
+    from routes.benchmarks import admit_chat_eviction
+    release = admit_chat_eviction()
+    try:
+        _unload_chat()
+    finally:
+        release()
+
+
+def _unload_chat() -> None:
     import time
 
     from core.inference import get_inference_backend
@@ -606,6 +615,14 @@ class RestyleRunningError(GpuOwnerBusyError):
         )
 
 
+class SweepRunningError(RuntimeError):
+    """Unloading chat now would take the server from under a benchmark's rows."""
+
+    def as_http_exception(self, path: Optional[str] = None):
+        from fastapi import HTTPException
+        return HTTPException(status_code = 409, detail = str(self))
+
+
 def other_accounts_active(account_id: str) -> int:
     from state import active_generations
 
@@ -639,7 +656,12 @@ def acquire_for_request(
     from core.inference.gpu_residency import ChatLoadInFlightRefusal
     try:
         return acquire_for(owner, register, **kwargs)
-    except (GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError) as exc:
+    except (
+        GpuBusyForAnotherAccountError,
+        ChatLoadInFlightRefusal,
+        RestyleRunningError,
+        SweepRunningError,
+    ) as exc:
         raise exc.as_http_exception() from exc
 
 

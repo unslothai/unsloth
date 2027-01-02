@@ -25,7 +25,8 @@ test("a ready reading does not end the polling of a load still under way", () =>
   const ready = poll.slice(poll.indexOf('prog.phase === "ready"'));
   assert.match(ready, /^prog\.phase === "ready"\) return;/);
   assert.equal(poll.match(/clearInterval\(progressInterval\)/g)?.length, 1);
-  const load = between("          await performLoad();\n          if (abortCtrl", "resetLoadingUiForRun(loadRun)");
+  const load = between("          await performLoad();", "resetLoadingUiForRun(loadRun)");
+  assert.match(load, /await performLoad\(\);\s*if \(leftAccount\(\)\) return;\s*if \(abortCtrl\.signal\.aborted\) return;/);
   assert.match(load, /finally \{\s*if \(progressInterval\) clearInterval\(progressInterval\)/);
 });
 

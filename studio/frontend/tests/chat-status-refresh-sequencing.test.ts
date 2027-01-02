@@ -24,7 +24,7 @@ test("every refresh takes a generation, and the newest one wins", () => {
   assert.match(SOURCE, /let syncGeneration = 0;/);
   assert.match(SOURCE, /let loraSyncGeneration = 0;/);
   assert.match(SYNC, /const generation = \+\+syncGeneration;/);
-  assert.match(SYNC, /const superseded = \(\) => generation !== syncGeneration;/);
+  assert.match(SYNC, /const superseded = \(\) => generation !== syncGeneration \|\| options\?\.account\?\.active\(\) === false;/);
 });
 
 test("a superseded refresh writes no stale model or status state", () => {
@@ -148,8 +148,8 @@ test("normal startup status adoption owns the resident model's globals", () => {
 });
 
 test("a refresh reads the selected quant, not whichever copy of its repo was used last", () => {
-  assert.match(SYNC, /getInferenceStatus\(signal, options\?\.adopting \?\? servedSelection\(\)\)/);
-  assert.doesNotMatch(SYNC, /getInferenceStatus\(signal, selectedAtStart\)/);
+  assert.match(SYNC, /getInferenceStatus\(signal, options\?\.adopting \?\? servedSelection\(\), options\?\.account\?\.request\)/);
+  assert.doesNotMatch(SYNC, /getInferenceStatus\(signal, selectedAtStart\b/);
 });
 
 test("the refresh after a load adopts the quant it just loaded", () => {

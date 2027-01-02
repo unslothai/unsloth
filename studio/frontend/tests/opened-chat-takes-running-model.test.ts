@@ -56,6 +56,7 @@ const newFileAccess = new Function(
 
 type Options = {
   adoptOnly?: boolean;
+  leaveAfterStatus?: boolean;
   forceReload?: boolean;
   status?: Record<string, unknown>;
   confirmed?: Record<string, unknown>;
@@ -92,6 +93,7 @@ async function select(t: TestContext, options: Options = {}) {
   let reads = 0;
   let flagReads = 0;
   const scope = {
+    leftAccount: () => options.leaveAfterStatus === true && reads > 0,
     adoptOnly,
     modelId: opened,
     loadPath: opened,
@@ -180,6 +182,10 @@ test("opening a chat takes its running model whatever settings it was loaded wit
   assert.equal((await select(t, { adoptOnly: false })).adopted, true);
   assert.equal((await select(t, { adoptOnly: false, status: otherSettings })).adopted, false);
   assert.equal((await select(t, { adoptOnly: false, reloadHint: true })).adopted, false);
+});
+
+test("opening a chat ignores a status that arrived after switching accounts", async (t) => {
+  assert.equal((await select(t, { leaveAfterStatus: true })).adopted, false);
 });
 
 test("opening a chat takes only its own model, once it is ready", async (t) => {
@@ -279,6 +285,7 @@ async function keeps({ pick, loaded, forceReload = true, keep = true, status, se
   };
   const scope = {
     adoptOnly: false,
+    leftAccount: () => false,
     modelId: pick.id,
     loadPath: pick.path ?? pick.id,
     ggufVariant: pick.quant,

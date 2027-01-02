@@ -19,12 +19,13 @@ export interface HfTokenValidationResult {
 
 export async function validateHfToken(
   token: string | null | undefined,
+  request = authFetch,
 ): Promise<HfTokenValidationResult> {
   const normalized = token?.trim() ?? "";
   if (!normalized) {
     return { status: "missing", retryAfterSeconds: null };
   }
-  const response = await authFetch("/api/hub/token/validate", {
+  const response = await request("/api/hub/token/validate", {
     method: "POST",
     headers: hubTokenHeader(normalized),
   });

@@ -36,6 +36,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Optio
 
 
 from core import chat_originals
+from core.benchmark.parse import copa_prompt, pick_default_metric
 from storage import db_repair, sqlite_gate, usage_cap_db
 from utils.account_context import is_owner_context
 from utils.paths import (
@@ -1432,6 +1433,37 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                    AND c.owner_subject<>research_runs.owner_subject
              )"""
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS eval_runs (
+            id TEXT NOT NULL PRIMARY KEY,
+            task TEXT NOT NULL,
+            model TEXT NOT NULL,
+            metrics_json TEXT NOT NULL,
+            n_samples INTEGER NOT NULL DEFAULT 0,
+            num_fewshot INTEGER,
+            created_at TEXT NOT NULL,
+            output_path TEXT,
+            duration_seconds REAL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS eval_samples (
+            run_id TEXT NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
+            doc_id INTEGER NOT NULL,
+            question TEXT NOT NULL,
+            target TEXT NOT NULL,
+            response TEXT,
+            raw_response TEXT,
+            correct INTEGER NOT NULL DEFAULT 0,
+            score REAL,
+            PRIMARY KEY(run_id, doc_id)
+        ) WITHOUT ROWID
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_eval_runs_created_at ON eval_runs(created_at)")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS research_plan_steps (
@@ -8616,6 +8648,173 @@ def record_external_import_mark(
     conn = get_connection()
     try:
         _record_external_import_mark(conn, ExternalImportMark(source, session_id, turns, revision))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def insert_benchmark_run(
+    id: str,
+    task: str,
+    model: str,
+    metrics: list[dict],
+    n_samples: int,
+    output_path: str,
+    duration_seconds: Optional[float] = None,
+    num_fewshot: Optional[int] = None,
+) -> None:
+    """Insert a completed benchmark run summary."""
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO eval_runs (id, task, model, metrics_json, n_samples, num_fewshot, created_at, output_path, duration_seconds)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                id,
+                task,
+                model,
+                json.dumps(metrics),
+                n_samples,
+                num_fewshot,
+                datetime.now(timezone.utc).isoformat(),
+                output_path,
+                duration_seconds,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def insert_benchmark_samples(run_id: str, samples: list[dict]) -> None:
+    """Insert per-sample results for a benchmark run."""
+    if not samples:
+        return
+    conn = get_connection()
+    try:
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO eval_samples (run_id, doc_id, question, target, response, raw_response, correct, score)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    run_id,
+                    s["doc_id"],
+                    s["question"],
+                    s["target"],
+                    s.get("response"),
+                    s.get("raw_response"),
+                    1 if s.get("correct") else 0,
+                    s.get("score"),
+                )
+                for s in samples
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _benchmark_run_from_row(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    metrics = json.loads(data.pop("metrics_json", "[]"))
+    data["metrics"] = metrics
+    # The headline metric is derived, not stored: the priority walk over the
+    # already-filtered metric names is deterministic (see parse.pick_default_metric).
+    data["default_metric"] = pick_default_metric(metrics)
+    return data
+
+
+def list_benchmark_runs() -> list[dict]:
+    """List benchmark runs, newest first."""
+    conn = get_connection()
+    try:
+        rows = conn.execute("SELECT * FROM eval_runs ORDER BY created_at DESC").fetchall()
+        return [_benchmark_run_from_row(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_benchmark_run(run_id: str) -> Optional[dict]:
+    """Get a single benchmark run by id."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM eval_runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            return None
+        return _benchmark_run_from_row(row)
+    finally:
+        conn.close()
+
+
+def get_benchmark_samples(run_id: str) -> list[dict]:
+    """Get per-sample results for a benchmark run."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM eval_samples WHERE run_id = ? ORDER BY doc_id",
+            (run_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _restore_copa_questions(run: dict, samples: list[dict]) -> None:
+    """Repair old display text on read, leaving recorded scores and answers untouched."""
+    missing = {}
+    for sample in samples:
+        question = sample["question"]
+        if question in ("cause", "effect"):
+            missing[sample["doc_id"]] = sample
+        elif question and "\n\n" in question:
+            sample["question"] = copa_prompt(question)
+
+    # Older rows sometimes contain only the relation. Recover the scored prompt from
+    # this run's log when available. Runs still work if results.json was removed.
+    if not missing or not run.get("output_path"):
+        return
+    try:
+        path = Path(run["output_path"]) / "results.json"
+        with path.open(encoding = "utf-8") as f:
+            logged = json.load(f)["samples"]["copa"]
+        for item in logged:
+            row = missing.get(item["doc_id"])
+            if row is None or str(item["target"]).strip() != row["target"]:
+                continue
+            context = item["arguments"][0][0]
+            if isinstance(context, str) and context.strip():
+                row["question"] = copa_prompt(context)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        logger.debug("Could not recover COPA questions for %s", run["id"])
+
+
+def get_benchmark_run_detail(run_id: str) -> Optional[dict]:
+    """Get a benchmark run with its per-sample results."""
+    run = get_benchmark_run(run_id)
+    if run is None:
+        return None
+    samples = get_benchmark_samples(run_id)
+    if run["task"] == "copa":
+        _restore_copa_questions(run, samples)
+    correct_count = sum(1 for s in samples if s["correct"])
+    run["samples"] = samples
+    run["correct_count"] = correct_count
+    # A correct count only means accuracy when every sample scored 0 or 1. A perplexity task
+    # has no per-sample score.
+    run["partial_credit"] = any(s.get("score") is None or 0.0 < s["score"] < 1.0 for s in samples)
+    run["total_count"] = len(samples) if samples else run["n_samples"]
+    return run
+
+
+def delete_benchmark_run(run_id: str) -> None:
+    """Delete a benchmark run and its samples (CASCADE)."""
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM eval_runs WHERE id = ?", (run_id,))
         conn.commit()
     finally:
         conn.close()

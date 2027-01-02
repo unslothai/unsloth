@@ -27,6 +27,7 @@ export async function trackLocalPick(
   { id, ggufVariant, adoptOnly }: { id: string; ggufVariant?: string; adoptOnly?: boolean },
   load: () => Promise<void>,
   freshClick = false,
+  active?: () => boolean,
 ): Promise<void> {
   if (!id || adoptOnly) return load();
   const before = useChatRuntimeStore.getState();
@@ -56,6 +57,7 @@ export async function trackLocalPick(
   };
   // The page can restore another chat's model before attachment preparation finishes.
   const unsubscribe = useChatRuntimeStore.subscribe((state) => {
+    if (active && !active()) return;
     if ((state.localPick !== pick && state.localPick !== loaded) || !isSelected(state)) return;
     remember(state);
     if (state.localPick === pick) useChatRuntimeStore.setState({ localPick: loaded });
@@ -66,6 +68,7 @@ export async function trackLocalPick(
     unsubscribe();
     useChatRuntimeStore.setState((state) => {
       const { localPick, loadingModelPick } = state;
+      if (active && !active() && (localPick === pick || localPick === loaded)) return { localPick: null };
       if (localPick !== pick) return {};
       const gaveWay = loadingModelPick !== null && loadingModelPick === before.loadingModelPick;
       if (gaveWay) return { localPick: before.localPick };

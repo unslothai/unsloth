@@ -268,16 +268,17 @@ def _build_harness(run_dir: Path) -> None:
     match = re.search(
         r"const refresh = useCallback\(\n"
         r"    async \(options\?: \{(?P<params>.*?)\}\) => \{(?P<body>.*?)\n"
-        r"    \},\n    \[\],\n  \);",
+        r"    \},\n    \[account\],\n  \);",
         source,
         re.S,
     )
     assert match, "could not locate the refresh callback in use-chat-model-runtime.ts"
     refresh = (
-        f"export async function refresh(options?: {{{match.group('params')}}}) "
+        # The hook closes over the picker account. Ordinary Chat has no account argument.
+        f"export async function refresh(options?: {{{match.group('params')}}}, account?: ModelPickAccount) "
         f"{{{match.group('body')}\n}}\n"
     )
-    assert "syncInferenceStatusToStore(options)" in refresh
+    assert "syncInferenceStatusToStore(account ? { ...options, account } : options)" in refresh
     assert "async function refreshAndWaitForServerModel(" in sync
     (run_dir / "harness.ts").write_text(
         "// @ts-nocheck\n"
@@ -404,6 +405,23 @@ MOUNT = """
           waitForServerModel: true,
         });
 """
+
+
+def test_refresh_discards_status_after_a_picker_account_switch():
+    out = _run(
+        """
+        setStoreState(emptyStore());
+        setScenario({ models: [{ id: "new" }], status: () => SETTLED_ON_INCOMING });
+        let active = true;
+        const pending = refresh({ includeLoras: false }, { active: () => active });
+        active = false;
+        await pending;
+        """
+    )
+    assert any(event["kind"] == "status" for event in out["events"])
+    assert out["models"] == []
+    assert out["residentCheckpoint"] is None
+    assert out["checkpoint"] == ""
 
 
 def test_mount_adopts_the_incoming_cli_model_not_the_outgoing_one():

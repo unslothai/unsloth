@@ -11,7 +11,7 @@ import sys
 import threading
 from contextlib import ExitStack, suppress
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import structlog
 
@@ -1621,7 +1621,7 @@ def _restore_model_after_failed_job() -> Optional[str]:
     return f"Could not restore {name} automatically. Reload your model to use it."
 
 
-def _run_claimed_job(phases: list[dict]) -> None:
+def _run_claimed_job(phases: list[dict], release_chat: Callable[[], None]) -> None:
     try:
         _flow.run_chained_update(
             phases, job = _job, job_lock = _job_lock, on_failure = _restore_model_after_failed_job
@@ -1637,6 +1637,7 @@ def _run_claimed_job(phases: list[dict]) -> None:
             )
     finally:
         _operation_lock.release()
+        release_chat()
         # The projector precision follows the installed backend.
         with suppress(Exception):
             from utils.models.model_config import device_mmproj_precision
@@ -1644,6 +1645,33 @@ def _run_claimed_job(phases: list[dict]) -> None:
 
 
 def _start_llama_job(backend_request: Optional[str] = None) -> dict:
+    # The install unloads the chat model, so a sweep refuses it and none starts until it ends.
+    from routes.benchmarks import admit_chat_eviction
+
+    try:
+        release_chat = admit_chat_eviction()
+    except RuntimeError as exc:
+        with _job_lock:
+            job = dict(_job)
+        return {
+            "started": False,
+            "reason": "benchmark_running",
+            "message": str(exc),
+            "job": job,
+        }
+    handed_to_worker = False
+    try:
+        result = _start_admitted_llama_job(backend_request, release_chat)
+        handed_to_worker = result["started"]
+        return result
+    finally:
+        if not handed_to_worker:
+            release_chat()
+
+
+def _start_admitted_llama_job(
+    backend_request: Optional[str], release_chat: Callable[[], None]
+) -> dict:
     # Read before the claim replaces the previous job.
     whisper_retry = _whisper_retry_owed()
     if not _claim_operation(backend_request):
@@ -1850,7 +1878,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
 
         thread = threading.Thread(
             target = _run_claimed_job,
-            args = (phases,),
+            args = (phases, release_chat),
             name = "llama-cpp-backend-switch" if backend_request else "llama-cpp-update",
             daemon = True,
         )
