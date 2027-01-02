@@ -36,6 +36,20 @@ export function sharedMemoryAvailableGb(devices: GpuDevice[]): number | null {
   return Math.max(...devices.map((device) => device.vram_free_gb as number));
 }
 
+/** Intel's driver can call a full card free, so a card of its own never shows more than its use leaves. */
+export function shownFreeVramGb(device: GpuDevice): number | null {
+  const { memory_total_gb: total, vram_used_gb: used } = device;
+  const free = device.vram_free_gb ?? null;
+  const unused =
+    Number.isFinite(total) && Number.isFinite(used)
+      ? Math.max(0, (total as number) - (used as number))
+      : null;
+  if (free === null || unused === null) return free ?? unused;
+  return device.shared_memory === true || device.unified_memory === true
+    ? free
+    : Math.min(free, unused);
+}
+
 export function sharedMemoryDetail(
   availableGb: number | null,
   label: string,

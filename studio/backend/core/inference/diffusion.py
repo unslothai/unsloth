@@ -602,6 +602,7 @@ from .diffusion_precision import (
     te_bf16_auto_fits,
     te_quant_is_auto,
     te_quant_needs_resident_weights,
+    fp8_te_on_request,
     te_quant_supported,
     te_quant_unsupported_reason,
     torchao_quantize_importable,
@@ -8379,7 +8380,9 @@ class DiffusionBackend:
                     )
                 )
         # Before the card check, so a missing encoder file is reported before a card reason.
-        refusal = te_family_refusal(fam, te_mode, model_kind = model_kind, base = base_repo)
+        refusal = te_family_refusal(
+            fam, te_mode, model_kind = model_kind, base = base_repo, target = target
+        )
         if refusal is not None:
             raise RuntimeError(
                 precision_refusal_message(
@@ -8411,7 +8414,11 @@ class DiffusionBackend:
                 "torchao is not importable on this install, and these encoder modes are torchao "
                 "quantisations"
             )
-        elif te_effective is not None and not te_quant_supported(target, te_effective):
+        elif (
+            te_effective is not None
+            and not te_quant_supported(target, te_effective)
+            and not fp8_te_on_request(target, te_mode)
+        ):
             te_reason = te_quant_unsupported_reason(te_effective)
             if normalize_te_quant(te_mode) == "int8":
                 from .diffusion_te_prequant import explicit_int8_unavailable_reason
@@ -9280,13 +9287,18 @@ class DiffusionBackend:
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         try:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
-            hf_hub_download_with_xet_fallback(
+            hub_reachability.ask_patiently(
+                lambda: hf_hub_download_with_xet_fallback(
+                    repo,
+                    filename,
+                    hf_token,
+                    cancel_event = cancel,
+                    reuse_other_cache_root = True,
+                    local_files_only = local_files_only,
+                ),
                 repo,
-                filename,
-                hf_token,
-                cancel_event = cancel,
-                reuse_other_cache_root = True,
-                local_files_only = local_files_only,
+                unanswered = hub_reachability.download_unanswered,
+                cancel = cancel,
             )
         except Exception as exc:  # noqa: BLE001 -- load_pipeline re-resolves and falls back or reports disk full
             if cancel.is_set() or (isinstance(exc, RuntimeError) and str(exc) == "Cancelled"):
@@ -9294,6 +9306,7 @@ class DiffusionBackend:
             if local_files_only and isinstance(exc, OSError):
                 raise
             logger.warning("diffusion.te_prequant_fetch_failed: %s/%s: %s", repo, filename, exc)
+            hub_reachability.stop_if_silent()
 
     def _prefetch_files(
         self,
@@ -9317,26 +9330,28 @@ class DiffusionBackend:
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         fetch_gguf = bool(gguf_filename) and not Path(repo_id).expanduser().exists()
 
-        def _fetch_gguf(event: threading.Event, name: Optional[str] = gguf_filename) -> str:
-            return hf_hub_download_with_xet_fallback(
-                repo_id,
+        def _fetch(repo: str, name: str, event: threading.Event, **options: Any) -> str:
+            fetch = functools.partial(
+                hf_hub_download_with_xet_fallback,
+                repo,
                 name,
                 hf_token,
                 cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
-                gguf_header_delta = True,
+                **options,
+            )
+            return (
+                fetch()
+                if local_files_only
+                else hub_reachability.fetch_patiently(fetch, repo, event)
             )
 
+        def _fetch_gguf(event: threading.Event, name: Optional[str] = gguf_filename) -> str:
+            return _fetch(repo_id, name, event, gguf_header_delta = True)
+
         def _fetch_base_file(rfilename: str, event: threading.Event) -> str:
-            return hf_hub_download_with_xet_fallback(
-                base,
-                rfilename,
-                hf_token,
-                cancel_event = event,
-                reuse_other_cache_root = True,
-                local_files_only = local_files_only,
-            )
+            return _fetch(base, rfilename, event)
 
         hosted = _HOSTED_PREFETCH_FILES.get()
         dit_entry, te_entries = hosted if hosted is not None else (None, ())
@@ -9356,6 +9371,8 @@ class DiffusionBackend:
                 lambda: self._state is not None,
                 (*copies, base),
                 ("transformer",),
+                dit_entry[0],
+                event,
             )
 
         if not overlap_hosted:
@@ -9640,10 +9657,12 @@ class DiffusionBackend:
     ) -> DiffusionFamily:
         """Network-free, before the GPU handoff, so an unloadable pick fails before eviction."""
         kind = resolve_model_kind(gguf_filename, model_kind)
+        excluded = excluded_model_reason(f"{repo_id}/{gguf_filename}" if gguf_filename else repo_id)
+        if excluded and not family_override:
+            raise ValueError(f"'{repo_id}' cannot be loaded: {excluded}")
         assert_local_pick_is_dit(repo_id, gguf_filename, "image")
         fam = detect_family_for_pick(repo_id, gguf_filename, family_override)
         if fam is None:
-            excluded = excluded_model_reason(repo_id)
             if excluded:
                 raise ValueError(f"'{repo_id}' cannot be loaded: {excluded}")
             raise ValueError(
@@ -9657,7 +9676,7 @@ class DiffusionBackend:
             from .gguf_header_facts import pick_facts, reshaped_refusal
 
             refusal = reshaped_refusal(
-                gguf_filename,
+                gguf_filename or repo_id,
                 pick_facts(_local_gguf_path(repo_id, gguf_filename), repo_id, gguf_filename),
                 f"Pick another GGUF file of this model, or load '{fam.base_repo}'.",
             )
@@ -10431,6 +10450,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
     @cached_hosted_vae_scope()
+    @hub_reachability.no_answer_is_no_file()
     @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
@@ -10520,6 +10540,11 @@ class DiffusionBackend:
                     if self._load_token == token:
                         self._loading = None
                 return
+            from .diffusion_families import mirror_repo
+            from .files_not_here import full_encoders_here, weights_here
+
+            copies = (base, mirror_repo(base))
+            hub_reachability.needs_answer_unless(lambda: full_encoders_here(copies), cancel_event)
             discovered = False
             if (
                 not required_te
@@ -10673,6 +10698,10 @@ class DiffusionBackend:
             own = own if is_own_file(own) else None
             if own is not None and pipeline_planned != own.scheme:
                 raise RuntimeError(own_file_unusable(own))
+            hub_reachability.stop_if_silent()
+            hub_reachability.needs_answer_unless(
+                lambda: weights_here(copies, ("transformer",)), cancel_event
+            )
             with download_follows():
                 dit_prequant = (
                     None
@@ -10684,6 +10713,8 @@ class DiffusionBackend:
                         {**kwargs, "_pipeline_prequant_planned": pipeline_planned},
                     )
                 )
+            hub_reachability.stop_if_silent()
+            hub_reachability.needs_answer_unless(lambda: full_encoders_here(copies), cancel_event)
             skip_transformer_weights = kind == "pipeline" and (
                 dit_prequant is not None or own is not None
             )
@@ -11326,6 +11357,8 @@ class DiffusionBackend:
             return _progress("error", error = loading.error, error_code = loading.error_code)
         if loading is None:
             return _progress("ready" if self._state is not None else None)
+        if hub_reachability.waiting_for_answer(self._cancel_event):
+            return {**_progress("downloading"), "waiting_for_hub": True}
         finalized = loading.finalized_scan
         if (
             finalized is not None
@@ -12611,6 +12644,11 @@ class DiffusionBackend:
         from huggingface_hub import HfApi
         from huggingface_hub.errors import RepositoryNotFoundError
 
+        from .diffusion_prequant import cached_checkpoint_path
+
+        here = functools.partial(
+            cached_checkpoint_path, source, cache_dir = hub_cache_dir(), online = False
+        )
         try:
             # Decides what loads: always asked, only bounded.
             info = hub_reachability.model_info(
@@ -12618,6 +12656,7 @@ class DiffusionBackend:
                 source.location,
                 files_metadata = True,
                 skip_when_unreachable = False,
+                here = here,
             )
         except RepositoryNotFoundError as exc:
             # 401/403/404 on the repo means no hosted checkpoint, not a partial listing.
@@ -12625,6 +12664,11 @@ class DiffusionBackend:
                 "diffusion.prequant_repo_unavailable: %s (%s)", source.location, type(exc).__name__
             )
             return None
+        except Exception as exc:
+            path = Path(here() or "") if hub_reachability.hub_unanswered(exc) else None
+            if path is None or not path.is_file():
+                raise
+            return source.location, path.name, path.stat().st_size
         sizes = {s.rfilename: int(getattr(s, "size", 0) or 0) for s in (info.siblings or [])}
         from .diffusion_prequant import (
             candidate_filenames_of,
@@ -12983,6 +13027,7 @@ class DiffusionBackend:
     @replans_on_apu_pool
     @vram_budget_scope("image", load = True)
     @media_plan_scope()
+    @hub_reachability.no_answer_is_no_file(asks_again = False)
     def download_plan(
         self,
         repo_id: str,
@@ -13034,6 +13079,11 @@ class DiffusionBackend:
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
         load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
         load_base = load_base or base
+        from .diffusion_families import mirror_repo
+        from .files_not_here import full_encoders_here, weights_here
+
+        copies = (load_base, mirror_repo(load_base))
+        hub_reachability.needs_answer_unless(lambda: full_encoders_here(copies))
         # Reported, not raised: the images page falls back to /images/load on a plan failure, starting the download.
         incompatible = (
             flux2_pick_mismatch(fam, repo_id, gguf_filename, base, hf_token)
@@ -13158,6 +13208,8 @@ class DiffusionBackend:
                 if allow_device_probe
                 else {}
             )
+        if (silent := hub_reachability.silence()) is not None:
+            plan_failures.append(silent)
         if kind == "pipeline" and allow_device_probe:
             incompatible = incompatible or self._ideogram4_planned_refusal(
                 fam, repo_id, load_kwargs, te_files
@@ -13199,6 +13251,7 @@ class DiffusionBackend:
             pipeline_planned = self._h3_image_plan_with_loras(
                 fam, pipeline_planned, load_kwargs.get("loras"), hf_token
             )
+        hub_reachability.needs_answer_unless(lambda: weights_here(copies, ("transformer",)))
         dit_prequant = (
             self._dit_prequant_plan_source(
                 fam,
@@ -13216,6 +13269,9 @@ class DiffusionBackend:
             if allow_device_probe
             else None
         )
+        if not plan_failures and (silent := hub_reachability.silence()) is not None:
+            plan_failures.append(silent)
+        hub_reachability.needs_answer_unless(lambda: full_encoders_here(copies))
         if own is not None and allow_device_probe and pipeline_planned != own.scheme:
             incompatible = incompatible or own_file_unusable(own)
         if kind == "gguf" and fam is not None and allow_device_probe:

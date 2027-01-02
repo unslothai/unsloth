@@ -711,6 +711,15 @@ function loadFraction(p: VideoLoadProgress): number | null {
 
 
 function loadStatus(p: VideoLoadProgress) {
+  if (p.waiting_for_hub) {
+    return {
+      title: "Waiting for Hugging Face…",
+      brief: "Waiting for Hugging Face",
+      message: "Hugging Face does not answer. Trying again for a few minutes.",
+      progressPercent: null,
+      progressLabel: null,
+    };
+  }
   if (p.phase === "saving_chat_context") {
     return {
       title: "Saving chat context…",
@@ -2789,7 +2798,7 @@ function VideoGenerator({
         void refreshStatus();
         return;
       }
-      const sig = `${p.phase}:${p.downloaded_bytes}:${p.expected_bytes ?? 0}`;
+      const sig = `${p.phase}:${p.waiting_for_hub ?? false}:${p.downloaded_bytes}:${p.expected_bytes ?? 0}`;
       if (sig !== lastLoadSig.current) {
         lastLoadSig.current = sig;
         loadToast.update(p);

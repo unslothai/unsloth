@@ -1209,6 +1209,9 @@ async def lifespan(app: FastAPI):
 
     sweep_leftovers()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
+    from utils.idle_memory import return_idle_memory
+
+    app.state.idle_memory_task = asyncio.create_task(return_idle_memory())
 
     from core.external_import.sync import sync_loop as external_import_sync_loop
 
@@ -1338,7 +1341,12 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    for _task_name in ("idle_unload_task", "external_import_sync_task", "backup_task"):
+    for _task_name in (
+        "idle_unload_task",
+        "idle_memory_task",
+        "external_import_sync_task",
+        "backup_task",
+    ):
         _idle_task = getattr(app.state, _task_name, None)
         if _idle_task is not None:
             _idle_task.cancel()
