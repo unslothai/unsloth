@@ -293,3 +293,164 @@ def test_a_gguf_without_tensors_is_whole(tmp_path):
     path = tmp_path / "words.gguf"
     path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 0))
     assert damaged.damaged_file_reason(str(path)) is None
+
+
+def test_refused_video_models_share_one_sentence_across_list_plan_and_load(listed):
+    from core.inference import video_families as vf
+    from core.inference.video import VideoBackend
+
+    files, rows = listed
+    hv15 = _shapes(
+        "Comfy-Org/HunyuanVideo_1.5_repackaged/split_files/diffusion_models/"
+        "hunyuanvideo1.5_480p_t2v_cfg_distilled_fp8_scaled.safetensors"
+    )
+    wan5 = _shapes(_WAN)
+    wan13 = json.loads(
+        (Path(__file__).parent / "fixtures" / "wan21_checkpoint_headers.json").read_text(
+            encoding = "utf-8"
+        )
+    )[
+        "Comfy-Org/Wan_2.1_ComfyUI_repackaged/split_files/diffusion_models/"
+        "wan2.1_t2v_1.3B_bf16.safetensors"
+    ]["shapes"]
+    ltx2 = _shapes("Lightricks/LTX-2.3/ltx-2.3-22b-dev.safetensors")
+
+    hv_sr = {**hv15, "img_in.proj.weight": [2048, 98, 1, 1, 1]}
+    ovi_combined = {**wan5, "audio_model.head.head.weight": [20, 3072]}
+    ovi_split = {**wan5, "blocks.0.cross_attn.k_fusion.weight": [3072, 3072]}
+    ltx_audio = {k: v for k, v in ltx2.items() if "patchify_proj" not in k or "audio_" in k}
+    scenema_audio = {"velocity_model.transformer_blocks.0.audio_attn1.to_q.weight": [2048, 2048]}
+
+    cases = [
+        (
+            "hunyuanvideo1.5_720p_sr_distilled_fp16.safetensors",
+            hv_sr,
+            None,
+            (
+                "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-1080p_sr_distilled",
+                None,
+                "pipeline",
+            ),
+            vf.HV15_UPSCALER_REFUSAL,
+        ),
+        (
+            "renamed-hv-sr.safetensors",
+            hv_sr,
+            None,
+            (
+                "DeepBeepMeep/HunyuanVideo1.5",
+                "hunyuan_video_1.5_upsampler_720_bf16.safetensors",
+                "single_file",
+            ),
+            vf.HV15_UPSCALER_REFUSAL,
+        ),
+        (
+            "renamed-hv-sr-Q8_0.gguf",
+            hv_sr,
+            "",
+            ("org/HunyuanVideo-1.5-GGUF", "hunyuanvideo1.5_720p_sr_distilled-Q8_0.gguf", "gguf"),
+            vf.HV15_UPSCALER_REFUSAL,
+        ),
+        (
+            "Wan2_2-5B-Ovi_fp8.safetensors",
+            ovi_combined,
+            None,
+            ("TI2V/Ovi", "Wan2_2-5B-Ovi_960x960_fp8_e4m3fn_scaled_KJ.safetensors", "single_file"),
+            vf.OVI_REFUSAL,
+        ),
+        (
+            "renamed-ovi-video.safetensors",
+            ovi_split,
+            None,
+            ("DeepBeepMeep/Wan2.2", "wan2.2_ovi1_1_video_10B_bf16.safetensors", "single_file"),
+            vf.OVI_REFUSAL,
+        ),
+        (
+            "dramabox-dit-v1_bf16.safetensors",
+            ltx_audio,
+            None,
+            ("DeepBeepMeep/LTX-2", "dramabox-dit-v1_bf16.safetensors", "single_file"),
+            vf.LTX2_AUDIO_ONLY_REFUSAL,
+        ),
+        (
+            "renamed-scenema.safetensors",
+            scenema_audio,
+            None,
+            ("DeepBeepMeep/LTX-2", "scenema-audio-transformer_bf16.safetensors", "single_file"),
+            vf.LTX2_AUDIO_ONLY_REFUSAL,
+        ),
+        (
+            "dramabox-dit-v1-Q8_0.gguf",
+            ltx_audio,
+            "ltxv",
+            ("ResembleAI/Dramabox", "dramabox-dit-v1-Q8_0.gguf", "gguf"),
+            vf.LTX2_AUDIO_ONLY_REFUSAL,
+        ),
+        (
+            "FlashVSR_v1.1_transformer_bf16.safetensors",
+            wan13,
+            None,
+            ("FlashVSR/FlashVSR_v1.1_transformer_bf16.safetensors", None, "single_file"),
+            vf._WAN21_CONDITIONING_REFUSAL,
+        ),
+        (
+            "wan21_1.3b_flow_rvs_bf16.safetensors",
+            wan13,
+            None,
+            ("FlowRVS/wan21_1.3b_flow_rvs_bf16.safetensors", None, "single_file"),
+            vf._WAN21_CONDITIONING_REFUSAL,
+        ),
+    ]
+
+    for filename, shapes, gguf_arch, _remote, _expected in cases:
+        if gguf_arch is None:
+            _safetensors(files / filename, shapes)
+        else:
+            write_whole(files / filename, shapes, gguf_arch)
+    _safetensors(files / "hunyuanvideo1.5_480p_t2v_fp16.safetensors", hv15)
+    _safetensors(files / "wan2.1_t2v_1.3B_bf16.safetensors", wan13)
+    sr_dir = files / "HunyuanVideo-1.5-Diffusers-1080p_sr_distilled"
+    (sr_dir / "transformer").mkdir(parents = True)
+    (sr_dir / "model_index.json").write_text(
+        json.dumps({"_class_name": "HunyuanVideo15Pipeline"}), encoding = "utf-8"
+    )
+    (sr_dir / "transformer" / "config.json").write_text("{}", encoding = "utf-8")
+    _safetensors(sr_dir / "transformer" / "diffusion_pytorch_model.safetensors", {"a": [1]})
+
+    found = rows()
+    backend = VideoBackend()
+    for filename, _case_shapes, gguf_arch, (
+        remote_repo,
+        remote_file,
+        remote_kind,
+    ), expected in cases:
+        local_kind = "gguf" if gguf_arch is not None else "single_file"
+        assert (found[filename].task, found[filename].problem) == (
+            "image-diffusion-unsupported",
+            expected,
+        ), filename
+        with pytest.raises(ValueError) as remote_err:
+            backend.validate_load_request(
+                remote_repo, gguf_filename = remote_file, model_kind = remote_kind, planning = True
+            )
+        with pytest.raises(ValueError) as plan_err:
+            backend.validate_load_request(
+                str(files), gguf_filename = filename, model_kind = local_kind, planning = True
+            )
+        with pytest.raises(ValueError) as load_err:
+            backend.validate_load_request(
+                str(files), gguf_filename = filename, model_kind = local_kind, planning = False
+            )
+        assert str(remote_err.value) == expected
+        assert str(plan_err.value) == expected
+        assert str(load_err.value) == expected
+
+    assert (
+        found["HunyuanVideo-1.5-Diffusers-1080p_sr_distilled"].problem == vf.HV15_UPSCALER_REFUSAL
+    )
+    for plain in ("hunyuanvideo1.5_480p_t2v_fp16.safetensors", "wan2.1_t2v_1.3B_bf16.safetensors"):
+        assert (found[plain].task, found[plain].problem) == ("text-to-video", None)
+    assert {p.name for p in comfy_models.loose_diffusion_checkpoints(files)} == {
+        "hunyuanvideo1.5_480p_t2v_fp16.safetensors",
+        "wan2.1_t2v_1.3B_bf16.safetensors",
+    }
