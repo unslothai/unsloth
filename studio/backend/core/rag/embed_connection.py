@@ -190,7 +190,7 @@ class ConnectionEmbeddingBackend:
             response = self._send(url, body, client._auth_headers(), label)
             try:
                 data = response.json()
-                items = sorted(data["data"], key = lambda d: d.get("index", 0))
+                items = data["data"]
                 rows = [item["embedding"] for item in items]
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise ConnectionEmbedderError(
@@ -200,6 +200,18 @@ class ConnectionEmbeddingBackend:
                 raise ConnectionEmbedderError(
                     f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
                 )
+            if any("index" in item for item in items):
+                # Gemini omits the zero index. The full set still has to match.
+                indexes = [item.get("index", 0) for item in items]
+                positions = range(len(texts))
+                if any(type(index) is not int for index in indexes) or set(indexes) != set(
+                    positions
+                ):
+                    raise ConnectionEmbedderError(
+                        f"The connection {label!r} returned invalid embedding indexes for {model!r}."
+                    )
+                by_index = dict(zip(indexes, rows))
+                rows = [by_index[position] for position in positions]
             metered.read(data)
         note_app_usage("/v1/embeddings", model, data.get("usage"), provider.get("id"))
         return rows, connection_destination(provider)

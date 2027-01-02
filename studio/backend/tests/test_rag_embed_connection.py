@@ -130,6 +130,122 @@ def test_encode_batches_orders_normalizes_and_authenticates(monkeypatch):
     assert backend.dim(model_name = "connection:Scheduler/bge-m3") == 3
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1)])
+def test_encode_accepts_omitted_zero_embedding_index(monkeypatch, order):
+    vectors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    rows = [{"embedding": vectors[0]}] + [
+        {"index": index, "embedding": vector} for index, vector in enumerate(vectors[1:], 1)
+    ]
+    _, http = _server(
+        lambda _request, _n: httpx.Response(200, json = {"data": [rows[index] for index in order]})
+    )
+    monkeypatch.setattr(embed_connection, "_remote_http_client", lambda: http)
+    backend = embed_connection.ConnectionEmbeddingBackend()
+
+    out = backend.encode(["red", "green", "blue"], model_name = "connection:Scheduler/bge")
+
+    np.testing.assert_array_equal(out, vectors)
+
+
+@pytest.mark.parametrize(
+    "index_fields",
+    [
+        [{"index": 0}, {"index": 0}],
+        [{"index": 0}, {}],
+        [{}, {}, {"index": 2}],
+        [{"index": 0}, {"index": 2}],
+        [{"index": -1}, {"index": 1}],
+        [{"index": False}, {"index": 1}],
+        [{"index": 0.0}, {"index": 1}],
+        [{"index": None}, {"index": None}],
+    ],
+    ids = [
+        "duplicate",
+        "missing-nonzero",
+        "multiple-missing",
+        "out-of-range",
+        "negative",
+        "boolean",
+        "float",
+        "null",
+    ],
+)
+def test_encode_refuses_ambiguous_embedding_indexes(monkeypatch, index_fields):
+    data = [{**fields, "embedding": [1.0, 0.0]} for fields in index_fields]
+    _, http = _server(lambda _request, _n: httpx.Response(200, json = {"data": data}))
+    monkeypatch.setattr(embed_connection, "_remote_http_client", lambda: http)
+    backend = embed_connection.ConnectionEmbeddingBackend()
+
+    with pytest.raises(embed_connection.ConnectionEmbedderError, match = "invalid embedding indexes"):
+        backend.encode(["chunk"] * len(index_fields), model_name = "connection:Scheduler/bge")
+
+
+def test_encode_preserves_order_when_no_embedding_indexes_are_sent(monkeypatch):
+    data = [{"embedding": [0.0, 1.0]}, {"embedding": [1.0, 0.0]}]
+    _, http = _server(lambda _request, _n: httpx.Response(200, json = {"data": data}))
+    monkeypatch.setattr(embed_connection, "_remote_http_client", lambda: http)
+    backend = embed_connection.ConnectionEmbeddingBackend()
+
+    out = backend.encode(["blue", "red"], model_name = "connection:Scheduler/bge")
+
+    np.testing.assert_array_equal(out, [[0.0, 1.0], [1.0, 0.0]])
+
+
+def test_ingestion_rejects_duplicate_embedding_indexes_before_writing_chunks(
+    rag_conn, monkeypatch, tmp_path
+):
+    from core.rag import ingestion, retrieval, store
+
+    name = "connection:Scheduler/bge"
+    vectors = {"red apple": [1.0, 0.0], "blue pear": [0.0, 1.0]}
+    send_duplicates = True
+
+    def reply(request, _n):
+        inputs = json.loads(request.content)["input"]
+        data = [
+            {"index": 0 if send_duplicates else i, "embedding": vectors[text]}
+            for i, text in enumerate(inputs)
+        ]
+        return httpx.Response(200, json = {"data": list(reversed(data))})
+
+    calls, http = _server(reply)
+    monkeypatch.setattr(embed_connection, "_remote_http_client", lambda: http)
+    monkeypatch.setattr(config, "CHUNK_TOKENS", 5)
+    monkeypatch.setattr(config, "CHUNK_OVERLAP", 0)
+    source = tmp_path / "fruit.txt"
+    source.write_text("red apple\n\nblue pear", encoding = "utf-8")
+    scope = store.kb_scope("fruit")
+
+    def ingest():
+        return ingestion.start_ingestion(
+            scope,
+            "fruit",
+            None,
+            source.name,
+            str(source),
+            model_name = name,
+            background = False,
+            dedupe = False,
+        )
+
+    failed_doc, job = ingest()
+    assert json.loads(calls[0].content)["input"] == list(vectors)
+    assert ingestion.get_job_status(job)["status"] == "failed"
+    assert "invalid embedding indexes" in store.get_document(rag_conn, failed_doc)["error"]
+    assert (
+        rag_conn.execute(
+            "SELECT count(*) FROM chunks WHERE document_id = ?", (failed_doc,)
+        ).fetchone()[0]
+        == 0
+    )
+
+    send_duplicates = False
+    _, job = ingest()
+    assert ingestion.get_job_status(job)["status"] == "completed"
+    hits = retrieval.retrieve_dense(rag_conn, scope, "red apple", k = 1, model_name = name)
+    assert store.chunks_by_id(rag_conn, [hits[0].chunk_id])[hits[0].chunk_id]["text"] == "red apple"
+
+
 def test_busy_server_is_retried_and_a_refusal_is_reported(monkeypatch):
     monkeypatch.setattr(embed_connection.time, "sleep", lambda s: None)
     calls, http = _server(lambda r, n: httpx.Response(503) if n == 1 else _vectors(r, n))
