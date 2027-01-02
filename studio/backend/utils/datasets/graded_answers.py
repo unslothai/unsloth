@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Question datasets with one candidate answer per row and a column that says whether it is right."""
-
 from functools import partial
 from itertools import islice
 from typing import Any, Callable, Iterable, Optional
@@ -12,12 +10,10 @@ from .raw_text import resolve_column_names
 
 _PASSAGES = ("context", "passage", "article", "paragraph", "document")
 _SAMPLE_ROWS = 2_000
-# Beside a graded attempt in `answer`, one of these holds the reference answer.
 _KEYS = ("ground_truth", "expected_answer")
 
 
 def _grade(cell: Any, names: Optional[list] = None) -> Optional[bool]:
-    """None is neither, such as the -1 of a test split without labels."""
     if names and isinstance(cell, int) and 0 <= cell < len(names):
         cell = names[cell]
     grades = {"true": True, "1": True, "1.0": True, "false": False, "0": False, "0.0": False}
@@ -107,9 +103,7 @@ def _both_grades(dataset, head: list, key: str, names: Optional[list]) -> tuple[
 
 
 def graded_answer_column(dataset) -> tuple[Optional[str], bool, Optional[str]]:
-    """The column, whether it surely grades `answer`, and the column with the reference beside it.
-
-    `is_correct` can also grade a reply in another column, and `label` say who wrote the answer."""
+    """The column, whether it surely grades `answer` (not a reply or its author), and its reference column."""
     columns = set(resolve_column_names(dataset))
     found = [c for c in ("is_correct", "label") if c in columns]
     if not found or not {"question", "answer"} <= columns:
@@ -137,7 +131,6 @@ def graded_answer_column(dataset) -> tuple[Optional[str], bool, Optional[str]]:
 
 
 def evaluation_answer_column(columns: Iterable[str], trained: Optional[str], keys: tuple):
-    """Of a training and an evaluation file, each can be a plain one or one with graded attempts."""
     key, eval_key = keys
     if eval_key and trained in ("answer", *_KEYS):
         return eval_key
@@ -145,7 +138,6 @@ def evaluation_answer_column(columns: Iterable[str], trained: Optional[str], key
 
 
 def _trains_answers(dataset, column: str, mapping, sources, format_type) -> bool:
-    """Whether fine-tuning takes `answer` as the reply to `question`."""
     from .dataset_utils import _TO_CHATML
     from .format_detection import detect_custom_format_heuristic, detect_dataset_format
     from .recipe_columns import run_mapping
@@ -215,9 +207,6 @@ def keep_right_answers(
     format_type: str = "auto",
     resumes_older_run: bool = False,
 ):
-    """Both datasets without the rows whose answer is marked as wrong: they would be trained or rewarded
-    as the right one. Columns that the user chose keep every row, with a warning. So does GRPO when the
-    dataset has the reference in a column of its own; the third value names it for each dataset."""
     if grpo is not None and is_streaming_dataset(dataset):
         return dataset, eval_dataset, (None, None)
     kept_because = ""

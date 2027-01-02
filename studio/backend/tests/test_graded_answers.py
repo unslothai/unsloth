@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A dataset of candidate answers also holds wrong ones: they must not be trained or rewarded as right."""
-
 import ast
 import inspect
 import json
@@ -27,7 +25,6 @@ GRPO = {
 
 
 def _multirc(count = 2, first = 0):
-    """Four answers for each question; 10 and 30 are wrong, 20 and 40 right."""
     return [
         {
             "paragraph": f"The farm number {q} has many sheep.",
@@ -170,7 +167,6 @@ def test_columns_chosen_by_hand_keep_every_row(load):
         assert len(train) == 8
         assert "right in 4 of 8 training rows. They are used all the same" in warning
         assert "chose or confirmed the columns" in warning
-    # The grade is part of what is trained.
     roles = {"question": "user", "answer": "user", "label": "assistant"}
     train, _, warnings = load(_multirc(), custom_format_mapping = roles)
     assert len(train) == 8 and not warnings
@@ -215,7 +211,6 @@ def test_ordinary_columns_with_such_names_leave_no_row_out(load, rows, grpo):
 @pytest.mark.parametrize("grpo", [GRPO, None], ids = ["grpo", "sft"])
 @pytest.mark.parametrize("more", [{}, {"paragraph": "Text.", "idx": 3}], ids = ["plain", "paragraph"])
 def test_an_unknown_grade_of_candidate_answers_only_warns(load, grpo, more):
-    """`label` can also say who wrote the answer, and `is_correct` grade something else."""
     train, _, (warning,) = load([{**more, **row} for row in _graded()], grpo = grpo)
     assert len(train) == 8
     assert "Column 'is_correct' is 0 or false in 6 of 8 training rows" in warning
@@ -230,7 +225,6 @@ def _attempts(
     key = "ground_truth",
     right = 1,
 ):
-    """Attempts of a model on problems with a key; every question after the first `right` only has wrong ones."""
     return [
         {
             "question": f"What is {q} + 1?",
@@ -276,7 +270,6 @@ def test_a_key_that_is_empty_in_some_rows_is_not_used(load):
 
 
 def _graded_replies(count = 40):
-    """`is_correct` grades `response`; the two references are worded differently and no question repeats."""
     return [
         {
             "question": f"What is half of {q}?",
@@ -384,7 +377,6 @@ def test_fine_tuning_leaves_attempts_marked_as_wrong_out(load, options):
 @pytest.mark.parametrize(
     "rows",
     [
-        # Two forms of the reference, and the grade of a reply.
         [
             {"question": f"q{i}", "answer": "7", "ground_truth": "7.0", "is_correct": i % 2 == 0}
             for i in range(8)
