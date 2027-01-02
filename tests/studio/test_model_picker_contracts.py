@@ -1295,7 +1295,7 @@ def test_diffusion_picker_hides_and_clears_unsupported_memory_modes():
     assert "isDiffusion: res.is_diffusion ?? false" in api
 
     page = _read("features/model-picker/components/model-config-page.tsx")
-    assert 'className={isDiffusion ? "hidden" : ROW_CLASS}' in page
+    assert 'className={isDiffusion ? "hidden" : WRAP_ROW_CLASS}' in page
     assert "withoutUnsupportedDiffusionSettings(config, gpuIndexKind)" in page
     assert "reconcileConfigGpuSelection(" in page
     assert "resolvedIsDiffusion" in page
