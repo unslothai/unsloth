@@ -19,12 +19,12 @@ test("the panel body's 1rem reset is layered, so the agent bar's text-ui-12 appl
   assert.match(BAR, /className="flex shrink-0 [^"]*\btext-ui-12\b/);
 });
 
-test("the agent bar reads Stop, then Deny, Allow, Always allow", () => {
+test("the agent bar reads Stop, then Always allow apart from Deny and Allow", () => {
   const order = [
     "browser.agent.stop",
+    "browser.agentSettings.alwaysAllow",
     "browser.agent.deny",
     "browser.agent.allow",
-    "browser.agentSettings.alwaysAllow",
   ].map((key) => BAR.indexOf(`t("${key}")`));
   assert.ok(order.every((at) => at > 0));
   assert.deepEqual(
@@ -38,4 +38,15 @@ test("Allow and Always allow wait until a script or a message was shown to its e
   assert.equal(BAR.match(/disabled=\{unread\}/g)?.length, 2);
   // A text that fits after the panel widens cannot be scrolled.
   assert.match(BAR, /new ResizeObserver\(check\)/);
+});
+
+test("a named answer says it follows the button, not the form", () => {
+  assert.match(BAR, /const BY_NAME = new Set\(\["signIn", "submit", "click"\]\);/);
+  assert.match(BAR, /BY_NAME\.has\(question\.ask\)\s*\? "approvalCard\.always\.browserNamed"/);
+});
+
+test("the script scope follows the site rule it adds to", () => {
+  assert.match(BAR, /siteRule && !siteRule\.hostOnly \? `\$\{site\}, \*\.\$\{site\}` : site/);
+  assert.match(BAR, /const siteRule = script \? scriptSiteRule\(/);
+  assert.match(BAR, /siteRule\.browsing !== "allow"\s*\? "approvalCard\.always\.scriptOnly"/);
 });

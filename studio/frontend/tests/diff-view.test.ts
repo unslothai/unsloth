@@ -25,7 +25,7 @@ const { DiffView } = loadWithStubs(new URL("../src/components/diff-view.tsx", im
   "@/hooks/watch-near": { watchNear: () => () => undefined },
   "@/components/assistant-ui/code-fence-defer": { lineForeground: () => ({}) },
   "@/components/assistant-ui/code-fence-foreground": { fenceLineForeground: () => null },
-  "@/components/assistant-ui/use-reasoning-highlight": { requestFullHighlight: () => null },
+  "@/components/assistant-ui/use-line-tokens": { useLineTokens: () => null },
   "@/components/code-source-view": {},
   "@/features/chat/attachment-content": { attachmentTextLanguage: () => "python" },
   "@/lib/diff-chunks": diffChunks,

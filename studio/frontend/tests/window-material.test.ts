@@ -346,15 +346,20 @@ test("docked Run settings rounds its top corner only while no pinned sidebar str
 	assert.match(docked, /\{settingsContent\}\n\s*<\/div>\n\s*$/);
 });
 
-test("glass tints the user's bubble and thread code blocks like the composer, with no blur", () => {
+test("glass tints the user's bubble, thread code blocks and approval cards like the composer, with no blur", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const host = String.raw`html\[data-glass\] :is\(\[data-wallpaper-workspace\], \[data-chat-content-root\]\)\[data-wallpaper-ready\]\[data-wallpaper-ready\]`;
 	const rule = (target: string) => new RegExp(`${host} ${target} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
 	const bubble = rule(String.raw`\.aui-user-message-content:not\(\.character-user \*\)`);
-	const code = rule(String.raw`\.aui-thread-root \[data-streamdown="code-block"\]`);
+	const code = rule(String.raw`\.aui-thread-root :is\(\[data-streamdown="code-block"\], \[data-slot="approval-card"\]\)`);
 	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
 	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
 	for (const block of [bubble, code]) assert.doesNotMatch(block, /backdrop-filter/);
+});
+
+test("transparent glass keeps an approval card nearly solid, whatever the strength", () => {
+	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+	assert.match(css, /html\[data-glass-clear\] #root \[data-slot="approval-card"\] \{\n  background-color: color-mix\(in srgb, var\(--glass-page-card\) max\(88%, var\(--clear-alpha\)\), transparent\);/);
 });
 
 test("the narrow window's Run settings sheet takes the docked panel's glass", () => {

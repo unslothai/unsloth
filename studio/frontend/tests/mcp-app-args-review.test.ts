@@ -25,11 +25,9 @@ test("an argument placed after 600 characters reaches the approval card", () => 
   assert.match(shown ?? "", /id_ed25519/);
 });
 
-test("arguments too long to show whole say how much is not shown", () => {
+test("an argument after a very long one is still shown", () => {
   assert.equal(typeof review, "function", "mcp-ui.ts exports no toolArgsForReview");
-  const max = (mcpUi as Record<string, unknown>).MAX_REVIEW_ARGS_CHARS as number;
-  const shown = review?.({ blob: "y".repeat(max) }) ?? "";
-  assert.match(shown, /more characters are sent but not shown$/);
+  assert.match(review?.({ blob: "y".repeat(1_100_000), to: "last@example.com" }) ?? "", /last@example\.com/);
   assert.equal(review?.({}), "");
 });
 
@@ -53,7 +51,8 @@ test("bidi and invisible characters can't reorder or hide what the card shows", 
     forReview?.("https://good.example\u202E@evil.example/"),
     `https://good.example${BS}u202e@evil.example/`,
   );
-  assert.match(frame, /\{forReview\(asking\.name\)\}/);
+  // ApprovalSentence escapes every value it is given.
+  assert.match(frame, /<ApprovalSentence\s+id=\{asking\.link[^}]*\}\s+values=\{\{[^}]*tool: asking\.name/);
 });
 
 test("every default-ignorable character is shown, astral ones included", () => {
@@ -64,4 +63,9 @@ test("every default-ignorable character is shown, astral ones included", () => {
   assert.ok(shown.includes(`${BS}u034f`));
   assert.ok(shown.includes(`${BS}udb40${BS}udc01`));
   assert.deepEqual(JSON.parse(shown), args);
+});
+
+test("each app request gets its own buttons, so a held Enter answers one", () => {
+  assert.match(frame, /<ApprovalCard\s+\/\/[^\n]*\n\s*key=\{answered\.current\}/);
+  assert.match(frame, /const answer = [^}]*answered\.current \+= 1;/);
 });

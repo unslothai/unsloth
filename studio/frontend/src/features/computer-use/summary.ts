@@ -77,7 +77,7 @@ function one(raw: Raw): string {
   const action = text(raw.action || raw.type).toLowerCase();
   switch (action) {
     case "screenshot":
-      return "Look at the screen";
+      return given(raw.display) ? `Look at display ${isNumber(raw.display) ? Math.min(16, Math.max(1, Number(num(raw.display)))) : "?"}` : "Look at the screen";
     case "zoom":
       return "Look closer at part of the screen";
     case "click":

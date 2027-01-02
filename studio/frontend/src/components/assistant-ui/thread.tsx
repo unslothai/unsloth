@@ -5925,7 +5925,14 @@ const Composer: FC<{
   }, [composerIdentity]);
   // Window capture runs first: document-level cancelOnEscape would preventDefault Escape before us.
   useEffect(() => {
+    let held = false;
     const collapseOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && held && event.repeat) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      held = false;
       if (
         event.key === "Escape" &&
         !event.isComposing &&
@@ -5933,6 +5940,15 @@ const Composer: FC<{
         editorRef.current?.contains(event.target) &&
         !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
+        // With a tool request waiting in this chat, one press must not also deny it or stop the reply.
+        if (
+          event.target.closest('[data-writing-expanded="true"]') &&
+          event.target.closest(".aui-thread-root")?.querySelector("[data-replaces-details]")
+        ) {
+          held = true;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
         setIsWritingExpanded(false);
       }
     };

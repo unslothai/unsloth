@@ -2,10 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 import { hasChatFullAccess, withChatFullAccess, type ChatFullAccessGrant } from "../src/features/chat/utils/chat-full-access.ts";
 import { alwaysAllowableApp } from "../src/features/computer-use/summary.ts";
+import { approvalRequest } from "../src/components/assistant-ui/approval-request.ts";
+import { splitMcpToolName } from "../src/features/chat/utils/mcp-tool-name.ts";
+import * as reviewText from "../src/lib/review-text.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
@@ -23,11 +27,13 @@ function descendants(node: unknown): Node[] {
 }
 
 function label(node: Node): unknown {
-  return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string");
+  return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string") as string | undefined;
 }
 
 function harness({ owner = true, disclosure = false, quoted = false, paid = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
-  const shortcuts: Array<{ enabled: boolean }> = [];
+  const shortcuts: Array<{ enabled: boolean; run: (event?: unknown) => void }> = [];
+  const armedFor: Array<string | null> = [];
+  let mayApprove = true;
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [], askBeforePaid: boolean[] = [];
   const values: unknown[] = [];
   let index = 0, epoch = 0;
@@ -60,6 +66,7 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       "react/jsx-runtime": stubJsxRuntime(),
       react: {
         useCallback: (fn: unknown) => fn,
+        useId: () => "id",
         useEffect: (effect: () => void) => { effects.push(effect); },
         useRef: (value: unknown) => ({ current: value }),
         useState: (initial: unknown) => {
@@ -68,9 +75,22 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
           return [values[slot], (next: unknown) => { values[slot] = next; }];
         },
       },
-      "@/features/chat/utils/mcp-tool-name": { mcpToolFromProvenance: () => undefined },
+      "@/features/chat/utils/mcp-tool-name": { mcpToolFromProvenance: () => undefined, mcpServerFromProvenance: () => undefined, splitMcpToolName },
       "@/features/chat/mcp-tool-permission": { alwaysAllowMcpTool: async () => {} },
       "@/components/ui/button": { Button: "Button" },
+      "@/components/approval-card": {
+        ApprovalActions: "Actions", ApprovalCard: "Card", ApprovalDetails: "Details", ApprovalKey: "Key", ApprovalSentence: "Sentence", ApprovalWarning: "Warning",
+        swallowKey: () => {}, useTypingInField: () => false,
+        useArmedApproval: (_card: unknown, request: string | null) => { armedFor.push(request); return { armed: mayApprove, mayApprove: () => mayApprove }; },
+      },
+      "./approval-request": { approvalRequest },
+      "./tool-code-cell": { CopyBtn: "Copy", DownloadBtn: "Download" },
+      "@/features/chat/attachment-content": { attachmentTextLanguage: (name: string) => name.split(".").pop() },
+      "@/lib/review-text": reviewText,
+      "@/lib/internet-icon": { InternetGlyph: "Icon" },
+      "@/lib/plug-icon": { ConnectorPlugIcon: "plug" },
+      "@/lib/wrench-icon": { WrenchIcon: "wrench" },
+      "@hugeicons/core-free-icons": {},
       "@/components/ui/dropdown-menu": {
         DropdownMenu: "Menu", DropdownMenuContent: "MenuContent", DropdownMenuItem: "MenuItem", DropdownMenuTrigger: "MenuTrigger",
       },
@@ -101,7 +121,8 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
           values ? `${key} ${Object.values(values).join(",")}` : key,
       },
       "@/features/settings": {
-        COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: (_id: string, _run: unknown, options: { enabled: boolean }) => { shortcuts.push(options); },
+        COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: (_id: string, run: () => void, options: { enabled: boolean }) => { shortcuts.push({ ...options, run }); },
+        useShortcutLabel: () => null,
       },
       "@/features/chat/side-chat-focus": { useChatShortcutClaims: () => () => true },
       "@/features/chat": {
@@ -110,11 +131,11 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       },
     },
   );
-  const render = (toolName = "terminal") => {
+  const render = (toolName = "terminal", args?: unknown, argsText?: string) => {
     if (!approvalFor) confirmation.toolName = toolName;
     index = 0;
     effects = [];
-    const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, result: undefined, status: { type: "running" } });
+    const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, args, argsText, result: undefined, status: { type: "running" } });
     return descendants(tree);
   };
   const get = (nodes: Node[], type: string, text?: string) => {
@@ -123,8 +144,9 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
     return element;
   };
   return {
-    render, get, requests, shortcuts, grants, state, alwaysApps, askBeforePaid,
+    render, get, requests, shortcuts, armedFor, grants, state, alwaysApps, askBeforePaid,
     setAnswer: (next: () => Promise<boolean>) => { answer = next; },
+    setMayApprove: (next: boolean) => { mayApprove = next; },
     changeAccount: () => { epoch += 1; },
     runEffects: () => { for (const effect of effects) effect(); },
   };
@@ -212,7 +234,7 @@ test("a quoted call waits for a press on its own card", async () => {
     const nodes = h.render("python");
     h.runEffects(); await settle();
     assert.deepEqual(h.requests, []);
-    assert.equal(controls(nodes), "Allow|Deny");
+    assert.equal(controls(nodes), "networkRequest.deny|approvalCard.allowOnce");
     assert.ok(nodes.some((node) => node.props["data-slot"] === "quoted-call"));
   }
   for (const quoted of [false, true]) {
@@ -252,8 +274,8 @@ test("a computer call offers Allow and Deny but never Always allow", async () =>
   h.runEffects();
   await settle();
   assert.deepEqual(h.requests, []);
-  assert.equal(controls(nodes), "Allow|More ways to allow|Full Access|Deny");
-  assert.ok(nodes.some((node) => node.type === "p" && node.props.children === "computerUse.approval.note"));
+  assert.equal(controls(nodes), "networkRequest.deny|browser.agent.allow|More ways to allow|Full Access");
+  assert.ok(nodes.some((node) => node.type === "Warning" && node.props.children === "computerUse.approval.note"));
 });
 
 test("Always allow is its own button, with Full Access behind its chevron", async () => {
@@ -261,14 +283,14 @@ test("Always allow is its own button, with Full Access behind its chevron", asyn
   const remembered: unknown[][] = [];
   h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
   const nodes = h.render();
-  assert.equal(controls(nodes), "Allow|Always allow|More ways to allow|Full Access|Deny");
-  click(h.get(nodes, "Button", "Always allow"));
+  assert.equal(controls(nodes), "networkRequest.always|More ways to allow|Full Access|networkRequest.deny|approvalCard.allowOnce");
+  click(h.get(nodes, "Button", "networkRequest.always"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
   assert.deepEqual(remembered, [["project-shared:chat-a", "terminal", undefined]]);
   assert.deepEqual(h.alwaysApps, []);
-  assert.equal(controls(harness({ owner: false }).render()), "Allow|Always allow|Deny");
-  assert.equal(controls(harness({ disclosure: true }).render()), "Share image once|Deny");
+  assert.equal(controls(harness({ owner: false }).render()), "networkRequest.always|networkRequest.deny|approvalCard.allowOnce");
+  assert.equal(controls(harness({ disclosure: true }).render()), "networkRequest.deny|approvalCard.shareOnce");
 });
 
 test("a permission level picked while Always allow is being sent wins over it", async () => {
@@ -278,7 +300,7 @@ test("a permission level picked while Always allow is being sent wins over it", 
     h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
     let finish!: (ok: boolean) => void;
     h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-    click(h.get(h.render(), "Button", "Always allow"));
+    click(h.get(h.render(), "Button", "networkRequest.always"));
     if (picked) h.state.chatPermissionChoiceVersion += 1;
     finish(true);
     await settle();
@@ -293,7 +315,7 @@ test("Ask in another window wins even before the first Always allow finishes", a
   h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
   let finish!: (ok: boolean) => void;
   h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-  click(h.get(h.render(), "Button", "Always allow"));
+  click(h.get(h.render(), "Button", "networkRequest.always"));
   approvals.forgetAlwaysAllowed(new Map(), ["chat-a"]);
   finish(true);
   await settle();
@@ -306,7 +328,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   h.state.permissionMode = "auto";
   Object.assign(h.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   const nodes = h.render("computer");
-  assert.ok(nodes.some((node) => node.type === "p" && String(node.props.children).includes("computerUse.approval.because")));
+  assert.ok(nodes.some((node) => node.type === "Warning" && String(node.props.children).includes("computerUse.approval.because")));
   click(h.get(nodes, "Button", "computerUse.approval.alwaysAllowApp Safari"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
@@ -316,12 +338,12 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   risky.state.permissionMode = "auto";
   Object.assign(risky.state.toolConfirmations.call, { computerUse: { risks: ["Terminal is a terminal"], apps: [] } });
   const riskyNodes = risky.render("computer");
-  assert.equal(controls(riskyNodes), "Allow|More ways to allow|Full Access|Deny");
+  assert.equal(controls(riskyNodes), "networkRequest.deny|browser.agent.allow|More ways to allow|Full Access");
 
   const asking = harness();
   Object.assign(asking.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   assert.equal(asking.render("computer").some((node) => String(node.props.children).startsWith("computerUse.approval.alwaysAllowApp")), false);
-  click(asking.get(asking.render("computer"), "Button", "Allow"));
+  click(asking.get(asking.render("computer"), "Button", "browser.agent.allow"));
   await settle();
   assert.deepEqual(asking.alwaysApps, []);
 });
@@ -363,8 +385,8 @@ test("the card leaves an automatic decision in flight alone and offers retry aft
   const nodes = h.render("python");
   h.runEffects();
   assert.deepEqual(h.requests, []);
-  assert.ok(h.get(nodes, "span", "Could not send your decision. Try again."));
-  click(h.get(nodes, "Button", "Allow"));
+  assert.ok(h.get(nodes, "p", "networkRequest.failed"));
+  click(h.get(nodes, "Button", "approvalCard.allowOnce"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
 });
@@ -376,15 +398,205 @@ test("a card for paid pictures names the bill, always waits for a click and Alwa
   h.runEffects();
   await settle();
   assert.deepEqual(h.requests, []);
-  assert.equal(controls(nodes), "Allow|Always allow|Deny");
+  assert.equal(controls(nodes), "networkRequest.always|networkRequest.deny|browser.agent.allow");
   assert.ok(nodes.some((node) => node.props["data-slot"] === "paid-picture-ask" && node.props.children === "paidPicture.ask GPT Image,OpenAI,10"));
-  click(h.get(nodes, "Button", "Always allow"));
+  click(h.get(nodes, "Button", "networkRequest.always"));
   await settle();
   assert.deepEqual(h.requests.map((request) => request[2]), ["allow"]);
   assert.deepEqual(h.askBeforePaid, [false]);
 
   const once = harness({ paid: true, approvalFor: "generate_image" });
-  click(once.get(once.render("generate_image"), "Button", "Allow"));
+  click(once.get(once.render("generate_image"), "Button", "browser.agent.allow"));
   await settle();
   assert.deepEqual(once.askBeforePaid, []);
+});
+
+test("the approve key answers only once the whole request was in view", async () => {
+  const h = harness();
+  h.setMayApprove(false);
+  h.render("terminal", { command: "ls" });
+  h.shortcuts[0].run();
+  await settle();
+  assert.deepEqual(h.requests, []);
+  h.setMayApprove(true);
+  h.shortcuts[0].run();
+  await settle();
+  assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
+});
+
+test("the approve key stays off for what needs a closer look", () => {
+  const armed = (toolName: string, args: unknown, extra: object = {}) => {
+    const h = harness();
+    Object.assign(h.state.toolConfirmations.call, extra);
+    h.render(toolName, args);
+    return h.armedFor[0];
+  };
+  assert.equal(armed("terminal", { command: "ls" }), "approval-a");
+  assert.equal(armed("terminal", { command: "ls \u202Etxt.sh" }), null);
+  assert.equal(armed("terminal", { command: "ls", note: "\u200B" }), null);
+  assert.equal(armed("web_search", { url: "https://xn--pple-43d.com/" }), null);
+  assert.equal(armed("computer", {}, { computerUse: { risks: ["Terminal is a terminal"], apps: [] } }), null);
+  const folding = harness();
+  const nodes = folding.render("terminal", { command: "ls", timeout: 5 });
+  for (const details of nodes.filter((node) => node.type === "Details")) {
+    (details.props.onFolded as (folded: boolean) => void)(true);
+    folding.render("terminal", { command: "ls", timeout: 5 });
+    assert.equal(folding.armedFor.at(-1), null);
+    (details.props.onFolded as (folded: boolean) => void)(false);
+    folding.render("terminal", { command: "ls", timeout: 5 });
+    assert.equal(folding.armedFor.at(-1), "approval-a");
+  }
+});
+
+test("the card shows a long number as the server gets it", () => {
+  const text = '{"id":9007199254740993}';
+  const nodes = harness().render("mcp__srv__get", JSON.parse(text), text);
+  assert.equal(nodes.find((node) => node.type === "Details")?.props.text, text);
+});
+
+test("the card says what Always allow covers", () => {
+  const scope = (nodes: Node[]) => nodes.filter((node) => node.type === "Sentence").at(-1)?.props;
+  const h = harness();
+  assert.equal(scope(h.render("terminal", { command: "ls" }))?.id, "approvalCard.always.tool");
+  const mcp = scope(h.render("mcp__srv__send", {}));
+  assert.equal(mcp?.id, "approvalCard.always.mcp");
+  assert.deepEqual(mcp?.values, { tool: "send" });
+  assert.equal(scope(harness({ paid: true }).render("generate_image", {}))?.id, "approvalCard.always.paid");
+});
+
+function approvalCard(tokensOf: (source: string) => Array<Array<{ content: string }>> | null = () => null, react: object = {}) {
+  return loadWithStubs<{ onScreen: (card: unknown) => boolean; swallowKey: (event: unknown) => void; ApprovalCode: (props: unknown) => unknown }>(
+    new URL("../src/components/approval-card.tsx", import.meta.url), {
+      "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment", ...react }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": { useT: () => (id: string) => id },
+      "@/lib/review-text": reviewText, "@/lib/utils": { cn: () => "" }, "@/lib/markdown-plugins": { MAX_HIGHLIGHT_CHARS: 100 },
+      "@hugeicons/core-free-icons": {}, "@hugeicons/react": {},
+      "@/components/assistant-ui/code-fence-defer": { FenceTokenChunk: "Tokens" },
+      "@/components/assistant-ui/use-line-tokens": { useLineTokens: (source: string, language: string | null) => language && tokensOf(source) },
+    },
+  );
+}
+
+test("code is coloured only where the tokens spell what will run", () => {
+  const sources: string[] = [];
+  const { ApprovalCode } = approvalCard((source) => {
+    sources.push(source);
+    return source.split("\n").map((line) => [{ content: line.slice(0, 2) }, { content: line.slice(2).replace("b", "a") }]);
+  });
+  const rendered = (node: unknown): Node[] => descendants(node).flatMap((child) => typeof child.type === "function" ? rendered(child.type(child.props)) : [child]);
+  const coloured = (props: object) => rendered(ApprovalCode(props)).filter((node) => node.type === "Tokens").length;
+  assert.equal(coloured({ text: "ls\nrm a", language: "bash" }), 2);
+  assert.equal(coloured({ text: "ls\nrm b", language: "bash" }), 1);
+  assert.equal(coloured({ text: "- ls\n+ rm a", language: "bash", diff: true }), 2);
+  sources.length = 0;
+  coloured({ text: "- /* a\n- c\n+ a // \n\n+ d", language: "ts", diff: true });
+  assert.deepEqual(sources, ["/* a\nc", "a // ", "d"], "one side's open comment never colours the other");
+  assert.equal(coloured({ text: "x".repeat(101), language: "bash" }), 0);
+  const languages = [["terminal", { command: "ls" }], ["python", { code: "1" }], ["render_html", { code: "<p>" }], ["edit_file", { path: "a.ts", edits: [{ old_string: "a", new_string: "b" }] }], ["mcp__srv__get", { id: 1 }]] as const;
+  assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.language), ["bash", "python", "html", "ts", "json"]);
+  assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.actions !== null), [true, true, true, false, false]);
+});
+
+test("the card replaces the script above it, and exports the original text", () => {
+  const read = (path: string) => readFileSync(new URL(`../src/components/${path}`, import.meta.url), "utf8");
+  assert.match(read("assistant-ui/tool-ui-python.tsx"), /const scriptCell = code \? \(\s*<div className="[^"]*\[display:var\(--tool-details,block\)\]/);
+  const command = "echo \u202eabc\r\n";
+  const actions = descendants(harness().render("terminal", { command }).find((node) => node.type === "Details")?.props.actions);
+  assert.deepEqual(actions.filter((node) => node.type === "Copy" || node.type === "Download").map((node) => node.props), [{ text: command }, { code: command, name: "command.sh" }]);
+});
+
+test("Enter needs every line of the card and the whole Allow button uncovered", () => {
+  const { onScreen } = approvalCard();
+  const button = { getBoundingClientRect: () => ({ left: 920, top: 300, width: 70, height: 30 }), contains: (hit: unknown) => hit === button };
+  const card = {
+    querySelector: () => button,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000 }),
+    contains: (hit: unknown) => hit === card || hit === button,
+  };
+  let covered = (_x: number, _y: number) => false;
+  const before = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    visibilityState: "visible", hasFocus: () => true,
+    elementFromPoint: (x: number, y: number) => covered(x, y) ? null : x >= 920 && y >= 300 ? button : card,
+  } });
+  try {
+    assert.equal(onScreen(card), true);
+    covered = (_x, y) => y < 40;
+    assert.equal(onScreen(card), false, "the first line is out of view");
+    covered = (_x, y) => y > 140 && y < 170;
+    assert.equal(onScreen(card), false, "something covers the middle");
+    covered = (_x, y) => y > 326;
+    assert.equal(onScreen(card), false, "the button is cut off at the bottom");
+    for (const [from, to] of [[920, 940], [970, 990]] as const) {
+      covered = (x, y) => x > from && x < to && y > 290;
+      assert.equal(onScreen(card), false, "a toast covers one end of the button");
+    }
+  } finally {
+    if (before) Object.defineProperty(globalThis, "document", before); else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("after a deny by chord, only that chord is held back", () => {
+  const { swallowKey } = approvalCard();
+  const listeners = new Map<string, (event: unknown) => void>();
+  const removed: string[] = [];
+  const before = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    addEventListener: (type: string, run: (event: unknown) => void) => listeners.set(type, run), removeEventListener: (type: string) => removed.push(type),
+  } });
+  const press = (ctrlKey: boolean, repeat = false) => {
+    let stopped = false;
+    listeners.get("keydown")?.({ code: "KeyJ", ctrlKey, metaKey: false, altKey: false, shiftKey: false, repeat, preventDefault: () => { stopped = true; }, stopImmediatePropagation: () => {} });
+    return stopped;
+  };
+  try {
+    swallowKey({ code: "KeyJ", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
+    assert.deepEqual([press(true), press(false, true), press(false)], [true, true, false]);
+    assert.ok(removed.includes("keydown"), "typing ends it, so a held key repeats");
+  } finally {
+    if (before) Object.defineProperty(globalThis, "window", before); else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a sentence names a tool whole, however long", () => {
+  const name = `${"a".repeat(80)}_delete_${"b".repeat(80)}`;
+  const stubs = approvalCard() as unknown as { ForeignText: (props: unknown) => Node; ApprovalSentence: (props: unknown) => unknown };
+  const shown = descendants(stubs.ApprovalSentence({ id: "Allow {tool}?", values: { tool: name } })).find((node) => node.type === stubs.ForeignText);
+  assert.equal(stubs.ForeignText(shown?.props).props.children, name);
+});
+
+test("Enter waits for the card to stay uncovered the whole time", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let armedFor: unknown = null;
+  let covered = false;
+  const { useArmedApproval } = approvalCard(undefined, {
+    useState: () => [null, (value: unknown) => { armedFor = value; }], useEffect: (run: () => void) => run(), useCallback: (run: unknown) => run,
+  }) as unknown as { useArmedApproval: (card: unknown, request: string) => void };
+  const button = { getBoundingClientRect: () => ({ left: 0, top: 40, width: 70, height: 30 }), contains: () => !covered };
+  const card = { querySelector: () => button, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100 }), contains: () => !covered };
+  const target = { addEventListener: () => {}, removeEventListener: () => {} };
+  const globals = { window: target, IntersectionObserver: class { observe() {} disconnect() {} }, document: { ...target, visibilityState: "visible", hasFocus: () => true, elementFromPoint: () => ({}) } };
+  const before = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  try {
+    // Small steps: a timer set during a tick counts from its end.
+    const pass = (ms: number) => { for (let at = 0; at < ms; at += 50) t.mock.timers.tick(50); };
+    useArmedApproval({ current: card }, "call");
+    pass(100);
+    covered = true;
+    pass(600);
+    covered = false;
+    pass(700);
+    assert.equal(armedFor, null, "seen for less than the delay");
+    pass(400);
+    assert.equal(armedFor, "call");
+    covered = true;
+    pass(200);
+    covered = false;
+    pass(600);
+    assert.equal(armedFor, null, "covered later, it starts over");
+    pass(400);
+    assert.equal(armedFor, "call");
+  } finally {
+    for (const [key, value] of before) if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key);
+  }
 });

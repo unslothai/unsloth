@@ -3,12 +3,23 @@
 
 "use client";
 
+import {
+  ApprovalActions,
+  ApprovalCard,
+  ApprovalDetails,
+  ApprovalSentence,
+  ApprovalWarning,
+} from "@/components/approval-card";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/features/settings/stores/theme-store";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { openLink } from "@/lib/open-link";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
+import { isLookalikeHost, reviewInline } from "@/lib/review-text";
 import { cn } from "@/lib/utils";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useT } from "@/i18n";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type McpUiResource,
   callMcpUiTool,
@@ -20,7 +31,6 @@ import {
   RESIZE_FALLBACK,
   bridgeShim,
   cspFrameQuery,
-  forReview,
   newBridgeToken,
   toolApprovalScope,
   toolArgsForReview,
@@ -87,6 +97,7 @@ function frameSrc(csp: McpUiResource["ui"]["csp"] | null): string {
 export interface McpAppFrameProps {
   /** Never taken from the widget. */
   serverId: string;
+  serverName?: string;
   toolName: string;
   ui: McpUiEnvelope;
   argsText?: string;
@@ -97,7 +108,8 @@ export interface McpAppFrameProps {
 }
 
 export function McpAppFrame(props: McpAppFrameProps) {
-  const { serverId, toolName, ui, threadId, sessionId, className } = props;
+  const { serverId, serverName, toolName, ui, threadId, sessionId, className } = props;
+  const t = useT();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const { resolved: theme } = useTheme();
   const [resource, setResource] = useState<
@@ -109,6 +121,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const latest = useRef({ props, theme });
   latest.current = { props, theme };
   const pendingRef = useRef<PendingToolCall[]>([]);
+  const answered = useRef(0);
+  const scopeId = useId();
   const portRef = useRef<MessagePort | null>(null);
   const initializedRef = useRef(false);
 
@@ -443,6 +457,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     if (!asking) return;
     const rest = pendingRef.current.filter((call) => call !== asking);
     pendingRef.current = rest;
+    answered.current += 1;
     setPendingCalls(rest);
     if (allow && asking.link) openLink(asking.link);
     asking.decide(allow, always);
@@ -465,47 +480,52 @@ export function McpAppFrame(props: McpAppFrameProps) {
         )}
       />
       {asking ? (
-        <div
-          role="group"
-          aria-label="Tool request from this app"
-          className="mt-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-ui-12p5"
+        <ApprovalCard
+          // New buttons for each request, so a held Enter can't answer the next one.
+          key={answered.current}
+          icon={<HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={1.75} />}
+          context={reviewInline(serverName ?? serverId)}
+          aside={pendingCalls.length > 1 ? t("approvalCard.moreWaiting", { count: pendingCalls.length - 1 }) : null}
+          title={
+            <ApprovalSentence
+              id={asking.link ? "approvalCard.ask.link" : "approvalCard.ask.app"}
+              values={{ host: asking.link ? new URL(asking.link).host : "", tool: asking.name }}
+            />
+          }
         >
-          <div>
-            {asking.link ? "This app wants to open " : "This app wants to run "}
-            <span className="font-mono break-all">
-              {forReview(asking.name)}
-            </span>
-            {pendingCalls.length > 1
-              ? ` (+${pendingCalls.length - 1} more waiting)`
-              : ""}
-          </div>
-          {asking.argsPreview ? (
-            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all text-muted-foreground">
-              {asking.argsPreview}
-            </pre>
+          {asking.link || asking.argsPreview ? (
+            <ApprovalDetails text={asking.link ?? asking.argsPreview} language={asking.link ? null : "json"} />
           ) : null}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button size="xs" onClick={() => answer(true)}>
-              {asking.link ? "Open" : "Allow"}
-            </Button>
+          {asking.link && isLookalikeHost(new URL(asking.link).host) ? (
+            <ApprovalWarning>{t("approvalCard.lookalike")}</ApprovalWarning>
+          ) : null}
+          <ApprovalActions>
             {asking.link ? null : (
               <Button
-                size="xs"
+                size="sm"
                 variant="outline"
+                className="me-auto"
+                aria-describedby={scopeId}
                 onClick={() => answer(true, true)}
               >
-                Always allow
+                {t("networkRequest.always")}
               </Button>
             )}
-            <Button
-              size="xs"
-              variant="destructive"
-              onClick={() => answer(false)}
-            >
-              {asking.link ? "Cancel" : "Deny"}
-            </Button>
-          </div>
-        </div>
+            <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => answer(false)}>
+                {t("networkRequest.deny")}
+              </Button>
+              <Button size="sm" variant="dark" onClick={() => answer(true)}>
+                {t(asking.link ? "approvalCard.openLink" : "approvalCard.allowOnce")}
+              </Button>
+            </div>
+          </ApprovalActions>
+          {asking.link ? null : (
+            <p id={scopeId} className="text-ui-12 text-muted-foreground">
+              <ApprovalSentence id="approvalCard.always.widget" values={{ tool: asking.name }} />
+            </p>
+          )}
+        </ApprovalCard>
       ) : null}
     </>
   );

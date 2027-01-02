@@ -151,3 +151,9 @@ test("the card says what the server runs for the spellings models were trained o
     assert.equal(said(args), full, JSON.stringify(args));
   }
 });
+
+test("a screenshot of another display says which one", () => {
+  assert.deepEqual(describeComputerCall('{"action":"screenshot","display":2}'), ["Look at display 2"]);
+  assert.deepEqual(describeComputerCall('{"action":"screenshot","display":0}'), ["Look at display 1"], "the server clamps it");
+  assert.deepEqual(describeComputerCall('{"action":"screenshot"}'), ["Look at the screen"]);
+});

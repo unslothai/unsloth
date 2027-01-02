@@ -476,7 +476,7 @@ def layout_and_labels(page, server):
 
 
 def approval_and_stop(page, server):
-    for decision in ("Allow", "Deny"):
+    for decision, label in (("Allow", "Allow once"), ("Deny", "Deny")):
         run = start(
             page, server, f"Ask for permission to run Python for the {decision.lower()} test."
         )
@@ -493,7 +493,7 @@ def approval_and_stop(page, server):
             },
         )
         expect(status_row(page).get_by_text(raw, exact = True)).to_be_visible()
-        button = page.get_by_role("button", name = decision, exact = True)
+        button = page.get_by_role("button", name = label, exact = True)
         expect(button).to_be_visible()
         button.click()
         assert server.approvals.get(timeout = 10)["decision"] == decision.lower()

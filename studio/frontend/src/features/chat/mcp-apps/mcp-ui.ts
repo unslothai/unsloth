@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { forReview } from "../../../lib/review-text.ts";
+
+export { forReview };
+
 export interface McpUiEnvelope {
   resourceUri: string;
   content?: { type?: string; data?: string; [key: string]: unknown }[];
@@ -79,30 +83,13 @@ export function toolApprovalScope(
   return threadId ? `${session}:${threadId}` : session;
 }
 
-export const MAX_REVIEW_ARGS_CHARS = 20_000;
-
-const HIDDEN_CHARS = /[\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
-
-export function forReview(text: string): string {
-  return text.replace(HIDDEN_CHARS, (c) =>
-    Array.from(
-      { length: c.length },
-      (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`,
-    ).join(""),
-  );
-}
-
 export function toolArgsForReview(args: Record<string, unknown>): string {
   if (Object.keys(args).length === 0) return "";
-  let text: string;
   try {
-    text = forReview(JSON.stringify(args, null, 2));
+    return forReview(JSON.stringify(args, null, 2));
   } catch {
     return "(the arguments cannot be shown)";
   }
-  if (text.length <= MAX_REVIEW_ARGS_CHARS) return text;
-  const hidden = text.length - MAX_REVIEW_ARGS_CHARS;
-  return `${text.slice(0, MAX_REVIEW_ARGS_CHARS)}\n… ${hidden.toLocaleString()} more characters are sent but not shown`;
 }
 
 export function toolResultParams(
