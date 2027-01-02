@@ -60,17 +60,14 @@ def avail_mb():
     m = Mem(); m.l = ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return m.avail >> 20
 
 
-FILL = """import sys, time, ctypes
-B = []
-def av():
-    class M(ctypes.Structure): _fields_ = [("l", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in "abcdefg"]
-    m = M(); m.l = ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return m.b >> 20
+FILL = """import sys, time, random
+n = int(sys.argv[1]); B = []
 try:
-    while av() > 250: B.append(bytearray(b"\\1" * (64 << 20)))
+    for _ in range(n // 64): B.append(bytearray(b"\\1" * (64 << 20)))
 except MemoryError: pass
-print("FULL", len(B) * 64, av(), flush = True)
+print("TOOK", len(B) * 64, flush = True)
 while True:
-    for b in B:
+    for b in random.sample(B, len(B)):
         for i in range(0, len(b), 4096): b[i] = (b[i] + 1) & 255
 """
 
@@ -94,11 +91,11 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
     real = sync.SyncStream.read
     try:
         if full:
-            hog = subprocess.Popen([sys.executable, "-c", FILL], stdout = subprocess.PIPE, text = True)
-            first = hog.stdout.readline().strip(); lines.append(first)
+            hog = [subprocess.Popen([sys.executable, "-c", FILL, str(full // 4)], stdout = subprocess.PIPE, text = True) for _ in range(4)]
+            lines.append(" ".join(g.stdout.readline().strip() for g in hog) + f" free {avail_mb()}")
             h = ctypes.windll.kernel32.OpenProcess(0x1F0FFF, False, p.pid); ctypes.windll.psapi.EmptyWorkingSet(ctypes.c_void_p(h)); time.sleep(3)
         for _ in range(40):
-            try: srv._client.get(f"{srv.base_url}/job", timeout = 5); break
+            try: srv._client.get(f"{srv.base_url}/job", timeout = 30); break
             except httpx.TransportError: time.sleep(.2)
         if rate:
             def slow(self, max_bytes, timeout = None):
@@ -117,16 +114,19 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
         time.sleep(.3); ROWS[-1] += f" {[l for l in lines if 'SEN' in l]}"
     finally:
         sync.SyncStream.read = real
-        if hog: hog.kill()
+        for g in hog or []: g.kill(); g.wait()
         p.kill()
 
 
 def test_probe(tmp_path):
     exe = "engine"
     ROWS.append(f"RAM free {avail_mb()} MB")
-    todo = [("fast", 180, "old"), ("fast", 400, "old"), ("20 MB/s", 180, "old", 20), ("20 MB/s", 180, "piece", 20), ("20 MB/s", 180, "timeout", 20), ("fast", 400, "piece"), ("fast", 400, "timeout")]
+    free = avail_mb(); todo = [("fast", 180, "old")]
     if WIN:
-        todo += [("RAM full", 180, "old", 0, 0, True), ("RAM full", 180, "piece", 0, 0, True), ("RAM locked", 400, "old", 0, max(0, avail_mb() - 1500)), ("RAM locked", 400, "piece", 0, max(0, avail_mb() - 1500))]
+        for extra in (500, 3000, 6000):
+            for mode in ("old", "piece", "timeout"): todo.append((f"RAM asked for: free {extra:+d}", 180, mode, 0, 0, free + extra))
+        for left in (600, 300, 100):
+            for mode in ("old", "piece"): todo.append((f"RAM locked, {left} left", 400, mode, 0, max(256, free - 420 - left)))
     for c in todo:
         try: one(exe, *c)
         except Exception as exc:  # noqa: BLE001
