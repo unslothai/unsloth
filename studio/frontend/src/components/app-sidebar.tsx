@@ -96,7 +96,7 @@ import { useCreateView, useOnlyFavorites } from "@/features/create/create-store"
 import { cn } from "@/lib/utils";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
-import { inDesktopApp, isTauri } from "@/lib/api-base";
+import { inDesktopApp, isChatWindow, isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallBringsVideo, useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
@@ -4756,7 +4756,8 @@ export function AppSidebar() {
     void navigate({ to: "/login" });
   }
 
-  useShortcut("logOut", () => void signOut());
+  // A chat window cannot leave the sign-out marker, so the next launch would sign back in.
+  useShortcut("logOut", () => void signOut(), { enabled: !isChatWindow });
 
   /** Filing a pinned chat takes its pin, else Pinned keeps drawing it. */
   function fileChatsInSection(chatIds: string[], sectionId: string | null) {
@@ -7397,10 +7398,12 @@ export function AppSidebar() {
                   </DropdownMenuItem>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-              <DropdownMenuItem onSelect={() => void signOut()}>
-                <HugeiconsIcon icon={Logout05Icon} strokeWidth={1.75} className="size-icon" />
-                <span>{t("shell.navigation.logOut")}</span>
-              </DropdownMenuItem>
+              {!isChatWindow && (
+                <DropdownMenuItem onSelect={() => void signOut()}>
+                  <HugeiconsIcon icon={Logout05Icon} strokeWidth={1.75} className="size-icon" />
+                  <span>{t("shell.navigation.logOut")}</span>
+                </DropdownMenuItem>
+              )}
               {!inDesktopApp && (
                 <DropdownMenuItem onSelect={() => setShutdownOpen(true)}>
                   <HugeiconsIcon icon={PowerIcon} strokeWidth={1.75} className="size-icon" />
