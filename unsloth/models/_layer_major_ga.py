@@ -1803,7 +1803,8 @@ def patch_layer_major_gradient_accumulation(Trainer):
         ):
             ok = _trainer_ok(self) and _instance_overrides(self) is None
             # Each batch has its own noise level, and a window mixes their forwards.
-            ok = ok and not any(_NOISE_WIDTH_KEY in sample for sample in samples)
+            if ok and getattr(self.args, "neftune_noise_alpha", None):
+                ok = not any(_NOISE_WIDTH_KEY in sample for sample in samples)
             if _world_size() > 1:
                 # Every rank stashes or none does, or some ranks would wait forever in the window agreement.
                 agreed = _all_ranks_agree(ok, None, _collective_device(None))

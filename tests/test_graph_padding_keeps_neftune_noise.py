@@ -16,7 +16,7 @@ try:
     from unsloth.models._utils import _install_bucket_dataloader_hook
 except ImportError:
     pytest.skip(
-        reason = "unsloth cannot import on this host (no supported accelerator)",
+        reason = "unsloth cannot import on this host: it has no supported accelerator",
         allow_module_level = True,
     )
 
@@ -92,7 +92,10 @@ def _train(
     )
     trainer.train()
     assert getattr(embeddings, "neftune_noise_alpha", None) is None
-    return seen
+    steps = list(seen)
+    for batch in trainer.get_train_dataloader():  # a loop of the user's own, which no step cleans
+        assert blocks.NOISE_WIDTH_KEY not in batch
+    return steps
 
 
 def _pad(features, **kwargs):
@@ -169,6 +172,21 @@ def test_a_failed_step_restores_alpha(on_trainer):
     with pytest.raises(RuntimeError, match = "boom"):
         trainer.training_step(None, inputs)
     assert trainer.alpha == 10.0 and embeddings.neftune_noise_alpha == 5.0
+
+
+def test_a_second_train_leaves_later_wrappers_on_top():
+    """auto_fit._drop_previous finds the wrapper of an old optimizer only there."""
+
+    class Trainer:
+        def training_step(self, model, inputs):
+            return None
+
+    trainer = Trainer()
+    blocks._keep_noise_of_rows(trainer)
+    before = trainer.training_step
+    later = trainer.training_step = lambda *args: before(*args)
+    blocks._keep_noise_of_rows(trainer)
+    assert trainer.training_step is later
 
 
 def test_layer_major_windows_leave_these_batches_alone():

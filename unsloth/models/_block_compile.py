@@ -1598,11 +1598,20 @@ def _keep_noise_of_rows(trainer):
     owner = next(c for c in type(trainer).__mro__ if "training_step" in vars(c))
     if not getattr(owner.training_step, "_unsloth_keeps_noise", False):
         owner.training_step = _with_noise_of_rows(owner.training_step)
-    # One set on the trainer before now (run_report, tp_native) still calls the method as it was.
+    # One set on the trainer before now (run_report, tp_native) still calls the method as it was. Later ones call
+    # this one, and auto_fit._drop_previous must find its own on top.
     own = vars(trainer).get("training_step")
-    if own is not None and not getattr(own, "_unsloth_keeps_noise", False):
+    if own is not None and not vars(trainer).get("_unsloth_noise_kept"):
         step = _with_noise_of_rows(lambda self, *args, **kwargs: own(*args, **kwargs))
         trainer.training_step = types.MethodType(step, trainer)
+    trainer._unsloth_noise_kept = True
+
+
+def _adds_noise_now(trainer):
+    """Only inside train(): Unsloth's trainers set alpha at init, and the hook handle outlives the hook."""
+    return hasattr(trainer, "neftune_hook_handle") and (
+        getattr(trainer.model.get_input_embeddings(), "neftune_noise_alpha", None) is not None
+    )
 
 
 class _BucketCollator:
@@ -1641,13 +1650,13 @@ class _BucketCollator:
             is True,
             ignore_index = ignore_index,
         )
-        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads. train() sets the hook
-        # handle, and only its steps take this key out again.
+        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads. Only the steps of train()
+        # take this key out again.
         if (
             self._noise
             and padded is not batch
             and padded.get("packed_seq_lengths") is None
-            and hasattr(trainer, "neftune_hook_handle")
+            and _adds_noise_now(trainer)
         ):
             ids = batch["input_ids"]
             padded[NOISE_WIDTH_KEY] = ids.new_empty((0, ids.shape[1]))
