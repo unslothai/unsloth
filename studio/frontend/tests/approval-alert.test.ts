@@ -16,6 +16,7 @@ import { readSrc } from "./helpers/kit.ts";
 register("./helpers/notification-resolver.mjs", import.meta.url);
 
 const WAITING = new URL("../src/features/chat/utils/approval-waiting.ts", import.meta.url).href;
+const ALERT = new URL("../src/features/chat/utils/approval-alert.ts", import.meta.url).href;
 const CHIME = new URL("../src/features/chat/utils/approval-chime.ts", import.meta.url).href;
 const TRANSITION = new URL("../src/lib/account-transition.ts", import.meta.url).href;
 const NATIVE = new URL("../src/lib/native-notifications.ts", import.meta.url).href;
@@ -380,6 +381,25 @@ test("a call answered while the audio wakes plays nothing, and one still waiting
     assert.equal(audio.notes, notes);
     waiting.syncApprovalWaiting({});
   }
+});
+
+test("switching an alert off while it is on its way stops it", async () => {
+  const { store, control, audio } = await load({ notify: true, chime: true });
+  const { alertApprovalNeeded } = await import(`${ALERT}?bust=${generation}`);
+  const alert = () => alertApprovalNeeded(() => true, () => true);
+  const unblock = blockPlayback(audio);
+  alert();
+  store.useChatPreferencesStore.setState({ notifyWhenApprovalNeeded: false, chimeWhenApprovalNeeded: false });
+  unblock();
+  await until(() => audio.notes > 0 || control.sent.length > 0, true);
+  assert.equal(audio.notes, 0);
+  assert.equal(control.sent.length, 0);
+  // Left on, the same alert goes through.
+  store.useChatPreferencesStore.setState({ notifyWhenApprovalNeeded: true, chimeWhenApprovalNeeded: true });
+  alert();
+  await until(() => audio.notes === 2 && control.sent.length === 1);
+  assert.equal(audio.notes, 2);
+  assert.equal(control.sent.length, 1);
 });
 
 test("a native notification no longer wanted once it could be sent is not sent", async () => {
