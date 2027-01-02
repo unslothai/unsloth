@@ -389,7 +389,9 @@ def test_cuda_selection_uses_visibility_and_removes_environment_placement(tmp_pa
 
 
 def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch):
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
+        monkeypatch.delenv(var, raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: False))
     backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 10000, 16000), (1, 8000, 16000)])
     backend._select_gpus = lambda *a, **kw: ([0], False)
     backend._installed_ggml_backends = lambda binary: {"cuda", "cpu"}
