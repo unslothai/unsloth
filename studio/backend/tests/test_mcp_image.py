@@ -487,8 +487,9 @@ def test_retrieval_queries_ignore_the_note():
             "Compare the winter lighting and shadow angles across all northern mountain photos."
         ),
     }
-    assert turn_record.request_text([prior, {"role": "assistant", "content": "ok"}, *noted]) == (
-        prior["content"]
+    assert (
+        turn_record.request_text([prior, {"role": "assistant", "content": "ok"}, *noted])
+        == (prior["content"])
     )
     parts = note_attached_image(
         [
