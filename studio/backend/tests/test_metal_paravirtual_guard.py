@@ -794,14 +794,20 @@ def test_the_hf_diffusion_refusal_also_lands_above_the_teardown():
     assert "or _pv_diffusion_unpinnable" in src[: src.index("_preflight_is_diffusion =")]
 
 
-def test_the_crash_replay_keeps_the_extras_the_caller_still_sends():
+@pytest.mark.parametrize(
+    "gpu_ids, kept",
+    [
+        (None, ["--spec-type", "draft-mtp", "--device", "CUDA0", "--top-k", "5"]),
+        ((0,), ["--spec-type", "draft-mtp", "--top-k", "5"]),
+    ],
+)
+def test_the_crash_replay_keeps_the_extras_the_caller_still_sends(gpu_ids, kept):
     """Comparators must see the caller's original extras, or the crashed MTP setup reloads."""
-    src = inspect.getsource(llama_cpp.LlamaCppBackend._maybe_recover_from_mtp_crash)
-    load_at = src.index("self.load_model(fallback)")
-    restore_at = src.index('restored["_requested_extra_args"] = (')
-    assert load_at < restore_at
-    assert "if fallback_extra_args is not snapshot.extra_args:" in src
-    assert "self._strip_device_extra_args(_ea)" in src
+    extras = ("--spec-type", "draft-mtp", "--device", "CUDA0", "--top-k", "5")
+    asked = llama_cpp.GgufLoadIntent(model_identifier = "m", extra_args = extras, gpu_ids = gpu_ids)
+    fallback, restored = llama_cpp.LlamaCppBackend()._reload_without_drafter(asked)
+    assert fallback.extra_args == ("--device", "CUDA0", "--top-k", "5")
+    assert restored["_requested_extra_args"] == kept
 
 
 def test_a_pinnable_drafter_survives_on_the_same_hardware():
