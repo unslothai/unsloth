@@ -1329,7 +1329,6 @@ def _second_file_refusal(
     *,
     lora: bool = False,
 ) -> Optional[str]:
-    """The second file is chosen by its name, so its header has to agree before anything is downloaded."""
     if getattr(fam, "name", None) != IDEOGRAM4_FAMILY_NAME or not picked:
         return None
     is_local = _is_local_path(repo_id)
@@ -1391,7 +1390,6 @@ def _ideogram_from_single_file(transformer_cls: Any, path: Any, kwargs: dict) ->
         if "meta tensor" not in str(exc):
             raise
         raise ValueError(absent) from exc
-    # Ahead of the init buffers, which a plain file leaves on meta too.
     if str(path).lower().endswith(".gguf") and any(p.is_meta for p in model.parameters()):
         raise ValueError(absent)
     return model
@@ -20182,7 +20180,6 @@ class DiffusionBackend:
         check_cancelled()
         load, more = load_ideogram46_pipeline, {}
         if fam.name == IDEOGRAM4_FAMILY_NAME:
-            # No second file: the repository's own fp8 one, at the stored size the memory plan counts.
             load = load_ideogram4_pipeline
             more = {
                 "unconditional_transformer": second,
@@ -27750,7 +27747,6 @@ def _resolve_base_repo(
     if not base:
         tag = _hf_base_model(repo_id, hf_token)
         if tag and _names_another_ideogram(fam, tag):
-            # A card naming the other version would lend its VAE, which normalises pictures differently.
             tag = ""
         if tag and _is_trusted_diffusion_repo(tag):
             base = canonical_base(tag)

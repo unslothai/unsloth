@@ -259,7 +259,6 @@ def _draw(folder, **load):
     try:
         pipe, status = backend._state.pipe, backend.status()
         for dit in (pipe.transformer, pipe.unconditional_transformer):
-            # The checkpoint was trained with the bf16-rounded table.
             exact = type(dit).from_config(dit.config).rotary_emb.inv_freq
             assert torch.equal(
                 dit.rotary_emb.inv_freq.cpu().float(), exact.to(torch.bfloat16).float()
@@ -403,7 +402,6 @@ def test_the_memory_plan_counts_both_models(tmp_path, monkeypatch):
 
     model, companion = planned()
     assert model == pytest.approx(2 * mib, abs = 4) and not companion
-    # Its encoder is stored as fp8 and widened at load: 16.3 GB, whatever the file's size.
     encoder = base / "text_encoder" / "model.safetensors"
     encoder.parent.mkdir()
     save_file(
@@ -455,7 +453,6 @@ def test_unconditional_file_for_guards_self_and_prefers_same_folder(tmp_path):
         == uncond.resolve()
     )
 
-    # Exact or closer-size companion under root_dir beats a wrong-quant fallback in cond/.
     wrong_sibling = cond.parent / "ideogram4_unconditional-Q8_0.gguf"
     wrong_sibling.write_bytes(b"x" * 100)
     assert (

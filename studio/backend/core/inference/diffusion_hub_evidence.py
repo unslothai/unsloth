@@ -143,7 +143,7 @@ def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional
         raise OSError("GGUF header unavailable")
     tensors = _gguf_header_tensors(raw)
     if tensors is None:
-        import gguf  # noqa: F401 - missing package fails open instead of marking the header corrupt
+        import gguf  # noqa: F401 - a missing package must not mark the header corrupt
         raise ValueError("no complete GGUF tensor table in the header read")
     shapes = {str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors}
     return _dit_family(classify_tensors(shapes))
@@ -198,7 +198,7 @@ def prefetch_for_pick(
             family = read_hub_gguf_family(repo_id, filename, hf_token)
         else:
             family = read_hub_checkpoint_family(repo_id, filename, hf_token)
-    except Exception as exc:  # noqa: BLE001 - evidence is best effort; validation and the load still decide
+    except Exception as exc:  # noqa: BLE001
         if unread_version and (
             isinstance(exc, (ValueError, struct.error))
             or type(exc).__name__ in _HEADER_PARSE_ERROR_NAMES
