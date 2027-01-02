@@ -2310,6 +2310,9 @@ class _InferenceRuntimeFields(BaseModel):
             "select DSpark in Settings to force it. Qwen3.8-Flash-Next likewise drops "
             "its separate MTP drafter when its experts spill below the resident-share "
             "floor; select MTP in Settings to force it. "
+            "'drafter_off_card' -> the drafter was chosen in Settings, but at this context the model is "
+            "whole on the card only without it, and layers on the processor cost more than drafts win "
+            "(spec_fallback_context: the longest context that holds both, None if none is known). "
             "'mla_mtp_disabled' -> "
             "an Auto-mode policy downgrade: the model is MLA (GLM-5.2 et al.) "
             "whose llama.cpp MTP path runs slower than no speculation, so Auto "
@@ -2338,6 +2341,10 @@ class _InferenceRuntimeFields(BaseModel):
             "unbuildable drafter. "
             "None when the requested strategy engaged or was not requested."
         ),
+    )
+    spec_fallback_context: Optional[int] = Field(
+        None,
+        description = "With 'drafter_off_card': the longest context that holds the model and its drafter, if any.",
     )
     tensor_parallel: bool = Field(
         False,

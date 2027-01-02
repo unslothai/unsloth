@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import argparse
 import fnmatch
 import gc
@@ -3342,6 +3343,27 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     intent = RI._resolve_gguf_load_intent(
         config, request, **{k: v for k, v in kw.items() if k in sig}
     )
+    if prof.get("from_hub"):
+        # A model picked by its Hub name: the load finds the files, the request names none of them.
+        found = intent
+        for name, path in {
+            "_verified_cached_gguf": found.gguf_path,
+            "_download_mmproj": found.mmproj_path,
+            "_download_mtp": found.mtp_draft_path,
+            "_download_dspark": found.dspark_draft_path,
+            "_download_dflash": found.dflash_draft_path,
+            "_download_companion_gguf": None,
+        }.items():
+            setattr(B, name, lambda self, *x, _path = path, **k: _path)
+        intent = dataclasses.replace(
+            intent,
+            hf_repo = "org/model",
+            gguf_path = None,
+            mmproj_path = None,
+            mtp_draft_path = None,
+            dspark_draft_path = None,
+            dflash_draft_path = None,
+        )
     fetches = []
     _wants = B._auto_dflash_only_drafter_resident
 

@@ -9007,6 +9007,10 @@ export const tr = {
         "MTP açıkken bu modelin bir bölümünün CPU'da çalışması gerekirdi; orada MTP'nin ek durumu, taslak üretiminin kazandırdığından daha pahalıya gelir. Bu yüzden Otomatik, bu yüklemede MTP'yi kapattı. Geri almak için GPU'da tüm katmanlara yer açın veya zorlamak için Ayarlar'da MTP'yi seçin.",
       drafterNoVram:
         "VRAM'de bu modelin ve bağlamının yanında {drafter} taslakçısı için yer yok. Bu yüzden Otomatik, bağlam pencerenizi korudu ve bu yüklemede {drafter} özelliğini kapattı. Daha küçük bir bağlamla zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
+      drafterOffCard:
+        "{drafter} taslak modeli kapalı: {tokens} token bağlamla modelin yanında karta sığmıyor ve yazma onsuz olduğundan daha yavaş olurdu. {limit} tokene kadar ikisi de sığar.",
+      drafterOffCardNoLimit:
+        "{drafter} taslak modeli kapalı: {tokens} token bağlamla modelin yanında karta sığmıyor ve yazma onsuz olduğundan daha yavaş olurdu.",
       drafterMoeSpill:
         "Bu modelin uzmanlarının (expert) bir bölümü zaten sistem RAM'inden çalışıyor; {drafter} taslakçısının VRAM kullanımı daha fazlasını oraya taşır ve kod çözmeyi taslakçısız duruma göre yavaşlatır. Otomatik, bu yüklemede {drafter} özelliğini kapattı. Zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
       runtimeError:

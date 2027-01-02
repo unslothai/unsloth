@@ -585,6 +585,7 @@ export function applyActiveModelStatusToStore(
     loadedIsDiffusion: status.is_diffusion ?? false,
     activeModelIsLocal: status.is_local_model ?? false,
     specFallbackReason: shownSpecFallbackReason(status),
+    specFallbackContext: status.spec_fallback_context ?? null,
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     loadedVisionNeedsGpu: status.vision_needs_gpu ?? false,
     loadedPlacement: loadedPlacementFrom(status),

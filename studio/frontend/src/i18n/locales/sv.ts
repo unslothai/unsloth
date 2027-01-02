@@ -8855,6 +8855,10 @@ export const sv = {
         "Med MTP på skulle en del av modellen behöva köras på CPU:n, där MTP:s extra tillstånd kostar mer än vad utkasten ger tillbaka, så Auto stängde av det för den här inläsningen. Ge GPU:n plats för alla lager för att få tillbaka det, eller välj MTP i Inställningar för att tvinga fram det.",
       drafterNoVram:
         "VRAM har inte plats för {drafter}-draftern bredvid modellen och dess kontext, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
+      drafterOffCard:
+        "Utkastmodellen {drafter} är avstängd: med en kontext på {tokens} token får den inte plats på kortet bredvid modellen, och skrivandet skulle gå långsammare än utan den. Upp till {limit} token får båda plats.",
+      drafterOffCardNoLimit:
+        "Utkastmodellen {drafter} är avstängd: med en kontext på {tokens} token får den inte plats på kortet bredvid modellen, och skrivandet skulle gå långsammare än utan den.",
       drafterMoeSpill:
         "En del av modellens experter körs redan från systemets RAM, och {drafter}-drafterns VRAM skulle flytta dit ännu fler, vilket gör avkodningen långsammare än utan den. Auto stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det.",
       runtimeError:

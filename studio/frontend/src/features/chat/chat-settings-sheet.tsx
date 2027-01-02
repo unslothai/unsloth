@@ -315,11 +315,15 @@ function specFallbackMessage({
   drafter,
   isLocalGguf,
   updateAvailable,
+  contextTokens,
+  drafterContextTokens,
 }: {
   reason: string;
   drafter: "MTP" | "DSpark" | "DFlash" | "ngram-mod";
   isLocalGguf: boolean;
   updateAvailable: boolean;
+  contextTokens: number | null;
+  drafterContextTokens: number | null;
 }): string {
   switch (reason) {
     case "mla_mtp_disabled":
@@ -330,6 +334,18 @@ function specFallbackMessage({
     case "drafter_no_vram":
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
       return translate("runSettings.specFallback.drafterNoVram", { drafter });
+    case "drafter_off_card":
+      if (!drafterContextTokens) {
+        return translate("runSettings.specFallback.drafterOffCardNoLimit", {
+          drafter,
+          tokens: (contextTokens ?? 0).toLocaleString(),
+        });
+      }
+      return translate("runSettings.specFallback.drafterOffCard", {
+        drafter,
+        tokens: (contextTokens ?? 0).toLocaleString(),
+        limit: drafterContextTokens.toLocaleString(),
+      });
     case "drafter_moe_spill":
       return translate("runSettings.specFallback.drafterMoeSpill", { drafter });
     case "mtp_head_no_room":
@@ -552,6 +568,7 @@ export function ChatSettingsPanel({
   const nUbatch = useChatRuntimeStore((s) => s.nUbatch);
   const speculativeType = useChatRuntimeStore((s) => s.speculativeType);
   const specFallbackReason = useChatRuntimeStore((s) => s.specFallbackReason);
+  const specFallbackContext = useChatRuntimeStore((s) => s.specFallbackContext);
   const specDrafterKind = useChatRuntimeStore((s) => s.specDrafterKind);
   const loadedSpeculativeType = useChatRuntimeStore(
     (s) => s.loadedSpeculativeType,
@@ -1188,6 +1205,8 @@ export function ChatSettingsPanel({
                       drafter: speculativeDrafterLabel,
                       isLocalGguf,
                       updateAvailable: Boolean(llamaUpdateStatus?.llama.update_available),
+                      contextTokens: loadedContextLength,
+                      drafterContextTokens: specFallbackContext,
                     })}
                   </p>
                   {mtpUpdatable && llamaUpdateStatus?.llama.update_available && (

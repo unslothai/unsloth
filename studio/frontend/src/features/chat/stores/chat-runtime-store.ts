@@ -3786,6 +3786,7 @@ type ChatRuntimeStore = {
   speculativeType: string | null;
   loadedSpeculativeType: string | null;
   specFallbackReason: string | null;
+  specFallbackContext: number | null;
   mmprojFallbackReason: MmprojFallbackReason | null;
   loadedPlacement: LoadedPlacement | null;
   specDrafterKind: string | null;
@@ -5915,6 +5916,7 @@ function unloadedModelState() {
     speculativeType: readPersistedSpeculativeType(),
     loadedSpeculativeType: null,
     specFallbackReason: null,
+    specFallbackContext: null,
     mmprojFallbackReason: null,
     loadedPlacement: null,
     specDrafterKind: null,
@@ -6935,6 +6937,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
               contextUsageByThreadId: {},
               activeModelIsLocal: false,
               specFallbackReason: null,
+              specFallbackContext: null,
               mmprojFallbackReason: null,
               loadedVisionNeedsGpu: false,
               loadedPlacement: null,
