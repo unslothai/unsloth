@@ -22,6 +22,7 @@ const MAX_UNLOCK_DELAY_MS = 500;
 
 let audio: AudioContext | null = null;
 let chimes = 0;
+let pendingWakes = 0;
 let unlocked = false;
 
 type AudioContextConstructor = new () => AudioContext;
@@ -51,7 +52,6 @@ async function playChime(notes: Notes, stillWanted: () => boolean): Promise<void
   try {
     audio ??= new Context();
     const context = audio;
-    const chime = ++chimes;
     // Suspended after each chime so an idle context does not keep the audio device awake.
     // WebKit also reports "interrupted" while a call or another app holds the audio.
     if (context.state !== "running") {
@@ -59,17 +59,24 @@ async function playChime(notes: Notes, stillWanted: () => boolean): Promise<void
       // frozen meanwhile, so scheduling now would replay every missed chime.
       const ownSuspend = unlocked && context.state === "suspended";
       const requestedAt = Date.now();
-      await context.resume();
-      if (chime !== chimes) return;
+      const beforeWake = chimes;
+      pendingWakes++;
+      try {
+        await context.resume();
+      } finally {
+        pendingWakes--;
+      }
       // Once unlocked, waking the device after our own suspend can be slow
       // (especially on WebKit) even when autoplay is allowed.
       const late = !ownSuspend && Date.now() - requestedAt > MAX_UNLOCK_DELAY_MS;
       if (late || !stillWanted()) {
-        await context.suspend();
+        // Another request may still be waking or have started playing.
+        if (pendingWakes === 0 && beforeWake === chimes) await context.suspend();
         return;
       }
     }
     unlocked = true;
+    const chime = ++chimes;
     const start = context.currentTime + 0.01;
     let last: OscillatorNode | null = null;
     for (const [frequency, offset] of notes) {

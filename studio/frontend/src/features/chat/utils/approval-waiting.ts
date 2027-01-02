@@ -123,21 +123,30 @@ function publish(now: number): void {
   }
 }
 
+// Turning an alert off cancels pending deliveries, even if it is switched back
+// on before the module loads, the audio wakes, or the native send completes.
+let chimeVersion = 0;
+let notificationVersion = 0;
+useChatPreferencesStore.subscribe((next, previous) => {
+  if (next.chimeWhenApprovalNeeded !== previous.chimeWhenApprovalNeeded) chimeVersion++;
+  if (next.notifyWhenApprovalNeeded !== previous.notifyWhenApprovalNeeded) notificationVersion++;
+});
+
 // The chime and the system notification are opt in (Settings > Chat). Their module, with its
 // strings, loads only once one is on and a call settles.
 function alertApprovalNeeded(keys: readonly string[]): void {
   const { chimeWhenApprovalNeeded, notifyWhenApprovalNeeded } =
     useChatPreferencesStore.getState();
-  if (
-    !chimeWhenApprovalNeeded &&
-    !(notifyWhenApprovalNeeded && windowIsInBackground())
-  ) {
-    return;
-  }
+  const chime = chimeWhenApprovalNeeded ? chimeVersion : null;
+  const notify = notifyWhenApprovalNeeded && windowIsInBackground() ? notificationVersion : null;
+  if (chime === null && notify === null) return;
+  const stillWaiting = () => keys.some((key) => settled.has(key));
   void import("./approval-alert.ts")
     .then((alert) => {
-      // This load, waking the audio and the native send can all be slow: each asks again.
-      alert.alertApprovalNeeded(() => keys.some((key) => settled.has(key)), windowIsInBackground);
+      alert.alertApprovalNeeded(
+        () => chime === chimeVersion && stillWaiting(),
+        () => notify === notificationVersion && stillWaiting() && windowIsInBackground(),
+      );
     })
     .catch(() => undefined);
 }
