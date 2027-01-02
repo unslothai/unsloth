@@ -294,7 +294,6 @@ ALLOWED_QUANTS = {
     "q5_1": "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s": "Uses Q5_K for all tensors",
     "q6_k": "Uses Q6_K for all tensors",
-    "q3_k_xs": "3-bit extra small quantization",
 }
 
 # IQ quants need an importance matrix; llama.cpp refuses them without one, so they are only accepted when imatrix_file=... is supplied.

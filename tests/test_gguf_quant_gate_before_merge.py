@@ -60,6 +60,7 @@ def _calls(func_name):
         ("q4km", None, "not supported"),
         ("q4_k_m ", None, "not supported"),
         (["q4_k_m", "q8km"], None, "not supported"),
+        ("q3_k_xs", None, "not supported"),
         ("iq2_xxs", None, "importance matrix"),
         ("IQ2_XXS", False, "importance matrix"),
         (["q4_k_m", "iq4_xs"], None, "importance matrix"),

@@ -22,7 +22,7 @@ def _is_apple_silicon() -> bool:
 GGUF_QUANTS = [
     "not_quantized", "fast_quantized", "quantized", "f32", "bf16", "f16", "q8_0", "q4_k_m",
     "q5_k_m", "q2_k", "q2_k_l", "q3_k_l", "q3_k_m", "q3_k_s", "q4_0", "q4_1", "q4_k_s", "q4_k",
-    "q5_k", "q5_0", "q5_1", "q5_k_s", "q6_k", "q3_k_xs",
+    "q5_k", "q5_0", "q5_1", "q5_k_s", "q6_k",
 ]  # fmt: skip
 GGUF_IMATRIX_QUANTS = [
     "iq1_s", "iq1_m", "iq2_xxs", "iq2_xs", "iq2_s", "iq2_m", "iq3_xxs", "iq3_s", "iq3_m",
