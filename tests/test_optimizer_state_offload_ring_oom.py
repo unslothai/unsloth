@@ -25,6 +25,11 @@ def _load(name, tag):
     return module
 
 
+@pytest.fixture(autouse = True)
+def _room_to_pin(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
+
+
 def _module(ring_fails):
     module = _load("state_offload.py", "_unsloth_state_offload_ring_oom")
     if ring_fails:

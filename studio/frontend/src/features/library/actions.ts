@@ -270,9 +270,9 @@ export const openLibraryImage = (
   current?: () => boolean,
 ) => openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use, current);
 
-export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?: string): Promise<void> {
+export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?: string, references?: string[]): Promise<void> {
   return openImage(read, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, undefined, undefined, prompt);
+    useImageEditHandoffStore.getState().offer(dataUrl, undefined, undefined, prompt, references);
     void navigate({ to: "/images" });
   });
 }
@@ -280,9 +280,9 @@ export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?
 export const galleryIdOf = (item: LibraryItem): string | undefined =>
   item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
 
-export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool, prompt?: string): Promise<void> {
+export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool, prompt?: string, references?: string[]): Promise<void> {
   return openLibraryImage(item, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool, prompt);
+    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool, prompt, references);
     void navigate({ to: "/images" });
   });
 }

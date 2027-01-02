@@ -727,7 +727,9 @@ def set_rng_state(saved):
 
 def redoable(model, kwargs, graphed):
     """Eager calls are redone only when int8 GGUF LoRA codes are held, which the redo can free."""
-    return replayable(kwargs) and (graphed or G._holds_gguf_int8_codes(model))
+    return (
+        not G.MORE_ROOM[0] and replayable(kwargs) and (graphed or G._holds_gguf_int8_codes(model))
+    )
 
 
 def redo_eagerly(model, graphed = True):

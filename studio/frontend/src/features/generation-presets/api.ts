@@ -53,9 +53,11 @@ export async function upsertMediaGenerationPreset<Params>(
   kind: MediaGenerationKind,
   preset: MediaGenerationPreset<Params>,
   copy = false,
+  createOnly = false,
 ) {
+  const query = copy ? "?copy=true" : createOnly ? "?create_only=true" : "";
   return parseResponse<{ saved: boolean; name?: string }>(
-    await authFetch(`/api/settings/generation-presets/${kind}/custom${copy ? "?copy=true" : ""}`, {
+    await authFetch(`/api/settings/generation-presets/${kind}/custom${query}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(preset),

@@ -84,6 +84,7 @@ export function useEditGeneration({
   const [expiredSourceId, setExpiredSourceId] = useState<string | null>(null);
 
   const transcriber = useReferenceTranscribe({
+    purpose: "edit",
     sttRepo,
     onText: (next, from) => {
       const store = useAudioEditStore.getState();

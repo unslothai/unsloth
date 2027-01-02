@@ -829,6 +829,11 @@ export function ExportPage() {
   ]);
   const imatrixPath =
     customImatrix.sourceKey === imatrixSourceKey ? customImatrix.path : "";
+  const ggufAsLora =
+    exportMethod === "gguf" &&
+    ggufTarget === "lora" &&
+    effectiveIsAdapter &&
+    !isMacHost;
   const defaultSaveDirectory = useMemo(() => {
     const relative = buildRelativeSaveDirectory(
       exportMethod,
@@ -837,6 +842,7 @@ export function ExportPage() {
       selectedModelIdx,
       checkpoint,
       isWindowsHost ? "\\" : "/",
+      ggufAsLora,
     );
     if (
       exportMethod === "gguf" &&
@@ -865,6 +871,7 @@ export function ExportPage() {
     adapterFormat,
     checkpoint,
     exportMethod,
+    ggufAsLora,
     isMacHost,
     isWindowsHost,
     localMetaById,
@@ -879,11 +886,6 @@ export function ExportPage() {
     customSaveDirectory,
     defaultSaveDirectory,
   );
-  const ggufAsLora =
-    exportMethod === "gguf" &&
-    ggufTarget === "lora" &&
-    effectiveIsAdapter &&
-    !isMacHost;
 
   // REAP prunes before merged or full-model GGUF export; it merges the adapter, so not QAT.
   const qatSelected =
@@ -2376,13 +2378,13 @@ export function ExportPage() {
                       cta={
                         showPanel ? undefined : (
                           <Button
+                            variant="dark"
                             size="lg"
                             data-tour="export-cta"
                             disabled={!canExport}
                             onClick={handleOpenPanel}
                             className={cn(
-                              "w-full justify-center rounded-full text-ui-13p5 font-semibold tracking-tight",
-                              "bg-action text-background shadow-sm hover:opacity-90",
+                              "w-full justify-center rounded-full text-ui-13p5 font-semibold tracking-tight shadow-sm",
                               "disabled:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] disabled:text-muted-foreground disabled:shadow-none dark:disabled:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
                             )}
                           >

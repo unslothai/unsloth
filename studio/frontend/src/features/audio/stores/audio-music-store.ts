@@ -12,6 +12,7 @@ import type {
   MusicSfxDraft,
   MusicSongDraft,
 } from "../music/music-types";
+import { audioDraftPersistence } from "./audio-draft-persistence";
 
 export const AUDIO_MUSIC_STORAGE_KEY = "unsloth_audio_music_v1";
 
@@ -81,14 +82,16 @@ export const useAudioMusicStore = create<AudioMusicState>()(
         })),
     }),
     {
-      name: AUDIO_MUSIC_STORAGE_KEY,
-      version: 1,
-      partialize: (state) => ({
-        mode: state.mode,
-        song: state.song,
-        sfx: state.sfx,
-        edit: state.edit,
-      }),
+      ...audioDraftPersistence(
+        AUDIO_MUSIC_STORAGE_KEY,
+        ({ mode, song, sfx, edit }: AudioMusicState) => ({
+          mode,
+          song,
+          sfx,
+          edit,
+        }),
+        ["song", "sfx", "edit"],
+      ),
       // Drafts saved by an older build may miss fields added since.
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<

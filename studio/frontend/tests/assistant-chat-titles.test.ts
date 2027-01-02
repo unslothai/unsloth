@@ -13,7 +13,10 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 registerBundlerResolver();
 installLocalStorageFake();
 Object.assign((globalThis.window as { location: object }).location, { href: "http://localhost/" });
-const { fallbackTitleFromUserText } = await import("../src/features/chat/utils/chat-title.ts");
+const { answeringCheckpoint, fallbackTitleFromUserText, titleCheckpoint } = await import(
+  "../src/features/chat/utils/chat-title.ts"
+);
+const { attachmentsSample } = await import("../src/features/chat/utils/pasted-text.ts");
 
 type Args = [string | undefined, unknown, Record<string, unknown>, boolean];
 const { awaitsTopicTitle } = loadWithStubs<{ awaitsTopicTitle: (...args: Args) => boolean }>(
@@ -36,7 +39,8 @@ const exchange = [...opening, said("user", "Is this contract clause fair?"), sai
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
 const source = stripTypeScriptTypes(
-  `${part(provider, "function namedAfterCast(", "const inflightTitleByKey")}
+  `${part(provider, "function extractTextParts(", "async function generateTitleWithModel(")}
+  ${part(provider, "function namedAfterCast(", "const inflightTitleByKey")}
   ${part(provider, "  async function resolveTitle(", "type StudioRuntimeAdapters").replace(/\}\s*$/, "")}`,
 );
 
@@ -45,8 +49,7 @@ async function titled(
   { cast = ["lyra"], title = "Lyra", autoTitle = false, generated = null as string | null, renamed = "" } = {},
 ) {
   const thread = { id: "t", title };
-  const asked: { userText: string; assistantText: string }[] = [];
-  const textOf = (m?: { content: { text: string }[] }) => m?.content[0]?.text ?? "";
+  const asked: { checkpoint: string; userText: string; assistantText: string }[] = [];
   const known = {
     awaitsTopicTitle,
     isHiddenRoleplayTurn,
@@ -56,15 +59,14 @@ async function titled(
     ensureStoredChatThread: async () => ({ ...thread }),
     getStoredChatThread: async () => thread,
     updateStoredChatThread: async (_id: string, patch: { title: string }) => Object.assign(thread, patch),
-    generateTitleWithModel: async (payload: { userText: string; assistantText: string }) => {
+    generateTitleWithModel: async (payload: (typeof asked)[number]) => {
       asked.push(payload);
       if (renamed) thread.title = renamed;
       return generated;
     },
-    titleTextOf: textOf,
-    extractTextParts: textOf,
-    answeringCheckpoint: () => null,
-    titleCheckpoint: () => "m",
+    attachmentsSample,
+    answeringCheckpoint,
+    titleCheckpoint,
     inflightTitleByKey: new Set(),
     pairId: undefined,
   };
@@ -99,6 +101,32 @@ test("a renamed chat, an older chat and one with nothing asked yet keep their ti
 test("a rename made while the title is written is kept", async () => {
   const { title } = await titled(exchange, { autoTitle: true, generated: "Contract clause", renamed: "Mine" });
   assert.equal(title, "Mine");
+});
+
+const untitled = { cast: [], title: "New Chat" };
+
+test("an ordinary chat is titled from its first question and the first reply after it", async () => {
+  const reply = said("assistant", "A lock.");
+  Object.assign(reply.metadata.custom, { responseDetails: { modelId: "external::conn-a::m" } });
+  const chat = [said("assistant", "Welcome."), said("user", "What is a mutex?"), reply, said("assistant", "More.")];
+  const { title, asked } = await titled(chat, { ...untitled, autoTitle: true, generated: "Mutex" });
+  assert.equal(title, "Mutex");
+  assert.deepEqual(asked, [
+    { checkpoint: "external::conn-a::m", userText: "What is a mutex?", assistantText: "A lock." },
+  ]);
+});
+
+test("a first reply that only calls a tool still leaves the question to title the chat", async () => {
+  const call = { ...said("assistant", ""), content: [{ type: "tool-call", toolName: "web_search", text: "search" }] };
+  const { title, asked } = await titled([said("user", "Weather in Oslo?"), call], { ...untitled, autoTitle: true });
+  assert.deepEqual(asked, [{ checkpoint: "m", userText: "Weather in Oslo?", assistantText: "" }]);
+  assert.equal(title, "Weather in Oslo?");
+});
+
+test("with Auto-title off the question is the title and no model is asked", async () => {
+  const { title, asked } = await titled([said("user", "What is a mutex?"), said("assistant", "A lock.")], untitled);
+  assert.equal(title, "What is a mutex?");
+  assert.deepEqual(asked, []);
 });
 
 test("the end of a run asks for the title of a chat still named after its cast", () => {

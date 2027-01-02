@@ -42,11 +42,11 @@ test("the consent dialog lists the Python files it is asking about", () => {
   assert.match(dialog, /t\("remoteCode\.filesIntro"\)/);
 });
 
-test("a scan that failed does not claim nothing was flagged", () => {
+test("a scan that failed or was turned off does not claim nothing was flagged", () => {
   const dialog = readSrc("features/security/components/remote-code-consent-dialog.tsx");
   assert.match(
     dialog,
-    /!blocked && codeSources\.length > 0 && findings\.length === 0 \? \(\s*<p[^>]*>\s*\{t\("remoteCode\.nothingFlagged"\)\}/,
+    /!blocked && codeSources\.length > 0 && findings\.length === 0 \? \(\s*<p[^>]*>\s*\{t\(scan\?\.scanned \? "remoteCode\.nothingFlagged" : "remoteCode\.notChecked"\)\}/,
   );
 });
 

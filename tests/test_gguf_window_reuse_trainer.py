@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import itertools
+import types
 
 import numpy as np
 import pytest
@@ -9,12 +10,13 @@ import torch
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
-pytest.importorskip("unsloth_zoo.block_swap_layer_major")
+layer_major_stats = pytest.importorskip("unsloth_zoo.block_swap_layer_major").layer_major_stats
 
 import unsloth  # noqa: F401
 from unsloth.kernels import dequant_cache
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import _layer_major_ga as ga
+from unsloth.models import _merged_accumulation as merge
 from unsloth.models import _utils, gguf_packed
 
 _utils.patch_gradient_accumulation_fix(transformers.Trainer)
@@ -26,6 +28,7 @@ LAYERS, STEPS, LENGTHS = (
     5,
     (70, 100, 20),
 )
+ROWS = None
 
 
 @pytest.fixture(autouse = True)
@@ -136,6 +139,7 @@ def _train(
     dora = False,
     fail = None,
     peak = None,
+    join = "0",
 ):
     windows = []
 
@@ -146,6 +150,8 @@ def _train(
 
     monkeypatch.setattr(torch._dynamo.config, "disable", True)
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", mode)
+    # One joined batch would take these steps before a window can.
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES", join)
     monkeypatch.setattr(dequant_cache, "_WINDOW_GGUF", None)
     monkeypatch.setattr(dequant_cache, "_WINDOW_GGUF_ENABLED", reuse)
     monkeypatch.setattr(dequant_cache, "_WindowGGUF", Window)
@@ -158,7 +164,7 @@ def _train(
     generator = torch.Generator().manual_seed(1)
     rows = [
         {"input_ids": torch.randint(0, 256, (max(LENGTHS),), generator = generator)}
-        for _ in range(STEPS * 6)
+        for _ in range(ROWS or STEPS * 6)
     ]
     trainer = transformers.Trainer(
         model = model,
@@ -204,6 +210,114 @@ def test_layers_that_share_a_slot_train_the_same(tmp_path, monkeypatch, dora):
     assert not standard[3] and not before[3] and len(after[3]) == STEPS - 2
     assert len(set(after[2].addresses)) == 1
     assert dequant_cache.STATS["gguf_window_hits"] >= 7 * LAYERS * len(after[3])
+
+
+JOINED, TWO, APART, LAYERWISE = "joined 3", "joined 2, 1 apart", "apart", "layer by layer"
+
+
+@pytest.mark.parametrize(
+    "fits,mode,slow,windows,paths",
+    [
+        (3, "auto", True, "run", [JOINED] * 5),
+        (2, "auto", False, "run", [TWO] * 5),  # the copies hide: windows could not win
+        # Two timed steps, then the windows' own two steps before the first window.
+        (2, "auto", True, "run", [TWO] * 2 + [APART] * 2 + [LAYERWISE] * 3),
+        (2, "auto", True, "short epochs", [TWO] * 2 + [APART] * 2 + [TWO] + [LAYERWISE] * 3),
+        (2, "1", True, "run", [TWO] * 2 + [LAYERWISE] * 3),
+        (2, "1", True, "are slower", [TWO] * 2 + [LAYERWISE] * 3 + [TWO] * 2),
+        (2, "0", True, "are off", [TWO] * 5),
+        (2, "auto", True, "copy as often", [TWO] * 5),
+        (2, "auto", True, "do not fit", [TWO] * 2 + [APART] * 4 + [TWO] * 2),
+        (2, "auto", True, "refuse", [TWO] * 2 + [APART] * 3 + [TWO] * 2),
+        (1, "auto", True, "run", [APART] * 2 + [LAYERWISE] * 3),
+    ],
+)
+def test_the_path_of_each_step(tmp_path, monkeypatch, fits, mode, slow, windows, paths):
+    """Joined batches first; windows only where the link sets their pace and windows copy less often."""
+    seen, joined, count = [], [], [layer_major_stats()["windows"]]
+    clock = itertools.count(1)
+    monkeypatch.setitem(globals(), "STEPS", len(paths))
+    if windows == "short epochs":  # the fifth step has two micro-batches: one joined batch
+        monkeypatch.setitem(globals(), "ROWS", 4 * 6 + 4)
+    monkeypatch.setattr(merge, "_usable", lambda model, layers: {CPU: 100 << 30})
+    monkeypatch.setattr(
+        merge, "_step_bytes", lambda trainer, model, n: (80 if n <= fits else 97) << 30
+    )
+    # Each reading of the block swap's copy time is an hour after the last one, or it never moves.
+    monkeypatch.setattr(merge, "_copy_ms", lambda state: next(clock) * 3.6e6 if slow else 0)
+    monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
+    monkeypatch.setattr(ga, "_untrusted_forward_hooks", lambda model: None)
+    # Only the windows' own check has a measured peak: a dict without this estimate.
+    monkeypatch.setattr(
+        ga,
+        "_fits",
+        lambda m, l, s, peak = None, r = False: (
+            not (windows == "copy as often" and len(s) == 3)
+            and (windows != "do not fit" or peak == {CPU: 80 << 30}),
+            1,
+        ),
+    )
+    run_group, harvest, end = merge._run_group, _OneSlot._harvest, ga._timing_step_end
+
+    def _run_group(trainer, inner, model, group, *args):
+        joined.append(len(group))
+        return run_group(trainer, inner, model, group, *args)
+
+    def _harvest(self):
+        harvest(self)
+        self._tot["stall_ms"] -= 50.0 if windows == "refuse" else 0.0
+
+    def _timing_step_end(trainer):
+        end(trainer)
+        state = trainer.__dict__.get("_unsloth_layer_major_timing")
+        if state is not None and state["end"] is not None:
+            state["end"] = state["t"] + (3600 if windows == "are slower" else 0)
+
+    def on_step_end(self, args, state, control, **kwargs):
+        ran = layer_major_stats()["windows"]
+        assert ran == count[0] or not joined
+        seen.append(
+            LAYERWISE if ran > count[0] else {(): APART, (3,): JOINED, (2,): TWO}[tuple(joined)]
+        )
+        count[0] = ran
+        joined.clear()
+
+    monkeypatch.setattr(merge, "_run_group", _run_group)
+    monkeypatch.setattr(_OneSlot, "_harvest", _harvest)
+    monkeypatch.setattr(ga, "_timing_step_end", _timing_step_end)
+    monkeypatch.setattr(transformers.PrinterCallback, "on_step_end", on_step_end, raising = False)
+    trained = _train(tmp_path, monkeypatch, mode, True, join = "1")
+    assert seen == paths
+    if paths[-1] == LAYERWISE:
+        # The same steps apart instead of layer by layer, after the same joined ones.
+        draws = torch.get_rng_state()
+        seen.clear()
+        monkeypatch.setattr(merge, "_WINDOW_STEPS", 99)
+        monkeypatch.setattr(ga, "_plan", lambda *args: (None, None, None))
+        _same(trained, _train(tmp_path, monkeypatch, mode, True, join = "1"))
+        assert seen == [APART if path == LAYERWISE else path for path in paths]
+        assert torch.equal(draws, torch.get_rng_state())
+
+
+@pytest.mark.parametrize("seconds,stays", [(7.0, True), (8.3, False)])
+def test_one_disturbed_step_does_not_keep_slower_windows(monkeypatch, seconds, stays):
+    """Another process slows one of the two timed steps on a fast link: the windows get a try, then must beat the other step."""
+    kept = pytest.importorskip("unsloth_zoo.kept_outputs")
+    monkeypatch.setattr(_utils._dequant_cache, "_KEPT", kept)
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "auto")
+    copied = iter([23.5e3, 27.3e3])
+    monkeypatch.setattr(merge, "_copy_ms", lambda state: next(copied))
+    state = {"windows": True, "links": [], "ran": 0, "without": 0}
+    merge._look_at_link(state, {"copy": 0.0}, 24.0)
+    merge._look_at_link(state, {"copy": 23.5e3}, 7.2)
+    assert state["windows"]
+    trainer = types.SimpleNamespace(
+        _unsloth_layer_major_ran = 3, _unsloth_layer_major_timing = {"win": [seconds] * 3}
+    )
+    trial = kept._STATE
+    assert merge._left_to_windows(trainer, state) is stays
+    # The kept outputs' trial starts over with the joined steps.
+    assert (kept._STATE is trial) is stays
 
 
 def _fail_in(step_holds, error):

@@ -60,17 +60,30 @@ type DeepPartial<T> = T extends readonly unknown[]
 export type PersonalizationUpdate = Pick<Personalization, "version"> &
   DeepPartial<Pick<Personalization, "profile" | "appearance">>;
 
+export class PersonalizationRejectedError extends Error {}
+
+const REJECTED_STATUSES = [400, 413, 422];
+// Browsers refuse a keepalive body over 64 KiB.
+const KEEPALIVE_MAX_CHARS = 60_000;
+
 export async function savePersonalization(
   data: PersonalizationUpdate,
+  { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<void> {
+  const body = JSON.stringify(data);
   const res = await authFetch("/api/settings/personalization", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
+    body,
+    keepalive: keepalive && body.length <= KEEPALIVE_MAX_CHARS,
   });
   if (!res.ok) {
-    throw new Error(
-      await readFastApiError(res, "Failed to save personalization"),
+    const message = await readFastApiError(
+      res,
+      "Failed to save personalization",
     );
+    throw REJECTED_STATUSES.includes(res.status)
+      ? new PersonalizationRejectedError(message)
+      : new Error(message);
   }
 }

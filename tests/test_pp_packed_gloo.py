@@ -13,6 +13,23 @@ MODES = {
 }
 
 
+def test_rows_that_share_one_row_of_positions_all_train(tmp_path):
+    """The batch of a user's own collator: no row after the first may be left out."""
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(padding_free = True, packing = False, per_device_train_batch_size = 8)
+    args.update(gradient_accumulation_steps = 1, router_aux_loss_coef = 0.0)
+    kw = dict(trainer = "sft", args = args, rows = 80, shared_positions = True, eval = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    for res in (one, *two):
+        assert all(s["position_ids"] == (1, 16) for s in res["seen"])
+        assert {s["input_ids"] for s in res["seen"]} == {(4, 16), (2, 16), (1, 16)}
+    same_training(two, one)
+
+
 @pytest.mark.parametrize("mode", list(MODES))
 @pytest.mark.parametrize("family", ["llama", "qwen3", "gemma3_text", "qwen3_moe", "qwen2_moe"])
 def test_pp2_packed_sft_matches_one_process(family, mode, tmp_path):
@@ -164,8 +181,8 @@ def test_accumulation_divides_the_router_loss_once(n, divisor, packed, monkeypat
     assert seen == [((0.5, divisor), 0.25 if n is None else 1.0)]
 
 
-@pytest.mark.parametrize("pack", [True, False])
-def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
+@pytest.mark.parametrize("pack, batch", [(True, 16), (False, 16), (True, 2)])
+def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, batch, tmp_path):
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
     checkpoint("qwen3", str(tmp_path / "model"))
@@ -173,7 +190,7 @@ def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
     kw = dict(
         trainer = "sft",
         rows = 60,
-        args = dict(padding_free = False, packing = False, per_device_train_batch_size = 16),
+        args = dict(padding_free = False, packing = False, per_device_train_batch_size = batch),
     )
     [one] = train(str(tmp_path), "one", path, **kw)
     env = {} if pack else {"UNSLOTH_PP_PACK": "0"}
@@ -181,7 +198,7 @@ def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
     for res in (one, *two):
         assert all("attention_mask" in s for s in res["seen"]), res["seen"]
     for res in two:
-        assert bool(res["fold"].get("packed")) == pack, res["fold"]
+        assert res["fold"].get("packed", 0) == (len(res["loss"]) if pack else 0), res["fold"]
     same_training(two, one)
 
 

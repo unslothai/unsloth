@@ -50,6 +50,7 @@ try:
 except ImportError:
     FSDP2LayerMajorProvider = None
 
+_NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"
 _TLS = threading.local()
 # UNSLOTH_OFFLOAD_LAYER_MAJOR: unset = "auto" (after copy stalls, if inputs fit), "1" if eligible, "0" never.
 _DEFAULT_MODE = "auto"
@@ -1364,6 +1365,34 @@ def _fitting_group(model, layers, samples, peak, router):
     return None
 
 
+def fewer_windows_than(passes, trainer, samples, peak):
+    """Whether fewer than `passes` windows can run this step's micro-batches, asked before their probe: `peak` is an estimate."""
+    mode, model = _mode() if run_layer_major is not None else "off", trainer.model
+    if mode == "off" or "_unsloth_layer_major_batch" not in trainer.__dict__:
+        return False
+    layers, swapper = _block_swap_layers(model)
+    if (
+        swapper is None
+        or layer_major_ineligible(trainer, model, layers, swapper) is not None
+        or _window_blocker(trainer, model, layers) is not None
+        or _between_layers_blocker(model, samples) is not None
+        or (mode == "auto" and not _engine_rng() and _legacy_auto_layers(model, layers) is not None)
+    ):
+        return False
+    router = _requests_router_logits(trainer, samples)
+    if _fits(model, layers, samples, peak, router)[0]:
+        return True
+    group = _fitting_group(model, layers, samples, peak, router)
+    return group is not None and -(-len(samples) // group[0]) < passes
+
+
+def windows_refused(trainer):
+    """Whether windows are off for the rest of the run."""
+    return bool(trainer.__dict__.get("_unsloth_layer_major_off")) or (
+        _mode() == "auto" and _auto_state(trainer)["on"] is False
+    )
+
+
 _FSDP2_PREFIX = "Unsloth: FSDP2 runs micro-batches one after another"
 _FSDP2_NOT_STARTED = "the FSDP2 root has not run a forward yet"
 
@@ -1671,6 +1700,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         trainer.__dict__.update(counters)
         _restore_buffers(buffers)
         _after_rollback(trainer, why, samples[start:end], ddp, fsdp, local_veto[0])
+    if losses and len(losses) < len(samples):
+        trainer.__dict__["_unsloth_last_micro_step"] = getattr(
+            getattr(trainer, "state", None), "global_step", None
+        )
+        trainer.__dict__.pop("_unsloth_earlier_micro_batches", None)
     if losses and rolled_back:
         timing = trainer.__dict__.get("_unsloth_layer_major_timing")
         if timing is not None:
@@ -1720,6 +1754,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     timing = trainer.__dict__.get("_unsloth_layer_major_timing")
     if timing is not None:
         timing["kind"] = "win"
+    trainer._unsloth_layer_major_ran = trainer.__dict__.get("_unsloth_layer_major_ran", 0) + 1
     # A last micro-batch without a group runs as a standard one; auto still times the step as a layer-major one.
     trainer._unsloth_layer_major_window = (samples[: len(losses)], losses, 1)
     return losses[0]
@@ -1767,6 +1802,9 @@ def patch_layer_major_gradient_accumulation(Trainer):
             and (_mode() != "off" or _fsdp2_candidate(self))
         ):
             ok = _trainer_ok(self) and _instance_overrides(self) is None
+            # Each batch has its own noise level, and a window mixes their forwards.
+            if ok and getattr(self.args, "neftune_noise_alpha", None):
+                ok = not any(_NOISE_WIDTH_KEY in sample for sample in samples)
             if _world_size() > 1:
                 # Every rank stashes or none does, or some ranks would wait forever in the window agreement.
                 agreed = _all_ranks_agree(ok, None, _collective_device(None))

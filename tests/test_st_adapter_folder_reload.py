@@ -9,6 +9,7 @@ import torch
 pytest.importorskip("sentence_transformers")
 pytest.importorskip("peft")
 
+import peft  # noqa: E402
 import transformers  # noqa: E402
 from packaging.version import Version  # noqa: E402
 from sentence_transformers import SentenceTransformer  # noqa: E402
@@ -284,8 +285,12 @@ def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dty
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("spare_rows", [0, 4])
-def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
+def test_a_trained_new_token_loads_again(base_dir, tmp_path, monkeypatch, dtype, spare_rows):
     from unsloth import add_new_tokens
+    from unsloth.models import sentence_transformer
+
+    # Without it bfloat16 loads as float16 on a CPU runner.
+    monkeypatch.setattr(sentence_transformer, "is_bfloat16_supported", lambda: True)
 
     def load(path):
         return FastSentenceTransformer.from_pretrained(path, dtype = dtype, device_map = "cpu")
@@ -309,13 +314,33 @@ def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
     served = FastSentenceTransformer.from_pretrained(
         folder, dtype = torch.float32, device_map = "cpu", for_inference = True
     )
-    assert abs(served.encode(text) - want).max() < 1e-2
+    # bfloat16 against float32 arithmetic; a lost row is 0.2 away.
+    assert abs(served.encode(text) - want).max() < (1e-2 if dtype == torch.float16 else 1e-1)
+    served = FastSentenceTransformer.from_pretrained(
+        folder, dtype = dtype, device_map = "cpu", for_inference = True
+    )
+    assert {p.dtype for p in served[0].auto_model.parameters()} == {dtype}
+
     again = load(folder)
-    assert abs(again.encode(text) - want).max() < 1e-3
-    again = _add_lora(again)
-    table = again[0].auto_model.get_input_embeddings().weight
-    assert table.dtype == torch.float32 and table.requires_grad
-    assert abs(again.encode(text) - want).max() < 1e-3
+    for _ in range(2):
+        embedding = again[0].auto_model.get_input_embeddings()
+        assert embedding.original_module.weight.dtype == dtype
+        assert embedding.weight.dtype == torch.float32 and embedding.weight.requires_grad
+        assert torch.equal(embedding.weight, table)
+        assert abs(again.encode(text) - want).max() < 1e-3
+        again = _add_lora(again)
+
+    with torch.no_grad():
+        again[0].auto_model.get_input_embeddings().weight[-1 - spare_rows] += 1
+    want = again.encode(text)
+    again.save_pretrained(str(tmp_path / "second"))
+    assert abs(load(str(tmp_path / "second")).encode(text) - want).max() < 1e-3
+    # Plain loads add no rows to the base, and Transformers 5 loses modules_to_save with PEFT < 0.20.
+    if spare_rows and (TRANSFORMERS.major < 5 or Version(peft.__version__) >= Version("0.20.0")):
+        plain = SentenceTransformer(
+            str(tmp_path / "second"), device = "cpu", model_kwargs = {"torch_dtype": dtype}
+        )
+        assert abs(plain.encode(text) - want).max() < 1e-2
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -622,3 +647,59 @@ def test_an_encoder_in_its_own_folder_is_exported_there(base_dir, tmp_path, quan
     reloaded = SentenceTransformer(out, device = "cpu")
     assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
     torch.testing.assert_close(_forward(reloaded), want, atol = 2e-2, rtol = 2e-2)
+
+
+def _with_projection(
+    base_dir,
+    tmp_path,
+    frozen = False,
+):
+    """EmbeddingGemma has trainable Dense layers after the pooling, outside of the LoRA."""
+    from sentence_transformers import (
+        SentenceTransformerTrainer,
+        SentenceTransformerTrainingArguments,
+    )
+    from sentence_transformers.models import Dense
+
+    model = _add_lora(_load(base_dir))
+    dense = Dense(16, 8, bias = False, activation_function = torch.nn.Identity())
+    dense.requires_grad_(not frozen)
+    model.add_module(str(len(model)), dense)
+    args = SentenceTransformerTrainingArguments(
+        output_dir = str(tmp_path / "run"), use_cpu = True, report_to = "none"
+    )
+    trainer = SentenceTransformerTrainer(model = model, args = args)
+    trainer.create_optimizer()
+    folder = str(tmp_path / "checkpoint")
+    trainer.save_model(folder)
+    return trainer, dense, folder
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_resuming_keeps_the_projection_the_optimizer_trains(base_dir, tmp_path, frozen):
+    trainer, dense, folder = _with_projection(base_dir, tmp_path, frozen)
+    weight = dense.linear.weight
+    saved = weight.detach().clone()
+    with torch.no_grad():
+        weight.zero_()
+    trainer._load_from_checkpoint(folder)
+    assert trainer.model[-1] is dense and dense.linear.weight is weight
+    torch.testing.assert_close(weight, saved, check_stride = False)
+    assert weight.requires_grad is not frozen
+    held = any(weight is p for group in trainer.optimizer.param_groups for p in group["params"])
+    assert held is not frozen
+
+
+@pytest.mark.parametrize("change", ["shape", "activation"])
+def test_resuming_takes_another_projection_from_the_checkpoint(base_dir, tmp_path, change):
+    from sentence_transformers.models import Dense
+
+    trainer, dense, folder = _with_projection(base_dir, tmp_path)
+    saved = dense.linear.weight.detach().clone()
+    act = torch.nn.Tanh() if change == "activation" else torch.nn.Identity()
+    other = Dense(16, 4 if change == "shape" else 8, bias = False, activation_function = act)
+    trainer.model[len(trainer.model) - 1] = other
+    trainer._load_from_checkpoint(folder)
+    now = trainer.model[-1]
+    assert now is not other and isinstance(now.activation_function, torch.nn.Identity)
+    torch.testing.assert_close(now.linear.weight, saved)

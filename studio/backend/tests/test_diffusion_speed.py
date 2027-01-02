@@ -1069,6 +1069,25 @@ def test_unet_vae_decode_compile_ignores_the_env(monkeypatch):
     assert applied["compiled_vae_decode"] is True
 
 
+@pytest.mark.parametrize("speed", [SPEED_DEFAULT, SPEED_MAX])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1102", "gfx1151:sramecc-", "gfx1200", "gfx1201"])
+def test_unet_vae_decode_stays_eager_on_radeon(monkeypatch, arch, speed):
+    torch = _stub_torch(monkeypatch)
+    torch.version = types.SimpleNamespace(hip = "7.13")
+    torch.cuda = types.SimpleNamespace(
+        is_available = lambda: True,
+        current_device = lambda: 0,
+        get_device_properties = lambda _i: types.SimpleNamespace(gcnArchName = arch),
+    )
+    for env, compiled in (("", False), ("1", True)):
+        monkeypatch.setenv(ds_mod.COMPILE_VAE_ENV, env)
+        applied = apply_speed_optims(
+            _UNetPipe(), _target(), is_gguf = False, family = _family(), speed_mode = speed
+        )
+        assert applied["compiled"] is True
+        assert applied["compiled_vae_decode"] is compiled, env
+
+
 def test_video_wan_vae_decode_is_denied_on_measurement(monkeypatch):
     torch = _stub_torch(monkeypatch)
     monkeypatch.delenv(ds_mod.COMPILE_VAE_ENV, raising = False)

@@ -157,6 +157,54 @@ def test_unparseable_json_reports_cleanly_instead_of_tracebacking(tmp_path):
     assert "Could not parse config file" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    ("suffix", "body", "key"),
+    [
+        (".yaml", "training:\n  num_epochs: 9\ntraining:\n  batch_size: 8\n", "training"),
+        (".yml", "training:\n  batch_size: 0\n  'batch_size': 8\n", "batch_size"),
+        (".json", '{"training":{"num_epochs":9},"training":{"batch_size":8}}', "training"),
+        (".json", '{"training":{"batch_size":0,"batch_size":8}}', "batch_size"),
+    ],
+)
+def test_train_rejects_duplicate_config_keys(tmp_path, suffix, body, key):
+    path = tmp_path / f"config{suffix}"
+    path.write_text(body, encoding = "utf-8")
+
+    result = CliRunner().invoke(_train_app(), ["--config", str(path), "--dry-run"])
+
+    assert result.exit_code == 2, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert f"Could not parse config file: {path}" in result.output
+    assert f"duplicate key {key!r}" in result.output
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "logging:\n  hf_token: secret-a\n  hf_token: secret-b\n",
+        "logging:\n  hf_token: secret-a: b\n",
+    ],
+)
+def test_yaml_errors_give_the_line_without_quoting_a_token(tmp_path, body):
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, body))
+
+    assert "line 2" in str(excinfo.value)
+    assert "secret-" not in str(excinfo.value)
+
+
+def test_yaml_merge_can_still_override_an_inherited_value(tmp_path):
+    path = _write(
+        tmp_path,
+        "training:\n  <<: &defaults {num_epochs: 9, batch_size: 4}\n  batch_size: 8\n",
+    )
+
+    config = load_config(path)
+
+    assert config.training.num_epochs == 9
+    assert config.training.batch_size == 8
+
+
 def test_a_top_level_list_reports_cleanly_instead_of_tracebacking(tmp_path):
     path = _write(tmp_path, "- model: unsloth/Qwen2.5-0.5B\n- model: unsloth/Qwen2.5-1.5B\n")
 

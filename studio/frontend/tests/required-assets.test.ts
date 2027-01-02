@@ -155,3 +155,29 @@ test("reopening an SDXL card follows its queued or adopted checkpoint through co
   assert.equal(select(undefined, standard.filename, [opt.filename]).selected, opt);
   assert.equal(select(undefined, undefined, ["tokenizer/config.json"]).active, undefined);
 });
+
+test("the first checkpoint offered is not an experimental 1-step file", () => {
+  const files = ["1step_x0", "2step", "4step", "8step"].map((steps) => ({ filename: `sdxl_lightning_${steps}.safetensors`, bytes: 1 }));
+  const select = (some: typeof files, picked?: string) =>
+    imageCheckpointSelection("ByteDance/SDXL-Lightning", some, picked, undefined, undefined).selected;
+  assert.equal(select(files), files[1]);
+  assert.equal(select(files, files[0].filename), files[0]);
+  assert.equal(select(files.slice(0, 1)), files[0]);
+});
+
+test("a packed repository first suggests the file whose name is closest to its own", () => {
+  const split = (...names: string[]) => names.map((name) => `split_files/diffusion_models/${name}.safetensors`);
+  const distill = "non_official/diffusion_models/qwen_image_distill_full_bf16.safetensors";
+  for (const [name, filenames, first] of [
+    ["Qwen-Image", [distill, ...split("qwen_image_2512_bf16", "qwen_image_bf16", "qwen_image_nvfp4")], 1],
+    ["Qwen-Image-Edit", split("firered_image_edit_1.0_bf16", "qwen_image_edit_2509_bf16", "qwen_image_edit_bf16"), 1],
+    ["Z-Image-Turbo", split("z_image_turbo_bf16", "z_image_turbo_int8_convrot", "z_image_turbo_nvfp4"), 0],
+    ["Z-Image", split("z_image_bf16", "z_image_int8_convrot"), 0],
+    ["Anima", split("anima-aesthetic-v1.0", "anima-base-v1.0", "anima-turbo-v1.2b"), 0],
+    ["Other", [distill, ...split("first", "second")], 1],
+  ] as const) {
+    const files = filenames.map((filename) => ({ filename, bytes: 1 }));
+    assert.equal(imageCheckpointSelection(`org/${name}`, files, undefined, undefined, undefined).selected, files[first]);
+    assert.deepEqual(files.map((file) => file.filename), filenames);
+  }
+});

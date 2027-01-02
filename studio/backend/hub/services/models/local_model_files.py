@@ -93,12 +93,12 @@ _HF_RECORDS = (".cache", "huggingface")
 _STUDIO_FILES = re.compile(
     r"\.unsloth_.+|unsloth_\w+\.(?:json|pt)|(?:drafter|ranks|q4nx_source|reap_report)\.json|\w+_config\.json|.+\.gguf"
     r"|model\.q4nx|(?:.+[-_.])?imatrix(?:[-_.]\w+)?\.(?:dat|gguf_file)"
-    r"|(?:mtp_head|joint_head|ema_adapter|optimizer_state)\.safetensors|adapter_(?:config|model)\.tmp"
+    r"|(?:mtp_head|joint_head|ema_adapter|optimizer_state)\.safetensors|(?:adapter_(?:config|model)|unsloth_lora_init)\.tmp"
     r"|step-\d+-\d+\.png|(?:modeling|configuration|tokenization|processing|image_processing)_\w+\.py",
     re.IGNORECASE,
 )
 _STUDIO_FOLDERS = re.compile(
-    r"\.tmp-checkpoint-.+|completed-checkpoints-.+|lora_adapter_before_merge.*|drafter_tmp|eagle3|dspark|ema|encoder"
+    r"\.tmp-checkpoint-.+|completed-checkpoints-.+|lora_adapter_before_merge.*|weights_before_this_save|drafter_tmp|eagle3|dspark|ema|encoder"
     r"|gguf|(?:.+-)?q4nx|runs|samples|\d{8}-\d{6}-[0-9a-f]{6}"
 )
 _STUDIO_STATE = re.compile(r"optimizer_dcp|\.?studio[-_]early[-_]stopping.*|\.cache")

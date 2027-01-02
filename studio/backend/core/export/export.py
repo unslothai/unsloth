@@ -43,6 +43,7 @@ from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymo
 from utils.hardware import clear_gpu_cache
 
 from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, get_base_model_from_lora
+from utils.models.checkpoints import TRAINING_PRECISION_KEYS, with_run_precision
 from utils.models.model_identity import restore_hf_cache_repo_identity
 from utils.models.model_config import (
     detect_audio_type,
@@ -641,12 +642,13 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 """
 
 
-# Bookkeeping that can hold private local paths, and the adapter a merged save moved aside.
+# Left out of uploads: they can hold private local paths, or what a merged save moved aside.
 _HUB_UPLOAD_IGNORE = [
     "export_metadata.json",
     "unsloth_gguf_lora.json",
     "._*",
     "lora_adapter_before_merge*",
+    "weights_before_this_save/*",
 ]
 # Uploaded with a pruned export, deleted from a reused repo by any other merged or base upload.
 _REAP_REPORT = "reap_report.json"
@@ -1069,22 +1071,30 @@ def _restaged_checkpoint_refusal(checkpoint_path) -> Optional[str]:
     return None
 
 
-def _with_base_processor(tokenizer, base_model: str, **load_kw):
-    """A text-only VLM adapter saves a bare tokenizer; the export still needs the base's processor (mmproj)."""
+def _with_base_processor(tokenizer, *sources: str, **load_kw):
+    """Put a bare tokenizer into the first processor found: the run's own, else the base's (mmproj needs one)."""
     if tokenizer is None or hasattr(tokenizer, "tokenizer"):
         return tokenizer
-    try:
-        from transformers import AutoProcessor
-        processor = AutoProcessor.from_pretrained(base_model, **load_kw)
-    except Exception as e:
-        logger.info(f"No processor from base model {base_model}: {e}")
-        return tokenizer
-    if not hasattr(processor, "tokenizer"):
-        return tokenizer
-    processor.tokenizer = tokenizer
-    if getattr(tokenizer, "chat_template", None):
-        processor.chat_template = tokenizer.chat_template
-    return processor
+    unread = None
+    for source in sources:
+        try:
+            from transformers import AutoProcessor
+            processor = AutoProcessor.from_pretrained(source, **load_kw)
+        except Exception as e:
+            logger.info(f"No processor from {source}: {e}")
+            unread = unread or source
+            continue
+        if not hasattr(processor, "tokenizer"):
+            continue
+        if unread:
+            # Transformers 4 finds some processors only through config.json, which adapter folders lack.
+            with contextlib.suppress(Exception):
+                processor = type(processor).from_pretrained(unread, **load_kw)
+        processor.tokenizer = tokenizer
+        if getattr(tokenizer, "chat_template", None):
+            processor.chat_template = tokenizer.chat_template
+        return processor
+    return tokenizer
 
 
 def _restore_use_cache(model) -> None:
@@ -1110,9 +1120,6 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
         return None
     commit = os.path.basename(os.path.dirname(path))
     return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
-
-
-_TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 
 
 def _adapter_config(
@@ -1146,8 +1153,8 @@ def _adapter_config(
 
 
 def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
-    config = _adapter_config(checkpoint_path, revision)
-    return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+    config = with_run_precision(checkpoint_path or "", _adapter_config(checkpoint_path, revision))
+    return {key: config[key] for key in TRAINING_PRECISION_KEYS if key in config}
 
 
 # Inits Unsloth rebuilds from the base on load; LoftQ is separate.
@@ -1592,7 +1599,7 @@ class ExportBackend:
                 base_model = None
 
             from utils.audio_tokens import (
-                _reset_english_only_whisper_prefix,
+                keep_or_default_whisper_prefix,
                 whisper_tokenizer_folder,
             )
 
@@ -1652,6 +1659,8 @@ class ExportBackend:
                         model_id, hf_token = probe_token, local_files_only = local_files_only
                     )
                 )
+                # The text load returns only a tokenizer, also for a run that saved a processor.
+                bare_tokenizer = self._audio_type == "audio_vlm" or self.is_vision
                 if _IS_CPU_BACKEND and self.is_vision:
                     # Trained there on the text part only.
                     self.is_vision, self._audio_type = False, None
@@ -1690,7 +1699,6 @@ class ExportBackend:
                 and base_model
                 and not is_sentence_model
                 and not _IS_MLX
-                and (self.is_vision or not self._audio_type)
                 and not self.diffusion_lm_profile
             ):
                 from core.export.adapter_only import (
@@ -1754,53 +1762,54 @@ class ExportBackend:
                 from transformers import CsmForConditionalGeneration
 
                 logger.info("Loading as CSM audio model...")
-                model, tokenizer = FastModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    auto_model = CsmForConditionalGeneration,
-                    load_in_4bit = False,
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, tokenizer = FastModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        auto_model = CsmForConditionalGeneration,
+                        load_in_4bit = False,
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
 
             elif self._audio_type == "whisper":
                 from unsloth import FastModel
                 from transformers import WhisperForConditionalGeneration
 
                 logger.info("Loading as Whisper audio model...")
-                model, tokenizer = FastModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    dtype = None,
-                    load_in_4bit = False,
-                    auto_model = WhisperForConditionalGeneration,
-                    whisper_language = "English",
-                    whisper_task = "transcribe",
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **tokenizer_kw,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
-                _reset_english_only_whisper_prefix(tokenizer)
+                with base_weights:
+                    model, tokenizer = FastModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        dtype = None,
+                        load_in_4bit = False,
+                        auto_model = WhisperForConditionalGeneration,
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **tokenizer_kw,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
+                keep_or_default_whisper_prefix(tokenizer)
 
             elif self._audio_type == "snac":
                 logger.info("Loading as SNAC (Orpheus) audio model...")
-                model, tokenizer = FastLanguageModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    **_load_in_4bit_kwargs(load_in_4bit),
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, tokenizer = FastLanguageModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        **_load_in_4bit_kwargs(load_in_4bit),
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
 
             elif self._audio_type == "bicodec":
                 from unsloth import FastModel
@@ -1810,10 +1819,26 @@ class ExportBackend:
                 with spark_tts_adapter_load_target(
                     checkpoint_path, hf_token = token, local_files_only = local_files_only
                 ) as load_target:
+                    with base_weights:
+                        model, tokenizer = FastModel.from_pretrained(
+                            model_name = load_target,
+                            max_seq_length = max_seq_length,
+                            dtype = None if _IS_MLX else torch.float32,
+                            load_in_4bit = False,
+                            trust_remote_code = trust_remote_code,
+                            token = token,
+                            local_files_only = local_files_only,
+                            **_device_map_kw,
+                            **_offload_kw,
+                        )
+
+            elif self._audio_type == "dac":
+                from unsloth import FastModel
+                logger.info("Loading as DAC (OuteTTS) audio model...")
+                with base_weights:
                     model, tokenizer = FastModel.from_pretrained(
-                        model_name = load_target,
+                        model_name = checkpoint_path,
                         max_seq_length = max_seq_length,
-                        dtype = None if _IS_MLX else torch.float32,
                         load_in_4bit = False,
                         trust_remote_code = trust_remote_code,
                         token = token,
@@ -1822,42 +1847,30 @@ class ExportBackend:
                         **_offload_kw,
                     )
 
-            elif self._audio_type == "dac":
-                from unsloth import FastModel
-                logger.info("Loading as DAC (OuteTTS) audio model...")
-                model, tokenizer = FastModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    load_in_4bit = False,
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
-
             elif self._audio_type == "audio_vlm" and audio_vlm_multimodal:
                 # LFM3-Audio's text load builds the bare backbone with no LM head.
                 from unsloth import FastModel
                 from transformers import AutoModelForMultimodalLM
 
                 logger.info("Loading as audio-input model (AutoModelForMultimodalLM)...")
-                model, tokenizer = FastModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    auto_model = AutoModelForMultimodalLM,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    **_load_in_4bit_kwargs(load_in_4bit),
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, tokenizer = FastModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        auto_model = AutoModelForMultimodalLM,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        **_load_in_4bit_kwargs(load_in_4bit),
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
                 if base_model and not hasattr(tokenizer, "feature_extractor"):
                     with _offline_window_if(local_files_only):
                         tokenizer = _with_base_processor(
                             tokenizer,
+                            checkpoint_path,
                             base_model,
                             trust_remote_code = trust_remote_code,
                             token = token,
@@ -1899,6 +1912,7 @@ class ExportBackend:
                     with _offline_window_if(local_files_only):
                         processor = _with_base_processor(
                             processor,
+                            checkpoint_path,
                             base_model,
                             trust_remote_code = trust_remote_code,
                             token = token,
@@ -1922,6 +1936,16 @@ class ExportBackend:
                     )
                 if _IS_MLX and adapter_config.exists():
                     tokenizer = load_mlx_adapter_tokenizer(tokenizer, checkpoint_path)
+                elif base_model and bare_tokenizer:
+                    with _offline_window_if(local_files_only):
+                        tokenizer = _with_base_processor(
+                            tokenizer,
+                            checkpoint_path,
+                            base_model,
+                            trust_remote_code = trust_remote_code,
+                            token = token,
+                            local_files_only = local_files_only,
+                        )
 
             if without_weights and export_reads_base(model):
                 raise RuntimeError("exporting this adapter reads the base model's weights")
@@ -3633,10 +3657,16 @@ class ExportBackend:
             errors = "replace",
         )
         if result.returncode != 0:
+            output = (result.stderr or result.stdout or "").strip()
+            refusal = re.search(r"^RuntimeError: (This LoRA .*)\Z", output, re.M)
             raise RuntimeError(
-                f"LoRA -> GGUF conversion failed (exit {result.returncode}): "
-                + (result.stderr or result.stdout or "").strip()[-2000:]
+                refusal[1]
+                if refusal
+                else f"LoRA -> GGUF conversion failed (exit {result.returncode}): {output[-2000:]}"
             )
+        for line in (result.stdout or "").splitlines():
+            if line.startswith("Unsloth: Warning: "):
+                logger.warning(line)
         if not os.path.isfile(out_gguf):
             raise RuntimeError(
                 f"LoRA GGUF conversion reported success but wrote no .gguf file to {out_gguf}. "

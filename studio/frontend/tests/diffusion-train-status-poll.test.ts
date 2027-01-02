@@ -62,6 +62,7 @@ function setup(reply: () => string) {
           return reply();
         },
       },
+      "@/features/training/lib/diffusion-training-activity": { noteDiffusionTraining: () => {} },
     },
   );
   mod.useDiffusionTrainingStatus(true);

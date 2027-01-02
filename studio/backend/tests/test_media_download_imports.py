@@ -157,6 +157,7 @@ def _load_video(monkeypatch, fetch):
     }.items():
         monkeypatch.setattr(backend, name, lambda *a, _answer = answer, **k: _answer)
     monkeypatch.setattr(backend, "_predownload_base", fetch)
+    monkeypatch.setattr(vmod.hub_reachability, "stop_if_silent", lambda: None)
     loads = []
     monkeypatch.setattr(backend, "load_pipeline", lambda **kw: loads.append(kw))
     backend._run_load(repo_id = repo, model_kind = "pipeline", _load_token = 7)

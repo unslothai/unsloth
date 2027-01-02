@@ -26,6 +26,7 @@ export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 
 export interface ProviderCapabilities {
   temperature: boolean;
+  maxTemperature?: number;
   topP: boolean;
   topK: boolean;
   minP: boolean;
@@ -758,6 +759,15 @@ const ALL_SUPPORTED: ProviderCapabilities = {
   presencePenalty: true,
 };
 
+// Keep saved presets unchanged when switching between providers.
+export function limitSamplingTemperature(
+  value: number,
+  capabilities?: ProviderCapabilities | null,
+): number {
+  const max = capabilities?.maxTemperature;
+  return max == null ? value : Math.min(value, max);
+}
+
 const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
   github_copilot: {
     temperature: false, topP: false, topK: false, minP: false,
@@ -796,6 +806,11 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
     repetitionPenalty: false,
     presencePenalty: false,
   },
+  // Mirror the sampling restrictions in backend/core/inference/providers.py.
+  azure: { ...OPENAI_COMPAT_BASE, temperature: false, topP: false, presencePenalty: false },
+  nvidia: { ...OPENAI_COMPAT_BASE, maxTemperature: 1, presencePenalty: false },
+  xai: { ...OPENAI_COMPAT_BASE, presencePenalty: false },
+  perplexity: { ...OPENAI_COMPAT_BASE, presencePenalty: false },
   mistral: OPENAI_COMPAT_BASE,
   gemini: {
     temperature: true,
@@ -1426,9 +1441,8 @@ export function getExternalReasoningCapabilities(
     const listed = resolveModelCatalogEntry("custom", modelId, options);
     const own = config.effort_levels;
     const ownLevels = own && thinkingLevelsOf(Object.keys(own));
-    if (listed) {
-      // The user's levels replace the listed ones; the listed default and always-on still hold.
-      // Except a default of "none", which would turn thinking off when a saved level is removed.
+    if (listed && (listed.reasoning || !own)) {
+      // A listed default of "none" is dropped: it would turn thinking off when a saved level is removed.
       const defaultEffort = listed.defaultEffort === "none" ? null : listed.defaultEffort;
       const entry = ownLevels ? { ...listed, efforts: ownLevels, defaultEffort } : listed;
       const caps = projectCatalogEntry(entry, CATALOG_REASONING_WIRE.custom);
@@ -1622,7 +1636,17 @@ export function providerModelReplaysReasoning(
 
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
+  modelId?: string | null,
+  connection?: ExternalReasoningResolveOptions | null,
 ): boolean {
+  if (providerType === "custom") {
+    return (
+      connection?.apiType !== "responses" &&
+      normalizeCustomReasoningConfig(connection?.reasoningConfig)?.enabled === true &&
+      resolveModelCatalogEntry("custom", modelId, connection ?? undefined)
+        ?.supportsPreserveThinking === true
+    );
+  }
   return (
     providerType === "llama_cpp" ||
     providerType === "vllm" ||

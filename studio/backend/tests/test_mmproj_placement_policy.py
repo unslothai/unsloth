@@ -1058,7 +1058,7 @@ def test_the_recovery_retry_sees_every_environment_pin(env, expected_retry):
 
 def test_the_speculative_reserve_is_normalized_before_anything_prices_it(tmp_path):
     """_mtp_bytes reads the reserve lazily, so normalize CPU drafters before the projector probe."""
-    source = Path(inspect.getsourcefile(LlamaCppBackend)).read_text()
+    source = Path(inspect.getsourcefile(LlamaCppBackend)).read_text(encoding = "utf-8")
     normalize_at = source.index("if _draft_cpu_no_embedded and mtp_overhead_fn is not None:")
     probe_at = source.index("_mm_mtp_on_gpu = _mtp_will_engage and not _draft_cpu_no_embedded")
     assert (
@@ -1247,6 +1247,7 @@ def test_a_virtualised_metal_device_does_not_keep_the_inherited_projector(tmp_pa
     _paravirtual(monkeypatch)
     backend, gguf = _backend(tmp_path, memory = [])
     backend._resolve_launch_mmproj_path = lambda **_kw: None
+    backend._available_system_memory_mib = lambda: 64 * 1024
 
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (True, False)):
         result = _launch(backend, gguf, disable_vision = True, extra_args = ["--mmproj-auto"])

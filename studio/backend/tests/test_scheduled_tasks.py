@@ -1595,6 +1595,18 @@ def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
 
 
+@pytest.mark.parametrize("tool_name", ["computer", "view_image"])
+def test_scheduled_image_tools_unpack_mcp_images_envelope(tool_name):
+    raw = (
+        'Screenshot captured (1280x720)\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
+    )
+    assert scheduler_module._tool_result(tool_name, raw) == {
+        "text": "Screenshot captured (1280x720)",
+        "images": [{"data": "aGk=", "mimeType": "image/png"}],
+    }
+    assert scheduler_module._tool_result(tool_name, "plain") == "plain"
+
+
 @pytest.mark.parametrize("source", ["schedule", "manual"])
 def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
     from core.inference import mcp_client, tools
@@ -2876,6 +2888,25 @@ def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypat
     producer = LoadsItsModel(monkeypatch, completion("Dawn light."))
     generate(monkeypatch, producer, make_task(model = "unsloth/Qwen3-1.7B-GGUF"))
     assert producer.payload.model == "unsloth/Qwen3-1.7B-GGUF"
+
+
+def test_a_chosen_model_that_idle_unload_freed_still_answers(monkeypatch):
+    from utils import openai_auto_switch_settings
+
+    model = "unsloth/Qwen3-1.7B-GGUF"
+    monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: False)
+    monkeypatch.setattr(inference_routes, "_loaded_identity_satisfies", lambda model: False)
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: None)
+    monkeypatch.setattr(llama_keepwarm, "_last_unloaded_model", ("/cache/snap/q", "Q4_K_M", model))
+    for name, value in (
+        ("get_openai_auto_switch_enabled", False),
+        ("idle_unload_is_configured", True),
+    ):
+        monkeypatch.setattr(openai_auto_switch_settings, name, lambda value = value: value)
+    producer = FakeProducer(completion("Dawn light."))
+    generate(monkeypatch, producer, make_task(model = model))
+    assert producer.payload.model == model
+    assert not inference_routes._model_switch_allowed_for_request(producer.request)
 
 
 def test_a_task_allowed_to_load_its_model_lets_only_its_own_request_switch(monkeypatch):
@@ -5870,3 +5901,28 @@ def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkey
     assert compute_profile_stats()["totals"]["totalTokens"] == 100
     _, row = export_usage_csv().splitlines()
     assert row.endswith(f",chat,{answer.model},95,5,100,30")
+
+
+def test_scheduled_chat_counts_the_prompts_of_earlier_tool_passes(monkeypatch):
+    from storage.profile_stats_db import compute_profile_stats
+
+    _serving_llama(monkeypatch, reasoning = False)
+    usage = {
+        "prompt_tokens": 140,
+        "completion_tokens": 40,
+        "total_tokens": 180,
+        "context_tokens": 150,
+        "prompt_tokens_details": {"cached_tokens": 20},
+        "prior_tool_prompts": {"input": 100, "cached": 50},
+    }
+    task, run = claim_manual_run()
+    final = {"choices": [], "usage": usage}
+    stream = _local_stream(
+        _delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n"
+    )
+    answer = generate(monkeypatch, FakeProducer(stream), task)
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    saved = studio_db.list_chat_messages(thread_id)[1]["metadata"]["contextUsage"]
+    assert (saved["promptTokens"], saved["contextTokens"]) == (140, 150)
+    totals = compute_profile_stats()["totals"]
+    assert (totals["totalTokens"], totals["promptTokens"]) == (280, 240)

@@ -138,8 +138,14 @@ def test_kill_switches(monkeypatch, env):
     "timing, ok",
     [
         ({"fused": 10.0, "stock": 20.0}, True),
-        ({"fused": 20.0, "stock": 20.0}, True),
+        (
+            {"fused": 19.06, "stock": 20.0},
+            True,
+        ),
+        ({"fused": 19.5, "stock": 20.0}, False),
+        ({"fused": 20.0, "stock": 20.0}, False),
         ({"fused": 30.0, "stock": 20.0}, False),
+        ({"fused": 0.0, "stock": 0.0}, False),
         (RuntimeError("capture failed"), False),
     ],
 )
@@ -523,7 +529,8 @@ def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
         ("lost the latency check", True, {"fused": 11.0, "stock": 10.0}, True),
         ("failed probe", False, None, False),
         ("timer raised", True, RuntimeError("timer"), False),
-        ("tie passes the check", True, {"fused": 10.0, "stock": 10.0}, False),
+        ("near tie", True, {"fused": 9.8, "stock": 10.0}, True),
+        ("passes the check", True, {"fused": 9.0, "stock": 10.0}, False),
     ],
 )
 def test_rotation_without_gemm_needs_a_lost_latency_verdict(
@@ -532,7 +539,7 @@ def test_rotation_without_gemm_needs_a_lost_latency_verdict(
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     _Fake(monkeypatch, (8, 6), probe = probe, timing = timing)
     cfg = g8.device_config(0)
-    assert (cfg is None) is (label != "tie passes the check"), label
+    assert (cfg is None) is (label != "passes the check"), label
     assert g8.gemm_lost_latency(0) is armed, label
 
 

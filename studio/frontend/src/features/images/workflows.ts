@@ -107,7 +107,6 @@ export function toolForPicture(tool: WorkflowId, offered: readonly WorkflowId[])
   return PICTURE_TOOLS.includes(tool) ? PICTURE_TOOLS.find((id) => offered.includes(id)) : undefined;
 }
 
-/** Undefined: stay on the tool the user picked. */
 export function toolForModel(
   workflow: WorkflowId,
   offered: readonly WorkflowId[],
@@ -117,9 +116,20 @@ export function toolForModel(
   return tool ?? (workflow === "create" || autoPicked ? offered[0] : undefined);
 }
 
-export function missingToolNotice(workflow: WorkflowId, offered: readonly WorkflowId[] | null): string | null {
+export function blockedToolHint(workflow: WorkflowId, onOtherEngine: readonly WorkflowId[]): string {
+  return onOtherEngine.includes(workflow)
+    ? "The loaded model needs another engine for this: Advanced, Engine."
+    : "The loaded model cannot do this. Pick another model.";
+}
+
+export function missingToolNotice(
+  workflow: WorkflowId,
+  offered: readonly WorkflowId[] | null,
+  onOtherEngine = false,
+): string | null {
   if (offered === null || offered.includes(workflow)) return null;
-  return `${WORKFLOW_TABS.find((tab) => tab.id === workflow)?.label} needs another model`;
+  const tool = WORKFLOW_TABS.find((tab) => tab.id === workflow)?.label;
+  return onOtherEngine ? `${tool} needs another engine: Advanced, Engine` : `${tool} needs another model`;
 }
 
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {

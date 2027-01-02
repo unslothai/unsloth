@@ -2170,6 +2170,7 @@ def install_portable_resume(trainer):
         ):
             return original(checkpoint, *args, **kwargs)
         from .adafactor_sharded import refuse_adafactor_on_another_layout
+        from ._stale_rank_files import one_gpu_saved_later
 
         refuse_adafactor_on_another_layout(trainer, checkpoint)
         has_opt = os.path.isfile(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
@@ -2198,7 +2199,7 @@ def install_portable_resume(trainer):
                 saved = {_clean_name(n) for g in state_dict["param_groups"] for n in g["params"]}
                 if names & saved:
                     return _load_named(trainer.model, inner, state_dict)
-            elif ep_dir:
+            elif ep_dir and not one_gpu_saved_later(checkpoint, "unsloth_ep"):
                 raise RuntimeError(
                     f"Unsloth: {checkpoint}'s {PORTABLE_OPTIMIZER} holds expert parallel rank 0's experts only "
                     "(written by an older Unsloth); its optimizer state only resumes on the layout it was saved on."

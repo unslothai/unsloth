@@ -5,6 +5,7 @@
 
 from core.inference.inference_gate import pauses_background_embedding
 from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
+from core.training.eval_dataset import evaluation_enabled
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -489,6 +490,11 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         # Unmarked checkpoints used literal text targets; changing them breaks optimizer restore.
         config["auto_vision_targets"] = (
             not config["resume_from_checkpoint"] or values.get("auto_vision_targets") is True
+        )
+    if evaluation_enabled(config["eval_steps"]):
+        # Audio runs before this mark trained on every clip: taking some away would shift a resume.
+        config["audio_holdout"] = (
+            not config["resume_from_checkpoint"] or values.get("audio_holdout") is True
         )
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:

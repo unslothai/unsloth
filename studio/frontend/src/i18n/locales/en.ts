@@ -195,6 +195,11 @@ export const en = {
     lensShrink: "Shrink",
   },
 
+  savedFile: {
+    copy: "Saved a copy to {folder}",
+    named: "Saved {name} to {folder}",
+    many: "Saved {count} files to {folder}",
+  },
   linkMenu: {
     openInBrowser: "Open in Unsloth browser",
     openExternal: "Open in external browser",
@@ -605,9 +610,15 @@ export const en = {
     switchToNewTabsSetting: "Switch to new tabs right away",
     switchToNewTabsSettingDescription: "When you open a link in a new tab with ⌘ or Ctrl, show it instead of opening it in the background.",
     switchToNewTabsNative: "Pages in the desktop app always open new tabs in front.",
-    blockAdsSetting: "Block ads",
+    blockAdsSetting: "Block ads and trackers",
     blockAdsSettingDescription:
-      "Pages skip known ad, pop-up and redirect servers (EasyList). Turn off if a site doesn't work.",
+      "Pages in the built-in browser skip known ad, tracker and pop-up servers. Turn off if a site doesn't work.",
+    blockHarmfulSetting: "Block harmful sites",
+    blockHarmfulSettingDescription:
+      "Pages in the built-in browser can't reach servers known for malware or fake login pages.",
+    blockHarmfulOffTitle: "Turn off harmful site blocking?",
+    blockHarmfulOffDescription:
+      "Pages in the built-in browser could then load from servers known for malware or fake login pages.",
     defaultZoomSetting: "Default zoom",
     defaultZoomSettingDescription: "How large pages appear when they open. Resetting a page's zoom returns to this.",
     newTabPageTitle: "New tab page",
@@ -1264,6 +1275,13 @@ export const en = {
       "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
     reloadDescription:
       "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
+    pictureTitle: "Pictures are slow now",
+    pictureDescription:
+      "Another program is using the graphics card's memory, so {mib} MiB are missing to read pictures there. Close it and the next picture is fast again.",
+    pictureOwnDescription:
+      "Another Unsloth model is using the graphics card's memory, so {mib} MiB are missing to read pictures there. Unload it and the next picture is fast again.",
+    pictureNoRoomDescription:
+      "The part of this model that reads pictures does not fit on the graphics card beside the model: {mib} MiB are missing. The processor reads them instead.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1424,6 +1442,7 @@ export const en = {
     cancel: "Cancel",
     close: "Close",
     delete: "Delete",
+    remove: "Remove",
     discard: "Discard",
     done: "Done",
     error: "Error",
@@ -2674,6 +2693,7 @@ export const en = {
     },
     sandbox: {
       title: "Security",
+      turnOff: "Turn off",
       description: "Whether Python and Terminal tool calls run inside an OS sandbox on this computer.",
       docs: "Docs",
       docsLabel: "Open the sandbox docs",
@@ -2761,6 +2781,23 @@ export const en = {
       trustedFoldersAdd: "Add folder",
       trustedFoldersChooseTitle: "Choose a trusted folder",
       trustedFoldersInvalidPathError: "Folders whose paths contain line breaks or leading or trailing spaces cannot be added.",
+      modelChecks: {
+        title: "Model checks",
+        gguf: {
+          label: "Check GGUF chat templates",
+          description: "Before a GGUF loads, looks for commands hidden in its chat template and for files hidden behind its weights.",
+          offTitle: "Turn off the GGUF check?",
+          offDescription: "Flagged GGUF files would then load without a warning. A harmful chat template can make a model run commands through its tools.",
+        },
+        remoteCode: {
+          label: "Check custom model code",
+          description: "Scans the Python code that some safetensors models need (trust_remote_code) before it can run.",
+          offTitle: "Turn off the custom code check?",
+          offDescription: "Harmful code would no longer be flagged or blocked, and it can do anything on this computer that you can. Unsloth still asks before it runs a model's code.",
+        },
+        loadError: "Could not load the model checks.",
+        saveError: "Could not save the model checks.",
+      },
       network: {
         title: "Network",
         modeLabel: "Website access",
@@ -2828,9 +2865,7 @@ export const en = {
       downloadAllLogs: "Download all logs (.zip)",
       downloadingAllLogs: "Packing logs...",
       exportMaskedNote: "Credentials are masked in the exported files. Very large logs keep only their most recent lines, and some logs may be left out entirely; see EXPORT_WARNINGS.txt in the archive.",
-      downloadedTo: "Saved to {path}",
       downloadedToBrowser: "Download started.",
-      showInFolder: "Show in folder",
       openLogsFolder: "Open logs folder",
       openLogsFolderFailed: "Could not open the logs folder.",
       exportFailed: "Could not download the logs.",
@@ -3210,7 +3245,7 @@ export const en = {
           "Fetch a GGUF named in an API request that is not downloaded yet. Anyone with an API key can then use disk and bandwidth.",
         idleUnload: "Idle auto-unload",
         idleUnloadDescription:
-          "Free VRAM after this many idle seconds. 0 keeps it loaded, minimum 60.",
+          "Free VRAM after this many idle seconds. The next message loads the model again. 0 keeps it loaded, minimum 60.",
         idleSecondsAriaLabel: "Idle auto-unload seconds",
         mediaEnable: "Switch image and video model by request",
         mediaEnableDescription:
@@ -3220,8 +3255,6 @@ export const en = {
           "Free VRAM by unloading the image and video models after this many idle seconds. Separate from the chat model switch. 0 keeps them loaded, minimum 60.",
         mediaIdleSecondsAriaLabel: "Image and video idle auto-unload seconds",
         mediaIdlePaused: "Paused while Keep model in GPU memory is on.",
-        idleNeedsEnable: "Turn on Switch model by request first.",
-        idleActiveViaEnv: "Active via UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Failed to load model auto-switch settings.",
         saveError: "Failed to save model auto-switch settings.",
         idleError: "Enter 0 to keep the model loaded, or at least 60 seconds.",
@@ -4179,7 +4212,7 @@ export const en = {
         title: "Model loading",
         keepResident: "Keep model in GPU memory",
         keepResidentDescription: "Stay in VRAM between prompts.",
-        keepResidentHint: "Don't hand the weights back to system RAM while the model stays loaded. Turns off idle auto-unload, and when the weights do sit in host RAM (unified memory, or a partial GPU offload) it also passes --mlock so the OS can't page them out and re-upload them on your next prompt.",
+        keepResidentHint: "Don't hand the weights back to system RAM while the model stays loaded. Turns off idle auto-unload, and when the weights do sit in host RAM (unified memory, or a partial GPU offload) it also passes --mlock so the OS can't page them out and re-upload them on your next prompt. Windows can still move the model to RAM when the PC sleeps.",
         noRamReserve: "Don't reserve system RAM for the model",
         noRamReserveDescription: "Reduce host RAM held for model weights.",
         noRamReserveHint: "Skips memory-mapped loading on supported Windows builds when the model is fully offloaded to the GPU, so its pages are not held resident. Otherwise keeps memory-mapped loading. Required CPU buffers can still use RAM. Drops --no-mmap and --mlock.",
@@ -5809,13 +5842,13 @@ export const en = {
       streaming: {
         label: "Enable streaming",
         description:
-          "Stream Hugging Face text datasets instead of downloading them.",
+          "Read text datasets from Hugging Face or local files while training, instead of downloading or preparing all the data first.",
         unavailable: "Streaming unavailable. To enable:",
         completionsUnavailable:
           "Not available while dataset streaming is enabled.",
         blockers: {
           source:
-            "Use a Hugging Face dataset (not a local upload or S3 source).",
+            "Use a Hugging Face or local dataset (not an S3 source).",
           maxSteps:
             "Set Max Steps > 0 — streaming datasets have no known length.",
           trainOnCompletions: 'Turn off "Assistant completions only".',
@@ -5856,6 +5889,17 @@ export const en = {
       endPlaceholder: "End",
       clear: "Clear",
       dropFileOrClick: "Drop file or click to upload",
+      addLocalLabel: "Use a local file or folder",
+      dropOrChoose: "Drop or choose a file or folder",
+      inPlaceDetails:
+        "Used where it is, without a copy and whatever its size. PDF, DOCX and TXT are not ready-to-train datasets, so convert them in Learning Recipes first.",
+      chooseFolder: "Choose a folder",
+      chooseTitle: "Choose a dataset",
+      chooseConfirm: "Choose",
+      chooseEvalFile: "Choose eval file",
+      chooseLargeFile: "Choose {file} here to use it without a copy.",
+      datasetAdded: "Dataset added",
+      usedInPlace: "{file} is used where it is. Nothing was copied.",
       uploadDetails: "Upload details",
       uploadDetailsTooltip:
         "Up to {limit} per file. PDF, DOCX and TXT are not ready-to-train datasets, so convert them in Learning Recipes first.",
@@ -6917,6 +6961,7 @@ export const en = {
       descriptionPlaceholder: "{{char}} is a retired lighthouse keeper who...",
       greetings: "Greetings",
       greetingsHint: "How a new chat opens.",
+      greetingsOpenWith: "New chats open with “{greeting}”. The arrows under it switch to the others.",
       mainGreeting: "Main",
       alternateGreeting: "Alt {number}",
       addGreeting: "Add a greeting",
@@ -8061,6 +8106,7 @@ export const en = {
     filesIntro: "Python files that can run on your computer if you continue:",
     nothingFlagged:
       "Our automatic scanner did not flag any worrying files, but please double check.",
+    notChecked: "This code was not checked, because the custom code check is off in Settings > Security.",
     unscannedTitle: "Model files could not be scanned",
     unscannedBody: "{model} ships pickle weights, which can run code when they load, and no malware scan is available for them, so it cannot be loaded. {note}",
     unscannedIntro: "Files that could not be scanned:",
@@ -8739,7 +8785,7 @@ export const en = {
       mtpPartialOffload:
         "With MTP on, part of this model would have to run on the CPU, where MTP's extra state costs more than the drafting wins back, so Auto turned it off for this load. Give the GPU room for every layer to get it back, or choose MTP in Settings to force it.",
       drafterNoVram:
-        "This model fits in VRAM but its {drafter} drafter does not, so Auto kept your context window and turned {drafter} off for this load. Choose {drafter} in Settings to force it, at a smaller context.",
+        "VRAM has no room for the {drafter} drafter beside this model and its context, so Auto kept your context window and turned {drafter} off for this load. Choose {drafter} in Settings to force it, at a smaller context.",
       drafterMoeSpill:
         "Part of this model's experts already run from system RAM, and the {drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned {drafter} off for this load. Choose {drafter} in Settings to force it.",
       runtimeError:

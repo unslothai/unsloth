@@ -9,6 +9,7 @@ import importlib.util
 import json
 import contextlib
 import contextvars
+import math
 import os
 import re
 import sys
@@ -136,6 +137,7 @@ class DiffusionFamily:
     single_file_loadable: bool = True
     img2img_pipeline_class: Optional[str] = None
     inpaint_pipeline_class: Optional[str] = None
+    redraws_itself: bool = False
     controlnet_pipeline_class: Optional[str] = None
     controlnet_model_class: Optional[str] = None
     # False for FLUX.2, which scales >1MP inputs to ~1MP, so it cannot drive outpaint.
@@ -517,7 +519,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             for model, guided in (("schnell", False), ("krea-dev", True), ("dev", True))
             for prefix in ("flux.1", "flux1", "flux-1", "flux")
         ),
-        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS + ("gfx1151",),
         cudnn_benchmark = False,
         pipeline_class = "FluxPipeline",
         uses_negative_prompt = False,
@@ -683,6 +685,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -746,6 +749,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -950,7 +954,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_static_skip = (("qwen/qwen-image", (("default", 2), ("max", 3), ("steps", 20))),),
             rdna_auto_w8a8 = _QWENIMAGE_RDNA_AUTO_W8A8,
         ),
-        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS + ("gfx1151",),
         comfy_flow_shift = 3.1,
         # Qwen-Image-Flash was distilled on its shipped static shift-3 grid.
         comfy_flow_shift_variants = (("qwen-image-flash", None),),
@@ -1128,7 +1132,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",
         ),
-        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151"),
+        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151", "gfx1200"),
         cudnn_benchmark = False,
         comfy_flow_shift = 3.0,
         pipeline_class = "ZImagePipeline",
@@ -1276,6 +1280,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
         cudnn_benchmark = True,
+        filter_reduction_configs_archs = ((8, 9),),
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),
             ("hunyuanimage", ()),
@@ -1325,8 +1330,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/ideogram-4-FP8"),),
         # No te_quant_auto: int8 ConvRot and layerwise fp8 cost too much quality.
         aliases = ("ideogram4", "ideogram-v4", "ideogram"),
-        # Two DiTs assembled per-component, so no transformer-only single-file / GGUF load.
-        pipeline_only = True,
     ),
     DiffusionFamily(
         name = IDEOGRAM46_FAMILY_NAME,
@@ -1357,9 +1360,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_output_side = 6272,
         max_output_pixels = 4096 * 4096,
         aliases = ("ideogram-4.6", "ideogram4.6", "ideogram-v4.6", "ideogram-4.6-dev"),
-        pipeline_only = True,
-        gguf_loadable = False,
-        single_file_loadable = False,
         pipeline_cuda_only = True,
     ),
     # The encoder needs transformers >= 5.3.
@@ -1514,10 +1514,17 @@ def trainable_family_names() -> tuple[str, ...]:
 
 
 IDEOGRAM4_FAMILY_NAME = "ideogram-4"
+IDEOGRAM_VERSIONS = frozenset({IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME})
 
 LUMINA2_FAMILY_NAME = "lumina-2"
 
 
+# Empty this once the family is there: nothing else names the model.
+P_H3_IMAGE_NAMES: tuple[str, ...] = ("p-h3-image", "p-image-oss")
+_P_H3_IMAGE_REASON = (
+    "P-H3-Image (also P-Image-OSS) is an image model built on MiniMax-H3 with a text encoder and an image "
+    "decoder of its own, which Unsloth does not support yet."
+)
 _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
     (
         # Scoped to "-3" so a HunyuanImage 2.x is not excluded.
@@ -1528,12 +1535,18 @@ _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
 )
 
 
-def excluded_model_reason(repo_id: str) -> Optional[str]:
-    needle = model_identity(repo_id).lower()
+def _excluded_reason_for_needle(needle: str) -> Optional[str]:
     for token, reason in _EXCLUDED_MODELS:
         if _token_in_needle(token, needle):
             return reason
+    for token in P_H3_IMAGE_NAMES:
+        if _token_in_needle(token, needle):
+            return _P_H3_IMAGE_REASON
     return None
+
+
+def excluded_model_reason(repo_id: str) -> Optional[str]:
+    return _excluded_reason_for_needle(model_identity(repo_id).lower())
 
 
 # "layered" rejects a layered checkpoint only for families without a layered entry of their own.
@@ -1590,15 +1603,22 @@ _detect_family_memo_state: tuple[object, dict] = ((), {})
 
 def _detect_family_memo() -> dict:
     global _detect_family_memo_state
-    families, memo = _detect_family_memo_state
-    if families is not _FAMILIES:
+    state, memo = _detect_family_memo_state
+    if not (
+        isinstance(state, tuple)
+        and len(state) == 2
+        and state[0] is _FAMILIES
+        and state[1] is P_H3_IMAGE_NAMES
+    ):
         memo = {}
-        _detect_family_memo_state = (_FAMILIES, memo)
+        _detect_family_memo_state = ((_FAMILIES, P_H3_IMAGE_NAMES), memo)
     return memo
 
 
 def _detect_family_by_name(repo_id: str) -> Optional[DiffusionFamily]:
     needle = model_identity(repo_id).lower()
+    if _excluded_reason_for_needle(needle):
+        return None
     match = _best_family_match(needle)
     if match is not None:
         # Last path component only, so a parent folder named edit does not reject a file.
@@ -1651,10 +1671,18 @@ def pipeline_class_from_index(path: Optional[str]) -> Optional[str]:
 
 
 def detect_family_by_pipeline_index(path: Optional[str]) -> Optional[DiffusionFamily]:
-    fam = detect_family_by_pipeline_class(pipeline_class_from_index(path))
+    name = pipeline_class_from_index(path)
+    fam = detect_family_by_pipeline_class(name) or _family_of_pipeline_variant(name)
     if fam is None or _index_family_ruled_out(fam, path):
         return None
     return fam
+
+
+def _family_of_pipeline_variant(name: Optional[str]) -> Optional[DiffusionFamily]:
+    for fam in _FAMILIES:
+        if name and name in (row[1] for row in fam.pipeline_class_variants):
+            return replace(fam, pipeline_class = name, inpaint_pipeline_class = None)
+    return None
 
 
 def _index_family_ruled_out(fam: DiffusionFamily, path: Optional[str]) -> bool:
@@ -1679,6 +1707,9 @@ def detect_family_for_pick(
     fam = None
     if not override:
         fam = detect_family_by_pipeline_index(repo_id)
+        if fam is not None and gguf_filename:
+            # The file has a denoiser of its own: the folder's class says nothing about it.
+            fam = detect_family_by_pipeline_class(fam.pipeline_class)
         if fam is None and pipeline_index_contradicts_name(repo_id):
             return None
     if fam is None:
@@ -1687,9 +1718,32 @@ def detect_family_for_pick(
         fam = detect_family(f"{repo_id}/{gguf_filename}", override)
     if fam is None and not override:
         fam = _family_from_hub_evidence(repo_id, gguf_filename)
+    fam = _ideogram_version(fam, repo_id, gguf_filename, bool(override))
     if not override:
         fam = _family_from_content(fam, repo_id, gguf_filename)
     return fam
+
+
+def _ideogram_version(
+    fam: Optional[DiffusionFamily],
+    repo_id: str,
+    filename: Optional[str],
+    requested: bool = False,
+) -> Optional[DiffusionFamily]:
+    if fam is None or not filename or fam.name not in IDEOGRAM_VERSIONS:
+        return fam
+    from .diffusion_content import inspect_checkpoint, local_pick_file
+    from .diffusion_hub_evidence import cached_family
+
+    path = local_pick_file(repo_id, filename)
+    name = inspect_checkpoint(path).family if path else cached_family(repo_id, filename)
+    if name not in IDEOGRAM_VERSIONS:
+        if requested:
+            return fam
+        named = detect_family(re.split(r"[/\\]+", str(filename))[-1])
+        # "ideogram" alone in a file name also reads as 4, so only 4.6 outranks the repository's name.
+        name = IDEOGRAM46_FAMILY_NAME if named and named.name == IDEOGRAM46_FAMILY_NAME else None
+    return detect_family("", override = name) if name else fam
 
 
 def _family_from_hub_evidence(
@@ -1702,7 +1756,7 @@ def _family_from_hub_evidence(
     segments = [seg for n in needles for seg in re.split(r"[/\\]+", n.lower()) if seg]
     if any(_token_in_needle(kw, seg) for kw in _EDIT_KEYWORDS for seg in segments):
         return None
-    if excluded_model_reason(repo_id):
+    if any(excluded_model_reason(n) for n in needles):
         return None
     from .diffusion_hub_evidence import cached_family
 
@@ -2114,6 +2168,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("krea2-base", 52, 3.5),
     # flux1-krea goes before "krea", the no-CFG row for distilled Krea 2 Turbo and other non-Raw krea ids.
     ("flux1-krea", 20, 3.5),
+    ("flux-krea", 20, 3.5),
     ("krea", 8, 0.0),
     ("flux.1-schnell", 4, 0.0),
     ("flux1-schnell", 4, 0.0),
@@ -2176,6 +2231,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
+    ("sd_xl_base", 25, 7.0),
     # Must precede the base repo key.
     (ANIMA_TURBO_KEY, 10, 1.0),
     # Keyed by base repo: a bare "anima" would match Animagine XL (SDXL) files.
@@ -2193,7 +2249,7 @@ _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
-_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "stable-diffusion-xl", "hidream")
+_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "sd_xl", "stable-diffusion-xl", "hidream")
 
 
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
@@ -2293,14 +2349,35 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
+@lru_cache(maxsize = 1)
+def _row_families() -> dict[str, str]:
+    named = {key: detect_family(key) for key, _steps, _guidance in _GENERATION_DEFAULTS}
+    found = {key: fam.name for key, fam in named.items() if fam is not None}
+    found.update({"flux-krea": "flux.1", "qwenimage21turbo": "qwen-image-2.1"})
+    for fam in _FAMILIES:
+        row = _generation_defaults_row(fam.name)
+        if row is not None:
+            found.setdefault(row[0], fam.name)
+    return found
+
+
 @lru_cache(maxsize = 512)
-def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
+def _generation_defaults_row(
+    *identifiers: Optional[str], family: Optional[str] = None
+) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
-            if name_key_in(row[0], needle):
+            if name_key_in(row[0], needle) and (
+                family is None or _row_families().get(row[0], family) == family
+            ):
                 return row
     return None
+
+
+def names_another_family(family: Optional[str], *identifiers: Optional[str]) -> bool:
+    row = _generation_defaults_row(*identifiers)
+    return row is not None and family is not None and _row_families().get(row[0], family) != family
 
 
 def fast_guidance(row: tuple[str, int, float]) -> Optional[float]:
@@ -2333,18 +2410,28 @@ def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
     return fast_name_steps("image", names, _names_model)
 
 
-def named_generation_params(*identifiers: Optional[str]) -> Optional[tuple[int, float]]:
-    row = _generation_defaults_row(*identifiers)
+def fast_build_steps(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> Optional[int]:
+    row = recipe_of_loaded_model(loaded, *identifiers, family = family) or _generation_defaults_row(
+        *identifiers, family = family
+    )
+    if row is not None and fast_guidance(row) is None:
+        return None
+    return _fast_steps(identifiers)
+
+
+def named_generation_params(
+    *identifiers: Optional[str], family: Optional[str] = None
+) -> Optional[tuple[int, float]]:
+    row = _generation_defaults_row(*identifiers, family = family)
     if row is None:
         return None
     guidance = fast_guidance(row)
     steps = None if guidance is None else _fast_steps(identifiers)
     return (row[1], row[2]) if steps is None else (steps, guidance)
-
-
-def _unnamed_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
-    steps, guidance = _GENERATION_DEFAULT_FALLBACK
-    return _fast_steps(identifiers) or steps, guidance
 
 
 def anima_turbo_named(filename: Optional[str], repo_id: Optional[str] = None) -> bool:
@@ -2370,19 +2457,43 @@ def krea2_sd_cpp_flow_shift(width: int, height: int) -> float:
     return tokens * slope + (0.5 - slope * 256)
 
 
-def default_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
-    return named_generation_params(*identifiers) or _unnamed_generation_params(*identifiers)
+def default_generation_params(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> tuple[int, float]:
+    return generation_params_with_grid(None, *identifiers, family = family, loaded = loaded)
+
+
+def recipe_of_loaded_model(
+    loaded: Any,
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+) -> Optional[tuple[str, int, float]]:
+    own = _generation_defaults_row(loaded.repo) if loaded is not None else None
+    named = _generation_defaults_row(*identifiers, family = family) if own is not None else None
+    if named is None:
+        return own
+    plain = _generation_defaults_row(family)
+    return own if loaded.sure and plain is not None and named[1:] == plain[1:] else None
 
 
 def generation_params_with_grid(
-    grid: Optional[tuple[float, ...]], *identifiers: Optional[str]
+    grid: Optional[tuple[float, ...]],
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
 ) -> tuple[int, float]:
-    named = named_generation_params(*identifiers)
+    own = recipe_of_loaded_model(loaded, *identifiers, family = family)
+    named = named_generation_params(*identifiers, family = family) if own is None else None
     if named is not None:
         return named
-    if grid:
-        return len(grid), _GENERATION_DEFAULT_FALLBACK[1]
-    return _unnamed_generation_params(*identifiers)
+    steps, guidance = _GENERATION_DEFAULT_FALLBACK if own is None else own[1:]
+    fast = len(grid) if grid else _fast_steps(identifiers)
+    if fast and own is not None:
+        distilled = fast_guidance(own)
+        guidance = guidance if distilled is None else distilled
+    return fast or steps, guidance
 
 
 def family_prequant_repo(
@@ -2402,6 +2513,10 @@ def family_prequant_repo(
             return None
         base = named.lower()
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+
+        if keeps_own_weights(base_repo, named or getattr(fam, "base_repo", None)):
+            return None
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
@@ -2515,10 +2630,15 @@ _CALLER_SUPPLIED_COMPONENTS = {"HiDreamImagePipeline": frozenset({"text_encoder_
 _UNLOADED_COMPONENTS = {
     "Cosmos3OmniPipeline": COSMOS3_UNUSED_COMPONENTS,
     "Cosmos3OmniDiffusersPipeline": COSMOS3_UNUSED_COMPONENTS,
+    # LTX-2 has no use for it; LTX-2.5 loads it apart from the pipeline.
+    "LTX2Pipeline": frozenset({"latent_upsampler"}),
 }
 _IN_TREE_PORT_LIBRARIES = {
     ("pipeline_moss_image", "MOSSImageTransformer"): "diffusers",
     ("pipeline_moss_image", "MOSSImageScheduler"): "diffusers",
+    ("ltx2", "LTX2TextConnectors"): "diffusers",
+    ("ltx2", "LTX2Vocoder"): "diffusers",
+    ("ltx2", "LTX2VocoderWithBWE"): "diffusers",
 }
 # The load uses variant=None, which cannot open *.fp16.safetensors.
 _LOCAL_PIPELINE_WEIGHT_FORMATS = (
@@ -3191,27 +3311,130 @@ def _picked_text_encoder_quant() -> Optional[str]:
 
 # 9B's 16-bit encoder (15.3 GiB) never stays in these Macs' GPU memory; 4B keeps BF16 (Q8_0 changes its pictures more).
 _SMALL_MAC_MIB = 34 * 1024
+# Nor in the RAM of a PC with 16 GB, where the engine reads it from the disk for every new prompt.
+_SMALL_PC_MIB = 18 * 1024
 
 
-def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
+def _small_computer_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
     if encoders is not _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS:
         return None
+    from .diffusion_small_host import host_ram_mib
     from .sd_cpp_args import apple_silicon_machine
 
-    if not apple_silicon_machine():
+    total, _free = host_ram_mib()
+    if total is None or total > (_SMALL_MAC_MIB if apple_silicon_machine() else _SMALL_PC_MIB):
         return None
-    from .diffusion_memory import _system_memory_mib
-
-    total, _free = _system_memory_mib()
-    if total is None or total > _SMALL_MAC_MIB:
-        return None
-    # A Mac that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
+    # A computer that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
     from .diffusion import DiffusionBackend
 
     repo, large, _kind = encoders[0]
     small = _with_text_encoder_quant(encoders, "Q8_0")[0][1]
     on_disk = DiffusionBackend._hub_file_is_loadable
     return None if on_disk(repo, large) and not on_disk(repo, small) else "Q8_0"
+
+
+_QWEN21_TE_REPO = "unsloth/Qwen3-VL-8B-Instruct-GGUF"
+_QWEN21_SMALL_TE = "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
+_QWEN21_TE_BY_TAG = {
+    "BF16": "Qwen3-VL-8B-Instruct-BF16.gguf",
+    "Q8_0": "Qwen3-VL-8B-Instruct-Q8_0.gguf",
+    "Q4_K_M": _QWEN21_SMALL_TE,
+}
+# Below these RAM sizes the 8-bit encoder (+3.3 GiB) shrinks decode tiles; without NVIDIA, weights and decode share RAM.
+_QWEN21_LARGE_TE_RAM_MIB = 31 * 1024
+_QWEN21_LARGE_TE_SHARED_RAM_MIB = 60 * 1024
+_QWEN21_HALF_MODEL_EXTRA_MIB = 12 * 1024
+# A card this size fits a Q5-or-smaller model beside the 4-bit encoder, not the 8-bit one.
+_QWEN21_SMALL_TE_CARD_GIB = (30, 38)
+_QWEN21_LARGE_QUANTS = frozenset({"F16", "FP16", "BF16", "F32"})
+
+
+def _cuda_mask_hides_all(mask: Optional[str]) -> bool:
+    if mask is None:
+        return False
+    seen: set[int] = set()
+    for raw in mask.split(","):
+        token = raw.strip()
+        if not token:
+            return not seen
+        if token.upper().startswith(("GPU-", "MIG-")):
+            return False
+        if not re.fullmatch(r"[+-]?\d+", token):
+            return not seen
+        gpu_id = int(token)
+        if gpu_id < 0:
+            return not seen
+        if gpu_id in seen:
+            return True
+        seen.add(gpu_id)
+    return not seen
+
+
+def _nvidia_cards_gib() -> list[float]:
+    import platform
+
+    if _cuda_mask_hides_all(
+        os.environ.get("CUDA_VISIBLE_DEVICES")
+    ) or platform.machine().lower() in (
+        "arm64",
+        "aarch64",
+    ):
+        return []
+    try:
+        from .sd_cpp_backend import _card_lookup_inventory
+        devices = (_card_lookup_inventory() or {}).get("devices") or ()
+    except Exception:  # noqa: BLE001
+        return []
+    cards: list[float] = []
+    for device in devices:
+        if not isinstance(device, dict) or device.get("vendor") != "nvidia":
+            continue
+        if device.get("shared_memory_host_backed_gb"):
+            return []
+        try:
+            gib = float(device.get("memory_total_gb"))
+        except (TypeError, ValueError):
+            return []
+        if not (math.isfinite(gib) and gib > 0):
+            return []
+        cards.append(gib)
+    return cards
+
+
+def _qwen21_holds_large_text_encoder(gguf_filename: Optional[str]) -> bool:
+    from .diffusion_small_host import host_ram_mib
+    from .sd_cpp_args import apple_silicon_machine
+
+    total, _free = host_ram_mib()
+    if total is None:
+        return False
+    found = re.search(r"(?:^|[-_.])(Q\d|B?FP?16|F32)", gguf_filename or "", re.IGNORECASE)
+    quant = found.group(1).upper() if found else ""
+    extra = _QWEN21_HALF_MODEL_EXTRA_MIB if quant in _QWEN21_LARGE_QUANTS else 0
+    if apple_silicon_machine():
+        return total > _SMALL_MAC_MIB + extra
+    cards = _nvidia_cards_gib()
+    if not cards:
+        return total >= _QWEN21_LARGE_TE_SHARED_RAM_MIB + extra
+    low, high = _QWEN21_SMALL_TE_CARD_GIB
+    if quant not in ("Q6", "Q8", *_QWEN21_LARGE_QUANTS) and any(low <= gib < high for gib in cards):
+        return False
+    return total >= _QWEN21_LARGE_TE_RAM_MIB + extra
+
+
+def _qwen21_text_encoder(gguf_filename: Optional[str] = None) -> str:
+    tag = _picked_text_encoder_quant()
+    if tag is not None:
+        return _QWEN21_TE_BY_TAG[tag]
+    if not _qwen21_holds_large_text_encoder(gguf_filename):
+        return _QWEN21_SMALL_TE
+    # Keep the cached 4-bit file: no download, and the same seed keeps its picture.
+    from .diffusion import DiffusionBackend
+
+    large, on_disk = _QWEN21_TE_BY_TAG["Q8_0"], DiffusionBackend._hub_file_is_loadable
+    if on_disk(_QWEN21_TE_REPO, _QWEN21_SMALL_TE) and not on_disk(_QWEN21_TE_REPO, large):
+        return _QWEN21_SMALL_TE
+    return large
 
 
 def _with_text_encoder_quant(
@@ -3234,6 +3457,10 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     """Cached Q8_0 / Q4_K_M from older builds also serve cache-only loads, unless the TE quant env var is set."""
     if _picked_text_encoder_quant() is not None:
         return ()
+    if kind == "llm" and str(repo).lower() == _QWEN21_TE_REPO.lower():
+        if filename == _QWEN21_SMALL_TE:
+            return (_QWEN21_TE_BY_TAG["Q8_0"], _QWEN21_TE_BY_TAG["BF16"])
+        return tuple(name for name in _QWEN21_TE_BY_TAG.values() if name != filename)
     if kind != "llm" or str(repo).lower() not in _SD_CPP_REQUANTABLE_TE_REPOS:
         return ()
     match = _SD_CPP_LLM_GGUF_QUANT_RE.search(filename)
@@ -3382,6 +3609,8 @@ def sd_cpp_text_encoder_candidates(fam: DiffusionFamily) -> tuple[tuple[str, str
         for group in sets
         for tag in (None, *_SD_CPP_TEXT_ENCODER_QUANTS.values())
     ]
+    if fam.name == "qwen-image-2.1":
+        sets += [((_QWEN21_TE_REPO, name, "llm"),) for name in _QWEN21_TE_BY_TAG.values()]
     return tuple(dict.fromkeys(entry for group in sets for entry in group or ()))
 
 
@@ -3392,6 +3621,9 @@ def sd_cpp_text_encoders_for(
     inner_dim: Optional[int] = None,
 ) -> tuple[tuple[str, str, str], ...]:
     encoders = fam.sd_cpp_text_encoders
+    if fam.name == "qwen-image-2.1":
+        name = _qwen21_text_encoder(gguf_filename)
+        return tuple((repo, name if kind == "llm" else file, kind) for repo, file, kind in encoders)
     if fam.name == "flux.2-klein" and inner_dim != _FLUX2_KLEIN_4B_INNER_DIM:
         identity = f"{model_identity(repo_id)}/{gguf_filename or ''}".lower()
         # Match the size token alone: klein-BASE-9B is 9B too.
@@ -3402,7 +3634,7 @@ def sd_cpp_text_encoders_for(
         ):
             encoders = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
     return _with_text_encoder_quant(
-        encoders, sd_cpp_text_encoder_quant() or _small_mac_text_encoder_quant(encoders)
+        encoders, sd_cpp_text_encoder_quant() or _small_computer_text_encoder_quant(encoders)
     )
 
 
@@ -3544,9 +3776,9 @@ def _checkpoint_tensor_names(path) -> Optional[list[str]]:
         if name.lower().endswith(".gguf"):
             from gguf import GGUFReader
             return [t.name for t in GGUFReader(name, "r").tensors]
-        from safetensors import safe_open
+        from .prequant_safetensors import open_tensors
 
-        with safe_open(name, "pt") as handle:
+        with open_tensors(name) as handle:
             return list(handle.keys())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return None
@@ -3564,8 +3796,8 @@ def _checkpoint_comfy_declared(path) -> bool:
     if not name.lower().endswith(".safetensors"):
         return False
     try:
-        from safetensors import safe_open
-        with safe_open(name, "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(name) as handle:
             return flux3_comfy_declared(list(handle.keys()), handle.metadata())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return False

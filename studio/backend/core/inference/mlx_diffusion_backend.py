@@ -60,6 +60,7 @@ from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
 from utils.account_context import account_thread, current_account_id
+from utils.hf_cache_settings import carry_media_hub_cache
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 logger = get_logger(__name__)
@@ -1686,7 +1687,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = hub_replay.carry(self._run_load),
+                target = carry_media_hub_cache(hub_replay.carry(self._run_load)),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -2384,6 +2385,8 @@ class MlxDiffusionBackend:
         from core.inference.diffusion_lora import lora_unavailable_reason
         from hub.utils.gguf import extract_quant_token
 
+        from .diffusion import file_generation_defaults
+
         conditioning = conditioning_capabilities(state.family, ["txt2img"])
         conditioning["reference_resolutions"] = []
         conditioning["notes"] = []
@@ -2407,6 +2410,7 @@ class MlxDiffusionBackend:
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
             "gguf_variant": extract_quant_token(state.gguf_filename),
+            **file_generation_defaults(state),
             "cpu_offload": False,
             "offload_policy": "none",
             # Decided per generation; this is the last one's.

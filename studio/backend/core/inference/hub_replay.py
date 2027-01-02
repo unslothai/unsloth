@@ -42,7 +42,14 @@ _RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/(.+)$")
 _RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/(.+)$")
 _FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
 _TOLD_TO_ONE = frozenset(
-    ("pinned_path", "local_files_only", "planned_te_bf16_auto", "require_cached_text_encoder")
+    (
+        "download_dir",
+        "same_folder",
+        "pinned_path",
+        "local_files_only",
+        "planned_te_bf16_auto",
+        "require_cached_text_encoder",
+    )
 )
 # The body is stored decoded; the rest names a connection or a session.
 _DROPPED_HEADERS = frozenset(

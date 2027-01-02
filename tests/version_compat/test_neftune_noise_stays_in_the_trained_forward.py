@@ -18,6 +18,8 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
 _spoof.apply()
 
+_PACKING_CHECKS = {"packing_reference_forward", "first_packed_batch_diff"}
+
 
 def _classes(name):
     import trl
@@ -44,8 +46,8 @@ def _watch(model, seen):
 
     def first_layer(module, args, kwargs):
         hidden = args[0] if args else kwargs["hidden_states"]
-        if not core.training or "packing_reference_forward" in _callers():
-            return  # GRPO's packing self-check compares two trained forwards
+        if not core.training or _PACKING_CHECKS & _callers():
+            return
         noisy = not torch.equal(hidden.detach(), embed.weight.detach()[ids[-1]])
         adapters = "off" if tuner.disable_adapters else tuner.active_adapters[0]
         seen.add((adapters, torch.is_grad_enabled(), noisy))
@@ -145,7 +147,12 @@ _ROLLOUT = dict(num_generations = 2, max_completion_length = 4, beta = 0.1)
         ("SDFT", dict(max_completion_length = 4, teacher_model_kind = "ema"), {"teacher"}),
     ],
 )
-def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path):
+def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path, monkeypatch):
+    import unsloth.models._block_compile  # noqa: F401
+    import unsloth.models._load_env as load_env
+
+    # Force compile on so GRPO runs both packing checks, whatever earlier files left behind.
+    monkeypatch.setattr(load_env, "load_disables_compile", lambda model: False)
     trainer, seen = _train(name, tmp_path, **options)
     assert seen == {("default", True, True)} | {(adapters, False, False) for adapters in scored}
     if name == "RLOO":

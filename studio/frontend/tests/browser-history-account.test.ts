@@ -36,3 +36,22 @@ test("a download keeps its record but not an address too long to store", () => {
   assert.equal(a?.url, null);
   assert.equal(b?.url, "https://example.com/b.zip");
 });
+
+test("a page that keeps changing its title turns the history into text once per write", () => {
+  const store = useBrowserHistoryStore.getState();
+  store.recordVisit("https://ticker.example/", "0");
+  const { stringify } = JSON;
+  let texts = 0;
+  JSON.stringify = ((...args: Parameters<typeof stringify>) => (texts++, stringify(...args))) as typeof stringify;
+  try {
+    for (let i = 1; i <= 50; i++) store.retitleVisit("https://ticker.example/", `${i}`);
+    assert.equal(texts, 0);
+    for (const flush of flushes) flush();
+    assert.equal(texts, 1);
+  } finally {
+    JSON.stringify = stringify;
+  }
+  const saved = JSON.parse(data.get("unsloth_browser_history:b1") ?? "") as { state: { history: { title: string }[] }; version: number };
+  assert.equal(saved.state.history[0].title, "50");
+  assert.equal(saved.version, 1);
+});

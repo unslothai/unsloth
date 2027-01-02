@@ -13,6 +13,7 @@ from .diffusion_precision import (
     TE_QUANT_MODES,
     TE_QUANT_NVFP4,
     effective_te_quant,
+    fp8_te_on_request,
     te_quant_supported,
     te_quant_unsupported_reason,
 )
@@ -54,6 +55,7 @@ def te_family_refusal(
     *,
     model_kind: Optional[str],
     base: Optional[str] = None,
+    target: Any = None,
 ) -> Optional[Refusal]:
     if fam is None or mode is None:
         return None
@@ -78,7 +80,7 @@ def te_family_refusal(
             )
         if name == H3_VIDEO:
             from .diffusion_te_prequant import te_base_equivalent
-            if base and not te_base_equivalent(fam.base_repo, base):
+            if base and not te_base_equivalent(fam.base_repo, base, "text_encoder"):
                 return Refusal(
                     f"the published INT8 text encoder belongs to {fam.base_repo}, not to this copy of the model",
                     "leave it unset (Default) to load the encoder this model brings",
@@ -90,6 +92,13 @@ def te_family_refusal(
             "precisions",
             "choose FP8 (storage) or INT8, or leave it unset (Default)",
         )
+    if fp8_te_on_request(target, mode):
+        from .diffusion_fp16_guard import fp16_promotes_to_fp32
+        if fp16_promotes_to_fp32(fam):
+            return Refusal(
+                f"{_label(fam)} runs in fp32 on this GPU, where the FP8 (storage) text encoder is not available",
+                "leave it unset (Default)",
+            )
     return None
 
 
@@ -97,7 +106,7 @@ def _te_host_refusal(fam: Any, mode: str, base: Optional[str], target: Any) -> O
     from .diffusion_te_prequant import te_prequant_sources_for_base
 
     effective = effective_te_quant(mode, _name(fam))
-    if te_quant_supported(target, effective, probe = False):
+    if te_quant_supported(target, effective, probe = False) or fp8_te_on_request(target, mode):
         return None
     if mode in (TE_QUANT_INT8, TE_QUANT_FP8):
         extra: dict[str, Any] = {}
@@ -132,7 +141,7 @@ def text_encoder_options(
     own_encoder = _name(fam) in (H3_VIDEO, H3_IMAGE) and model_kind == "gguf"
     for mode in TE_QUANT_MODES:
         try:
-            refusal = te_family_refusal(fam, mode, model_kind = model_kind, base = base)
+            refusal = te_family_refusal(fam, mode, model_kind = model_kind, base = base, target = target)
             if refusal is not None:
                 options[mode] = refusal.reason
             elif te_loads_its_own_file(fam, model_kind) or nvfp4_blocked(mode):

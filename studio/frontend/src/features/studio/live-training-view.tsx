@@ -102,7 +102,7 @@ export function LiveTrainingView(): ReactElement {
     const attempts = fetchAttempt?.jobId === jobId ? fetchAttempt.count : 0;
     const controller = new AbortController();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    getTrainingRun(jobId, controller.signal)
+    getTrainingRun(jobId, controller.signal, { metrics: false })
       .then((detail) => {
         setFetchedRunConfig({
           jobId,

@@ -1780,17 +1780,17 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 /** Another open monitor keeps the store moving while this view is paused. */
 function useLiveReadings(paused: boolean) {
   type Readings = ReturnType<typeof useLiveMonitorStore.getState>;
-  const [held, setHeld] = useState<{ session: number; readings: Readings } | null>(null);
-  const live = useLiveMonitorStore((state) =>
-    paused && held?.session === currentMonitorSession() ? held.readings : state,
-  );
-  const session = currentMonitorSession();
-  if (paused && held?.session !== session) {
-    setHeld({ session, readings: live });
-  } else if (!paused && held) {
-    setHeld(null);
+  const [snapshot, setSnapshot] = useState<{ session: number; readings: Readings } | null>(null);
+  // A paused view ignores samples but must still release the previous account's data.
+  const session = useLiveMonitorStore(currentMonitorSession);
+  const held = paused && snapshot?.session === session ? snapshot.readings : null;
+  const readings = useLiveMonitorStore((state) => held ?? state);
+  if (paused && !held) {
+    setSnapshot({ session, readings });
+  } else if (!paused && snapshot) {
+    setSnapshot(null);
   }
-  return paused && held?.session === session ? held.readings : live;
+  return readings;
 }
 
 export function useMonitorCards(

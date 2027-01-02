@@ -122,6 +122,9 @@ def test_a_file_that_was_replaced_is_not_read(mapped, ring):
     assert reader.read_bytes == 0 and _same(out, want)
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason = "macOS keeps a private mapping as it was when it was made"
+)
 def test_a_file_rewritten_in_place_reads_as_its_mapping_does(mapped, ring):
     path, tensors, _ = mapped
     old = [t.clone() for t in tensors]
@@ -701,6 +704,21 @@ def test_read_only_views_hold_the_same_bytes_and_free_the_private_view(tmp_path,
         [torch.frombuffer(bytearray(path.read_bytes()[256 : 2 * MIB + 256]), dtype = torch.bfloat16)],
         want[:1],
     )
+
+
+def test_a_stopped_upload_is_told_as_one(mapped, monkeypatch):
+    opened = mf._file_bytes
+
+    def no_room(path, writable = False):
+        if writable:
+            raise OSError(1455, "The paging file is too small for this operation to complete")
+        return opened(path, writable)
+
+    monkeypatch.setattr(mf, "_file_bytes", no_room)
+    with pytest.raises(KeyError, match = "stopped"):
+        with mf.read_only_file_views([_Holder(mapped[1])]) as swapped:
+            assert swapped == 2
+            raise KeyError("stopped")
 
 
 def test_weights_that_start_at_the_same_byte_keep_their_own_shapes(mapped):

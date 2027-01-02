@@ -552,6 +552,8 @@ def _auto_pick(te_quant_mode: Any) -> bool:
 
 _CONFIRMED_TTL_S = 300.0
 _confirmed_cache: dict[tuple, tuple[float, bool]] = {}
+_unanswered: set[tuple] = set()
+_SILENT: ContextVar[Optional[list]] = ContextVar("unsloth_te_silent", default = None)
 
 
 def _hub_offline() -> bool:
@@ -600,14 +602,27 @@ def te_prequant_sources_confirmed(
     )
     now = time.monotonic()
     hit = _confirmed_cache.get(key)
+    from .hub_reachability import ask_again_for, note_unanswered
+
     if hit is not None and now - hit[0] < _CONFIRMED_TTL_S:
-        return hit[1]
+        if key not in _unanswered or not ask_again_for(key):
+            return hit[1]
+    silent: list = []
+    collected = _SILENT.set(silent)
     try:
         from huggingface_hub import HfApi
         found = te_prequant_hub_files(pending, HfApi())
         confirmed = all(c in found for c in pending)
     except Exception:  # noqa: BLE001 - an unanswerable Hub confirms nothing
         confirmed = False
+        silent.append("*")
+    finally:
+        _SILENT.reset(collected)
+    if silent:
+        _unanswered.add(key)
+        note_unanswered(key)
+    else:
+        _unanswered.discard(key)
     _confirmed_cache[key] = (now, confirmed)
     return confirmed
 
@@ -736,9 +751,16 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
 )
 
 
-def te_base_equivalent(ckpt_base: str, base: str) -> bool:
+def te_base_equivalent(
+    ckpt_base: str,
+    base: str,
+    component: Optional[str] = None,
+) -> bool:
     if _same_base_model(ckpt_base, base):
-        return True
+        if component is None:
+            return True
+        from .diffusion_own_weights import keeps_own_weights
+        return not keeps_own_weights(base, ckpt_base, component)
     # Groups hold upstream ids, so normalise mirrors and retired full copies first.
     from .diffusion_families import canonical_base, retired_full_copy_base
 
@@ -1222,6 +1244,9 @@ def te_prequant_sources(
         fp8_runs = te_quant_supported(target, TE_QUANT_FP8) or (
             mode == TE_QUANT_FP8 and fp8_te_runs_without_bf16(fam, target)
         )
+        if precision.fp8_te_on_request(target, te_quant_mode):
+            from .diffusion_fp16_guard import fp16_promotes_to_fp32
+            fp8_runs = not fp16_promotes_to_fp32(fam)
         if not fp8_runs and not (
             mode == "int8"
             and (
@@ -1276,7 +1301,11 @@ def te_prequant_sources_for_base(
         selected_base = standalone.get(component) or base
         if auto_local and component not in standalone:
             continue
-        if checkpoint_base and selected_base and te_base_equivalent(checkpoint_base, selected_base):
+        if (
+            checkpoint_base
+            and selected_base
+            and te_base_equivalent(checkpoint_base, selected_base, component)
+        ):
             if (
                 getattr(fam, "name", None) == "qwen-image-2.1"
                 and component == "text_encoder"
@@ -1328,8 +1357,14 @@ def _prefer_cached_fp8(
     fam: Any, base: str, target: Any, preferred: TePrequantSource
 ) -> TePrequantSource:
     """INT8 renders Qwen-Image-2.1 lettering better: keep it on a cold cache and when both are present."""
+    from .diffusion_precision import AutoTeQuant
+
     fp8 = te_prequant_sources(
-        fam, te_quant_mode = "fp8", target = target, components = ("text_encoder",), base = base
+        fam,
+        te_quant_mode = AutoTeQuant("fp8"),
+        target = target,
+        components = ("text_encoder",),
+        base = base,
     ).get("text_encoder")
     if (
         fp8 is None
@@ -1446,6 +1481,18 @@ def is_prequant_covered_weight(rfilename: str, components: Iterable[str]) -> boo
     if not lowered.endswith(_TE_WEIGHT_SUFFIXES):
         return False
     return any(rfilename.startswith(f"{component}/") for component in components)
+
+
+def _widen_fp8_without_upcast_(encoder: Any, dtype: Any) -> None:
+    """The mapped route hooks Linear and Embedding only; Mistral3's fp8 ``patch_conv`` would reach its conv as fp8."""
+    import torch
+    for module in encoder.modules():
+        get_hook = getattr(getattr(module, "_diffusers_hook", None), "get_hook", None)
+        if callable(get_hook) and get_hook("layerwise_casting") is not None:
+            continue
+        for p in module.parameters(recurse = False):
+            if p.dtype is torch.float8_e4m3fn:
+                p.data = p.data.to(dtype)
 
 
 def load_prequant_text_encoder(
@@ -1655,7 +1702,11 @@ def load_prequant_text_encoder(
 
         if dtype in (torch.float16, torch.float32) and _keeps_bf16_weights_mapped():
             from .diffusion_small_host import prepare_streamed_encoder_
+
             prepare_streamed_encoder_(encoder, dtype)
+            _widen_fp8_without_upcast_(encoder, dtype)
+            # A later fp8 pass over the pipeline must not hook these layers twice.
+            encoder._unsloth_te_cast_complete = True
         else:
 
             class _Target:
@@ -2173,7 +2224,7 @@ def _local_te_path(
 
 def hosted_text_encoder_cached(fam: Any, base: str, component: str) -> bool:
     view = te_variant_family_view(fam, base)
-    if not te_base_equivalent(str(getattr(view, "base_repo", "") or ""), base):
+    if not te_base_equivalent(str(getattr(view, "base_repo", "") or ""), base, component):
         return False
     sources = (resolve_te_prequant_source(view, component, s) for s in ("fp8", "int8"))
     return any(
@@ -2581,6 +2632,8 @@ def te_prequant_hub_files(
     api: Any,
     logger: Any = None,
 ) -> dict[str, list[tuple[str, int]]]:
+    import os
+
     found: dict[str, list[tuple[str, int]]] = {}
     for component, source in sources.items():
         if getattr(source, "kind", None) != "repo" or not getattr(source, "filename", None):
@@ -2598,14 +2651,27 @@ def te_prequant_hub_files(
             None,
         )
         if mirrored is not None:
-            import os
             found[component] = [(mirrored[0], os.path.getsize(mirrored[1]))]
             continue
+        from .hub_reachability import always_asked, hub_unanswered
+
+        def here(source: Any = source) -> Optional[tuple[str, int]]:
+            paths = (
+                (name, _local_te_path(source.location, name))
+                for name in te_candidate_filenames(source)
+                if te_candidate_is_readable(name)
+            )
+            return next(((name, os.path.getsize(path)) for name, path in paths if path), None)
+
         try:
-            from .hub_reachability import always_asked
-            info = always_asked(api).model_info(source.location, files_metadata = True)
+            info = always_asked(api).model_info(source.location, files_metadata = True, here = here)
         except Exception as exc:  # noqa: BLE001 -- unavailable pre-cast means the dense encoder
             _warn(logger, f"hub_files:{source.location}", exc)
+            if hub_unanswered(exc):
+                if (kept := here()) is not None:
+                    found[component] = [kept]
+                elif (silent := _SILENT.get()) is not None:
+                    silent.append(component)
             continue
         siblings = {s.rfilename: s for s in (info.siblings or [])}
         from .diffusion_prequant import prefer_cached_pickle_twins

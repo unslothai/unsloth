@@ -305,12 +305,47 @@ def complete_gguf_config(config, notes):
     return config
 
 
+class _TensorsOfEveryPart(list):
+    """transformers takes the weights and the tied head from the first file's list, and the first part of a split
+    GGUF may hold no tensor. The others are opened on first use, after transformers has accepted the architecture."""
+
+    def __init__(self, first, path, args, kwargs):
+        super().__init__(first)
+        self._source = path, args, kwargs
+
+    def _read_the_rest(self):
+        if self._source is None:
+            return
+        (path, args, kwargs), self._source = self._source, None
+        from .gguf_packed import gguf_split_paths
+
+        first, *rest = gguf_split_paths(path)
+        if first == str(path):
+            for part in rest:
+                self.extend(_open_reader(part, *args, **kwargs).tensors)
+
+    def __iter__(self):
+        self._read_the_rest()
+        return super().__iter__()
+
+    def __len__(self):
+        self._read_the_rest()
+        return super().__len__()
+
+
 class _GgufWithFastReader:
     def __getattr__(self, name):
         import gguf
         return getattr(gguf, name)
 
-    GGUFReader = staticmethod(_open_reader)
+    @staticmethod
+    def GGUFReader(path, *args, **kwargs):
+        reader = _open_reader(path, *args, **kwargs)
+        from .gguf_packed import _SCAN_GGUF_SPLITS
+
+        if _SCAN_GGUF_SPLITS.get():
+            reader.tensors = _TensorsOfEveryPart(reader.tensors, path, args, kwargs)
+        return reader
 
     @staticmethod
     def dequantize(data, qtype):

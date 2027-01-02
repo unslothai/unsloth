@@ -212,6 +212,10 @@ def _spawn(
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_adapter_activated_after_sharding_gets_one_process_expert_grads(family):
+    if family == "qwen3_moe":  # the Inkling families use one parameter per expert module
+        from packaging.version import Version
+        if Version(pytest.importorskip("peft").__version__) < Version("0.19"):
+            pytest.skip("this PEFT allows one adapter with target_parameters")
     results = _spawn("_case_late_adapter", family)
     want = results[0]["want"]
     assert set().union(*(set(r["got"]) for r in results)) == set(want)

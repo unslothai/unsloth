@@ -335,6 +335,37 @@ test("a failed read commits as no sole quant", async () => {
   assert.deepEqual(committed, [[A, null]]);
 });
 
+test("answers that come together reach the picker in one go, each asked for once", async (t) => {
+  // The clock stands still here, so `flush` would never return.
+  const settle = () => new Promise((r) => setImmediate(r));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const asked: string[] = [];
+  const committed: [string, string | null][] = [];
+  const reader = createSoleQuantReader<string>({
+    workers: 6,
+    gatherMs: 50,
+    read: (target) => {
+      asked.push(target.key);
+      return Promise.resolve(target.key);
+    },
+    commit: (target, quant) => committed.push([target.repoId, quant]),
+  });
+
+  reader.start([targetAt(A, "a1"), targetAt(B, "b1")]);
+  await settle();
+  reader.start([targetAt(A, "a2"), targetAt(B, "b1")]);
+  await settle();
+  assert.deepEqual(asked, ["a1", "b1", "a2"]);
+  assert.deepEqual(committed, []);
+  t.mock.timers.tick(50);
+  assert.deepEqual(committed.sort(), [[A, "a2"], [B, "b1"]].sort());
+
+  reader.start([targetAt(B, "b2")]);
+  await settle();
+  t.mock.timers.tick(50);
+  assert.deepEqual(committed.at(-1), [B, "b2"]);
+});
+
 test("bytes changing on disk moves the key, so the repo is read again", () => {
   const beforePrint = soleQuantFingerprint({
     size_bytes: 100,

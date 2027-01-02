@@ -99,6 +99,11 @@ export function progressReading(clip: MoreClip, progress: VideoGenerateProgress)
   return missed >= MISSED_POLLS ? { kind: "gone" } : { kind: "keep", clip: { ...clip, missed } };
 }
 
+export function sameClip(a: MoreClip, b: MoreClip): boolean {
+  const names = Object.keys({ ...a, ...b }) as (keyof MoreClip)[];
+  return names.every((name) => a[name] === b[name]);
+}
+
 export function sortClips(clips: readonly MoreClip[]): MoreClip[] {
   const rank = (clip: MoreClip) => (clip.status === "rendering" ? 0 : (clip.position ?? Number.MAX_SAFE_INTEGER));
   return [...clips].sort((a, b) => rank(a) - rank(b));

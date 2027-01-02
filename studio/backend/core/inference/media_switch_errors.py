@@ -33,7 +33,7 @@ UNVERIFIED_MSG = (
 )
 EDIT_ONLY_MSG = (
     "'{model}' is an edit-only model: it requires an input image, which this endpoint cannot "
-    "supply. Name a text-to-image model instead."
+    "supply. Name a text-to-image model instead, or send the photo to /v1/images/edits."
 )
 UNSIZED_MSG = (
     "'{model}' is missing some of its weights. Auto-switch never downloads, so load it once "

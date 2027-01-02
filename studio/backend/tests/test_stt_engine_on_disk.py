@@ -37,7 +37,9 @@ def studio(monkeypatch, tmp_path):
         "_cached_model_path",
         lambda size, **kwargs: f"/{size}.bin" if size in state.whisper_cpp else None,
     )
-    monkeypatch.setattr(stt_ggml_sidecar, "_decode_audio_bounded", lambda audio, cancel = None: b"")
+    monkeypatch.setattr(
+        stt_ggml_sidecar, "_decode_audio_bounded", lambda audio, cancel = None: b"\1\0"
+    )
     monkeypatch.setattr(stt_ggml_sidecar, "_pcm_to_wav_bytes", lambda decoded: b"wav")
     monkeypatch.setattr(stt_ggml_sidecar, "_known_whisper_languages", lambda: None)
     monkeypatch.setattr(

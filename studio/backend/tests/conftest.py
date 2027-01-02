@@ -122,6 +122,8 @@ os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
+# Placement tests plan for made-up cards; a Windows test machine has its own page file.
+os.environ.setdefault("UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS", "0")
 
 
 @pytest.fixture(scope = "session")
@@ -239,6 +241,11 @@ def _unsloth_zoo_installed() -> bool:
     return True
 
 
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
+
+
 @pytest.hookimpl(wrapper = True)
 def pytest_make_collect_report(collector):
     report = yield
@@ -291,6 +298,32 @@ def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+
+
+@pytest.fixture(autouse = True)
+def _no_hub_pause_left_by_an_earlier_test(monkeypatch):
+    """With one a load takes the file on the disk without asking."""
+    module = sys.modules.get("core.inference.hub_pause")
+    if module is not None:
+        older = set(threading.enumerate()) - {threading.current_thread()}
+        note_failure = module.note_failure
+        note_answer = module.note_answer
+
+        def _note_failure(*args, **kwargs):
+            if threading.current_thread() not in older:
+                return note_failure(*args, **kwargs)
+
+        def _note_answer(*args, **kwargs):
+            if threading.current_thread() not in older:
+                return note_answer(*args, **kwargs)
+
+        monkeypatch.setattr(module, "note_failure", _note_failure)
+        monkeypatch.setattr(module, "note_answer", _note_answer)
+        module.reset()
+    yield
+    module = sys.modules.get("core.inference.hub_pause")
+    if module is not None:
+        module.reset()
 
 
 @pytest.fixture(autouse = True)
@@ -369,6 +402,14 @@ def _dspark_auto_build_gate_open(request):
             backend, "_dspark_auto_build_allowed", classmethod(lambda cls, binary = None: True)
         )
         yield
+
+
+@pytest.fixture(autouse = True)
+def _no_windows_driver_answer_left_by_another_test():
+    module = sys.modules.get("core.inference.llama_cpp")
+    answers = getattr(getattr(module, "LlamaCppBackend", None), "_SYSMEM_FALLBACK_RISK", None)
+    if answers:
+        answers.clear()
 
 
 @pytest.fixture(autouse = True)
@@ -585,7 +626,20 @@ def _forget_multigpu_card_names():
 
 
 @pytest.fixture(autouse = True)
-def _forget_hub_unreachable_verdict():
+def _forget_hub_unreachable_verdict(monkeypatch):
+    reach = sys.modules.get("core.inference.hub_reachability")
+    if reach is not None:
+        # clear() alone does not stop a thread that an earlier test left running.
+        older = set(threading.enumerate()) - {threading.current_thread()}
+        note = reach.note_hub_failure
+
+        def _note_hub_failure(exc, at = None):
+            if threading.current_thread() in older:
+                return reach.connection_failed(exc)
+            return note(exc, at)
+
+        monkeypatch.setattr(reach, "note_hub_failure", _note_hub_failure)
+
     def _forget():
         reach = sys.modules.get("core.inference.hub_reachability")
         if reach is not None:
@@ -742,6 +796,23 @@ def _forget_load_budget_snapshots():
     def _forget():
         for module in _loaded_modules("core.inference.diffusion_memory\n"):
             getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_gpu_residents():
+    """A model a test left on the GPU belongs to the owner, so another account's request gets a 404."""
+
+    def _forget():
+        arbiter = sys.modules.get("core.inference.gpu_arbiter")
+        if not hasattr(arbiter, "_media_need_rollback"):
+            return
+        arbiter._owner = arbiter._owner_account = arbiter._prior_account = None
+        for held in ("_residents", "_accounts", "_media_needs", "_media_need_rollback"):
+            getattr(arbiter, held).clear()
 
     _forget()
     yield
@@ -1556,6 +1627,10 @@ def _outbound_network_guard():
                 return None
 
         patch.setattr(hf_http, "time", _NoBackoffClock())
+
+    from core.inference import hub_reachability
+
+    patch.setattr(hub_reachability, "PAUSES_SECONDS", ())
 
     # NO_PROXY keeps Hub traffic off the proxy.
     if any(os.environ.get(name) for name in _PROXY_ENV_VARS):

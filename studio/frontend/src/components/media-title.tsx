@@ -8,6 +8,7 @@ import { useEffect, useRef } from "react";
 import { DialogTitle } from "@/components/ui/dialog";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
+import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 
 import { typedName } from "./typed-name";
@@ -81,7 +82,7 @@ export function MediaTitle({
         spellCheck={false}
         onBlur={(event) => finish(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeKey(event.nativeEvent)) return;
           if (event.key === "Enter") finish(event.currentTarget.value);
           else if (event.key === "Escape") finish(null);
           else return;

@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
+import subprocess
 import sys
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -58,6 +60,41 @@ def unloaded_torch() -> Optional[Any]:
         cuda = _Facts("torch.cuda", is_available = lambda: count > 0, device_count = lambda: count),
         xpu = _Facts("torch.xpu", is_available = lambda: False, device_count = lambda: 0),
     )
+
+
+# `-c` puts the user's folder first on sys.path, where their own json.py or torch/ would win.
+_ASK_TORCH_SCRIPT = """
+import sys
+sys.path[:] = [entry for entry in sys.path if entry]
+import json, torch
+cuda, xpu = torch.cuda.is_available(), getattr(torch, "xpu", None)
+print("TORCH " + json.dumps([torch.__version__, cuda, torch.cuda.device_count() if cuda else 0, bool(xpu and xpu.is_available())]))
+"""
+
+
+def torch_agrees_in_a_helper(facts: Any) -> bool:
+    """Import torch in a process of its own, so that the server does not keep its 150 to 500 MB."""
+    from utils.child_stdio import utf8_child_env
+    from utils.native_path_leases import child_env_without_native_path_secret
+    from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+
+    try:
+        child = subprocess.run(
+            [sys.executable, "-c", _ASK_TORCH_SCRIPT],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 120,
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            **windows_hidden_subprocess_kwargs(),
+        )
+        answer = next(line for line in child.stdout.splitlines() if line.startswith("TORCH "))
+        said = json.loads(answer.removeprefix("TORCH "))
+    except (OSError, subprocess.TimeoutExpired, StopIteration, ValueError):
+        return False
+    count = facts.cuda.device_count()
+    return child.returncode == 0 and said == [facts.__version__, count > 0, count, False]
 
 
 def torch_facts() -> Any:

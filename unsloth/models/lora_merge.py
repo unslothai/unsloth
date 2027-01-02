@@ -245,6 +245,81 @@ def _float32_stack(experts, name):
     return param, dtype
 
 
+_PART_ELEMENTS = 1 << 24
+
+
+@torch.no_grad()
+def _merge_stack_in_parts(wrapper, experts, name, key, adapters, safe_merge):
+    from ._qat_lora_merged_experts import (
+        _delta_shape,
+        _delta_slice,
+        _sliceable_delta,
+        is_lora_merged_expert_stack,
+    )
+    from .lora_rounding import (
+        _SAMPLE_ROWS,
+        chance_16bit,
+        nearest_keeps_16bit,
+    )
+
+    param = experts._parameters.get(name)
+    if (
+        type(param) is not nn.Parameter
+        or type(param.data) is not torch.Tensor
+        or param.dtype not in _HALF
+        or param.dim() != 3
+        or param.device.type == "meta"
+        or getattr(param, "quant_state", None) is not None
+        or getattr(param, "packed_format", None) is not None
+        or hasattr(param, "mxfp4_scales")
+        or is_lora_merged_expert_stack(experts, name)
+        or not _is_plain_lora(wrapper, adapters)
+        or "get_delta_weight" in vars(wrapper)
+        or not _sliceable_delta(wrapper)
+        or any(_delta_shape(wrapper, a) != tuple(param.shape) for a in adapters)
+    ):
+        return False
+    base, dtype = param.data, param.dtype
+    experts_count, rows, cols = base.shape
+    step = max(1, _PART_ELEMENTS // (rows * cols))
+
+    def merged_parts():
+        for start in range(0, experts_count, step):
+            part = base[start : start + step].float()
+            for adapter in adapters:
+                part += _delta_slice(wrapper, adapter, start, start + len(part), torch.float32)
+            yield start, part
+
+    def keep(start, part):
+        if chance:
+            part = chance_16bit(part.flatten(0, 1), dtype, key, first_row = start * rows)
+            part = part.view(-1, rows, cols)
+        out[start : start + step] = part
+
+    # Same rows as `sample_rows` on the whole stack; the first part's rows foretell the rounding.
+    out = torch.empty_like(base, memory_format = torch.contiguous_format)
+    every = max(1, experts_count * rows // _SAMPLE_ROWS)
+    before, after = [], []
+    for start, part in merged_parts():
+        picked = slice(-start * rows % every, None, every)
+        before.append(base[start : start + step].flatten(0, 1)[picked].float())
+        after.append(part.flatten(0, 1)[picked].clone())  # a view would keep the whole part alive
+        if start == 0:
+            chance = not nearest_keeps_16bit(before[0], after[0], dtype)
+        keep(start, part)
+    if chance == nearest_keeps_16bit(torch.cat(before), torch.cat(after), dtype):
+        chance = not chance
+        for start, part in merged_parts():
+            keep(start, part)
+    if safe_merge and not all(torch.isfinite(expert).all() for expert in out):
+        raise ValueError(
+            f"NaNs detected in the merged weights. The adapters {adapters} seem to be broken"
+        )
+    experts._parameters[name] = nn.Parameter(out, requires_grad = False)
+    wrapper.merged_adapters.extend(adapters)
+    return True
+
+
 def _restore_fp8_stack(experts, name):
     stacks = experts.__dict__.get(_FP8_STACKS) or {}
     saved = stacks.get(name)
@@ -387,8 +462,15 @@ def _keep_4bit_dtype(call):
     @functools.wraps(call)
     def wrapper(self, *args, **kwargs):
         base = self.get_base_layer()
-        dtype = getattr(getattr(base.weight, "quant_state", None), "dtype", None)
-        out = call(self, *args, **kwargs)
+        weight = base.weight
+        dtype = getattr(getattr(weight, "quant_state", None), "dtype", None)
+        # PEFT hands a vLLM weight's own `to` to Params4bit, which bitsandbytes < 0.50 rejects.
+        own_to = vars(weight).pop("to", None)
+        try:
+            out = call(self, *args, **kwargs)
+        finally:
+            if own_to is not None and base.weight is weight:
+                weight.to = own_to
         state = getattr(base.weight, "quant_state", None)
         if dtype is not None and state is not None:
             state.dtype = dtype
@@ -427,6 +509,19 @@ def _patch_bnb_merge():
         cls.merge = merge
 
 
+def _bnb_4bit_layer(base):
+    """With fast_inference = True, PEFT wraps a packed bnb 4-bit base in its 16-bit class, which would add the delta to the packed codes."""
+    peft_bnb = sys.modules.get("peft.tuners.lora.bnb")
+    cls = getattr(peft_bnb, "Linear4bit", None)
+    if (
+        cls is None
+        or not isinstance(base, peft_bnb.bnb.nn.Linear4bit)
+        or getattr(base.weight, "quant_state", None) is None
+    ):
+        return None
+    return cls
+
+
 def _plain_weight(base):
     weight = base._parameters.get("weight")
     if not isinstance(weight, nn.Parameter) or type(weight.data) is not torch.Tensor:
@@ -460,6 +555,7 @@ def _mark_dense_in_quant_config(model, names):
 def _patch_param_wrapper():
     try:
         from peft.tuners.lora.layer import ParamWrapper
+        from peft.tuners.tuners_utils import check_adapters_to_merge
     except ImportError:  # PEFT before 0.17
         return
     original_merge, original_unmerge = ParamWrapper.merge, ParamWrapper.unmerge
@@ -471,6 +567,18 @@ def _patch_param_wrapper():
         from .lora_rounding import keep_lora_enabled, round_16bit, sample_rows
 
         experts, name = self.get_base_layer(), self.parameter_name
+        names = _FINAL_MERGE.get()
+        if names is not None and keep_lora_enabled():
+            safe_merge = kwargs.get("safe_merge", args[0] if args else False)
+            wanted = kwargs.get("adapter_names", args[1] if len(args) > 1 else None)
+            wanted = [a for a in check_adapters_to_merge(self, wanted) if a in self.lora_A]
+            key = f"{names.get(id(self), '')}.{name}"
+            try:
+                if _merge_stack_in_parts(self, experts, name, key, wanted, safe_merge):
+                    return None
+            except Exception as error:
+                if not _no_room(error):
+                    raise
         # Float32, so that base + LoRA is rounded once.
         fp8 = _densify_fp8_stack(experts, name, torch.float32)
         previous, dtype = None, None
@@ -487,7 +595,6 @@ def _patch_param_wrapper():
             else:
                 experts._parameters[name] = previous
 
-        names = _FINAL_MERGE.get()
         merged_before, out_of_memory = list(self.merged_adapters), False
         try:
             before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
@@ -552,6 +659,9 @@ def patch_peft_lora_merge() -> bool:
         from .lora_rounding import keep_lora_enabled, round_16bit, sample_rows
 
         base = self.get_base_layer()
+        four_bit = _bnb_4bit_layer(base)
+        if four_bit is not None:
+            return four_bit.merge(self, *args, **kwargs)
         names = _FINAL_MERGE.get()
         key = names.get(id(self)) if names is not None and keep_lora_enabled() else None
         dtype = _merge_dtype(self, base)
@@ -626,8 +736,11 @@ def patch_peft_lora_merge() -> bool:
 
     @functools.wraps(original_unmerge)
     def unmerge(self, *args, **kwargs):
-        result = original_unmerge(self, *args, **kwargs)
         base = self.get_base_layer()
+        four_bit = _bnb_4bit_layer(base)
+        if four_bit is not None:
+            return four_bit.unmerge(self, *args, **kwargs)
+        result = original_unmerge(self, *args, **kwargs)
         if _FP8_MERGE_STATE in base.__dict__ and not self.merged_adapters:
             _restore_fp8(base)
         return result

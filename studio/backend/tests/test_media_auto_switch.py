@@ -26,6 +26,7 @@ import routes.models as models_route
 import utils.openai_auto_switch_settings as settings
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.openai_auto_download import preferred_quant
+from core.inference.openai_image_edits import Edit
 from utils.api_errors import install_api_error_handlers
 from routes.video import router as video_router
 import core.inference.diffusion as diffusion_module
@@ -413,6 +414,7 @@ def _switch(
     *,
     owner = arb.DIFFUSION,
     openai_errors = True,
+    **options,
 ):
     return asyncio.run(
         mas.maybe_auto_switch_media_model(
@@ -420,6 +422,7 @@ def _switch(
             owner = owner,
             current_subject = "test-user",
             openai_errors = openai_errors,
+            **options,
         )
     )
 
@@ -1388,6 +1391,91 @@ def test_an_edit_only_single_file_directory_is_refused(catalog, enabled, tmp_pat
         _switch("local/edit")
 
     assert excinfo.value.status_code == 400
+    assert loads == []
+
+
+def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_edit(
+    catalog, flux, enabled, tmp_path, backend, loads
+):
+    directory = tmp_path / "mystuff"
+    directory.mkdir()
+    (directory / "qwen_image_edit_2509_fp8.safetensors").write_bytes(b"\0")
+    catalog.append(_info("local/edit", directory, task = mas.IMAGE_TASK))
+    backend.repo_id = "Qwen/Qwen-Image"
+
+    with pytest.raises(HTTPException) as excinfo:
+        _switch("black-forest-labs/FLUX.1-dev", edit = Edit(("photo",)))
+    assert excinfo.value.status_code == 400
+    assert "cannot edit photos" in str(excinfo.value.detail)
+    assert loads == []
+
+    with pytest.raises(HTTPException) as excinfo:
+        _switch("local/edit", edit = Edit(("photo",), "mask"))
+    assert "takes no mask" in str(excinfo.value.detail)
+    assert loads == []
+
+    _switch("local/edit", edit = Edit(("photo",)))
+    assert [pick.model_id for _owner, pick in loads] == ["local/edit"]
+
+
+@pytest.mark.parametrize(
+    "repo, engine, installed, photo, mask",
+    [
+        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, None),
+        ("unsloth/FLUX.3-klein-4B-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "diffusers", True, None, None),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", True, "stable-diffusion.cpp", "takes no mask"),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", False, None, None),
+        ("unsloth/Qwen-Image-2.1-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "diffusers", True, None, "takes no mask"),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "sd_cpp", True, None, "takes no mask"),
+        ("unsloth/Z-Image-Turbo-GGUF", "sd_cpp", True, "stable-diffusion.cpp", None),
+    ],
+)
+def test_an_edit_asks_what_the_engine_that_loads_the_model_can_do(
+    monkeypatch, repo, engine, installed, photo, mask
+):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.media_locality as locality
+
+    monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: engine)
+    monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: installed)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: False)
+    pick = mas.MediaModelPick(repo, repo, "model-Q4_K_M.gguf")
+    for edit, expected in ((Edit(("photo",)), photo), (Edit(("photo",), "mask"), mask)):
+        why = edit.refusal(pick)
+        assert why is None if expected is None else expected in why
+
+
+def test_without_a_gpu_no_edit_waits_for_a_fallback_to_pytorch(monkeypatch):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.media_locality as locality
+
+    monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: "sd_cpp")
+    monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: False)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
+    repo = "unsloth/FLUX.2-klein-4B-GGUF"
+    pick = mas.MediaModelPick(repo, repo, "flux-2-klein-4b-Q4_K_M.gguf")
+    assert "stable-diffusion.cpp" in Edit(("photo",)).refusal(pick)
+
+
+def test_an_edit_goes_to_the_loaded_model_or_names_why_none_can_load(
+    flux, enabled, backend, loads, monkeypatch
+):
+    import core.inference.media_locality as locality
+
+    def _no_engine(*_args, **_kwargs):
+        raise ValueError("This needs a GGUF on a PC without a graphics card.")
+
+    monkeypatch.setattr(locality, "predicted_engine", _no_engine)
+    name = "black-forest-labs/FLUX.1-dev"
+    with pytest.raises(HTTPException) as excinfo:
+        _switch(name, edit = Edit(("photo",), "mask"))
+    assert excinfo.value.status_code == 400 and "needs a GGUF" in str(excinfo.value.detail)
+
+    monkeypatch.setattr(mas, "_resident_answers_exactly", lambda *_args: False)
+    monkeypatch.setattr(mas, "satisfied_by", lambda *_args: True)
+    _switch(name, edit = Edit(("photo",), "mask"))
     assert loads == []
 
 
@@ -3030,3 +3118,219 @@ def test_a_folded_active_cache_copy_still_wins_when_loadable(tmp_path, monkeypat
 
     pick = mas.resolve_local_media_model(repo, task = mas.IMAGE_TASK)
     assert pick is not None and pick.model_path == str(active_snapshot)
+
+
+def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatch):
+    class _Backend:
+        def __init__(
+            self,
+            status,
+            loading = (),
+            loading_state = None,
+        ):
+            self._status = status
+            self._loading_ids = loading
+            self._loading = loading_state
+
+        def status(self):
+            return dict(self._status)
+
+        def loading_repo_ids(self):
+            return self._loading_ids
+
+    yes = lambda _s: True
+
+    base_status = {"loaded": True, "repo_id": "Tongyi-MAI/Z-Image-Turbo", "model_kind": "pipeline"}
+    gguf_loading = types.SimpleNamespace(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
+    )
+    b = _Backend(
+        base_status,
+        ("unsloth/Z-Image-Turbo-GGUF", "Tongyi-MAI/Z-Image-Turbo", "unsloth/Z-Image-Turbo"),
+        gguf_loading,
+    )
+    monkeypatch.setattr(mas, "backend_for", lambda _owner: b)
+    assert mas._resident_serves(arb.DIFFUSION, yes) is False
+    assert mas._resident_serves(arb.VIDEO, yes) is True
+
+    b._loading_ids = ("Tongyi-MAI/Z-Image-Turbo",)
+    b._loading = types.SimpleNamespace(
+        repo_id = "Tongyi-MAI/Z-Image-Turbo", gguf_filename = None, error = None
+    )
+    assert mas._resident_serves(arb.DIFFUSION, yes) is True
+    b._loading_ids = ("unsloth/Z-Image-Turbo", "Tongyi-MAI/Z-Image-Turbo")
+    b._loading = types.SimpleNamespace(
+        repo_id = "unsloth/Z-Image-Turbo", gguf_filename = None, error = None
+    )
+    assert mas._resident_serves(arb.DIFFUSION, yes) is True
+
+    gguf_status = {
+        "loaded": True,
+        "repo_id": "unsloth/Z-Image-Turbo-GGUF",
+        "model_kind": "gguf",
+        "gguf_filename": "z-Q4_K_M.gguf",
+    }
+    b = _Backend(
+        gguf_status,
+        ("unsloth/Z-Image-Turbo-GGUF", "Tongyi-MAI/Z-Image-Turbo"),
+        types.SimpleNamespace(
+            repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q8_0.gguf", error = None
+        ),
+    )
+    monkeypatch.setattr(mas, "backend_for", lambda _owner: b)
+    assert mas._resident_serves(arb.DIFFUSION, yes) is False
+    b._loading = types.SimpleNamespace(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
+    )
+    assert mas._resident_serves(arb.DIFFUSION, yes) is True
+    b._loading = types.SimpleNamespace(repo_id = "unsloth/Z-Image-Turbo-GGUF", error = None)
+    assert mas._resident_serves(arb.DIFFUSION, yes) is False
+
+
+def test_gated_start_load_does_not_skip_while_another_image_model_loads(monkeypatch):
+    class _Backend:
+        def status(self):
+            return {"loaded": True, "repo_id": "org/a"}
+
+        def loading_repo_ids(self):
+            return ("org/b",)
+
+        def generate_progress(self):
+            return {"active": False}
+
+    fake = _Backend()
+    monkeypatch.setattr(backends, "load_takes_the_gpu", lambda: False)
+    monkeypatch.setattr(backends, "backend_for", lambda _owner: fake)
+    monkeypatch.setattr(mas, "backend_for", lambda _owner: fake)
+    monkeypatch.setattr(mas, "satisfied_by", lambda status, name, pick: True)
+
+    pick = index.MediaModelPick("org/a", "/models/a", None, "pipeline")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            mas._gated_start_load(
+                arb.DIFFUSION,
+                "org/a",
+                pick,
+                "test-user",
+                [],
+                time.monotonic() + 0.05,
+                kind = "image",
+                openai_errors = True,
+                hf_token = None,
+                takes_the_gpu = False,
+            )
+        )
+    assert exc.value.status_code == 409
+
+
+def test_openai_images_route_verifies_resident_pins_checkpoint_and_leaves_off_unchanged(
+    monkeypatch,
+):
+    import core.inference.diffusion_engine_router as engine_router
+    import core.inference.image_gallery as gallery_module
+    from core.inference.diffusion_families import load_identity, require_pinned_checkpoint
+    from routes.inference import router
+
+    swapped_to: list[str] = []
+    drawn_with: list[tuple[str, Optional[str]]] = []
+    state = {"repo_id": "org/b", "gguf_filename": None, "calls": 0}
+
+    class _Backend:
+        is_loaded = True
+
+        def status(self):
+            state["calls"] += 1
+            return {
+                "loaded": True,
+                "repo_id": state["repo_id"],
+                "base_repo": None,
+                "family": "z-image",
+                "gguf_filename": state["gguf_filename"],
+            }
+
+        def generate(self, **kwargs):
+            loaded = load_identity(state["repo_id"], None, "z-image")
+            require_pinned_checkpoint(loaded, state["gguf_filename"])
+            drawn_with.append((state["repo_id"], state["gguf_filename"]))
+            return {"images": [object()], "seed": 1, "repo_id": state["repo_id"]}
+
+    backend = _Backend()
+    monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: backend)
+    monkeypatch.setattr(gallery_module, "save", lambda img, meta: {**meta, "id": "1", "url": "/1"})
+    monkeypatch.setattr(gallery_module, "image_b64", lambda _i: "QUJD")
+
+    monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: False)
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {"prompt": "p", "size": "256x256", "model": "org/a", "response_format": "b64_json"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert drawn_with == [("org/b", None)]
+    drawn_with.clear()
+
+    monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: True)
+
+    async def _switch_on_retry(requested_model, **kwargs):
+        swapped_to.append(requested_model)
+        if len(swapped_to) >= 2:
+            state["repo_id"] = requested_model
+
+    monkeypatch.setattr(mas, "maybe_auto_switch_media_model", _switch_on_retry)
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {"prompt": "p", "size": "256x256", "model": "org/a", "response_format": "b64_json"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert swapped_to == ["org/a", "org/a"]
+    assert drawn_with == [("org/a", None)]
+
+    swapped_to.clear()
+    drawn_with.clear()
+    state["repo_id"] = "org/b"
+
+    async def _always_raced(requested_model, **kwargs):
+        swapped_to.append(requested_model)
+        state["repo_id"] = "org/b"
+
+    monkeypatch.setattr(mas, "maybe_auto_switch_media_model", _always_raced)
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {"prompt": "p", "size": "256x256", "model": "org/a", "response_format": "b64_json"},
+    )
+    assert resp.status_code == 503, resp.text
+    assert drawn_with == []
+
+    swapped_to.clear()
+    state["repo_id"] = "org/z-gguf"
+    state["gguf_filename"] = "z-Q4_K_M.gguf"
+    swapped_once = False
+
+    monkeypatch.setattr(mas, "resident_answers_media_request", lambda s, m, *, owner: True)
+
+    async def _switch_quant(requested_model, **kwargs):
+        swapped_to.append(requested_model)
+        state["gguf_filename"] = "z-Q4_K_M.gguf"
+
+    monkeypatch.setattr(mas, "maybe_auto_switch_media_model", _switch_quant)
+    orig_generate = backend.generate
+
+    def _raced_generate(**kwargs):
+        nonlocal swapped_once
+        if not swapped_once:
+            swapped_once = True
+            state["gguf_filename"] = "z-Q8_0.gguf"
+        return orig_generate(**kwargs)
+
+    backend.generate = _raced_generate
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {
+            "prompt": "p",
+            "size": "256x256",
+            "model": "org/z-gguf:Q4_K_M",
+            "response_format": "b64_json",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert swapped_to == ["org/z-gguf:Q4_K_M", "org/z-gguf:Q4_K_M"]
+    assert drawn_with == [("org/z-gguf", "z-Q4_K_M.gguf")]

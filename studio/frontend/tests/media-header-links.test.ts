@@ -15,7 +15,7 @@ const STORE = readSrc("features/images/stores/image-workflow-store.ts");
 test("media header links are the chat header's icon buttons, without a divider", () => {
   assert.match(
     LINK,
-    /export const HEADER_ICON_BUTTON =\s*"flex size-\[calc\(30px\*var\(--ui-space-scale,1\)\)\] shrink-0 cursor-pointer items-center justify-center rounded-\[10px\] text-nav-fg/,
+    /export const HEADER_ICON_BUTTON =\s*"flex size-\[calc\(30px\*var\(--ui-space-scale,1\)\)\] shrink-0 cursor-pointer items-center justify-center rounded-full text-nav-fg/,
   );
   const iconOnly = LINK.slice(
     LINK.indexOf("if (iconOnly) {"),
