@@ -3776,7 +3776,6 @@ def _run_mlx_training(
         _send("status", status_message = f"Using {kept} of {total} rows (max_steps run)")
 
     def _slice(ds, keep = lambda rows: rows):
-        """keep leaves rows out before the bound, which would otherwise count them."""
         if dataset_streaming:
             return keep(_slice_streaming_dataset(ds, slice_start, slice_end))
         if slice_start is not None or slice_end is not None:

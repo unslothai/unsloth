@@ -29,7 +29,6 @@ def _class_names(dataset, column: str) -> Optional[list]:
 
 
 def _is_known_form(columns: set, rows: list, names: Optional[list]) -> bool:
-    """MultiRC and WikiQA, where `label` grades the answer."""
     multirc = "paragraph" in columns and "'answer':" in str(rows[0].get("idx")).replace('"', "'")
     if not multirc and not {"question_id", "document_title"} <= columns:
         return False
@@ -41,8 +40,6 @@ def _is_known_form(columns: set, rows: list, names: Optional[list]) -> bool:
 
 
 def _rows_by_grade(rows: list, prompt: Iterable[str], column: str, names: Optional[list]) -> tuple:
-    """How many rows ask a question with right and wrong answers, and how many of a question that has
-    one answer with both grades: then the grade is about something else, such as a reply beside it."""
     questions: dict = {}
     for row in rows:
         answers = questions.setdefault(tuple(str(row.get(c)) for c in prompt), [])
@@ -94,7 +91,7 @@ def _cells(dataset, column: str) -> list:
 
 
 def _both_grades(dataset, head: list, key: str, names: Optional[list]) -> tuple[list, list]:
-    """Right and wrong rows from the whole file: its first rows can all be wrong ones."""
+    """Right and wrong rows from the whole file (the head if streaming): its first rows can all be wrong."""
     if is_streaming_dataset(dataset):
         return tuple(
             [r for r in head if _grade(r["is_correct"], names) is g] for g in (True, False)
@@ -107,7 +104,6 @@ def _both_grades(dataset, head: list, key: str, names: Optional[list]) -> tuple[
 
 
 def graded_answer_column(dataset) -> tuple[Optional[str], bool, Optional[str]]:
-    """The column, whether it surely grades `answer` (not a reply or its author), and its reference column."""
     columns = set(resolve_column_names(dataset))
     found = [c for c in ("is_correct", "label") if c in columns]
     if not found or not {"question", "answer"} <= columns:

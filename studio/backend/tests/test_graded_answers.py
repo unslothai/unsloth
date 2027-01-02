@@ -253,7 +253,6 @@ def test_the_answer_column_chosen_by_hand_goes_before_the_key(load):
     rows = _attempts()
     train, held, _ = load(rows, rows, grpo = {**GRPO, "answer_column": "answer"})
     assert list(train["answer"]) == list(held["answer"]) == [row["answer"] for row in rows]
-    # Only the prompt was chosen, so the reference is still found.
     train, _, warnings = load(rows, grpo = {**GRPO, "prompt_column": "question"})
     assert list(train["answer"]) == [row["ground_truth"] for row in rows] and not warnings
 
@@ -293,7 +292,6 @@ def test_references_in_two_wordings_beside_a_graded_reply_only_warn(load, grpo):
     train, held, warnings = load(rows, rows, grpo = grpo)
     assert list(train["answer"]) == list(held["answer"]) == [row["answer"] for row in rows]
     if grpo is None:
-        # With such columns fine-tuning does not take `answer` as the reply.
         assert not warnings
     else:
         assert "or set the answer column to 'ground_truth'" in warnings[0]

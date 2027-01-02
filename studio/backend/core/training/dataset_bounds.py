@@ -204,7 +204,6 @@ def row_bound_for_resume(
 
 
 def resumes_ungraded_run(checkpoint_path: Any) -> bool:
-    """Whether the run to resume started before rows marked as wrong answers were left out of training."""
     run_dir = run_dir_for_checkpoint(checkpoint_path)
     if not run_dir:
         return False

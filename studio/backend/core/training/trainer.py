@@ -4235,7 +4235,6 @@ class UnslothTrainer:
                     status_message = f"Sliced dataset to {len(dataset)} rows (indices {start}-{end})"
                 )
 
-            # Before the bound, which would otherwise count rows that are left out.
             reference_columns = (None, None)
             if preference is None and (
                 grpo is not None
