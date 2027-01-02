@@ -988,7 +988,6 @@ def test_llama_vulkan_answers_are_kept_until_something_changes(monkeypatch, tmp_
 
 @pytest.fixture
 def venus_host(monkeypatch, tmp_path):
-    """The real probe of a Vulkan llama.cpp bundle, with only its child process faked."""
     from core.inference import llama_cpp, sd_cpp_backend, sd_cpp_engine
     from utils import llama_cpp_freshness
 
@@ -1031,7 +1030,6 @@ _CRASH = 3221225477 if sys.platform == "win32" else -11
 def test_a_silent_driver_never_swaps_the_vulkan_build_for_the_processor_one(venus_host, failure):
     venus_host.sd_build("vulkan")
     venus_host.answer.update(failure)
-    # The first load after a restart: nothing remembered, only the installed build.
     for _ in range(3):
         assert r.image_install_accelerator("cpu") == "vulkan"
     assert len(venus_host.calls) == 1

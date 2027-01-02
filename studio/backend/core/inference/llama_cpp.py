@@ -30168,7 +30168,6 @@ def _load_probe_memo_put(kind, binary, rows) -> None:
 
 
 def _vulkan_probe_unanswered(binary) -> bool:
-    """Whether this thread's last Vulkan probe of ``binary`` hung or crashed, in or outside a load."""
     return getattr(_LOAD_PROBE_STATE, "last_vulkan_outcome", None) in (
         (binary, "timeout"),
         (binary, "crashed"),

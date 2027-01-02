@@ -255,7 +255,6 @@ def _vulkan_mask_selects() -> bool:
 
 _LLAMA_VULKAN_PROBE_TTL_S = 30.0
 _LLAMA_VULKAN_PROBE_CACHE: dict[str, tuple[tuple, float, tuple, bool]] = {}
-# ggml's placeholder names, no name, and Vulkan over Direct3D (WSL), which the llama.cpp installer skips too.
 _NO_VULKAN_CARD_NAME_RE = re.compile(
     r"\s*(?:(?:Vulkan\d+)?\s*$|Microsoft Direct3D12)", re.IGNORECASE
 )
@@ -265,7 +264,7 @@ def _llama_server_binary_path() -> Optional[str]:
     try:
         from core.inference.sd_cpp_engine import _llama_server_binary
         return _llama_server_binary()
-    except Exception:  # noqa: BLE001 -- unavailable llama.cpp probe keeps CPU routing
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -278,7 +277,7 @@ def _llama_install_marker(binary: Optional[str] = None) -> Optional[dict]:
             return None
         marker = read_install_marker(target)
         return marker if isinstance(marker, dict) else None
-    except Exception:  # noqa: BLE001 -- unreadable marker falls back to default routing
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -314,7 +313,6 @@ def _vulkan_backend_requested() -> bool:
 
 
 def _llama_vulkan_devices(binary: str) -> tuple[tuple[tuple[str, bool, bool], ...], bool]:
-    """(name, is_igpu, type_known) rows, and whether the driver answered at all."""
     try:
         from core.inference.llama_cpp import (
             LlamaCppBackend,
@@ -338,7 +336,7 @@ def _llama_vulkan_devices(binary: str) -> tuple[tuple[tuple[str, bool, bool], ..
             for row in LlamaCppBackend._run_vulkan_probe(binary) or ()
         )
         answered = bool(rows) or not _vulkan_probe_unanswered(binary)
-    except Exception:  # noqa: BLE001 -- a failed probe must not break routing
+    except Exception:  # noqa: BLE001
         return (), False
     if not answered and cached is not None:
         rows, answered = cached[2], cached[3]
