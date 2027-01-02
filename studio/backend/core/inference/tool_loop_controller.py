@@ -836,6 +836,7 @@ def coerce_tool_arguments(
             coerce_arguments_by_schema(raw_args, properties, repair = heal), False
         )
     if isinstance(raw_args, str):
+        parsed = None
         try:
             # NaN/Infinity would replay as JSON no provider parses.
             parsed = _STRICT_JSON_DECODER.decode(raw_args)
@@ -860,6 +861,14 @@ def coerce_tool_arguments(
                 else _heal_arg_key(tool_name, tool_schemas)
             )
             if key is not None:
+                # A JSON string can carry a whole multiline MCP payload. Single-line
+                # quotes may be intentional, e.g. an exact search phrase.
+                if (
+                    tool_name.startswith(MCP_TOOL_PREFIX)
+                    and isinstance(parsed, str)
+                    and "\n" in parsed
+                ):
+                    return CoercedArguments({key: valid_unicode(parsed)}, True)
                 return CoercedArguments({key: raw_args}, True)
             # Do not invent a key: the model gets blamed for it as a type error.
             return CoercedArguments({UNPARSED_ARGUMENTS_KEY: raw_args}, False)
