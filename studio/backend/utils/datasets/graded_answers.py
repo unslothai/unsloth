@@ -86,6 +86,10 @@ def _rows(
     return dataset.select(indices).select_columns(list(columns)).with_format(None).to_list()
 
 
+def _is_empty(rows) -> bool:
+    return next(iter(rows), None) is None if is_streaming_dataset(rows) else not len(rows)
+
+
 def _cells(dataset, column: str) -> list:
     return dataset.select_columns([column]).with_format(None)[:][column]
 
@@ -253,12 +257,13 @@ def keep_right_answers(
         return rows, "answer" if compares and sure else None
 
     found = graded(dataset, lambda: columns_of(dataset, sources))
-    dataset, key = right(dataset, "training", found)
-    if found[0] and not is_streaming_dataset(dataset) and not len(dataset):
+    kept, key = right(dataset, "training", found)
+    if kept is not dataset and _is_empty(kept):
         raise ValueError(
             f"Column '{found[0]}' marks no answer in the training data as right, so no row is left to "
             "train on. Use a split with right answers, or choose the columns by hand to use every row."
         )
+    dataset = kept
     eval_key = None
     if eval_dataset is not None:
         if (
@@ -271,11 +276,12 @@ def keep_right_answers(
             eval_dataset,
             lambda: columns_of(eval_dataset, eval_sources, columns_of(dataset, sources)),
         )
-        eval_dataset, eval_key = right(eval_dataset, "evaluation", found)
-        if found[0] and not is_streaming_dataset(eval_dataset) and not len(eval_dataset):
+        kept, eval_key = right(eval_dataset, "evaluation", found)
+        if kept is not eval_dataset and _is_empty(kept):
             warn(
                 f"This run has no evaluation: column '{found[0]}' marks no answer in the evaluation "
                 "data as right."
             )
-            eval_dataset = None
+            kept = None
+        eval_dataset = kept
     return dataset, eval_dataset, (key, eval_key)

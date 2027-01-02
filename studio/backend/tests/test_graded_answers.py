@@ -135,16 +135,20 @@ def test_only_right_answers_are_references(load, rows, right, column, grpo, kind
     ]
 
 
-@pytest.mark.parametrize("grpo", [GRPO, None], ids = ["grpo", "sft"])
-def test_no_right_answer_is_an_error_but_only_a_warning_for_the_evaluation(load, grpo):
+@pytest.mark.parametrize(
+    "options",
+    [{"grpo": GRPO}, {}, {"dataset_streaming": True, "eval_split": "test"}],
+    ids = ["grpo", "sft", "stream"],
+)
+def test_no_right_answer_is_an_error_but_only_a_warning_for_the_evaluation(load, options):
     wrong = [row for row in _multirc() if not row["label"]]
     unlabelled = [{**row, "label": -1} for row in _multirc()]
     for rows in (wrong, unlabelled):
-        train, _, error = load(rows, kind = "jsonl", grpo = grpo)
+        train, _, error = load(rows, kind = "jsonl", **options)
         assert train is None
         assert "marks no answer in the training data as right" in error
-        train, held, warnings = load(_multirc(), rows, kind = "jsonl", grpo = grpo)
-        assert len(train) == 4 and held is None
+        train, held, warnings = load(_multirc(), rows, kind = "jsonl", **options)
+        assert len(list(train)) == 4 and held is None
         assert "This run has no evaluation" in warnings[-1]
 
 
