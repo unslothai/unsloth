@@ -57,6 +57,7 @@ AUTO_DITS = frozenset(
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
 # Krea-2 pictures from 16-bit weights changed more than INT8 weights change them.
 ROCM_QUANTIZED_ONLY = frozenset({("Krea2Transformer2DModel", "gfx1151")})
+ROCM_INT8_ONLY = frozenset({("ZImageTransformer2DModel", "gfx1200")})
 # On an fp16-only card INT8 was less accurate and barely faster for these.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Wan 2.2 A14B (two experts) drifts to another clip under the CUDA kernel, which rounds P and V to 8 bits.
@@ -101,7 +102,13 @@ _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
 ROCM_AUTO_DITS: dict = {
     ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
-    ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
+    ("gfx1200", "linux"): frozenset(
+        {
+            "Flux3Transformer2DModel",
+            "QwenImage21Transformer2DModel",
+            "ZImageTransformer2DModel",
+        }
+    ),
     ("gfx1151", "linux"): frozenset(
         {
             "Krea2Transformer2DModel",
@@ -951,6 +958,7 @@ def _auto_skip_reason(
     speed_unset_only: bool,
     index: int = 0,
 ) -> Optional[str]:
+    from .diffusion_fp16_attention import _holds_gguf
     from .diffusion_native_quant import is_native_quantised
 
     name = type(dit).__name__
@@ -970,6 +978,9 @@ def _auto_skip_reason(
         and not (rocm and _native_int8(dit))
     ):
         return "it was measured on INT8 weights only and these are not"
+    if rocm and (name, _I8._gfx_arch(index)) in ROCM_INT8_ONLY:
+        if not _native_int8(dit) and (_holds_gguf(dit) or not quantized_weights(dit)):
+            return "on this card it was measured on INT8 weights only and these are not"
     experts = two_expert_skip_reason(dit, pipe, rocm, index)
     if experts:
         return experts
