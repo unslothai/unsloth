@@ -156,3 +156,61 @@ def told(
 def _label(lead: str, passage: str) -> str:
     name = (lead or passage.lstrip().split("\n", 1)[0]).lstrip("# ").rstrip()
     return name if len(name) <= _NAME_CHARS else name[:_NAME_CHARS].rstrip() + "..."
+
+
+def _under(text: str, start: int, end: int, room: int) -> int:
+    """Where the lines indented under text[start:end] end: a function's body, the parts of a setting."""
+    first = text[start:end]
+    indent = len(first) - len(first.lstrip())
+    at = end
+    while at < len(text):
+        stop = text.find("\n", at + 1)
+        stop = len(text) if stop < 0 else stop
+        line = text[at + 1 : stop]
+        if stop - start > room or (line.strip() and len(line) - len(line.lstrip()) <= indent):
+            break
+        at = stop
+        end = at if line.strip() else end
+    return end
+
+
+def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) -> str:
+    """Lines of the hidden text, numbered from first, that hold a word or word pair of the request the shown text lacks."""
+    if chars < _LEAST_CHARS or len(hidden) > _SCAN_CHARS:
+        return ""
+    terms_of = _Terms().of
+
+    def held(text: str) -> set:
+        # Line by line, or the end of one and the start of the next read as a pair.
+        lines = [terms_of(line) for line in text.split("\n")]
+        return {word for line in lines for word in line}.union(
+            pair for line in lines for pair in zip(line, line[1:])
+        )
+
+    request = _URL.sub(" ", request)[:_REQUEST_CHARS]
+    new = held(request) - held(shown)
+    if not new:
+        return ""
+
+    def tells(text: str) -> bool:
+        return not new.isdisjoint(held(text))
+
+    # Only ## and deeper: a single # is mostly a comment in code.
+    columns = [
+        [place for place in column if tells(place[2])]
+        or [place for place in column if place[1].startswith("##") and tells(place[1])]
+        for column in _best(hidden, 0, request)
+    ]
+    quotes = _joined(hidden, _picked(hidden, columns, chars))
+    left = chars - sum(len(quote) + 20 for _, quote in quotes)
+    lines, seen = [], 0
+    for at, quote in quotes:
+        if at < seen:
+            continue
+        start, seen = at, at + len(_headed(quote)[1])
+        if hidden.startswith(quote, at):
+            seen = _under(hidden, at, seen, len(quote) + left)
+            left -= seen - at - len(quote)
+            quote = hidden[start:seen]
+        lines.append(f"[line {first + hidden.count(chr(10), 0, at)}] {quote}")
+    return "\n".join(lines)

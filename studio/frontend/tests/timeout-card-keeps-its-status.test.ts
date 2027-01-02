@@ -141,3 +141,19 @@ test("an escape sequence the cap cut open does not repeat the output on a timed-
     assert.ok(card.endsWith(SENTENCE), JSON.stringify(card));
   }
 });
+
+test("a truncated result that shows its end too shows the output once", () => {
+  const lines = Array.from({ length: 90 }, (_, i) => `step ${i}`);
+  const stream = `${lines.join("\n")}\nHint: use a GPU\nloss 0.42\n`;
+  const gap = "\n... [output omitted] ...\n";
+  const end = "step 89\nHint: use a GPU\nloss 0.42\n";
+  const matches = "Lines of it about the request:\n[line 41] step 40";
+  for (const middle of [gap, `${gap}${matches}${gap}`]) {
+    assert.equal(preferFullToolOutput(stream, `step 0\nstep 1${middle}${end}${NOTICE}`), stream);
+    const failed = `Exit code 1:\nstep 0${middle}${end}${NOTICE}\nHint: data.csv is missing`;
+    assert.equal(
+      preferFullToolOutput(stream, failed),
+      `Exit code 1:\n${stream}\nHint: data.csv is missing`,
+    );
+  }
+});

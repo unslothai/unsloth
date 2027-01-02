@@ -358,3 +358,68 @@ def test_every_tool_loop_hands_over_what_was_asked(monkeypatch, loop):
     ]
     loop(monkeypatch, execute, messages)
     assert asked == [ASK]
+
+
+def test_a_cut_result_shows_the_omitted_lines_the_request_asks_for(monkeypatch):
+    shelves = [f"{n}. Shelf {n} holds {n % 9} boxes, counted last week." for n in range(1, 500)]
+    shelves[211] = "The door code of the Lisbon office is 7967."
+    text = "\n".join(shelves)
+
+    def cut(request, text = text):
+        monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+        token = tools._REQUEST_TEXT.set(request)
+        try:
+            return tools._truncate(text, 4000, show_end = True)
+        finally:
+            tools._REQUEST_TEXT.reset(token)
+
+    out = cut("Read notes.txt and tell me the door code of the Lisbon office.")
+    assert f"[line 212] {shelves[211]}\n" in out and shelves[-1] in out
+    assert len(out.split("\n\n... (truncated")[0]) <= 4000
+    # What the shown part says too, or nothing says, adds nothing.
+    plain = cut("")
+    assert cut("How many boxes does the shelf hold?") == plain
+    assert cut("Is there a garage?") == plain
+
+
+def test_a_name_whose_parts_are_shown_apart_is_found_with_what_it_holds():
+    names = [f"{color}_{act}" for color in ("red", "blue", "green") for act in ("load", "send")]
+    code = [f"def {n}(item):\n    limit = {k}\n\n    return item\n\n" for k, n in enumerate(names)]
+    hidden = "\n".join(code)
+    shown = "def red_load():\ndef teal_send():\n"
+    found = cut_matches.hidden_lines(hidden, 40, shown, "What does red_send hold?", 500)
+    assert found == "[line 46] def red_send(item):\n    limit = 1\n\n    return item"
+    people = [
+        f"{a} {b}" for a in ("Ada", "Bob", "Cid", "Dan") for b in ("Ash", "Elm", "Oak", "Yew")
+    ]
+    rows = "\n".join(f"{n},{name},third floor on the left,{n * 7}" for n, name in enumerate(people))
+    found = cut_matches.hidden_lines(rows, 9, "Bob Ash\nCid Oak", "Where does Bob Oak sit?", 500)
+    assert found == "[line 15] 6,Bob Oak,third floor on the left,42"
+
+
+def test_a_section_is_found_by_its_heading_alone():
+    doc = "intro\n\n## max_connections\n\n100\n\n## timeout\n\n30\n"
+    found = cut_matches.hidden_lines(doc, 1, "", "What is max_connections?", 500)
+    assert found == "[line 5] ## max_connections\n100"
+    code = "# warmup of the cache\n\nx = 1\n"
+    assert cut_matches.hidden_lines(code, 1, "", "How long is the warmup?", 500) == ""
+
+
+def test_a_long_heading_does_not_swallow_the_next_match():
+    doc = "## " + "Everything about the doors of the building " * 2 + "\n" + "filler line\n" * 90
+    doc += "The alpha_code is 1111.\nplain\nThe beta_code is 2222.\n"
+    found = cut_matches.hidden_lines(doc, 1, "", "What are alpha_code and beta_code?", 800)
+    assert "1111" in found and "2222" in found
+
+
+def test_lines_that_make_way_for_the_matches_are_still_found():
+    rows = [f"ordinary filler line number {i:04d} with plain words" for i in range(182)]
+    rows[55], rows[58] = "The gamma_code for Faro is 3333.", "The alpha_code for Lisbon is 1111."
+    rows[102] = "The beta_code for Porto is 2222."
+    token = tools._REQUEST_TEXT.set("What are alpha_code, beta_code, and gamma_code?")
+    try:
+        out = tools._truncate("\n".join(rows), 4000, show_end = True)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    assert [out.count(code) for code in ("1111", "2222", "3333")] == [1, 1, 1]
+    assert len(out.split("\n\n... (truncated")[0]) <= 4000

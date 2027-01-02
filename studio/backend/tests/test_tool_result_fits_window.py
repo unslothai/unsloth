@@ -158,6 +158,38 @@ class TestPagingTheRest:
         assert "unknown field" in out and f"sed -n '{first}," in out
         assert (tmp_path / _spill_path(out)).read_bytes() == text.encode()
 
+    def test_a_long_result_shows_its_start_and_its_last_lines(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tools, "_posix_tools_available", lambda: True)
+        text = (
+            "\n".join(f"step {i}: loss {6 / (1 + i):.4f}" for i in range(900))
+            + "\neval_loss = 0.42"
+        )
+        out = tools._truncate(text, 2048, workdir = str(tmp_path), show_end = True)
+        preview = out.split("\n\n... (truncated")[0]
+        start, end = preview.split("\n... [output omitted] ...\n")
+        assert len(preview) <= 2048 and len(start) > 2 * len(end)
+        assert text.startswith(start + "\n") and text.endswith("\n" + end)
+        shown = len(start.splitlines())
+        assert f"showing lines 1-{shown} of 901 and the end" in out
+        resume = re.search(r"sed -n '(\d+),(\d+)p' ", out)
+        assert int(resume[1]) == shown + 1 and int(resume[2]) > 2 * shown
+        alone = tools._truncate(text, 2048, workdir = str(tmp_path))
+        assert "[output omitted]" not in alone and "eval_loss" not in alone
+
+    def test_the_end_is_left_out_where_it_does_not_fit(self, monkeypatch):
+        _window(monkeypatch, 4096)
+        _room(480)
+        monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: None)
+        text = "building\n" * 900 + "漢" * 2000
+        out = tools._truncate(text, 2048, show_end = True)
+        assert out.startswith("building") and "漢" not in out
+        assert tools._model_text_fits(out)
+
+    def test_output_past_the_kept_size_still_shows_its_end(self, tmp_path):
+        text = "\n".join(f"step {i}" for i in range(900)) + "\neval_loss = 0.42"
+        out = tools._truncate(text, 1024, str(tmp_path), show_end = True, omitted = (1000, 50))
+        assert "eval_loss = 0.42\n\n... (truncated" in out and "of 951 and the end" in out
+
     def test_dense_failure_tail_cannot_overrun_the_room(self, monkeypatch):
         _window(monkeypatch, 4096)
         _room(480)
