@@ -829,6 +829,11 @@ export function ExportPage() {
   ]);
   const imatrixPath =
     customImatrix.sourceKey === imatrixSourceKey ? customImatrix.path : "";
+  const ggufAsLora =
+    exportMethod === "gguf" &&
+    ggufTarget === "lora" &&
+    effectiveIsAdapter &&
+    !isMacHost;
   const defaultSaveDirectory = useMemo(() => {
     const relative = buildRelativeSaveDirectory(
       exportMethod,
@@ -837,6 +842,7 @@ export function ExportPage() {
       selectedModelIdx,
       checkpoint,
       isWindowsHost ? "\\" : "/",
+      ggufAsLora,
     );
     if (
       exportMethod === "gguf" &&
@@ -865,6 +871,7 @@ export function ExportPage() {
     adapterFormat,
     checkpoint,
     exportMethod,
+    ggufAsLora,
     isMacHost,
     isWindowsHost,
     localMetaById,
@@ -879,11 +886,6 @@ export function ExportPage() {
     customSaveDirectory,
     defaultSaveDirectory,
   );
-  const ggufAsLora =
-    exportMethod === "gguf" &&
-    ggufTarget === "lora" &&
-    effectiveIsAdapter &&
-    !isMacHost;
 
   // REAP prunes before merged or full-model GGUF export; it merges the adapter, so not QAT.
   const qatSelected =

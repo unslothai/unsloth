@@ -59,6 +59,7 @@ import {
   useState,
 } from "react";
 import { missingPartsHint, missingPartsLabel, ownFileRowProblem } from "../lib/missing-parts";
+import { useHeaderPage } from "../lib/sdxl-checkpoints";
 import { paramLabelFromId } from "../lib/view-models";
 import { useArmBetweenPresses } from "../hooks/use-arm-between-presses";
 import type {
@@ -529,7 +530,11 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
           }),
     [isDataset, row.id, row.result, deviceType, vllmAvailable, vllmPlatform],
   );
-  const unsupported = support?.status === "unsupported" && !support?.supportedIn;
+  const headerPage = useHeaderPage(
+    isDataset || row.result.isGguf || row.result.pipelineTag ? null : row.id,
+    row.result.revision,
+  );
+  const unsupported = support?.status === "unsupported" && !support?.supportedIn && !headerPage;
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const partialRepoId =
     row.isAvailableOnDevice && row.isPartialOnDevice
@@ -651,6 +656,11 @@ export const InventoryRow = memo(function InventoryRow({
   const rowTagsSignature = row.tags?.join("\u0001") ?? "";
   const vllmAvailable = useVllmAvailable();
   const vllmPlatform = useVllmPlatform();
+  const headerPage = useHeaderPage(
+    isDataset || row.isGguf || Boolean(row.pipelineTag || row.task)
+      ? null
+      : rowModelId,
+  );
   const unsupported = useMemo(() => {
     if (isDataset) return false;
     const classified = classifyUnslothSupport({
@@ -663,7 +673,7 @@ export const InventoryRow = memo(function InventoryRow({
       vllmAvailable,
       vllmPlatform,
     });
-    return classified.status === "unsupported" && !classified.supportedIn;
+    return classified.status === "unsupported" && !classified.supportedIn && !headerPage;
   }, [
     isDataset,
     rowModelId,
@@ -674,6 +684,7 @@ export const InventoryRow = memo(function InventoryRow({
     deviceType,
     vllmAvailable,
     vllmPlatform,
+    headerPage,
   ]);
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const title = row.kind === "cache" ? row.repo : row.title;
