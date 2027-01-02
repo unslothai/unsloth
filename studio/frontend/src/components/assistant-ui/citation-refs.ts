@@ -206,7 +206,7 @@ function contradicts(
   if (wanted.some((term) => HAS_NUMBER.test(term) && !passage.terms.has(term)))
     return true;
   const support = bestSentence(new Set(wanted), passage.sentences()) ?? "";
-  return NEGATION.test(sentence) !== NEGATION.test(support);
+  return NEGATION.test(sentence) !== NEGATION.test(support) || quantityMismatch(sentence, support);
 }
 
 const MIN_TERMS = 3;
@@ -258,6 +258,63 @@ function plainNumber(term: string): number | string {
   const digits = term.replace(/(?<=\p{N})\p{L}+$/u, "");
   const value = Number(digits.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", "."));
   return Number.isNaN(value) ? term : value;
+}
+
+const SIGNED_QUANTITY =
+  /(?<![\p{L}\p{N}.])([-−])?\s*(\p{Sc})?\s*(\p{N}+(?:[.,]\p{N}+)*)(?:\s*(°\s*[\p{L}]+|\p{Sc}|%|(?:US|British)\s+[\p{L}]+|[\p{L}\p{M}]+(?:\/[\p{L}\p{M}]+)?))?/gu;
+const NOT_A_UNIT = new Set(
+  `${"long thanks supports internationally per"} ${[...COMMON].join(" ")}`.split(" "),
+);
+const UNIT_ALIAS: [RegExp, string][] = [
+  [/^(?:lb|lbs|pounds?)$/i, "lb"],
+  [/^(?:%|percent)$/i, "%"],
+  [/^(?:\$|usd|(?:us)?dollars?)$/i, "$"],
+  [/^(?:€|eur|euros?)$/i, "€"],
+  [/^(?:£|gbp|britishpounds?)$/i, "£"],
+  [/^(?:¥|jpy|yen)$/i, "¥"],
+  [/^(?:₹|rupees?)$/i, "₹"],
+  [/^(?:฿|baht)$/i, "฿"],
+];
+
+const canonicalUnit = (unit: string): string => {
+  const trimmed = unit.normalize("NFKC").replace(/\s+/g, "");
+  return UNIT_ALIAS.find(([name]) => name.test(trimmed))?.[1] ?? trimmed;
+};
+
+type Quantity = { value: number | string; sign: 1 | -1; unit: string };
+
+function quantities(text: string): Quantity[] {
+  const out: Quantity[] = [];
+  for (const [, sign, currency, digits, rawUnit = ""] of text.normalize("NFKC").matchAll(SIGNED_QUANTITY)) {
+    let unit = rawUnit.replace(/\s+/g, "");
+    if (unit && NOT_A_UNIT.has(unit.toLowerCase())) unit = "";
+    out.push({
+      value: plainNumber(digits!),
+      sign: sign ? -1 : 1,
+      unit: canonicalUnit(currency || unit),
+    });
+  }
+  return out;
+}
+
+const sameQuantity = (ours: Quantity, theirs: Quantity): boolean =>
+  ours.value === theirs.value &&
+  ours.sign === theirs.sign &&
+  (!(ours.unit || theirs.unit) || ours.unit === theirs.unit);
+
+/** Same digits are not enough when the supporting sentence has another unit or the opposite sign. */
+function quantityMismatch(claim: string, support: string): boolean {
+  if (!support) return false;
+  const unused = quantities(support);
+  for (const ours of quantities(claim)) {
+    const same = unused.findIndex((theirs) => sameQuantity(ours, theirs));
+    if (same >= 0) {
+      unused.splice(same, 1);
+      continue;
+    }
+    if (unused.some((theirs) => theirs.value === ours.value)) return true;
+  }
+  return false;
 }
 
 /** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */

@@ -514,6 +514,26 @@ test("an amount the passage gives to something else is not cited", () => {
   );
 });
 
+test("a citation is not added when the source quantity has another unit or sign", () => {
+  for (const [claim, passage, cited] of [
+    ["The mass of the sample is 50 mg.", "The mass of the sample is 50 µg.", false],
+    ["The sensor temperature was 25 °C.", "The sensor temperature was −25 °C.", false],
+    ["Длина кабеля составила 100 м.", "Длина кабеля составила 100 мм.", false],
+    ["Длина кабеля составила 100 м.", "Длина кабеля составила 110 м.", false],
+    ["Длина кабеля составила 100 м.", "Длина кабеля составила 100 м.", true],
+    ["The mass of the sample is 50 mg.", "The mass of the sample is 50 mg.", true],
+    ["The sensor temperature was 25 °C.", "The sensor temperature was 25 °C.", true],
+    ["The sensor temperature was -25 °C.", "The sensor temperature was −25 °C.", true],
+    ["The Basic plan costs $45 per month.", "The Basic plan costs -$45 per month.", false],
+    ["The response latency is 45 ms.", "The response latency is 45 s.", false],
+    ["The Falcon cable is 100 m long.", "The Falcon cable is 100 mm long.", false],
+  ] as const)
+    assert.equal(
+      addMissingCitations(claim, [{ number: 4, text: passage }]),
+      cited ? `${claim} 【source:4】` : claim,
+    );
+});
+
 test("a number in a name or heading need not be in the supporting sentence", () => {
   for (const [claim, text] of [
     ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
