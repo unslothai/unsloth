@@ -316,9 +316,7 @@ def test_the_4_6_xhigh_remap_reads_the_id_the_same_way_the_spec_lookup_does(mode
     assert body["output_config"] == {"effort": "max"}
 
 
-@pytest.mark.parametrize(
-    "model", ["mistral-large-2512", "codestral-latest", "mistral-medium-2505"]
-)
+@pytest.mark.parametrize("model", ["mistral-large-2512", "codestral-latest", "mistral-medium-2505"])
 @pytest.mark.parametrize(
     "controls",
     [
