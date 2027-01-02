@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 from core.inference import diffusion_memory as dm
 
@@ -26,7 +27,7 @@ def _run(
         return dm.DeviceMemory("cuda", "cuda:0", kind, free, TOTAL)
 
     monkeypatch.setattr(dm, "snapshot_device_memory", snapshot)
-    monkeypatch.setattr(time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(time, "sleep", own_thread_sleep(slept.append))
     target = type("T", (), {"device": "cuda", "backend": "cuda"})()
     best = dm.settled_snapshot_device_memory(target, attempts = attempts, delay_s = 1.0)
     return best, reads, slept

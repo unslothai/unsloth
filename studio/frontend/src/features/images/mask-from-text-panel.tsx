@@ -15,6 +15,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import { formatBytes, getHfToken, hfApiToken } from "@/features/hub";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { submitsOnEnter } from "@/lib/second-click";
 
 import {
   MASK_FROM_TEXT_HINT,
@@ -271,6 +272,8 @@ export function MaskFromTextPanel({
       {segmenterNeedsDownload(status) && status ? (
         <SegmenterDownloadNotice status={status} onChanged={refresh} />
       ) : null}
+      {status && !status.supported ? null : (
+        <>
       <div className="flex gap-2">
         <Input
           id="mask-from-text-input"
@@ -279,10 +282,7 @@ export function MaskFromTextPanel({
           disabled={!ready}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void run();
-            }
+            if (submitsOnEnter(e)) void run();
           }}
           className="h-8 flex-1 text-xs"
         />
@@ -308,6 +308,8 @@ export function MaskFromTextPanel({
         />
         <span className="text-ui-11 text-muted-foreground">Add to current mask</span>
       </div>
+        </>
+      )}
       {error ? <p className="text-ui-11 leading-snug text-destructive">{error}</p> : null}
       {summary && !error ? (
         <p data-testid="mask-from-text-summary" className="text-ui-11 leading-snug text-muted-foreground">

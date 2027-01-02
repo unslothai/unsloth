@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from hub.services.models import cache_inventory, companion_cleanup, deletion
 from hub.utils import companion_assets
+from hub.utils.gguf import gguf_variant_key
 
 GGUF_REPO = "unsloth/FLUX.2-klein-4B-GGUF"
 BASE_REPO = "black-forest-labs/FLUX.2-klein-4B"
@@ -588,8 +589,8 @@ def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypat
     offered = asyncio.run(companion_cleanup.orphan_companions_response())["companions"]
     assert offered == []
     impact = asyncio.run(companion_cleanup.delete_impact_response(base))
-    assert impact["blocked_by"] == []
-    assert [row["repo_id"] for row in impact["freeable_companions"]] == [prequant]
+    assert impact["blocked_by"] == [] and impact["freeable_companions"] == []
+    assert [row["repo_id"] for row in impact["own_parts"]] == [prequant]
 
 
 def test_an_unknown_weight_in_a_hosted_repo_still_pins_the_base(monkeypatch):
@@ -644,7 +645,7 @@ def test_delete_with_lists_only_installed_copies(monkeypatch):
         {
             "repo_id": GGUF_REPO,
             "size_bytes": Q2_K_BYTES + Q4_K_M_BYTES,
-            "cache_path": f"/cache/models--{GGUF_REPO.replace('/', '--')}",
+            "cache_path": str(Path(f"/cache/models--{GGUF_REPO.replace('/', '--')}")),
         }
     ]
     impact = asyncio.run(companion_cleanup.delete_impact_response(GGUF_REPO))
@@ -742,8 +743,9 @@ def test_a_hosted_checkpoint_and_encoder_are_freed_with_the_last_dependent(monke
     )
     assert companion_cleanup.companion_dependents(prequant) == [base]
     impact = asyncio.run(companion_cleanup.delete_impact_response(base))
-    assert impact["freeable_companions"] == [
-        {"repo_id": prequant, "size_bytes": 16_520_000_000, "needed_by": []}
+    assert impact["freeable_companions"] == []
+    assert [(row["repo_id"], row["size_bytes"]) for row in impact["own_parts"]] == [
+        (prequant, 16_520_000_000)
     ]
 
 
@@ -1089,17 +1091,17 @@ def test_h3_speed_loaded_pipeline_protects_hosted_components_without_links(monke
     assert excinfo.value.status_code == 400
 
 
-def test_h3_delete_preview_shows_sidecars_as_separate_reclaimable_assets(monkeypatch):
+def test_h3_delete_preview_counts_its_sidecars(monkeypatch):
     _install(
         monkeypatch,
         _repo(H3_BASE, [("vae/diffusion_pytorch_model.safetensors", 11_100_000_000)]),
         _repo(H3_QUANT, H3_ASSETS),
     )
     result = asyncio.run(companion_cleanup.delete_impact_response(H3_BASE, None))
-    assert result["reclaimed_bytes"] == 11_100_000_000
-    assert result["retained_companions"] == []
-    assert result["freeable_companions"] == [
-        {"repo_id": H3_QUANT, "size_bytes": 47_390_000_000, "needed_by": []}
+    assert result["reclaimed_bytes"] == 11_100_000_000 + 47_390_000_000
+    assert result["retained_companions"] == result["freeable_companions"] == []
+    assert [(row["repo_id"], row["size_bytes"]) for row in result["own_parts"]] == [
+        (H3_QUANT, 47_390_000_000)
     ]
 
 
@@ -1127,6 +1129,118 @@ def test_h3_cleanup_preserves_unknown_weights_alongside_sidecars(monkeypatch, na
     with pytest.raises(HTTPException) as excinfo:
         deletion._delete_cached_model_blocking(H3_QUANT, None, None, only_if_orphan = True)
     assert excinfo.value.status_code == 409
+
+
+H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image"
+H3_GGUF = "unsloth/MiniMax-H3-GGUF"
+H3_VAE = ("vae/official/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496)
+H3_AUDIO = ("vae/official/minimax_h3_audio_vae_fp32.safetensors", 605_254_808)
+H3_QUANT_GGUF = ("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000)
+H3_SHARDS = [
+    (f"vae/diffusion_pytorch_model-0000{i}-of-00003.safetensors", 5_000) for i in (1, 2, 3)
+]
+_DENOISER = ("transformer/diffusion_pytorch_model-00001-of-00014.safetensors", 50_000)
+
+
+@pytest.mark.parametrize("dense", [False, True])
+@pytest.mark.parametrize("video", [False, True])
+def test_the_h3_image_model_keeps_the_encoder_it_shares_with_the_video_model(
+    monkeypatch, video, dense
+):
+    base = [("model_index.json", 400), ("vae/diffusion_pytorch_model.safetensors", 2_000)]
+    repos = [_repo(H3_IMAGE, [*base, _DENOISER] if dense else base), _repo(H3_QUANT, H3_ASSETS[1:])]
+    if not dense:
+        denoiser = ("MiniMax-H3-Image-INT8-ConvRot.safetensors", 20_300)
+        repos.append(_repo("unsloth/MiniMax-H3-Image-FP8", [denoiser]))
+    if video:
+        repos.append(_repo(H3_BASE, [_DENOISER, *H3_SHARDS]))
+    _install(monkeypatch, *repos)
+    want = [H3_IMAGE, H3_BASE] if video else [H3_IMAGE]
+    assert companion_cleanup.companion_dependents(H3_QUANT) == want
+    assert H3_QUANT not in _offered()
+
+
+def test_an_h3_image_gguf_does_not_hold_the_encoder_only_the_pipeline_reads(monkeypatch):
+    image = _repo("unsloth/MiniMax-H3-Image-GGUF", [("minimax_h3_image_pruned-Q4_K_M.gguf", 9)])
+    _install(monkeypatch, image, _repo(H3_QUANT, H3_ASSETS[1:]))
+    assert companion_cleanup.companion_dependents(H3_QUANT) == []
+    assert set(_offered()) == {H3_QUANT}
+
+
+def _h3_on_disk(cache, repo_id, files):
+    """The loader's VAE check reads the folder, so these files exist."""
+    repo = _repo(repo_id, files, cache = str(cache))
+    index = {"weight_map": {str(i): Path(name).name for i, (name, _size) in enumerate(H3_SHARDS)}}
+    for file in repo.revisions[0].files:
+        path = Path(file.file_path)
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(index) if path.name.endswith(".index.json") else "{}")
+    return repo
+
+
+_META = [("vae/config.json", 1), ("vae/diffusion_pytorch_model.safetensors.index.json", 1)]
+
+
+@pytest.mark.parametrize("denoiser", [[], [_DENOISER]], ids = ["int8", "bf16"])
+@pytest.mark.parametrize(
+    "vae, elsewhere, held",
+    [
+        (_META[:1], [], True),
+        ([*_META, *H3_SHARDS], [], False),
+        ([*_META, *H3_SHARDS[:2]], [], True),
+        (H3_SHARDS, [], True),
+        ([], [*_META, *H3_SHARDS], False),
+        ([*_META, *H3_SHARDS[:2]], [*_META, *H3_SHARDS[2:]], True),
+    ],
+    ids = ["config-only", "whole", "half", "no-config", "other-cache", "split-over-caches"],
+)
+@pytest.mark.parametrize("other", [H3_BASE, "MiniMaxAI/MiniMax-H3"])
+def test_the_h3_pipeline_keeps_the_hosted_vae_only_without_the_released_one(
+    monkeypatch, tmp_path, denoiser, vae, elsewhere, held, other
+):
+    audio = ("audio_vae/diffusion_pytorch_model.safetensors", 700)
+    repos = [
+        _h3_on_disk(tmp_path / "a", H3_BASE, [audio, *denoiser, *vae]),
+        _repo(H3_QUANT, H3_ASSETS),
+        _repo(H3_GGUF, [H3_QUANT_GGUF, H3_VAE, H3_AUDIO]),
+    ]
+    if elsewhere:
+        repos.append(_h3_on_disk(tmp_path / "b", other, elsewhere))
+    _install(monkeypatch, *repos)
+    dependents = companion_cleanup.companion_dependents(H3_GGUF)
+    assert (H3_BASE in dependents) is held
+    if not held:
+        assert dependents == []
+        return
+    with pytest.raises(HTTPException) as excinfo:
+        deletion._delete_cached_model_blocking(H3_GGUF, None, None)
+    assert excinfo.value.status_code == 400
+    impact = asyncio.run(companion_cleanup.delete_impact_response(H3_GGUF, "Q4_K"))
+    assert impact["blocked_by"] == []
+
+
+def test_another_h3_gguf_keeps_the_hosted_vaes(monkeypatch, tmp_path):
+    other = "leejet/MiniMax-H3-GGUF"
+    _install(
+        monkeypatch,
+        _repo(other, [("minimax_h3_fl2va-Q4_K_M.gguf", 99_000)]),
+        _h3_on_disk(tmp_path, H3_BASE, [_DENOISER, *_META, *H3_SHARDS]),
+        _repo(H3_GGUF, [H3_VAE, H3_AUDIO]),
+    )
+    assert companion_cleanup.companion_dependents(H3_GGUF) == [other]
+    assert _offered() == {}
+
+
+@pytest.mark.parametrize("files", [[H3_VAE], [H3_AUDIO], [H3_VAE, H3_AUDIO]])
+@pytest.mark.parametrize("old", [False, True])
+def test_h3_vaes_left_without_a_model_are_offered(monkeypatch, files, old):
+    if old:
+        files = [(name.replace("/official/", "/"), size) for name, size in files]
+    _install(monkeypatch, _repo(H3_GGUF, files), _repo(H3_QUANT, H3_ASSETS))
+    assert set(_offered()) == {H3_GGUF, H3_QUANT}
+    _install(monkeypatch, _repo(H3_GGUF, [H3_QUANT_GGUF, *files]))
+    assert _offered() == {}
+    assert companion_cleanup.companion_dependents(H3_GGUF) == []
 
 
 def test_h3_metadata_only_pipeline_does_not_pin_orphan_sidecars(monkeypatch):
@@ -1196,6 +1310,285 @@ def _offered() -> dict:
     return {row["repo_id"]: row["size_bytes"] for row in rows}
 
 
+H3_QWEN = "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
+LTX25_GGUF = "unsloth/LTX-2.5-GGUF"
+LTX23_GGUF = "unsloth/LTX-2.3-GGUF"
+_LTX23_PARTS = [
+    "text_encoders/ltx-2.3-22b-dev_embeddings_connectors.safetensors",
+    "vae/ltx-2.3-22b-dev_video_vae.safetensors",
+    "vae/ltx-2.3-22b-distilled_audio_vae.safetensors",
+]
+NATIVE_PARTS = {
+    "h3": (H3_GGUF, [H3_QWEN, H3_VAE[0], H3_AUDIO[0]], "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"),
+    "h3-q2": (H3_GGUF, [H3_QWEN.replace("Q4", "Q2")], "minimax_h3_ref2va_pruned-Q2_K.gguf"),
+    "ltx-2.5": (
+        LTX25_GGUF,
+        [
+            "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+            "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+            "vae/ltx-2.5-audio-vae-bf16.safetensors",
+            "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+        ],
+        "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf",
+    ),
+    "ltx-2.3": (LTX23_GGUF, _LTX23_PARTS, "ltx-2.3-22b-dev-Q4_K_M.gguf"),
+    "wan-5b": (
+        "unsloth/Wan2.2-TI2V-5B-GGUF",
+        ["VAE/Wan2.2_VAE.safetensors"],
+        "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+    ),
+    "wan-encoder": (
+        "city96/umt5-xxl-encoder-gguf",
+        ["umt5-xxl-encoder-Q8_0.gguf", "umt5-xxl-encoder-Q4_K_M.gguf"],
+        "wan2.2_t2v_high_noise_14B_Q4_K_M.gguf",
+    ),
+}
+
+
+def _parts(case: str):
+    repo, names, model = NATIVE_PARTS[case]
+    return _repo(repo, [(name, 100) for name in names]), model
+
+
+@pytest.mark.parametrize("case", list(NATIVE_PARTS))
+def test_parts_of_a_deleted_video_gguf_are_offered(monkeypatch, case):
+    left, model = _parts(case)
+    _install(monkeypatch, left)
+    assert _offered() == {left.repo_id: 100 * len(NATIVE_PARTS[case][1])}
+    for name in (model, "unknown.gguf", "other/file.pt"):
+        left.revisions[1:] = _repo(left.repo_id, [(name, 9)]).revisions
+        assert _offered() == {}, name
+        with pytest.raises(HTTPException) as refused:
+            deletion._delete_cached_model_blocking(left.repo_id, None, None, only_if_orphan = True)
+        assert refused.value.status_code == 409
+
+
+@pytest.mark.parametrize("case", list(NATIVE_PARTS))
+@pytest.mark.parametrize("own", [False, True])
+def test_parts_of_a_video_gguf_stay_for_another_file_of_the_family(monkeypatch, case, own):
+    from core.inference.video_families import detect_video_family
+
+    left, model = _parts(case)
+    _install(monkeypatch, left, *([] if own else [_repo("someone/tune", [(model, 9)])]))
+    if own:
+        mine = companion_assets.OwnFile(model, "/mine", model, "video", detect_video_family(model))
+        files = companion_cleanup.OwnFiles((mine,))
+        monkeypatch.setattr(companion_cleanup, "own_model_files", lambda *_a, **_k: files)
+    assert _offered() == {}
+    assert companion_cleanup.companion_dependents(left.repo_id) == (
+        [model] if own else ["someone/tune"]
+    )
+
+
+def test_a_deleted_h3_gguf_is_no_model_of_the_list(tmp_path):
+    from huggingface_hub import scan_cache_dir
+
+    def listed() -> list[str]:
+        rows = cache_inventory._scan_cached_gguf(
+            cache_scans = [scan_cache_dir(tmp_path)], active_hub_cache = tmp_path
+        )
+        return [row["repo_id"] for row in rows]
+
+    snapshot = tmp_path / "models--unsloth--MiniMax-H3-GGUF" / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    (snapshot / H3_QWEN).write_bytes(b"x")
+    assert listed() == []
+    (snapshot / H3_QUANT_GGUF[0]).write_bytes(b"x")
+    assert listed() == [H3_GGUF]
+
+
+@pytest.mark.parametrize("case", list(NATIVE_PARTS))
+def test_the_last_model_file_points_at_the_parts_and_leaves_them(monkeypatch, case):
+    left, model = _parts(case)
+    _install(monkeypatch, left, _repo("someone/tune", [(model, 9)]))
+    impact = asyncio.run(companion_cleanup.delete_impact_response("someone/tune"))
+    assert impact["own_parts"] == impact["retained_companions"] == []
+    assert [row["repo_id"] for row in impact["freeable_companions"]] == [left.repo_id]
+
+
+def test_deleting_the_last_h3_quant_names_the_parts_it_leaves(monkeypatch):
+    quants = [H3_QUANT_GGUF, ("minimax_h3_ref2va_pruned-Q2_K.gguf", 7)]
+    parts = [(H3_QWEN, 100), H3_AUDIO]
+    left = {"repo_id": H3_GGUF, "size_bytes": 100 + H3_AUDIO[1], "needed_by": []}
+
+    def ask(variant: str, *repos) -> dict:
+        _install(monkeypatch, *repos)
+        return asyncio.run(companion_cleanup.delete_impact_response(H3_GGUF, variant))
+
+    last = gguf_variant_key(H3_QUANT_GGUF[0])
+    both = ask(last, _repo(H3_GGUF, [*quants, *parts]))
+    assert both["freeable_companions"] == both["retained_companions"] == []
+    alone = ask(last, _repo(H3_GGUF, [H3_QUANT_GGUF, *parts]))
+    assert alone["freeable_companions"] == [left] and alone["retained_companions"] == []
+    assert alone["reclaimed_bytes"] == H3_QUANT_GGUF[1]
+    image = _repo("unsloth/MiniMax-H3-Image-GGUF", [("minimax_h3_image_pruned-Q4_K_M.gguf", 9)])
+    shared = ask(last, _repo(H3_GGUF, [H3_QUANT_GGUF, *parts]), image)
+    assert shared["freeable_companions"] == []
+    assert shared["retained_companions"] == [{**left, "needed_by": [image.repo_id]}]
+
+
+def test_only_ltx_2_3_reads_the_parts_of_ltx_2_3(monkeypatch):
+    left, _model = _parts("ltx-2.3")
+    old = _repo("Lightricks/LTX-2", [("model_index.json", 9), *_VAE, _DENOISER])
+    _install(monkeypatch, left, old)
+    assert LTX23_GGUF in _offered()
+    _install(monkeypatch, left, _repo("someone/tune", [("ltx-2.3-22b-tune.safetensors", 9)]))
+    assert _offered() == {}
+
+
+def test_the_h3_encoder_stays_where_the_pipeline_is_told_to_read_it(monkeypatch):
+    left = _repo(H3_GGUF, [(H3_QWEN, 100)])
+    pipeline = _repo(H3_BASE, [("modular_model_index.json", 400), _DENOISER, *H3_SHARDS])
+    _install(monkeypatch, left, pipeline)
+    assert _offered() == {H3_GGUF: 100}
+    monkeypatch.setenv("UNSLOTH_H3_TE_QUANT_AUTO", "q4_k_m")
+    assert _offered() == {}
+
+
+def test_an_unfinished_model_file_keeps_the_parts_beside_it(monkeypatch, tmp_path):
+    left = _repo(H3_GGUF, [(H3_QWEN, 100)], cache = str(tmp_path))
+    _install(monkeypatch, left)
+    part = Path(left.repo_path) / "blobs" / f"{'a' * 64}.incomplete"
+    part.parent.mkdir(parents = True)
+    part.write_bytes(b"part")
+    assert _offered() == {}
+    part.unlink()
+    assert _offered() == {H3_GGUF: 100}
+
+
+@pytest.mark.parametrize(
+    "parts, model",
+    [
+        (_parts("h3")[0], H3_GGUF),
+        (_parts("h3")[0], "unsloth/MiniMax-H3-Image-GGUF"),
+        (_parts("wan-encoder")[0], "QuantStack/Wan2.2-T2V-A14B-GGUF"),
+        (_base_repo(), GGUF_REPO),
+    ],
+    ids = ["h3", "h3-image", "wan-a14b", "klein"],
+)
+def test_a_stopped_download_in_another_folder_keeps_its_parts(monkeypatch, tmp_path, parts, model):
+    stopped = _repo(model, [], cache = str(tmp_path))
+    _install(monkeypatch, parts, stopped)
+    assert set(_offered()) == {parts.repo_id}
+    part = Path(stopped.repo_path) / "blobs" / f"{'a' * 64}.incomplete"
+    part.parent.mkdir(parents = True)
+    part.write_bytes(b"part")
+    assert _offered() == {}
+    with pytest.raises(HTTPException) as refused:
+        deletion._delete_cached_model_blocking(
+            parts.repo_id, None, None, parts.repo_path, only_if_orphan = True
+        )
+    assert refused.value.status_code == 409
+
+
+def test_the_gated_ltx_2_5_file_keeps_the_parts_of_its_mirror(monkeypatch):
+    from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+
+    left, _model = _parts("ltx-2.5")
+    model = _repo(LTX25_SINGLE_FILE_REPO, [(LTX25_SINGLE_DIT, 9)])
+    _install(monkeypatch, left, model)
+    assert _offered() == {}
+    assert companion_cleanup.companion_dependents(left.repo_id) == [model.repo_id]
+
+
+def test_a_deleted_part_is_not_named_as_left_behind(monkeypatch):
+    _install(monkeypatch, _repo(H3_GGUF, [(H3_QWEN, 100), H3_AUDIO]))
+    impact = asyncio.run(
+        companion_cleanup.delete_impact_response(H3_GGUF, gguf_variant_key(H3_QWEN))
+    )
+    assert impact["reclaimed_bytes"] == 100
+    assert [row["size_bytes"] for row in impact["freeable_companions"]] == [H3_AUDIO[1]]
+
+
+def test_a_copy_of_the_parts_is_offered_once_the_model_has_its_own(monkeypatch):
+    spare = _repo(H3_GGUF, [(H3_QWEN, 100)])
+    model = _repo(H3_GGUF, [H3_QUANT_GGUF], cache = "/other-cache")
+    _install(monkeypatch, spare, model)
+    assert _offered() == {}
+    with pytest.raises(HTTPException) as refused:
+        deletion._delete_cached_model_blocking(
+            H3_GGUF, None, None, spare.repo_path, only_if_orphan = True
+        )
+    assert refused.value.status_code == 409
+    full = _repo(H3_GGUF, [H3_QUANT_GGUF, (H3_QWEN, 100)], cache = "/other-cache")
+    _install(monkeypatch, spare, full)
+    found = asyncio.run(companion_cleanup.orphan_companions_response())["companions"]
+    assert [row["cache_path"] for row in found] == [str(Path(spare.repo_path))]
+
+
+def test_the_vae_and_encoders_of_native_flux_1_are_no_model(monkeypatch):
+    parts = [("ae.safetensors", 30), ("text_encoder_2/model-00001-of-00002.safetensors", 70)]
+    repo = "black-forest-labs/FLUX.1-schnell"
+    _install(monkeypatch, _repo(repo, parts))
+    assert _offered() == {repo: 100}
+    _install(monkeypatch, _repo(repo, [*parts, ("flux1-schnell.safetensors", 900)]))
+    assert _offered() == {}
+    turbo = _repo("unsloth/Z-Image-Turbo-GGUF", [("z-image-turbo-Q4_K_M.gguf", 9)])
+    _install(monkeypatch, _repo(repo, parts), turbo)
+    assert _offered() == {}
+
+
+@pytest.fixture
+def downloads_running():
+    from hub.utils import download_registry
+
+    registry, keys = download_registry.get_models_registry(), []
+
+    def start(
+        repo_id,
+        variant = None,
+        files = None,
+    ) -> None:
+        keys.append(f"{repo_id}::{variant or 'files'}" if variant or files else f"{repo_id}::")
+        accepted, _state = registry.claim(
+            keys[-1],
+            "http",
+            repo_type = "model",
+            repo_id = repo_id,
+            variant = variant,
+            scoped_files = files,
+        )
+        assert accepted
+
+    yield start
+    for key in keys:
+        registry.set_job(key, "complete")
+
+
+@pytest.mark.parametrize(
+    "parts, job",
+    [
+        (_base_repo(), (GGUF_REPO, "Q4_K_M")),
+        (_parts("h3")[0], (H3_GGUF, "UD-Q3_K_XL")),
+        (_parts("h3")[0], ("unsloth/MiniMax-H3-Image-GGUF", "Q4_K")),
+        (_parts("ltx-2.5")[0], ("someone/ltx-2.5-tune-GGUF", "Q4_K_M")),
+        (_parts("wan-encoder")[0], ("QuantStack/Wan2.2-T2V-A14B-GGUF", "Q4_K_M")),
+        (
+            _base_repo("Tongyi-MAI/Z-Image-Turbo"),
+            ("unsloth/Z-Image-Turbo-FP8", None, ["Z-Image-Turbo-FP8.safetensors"]),
+        ),
+        (
+            _repo(
+                "unsloth/Wan2.2-TI2V-5B-FP8", [("Wan2.2-TI2V-5B-text_encoder-FP8.safetensors", 9)]
+            ),
+            ("Wan-AI/Wan2.2-TI2V-5B-Diffusers",),
+        ),
+    ],
+    ids = ["klein", "h3", "h3-image", "ltx-2.5", "wan-a14b", "z-image-int8", "wan-5b"],
+)
+def test_parts_of_a_model_that_is_being_downloaded_are_not_offered(
+    monkeypatch, downloads_running, parts, job
+):
+    _install(monkeypatch, parts)
+    assert set(_offered()) == {parts.repo_id}
+    downloads_running(*job)
+    assert _offered() == {}
+    if job[0] != parts.repo_id:
+        with pytest.raises(HTTPException) as refused:
+            deletion._delete_cached_model_blocking(parts.repo_id, None, None, only_if_orphan = True)
+        assert refused.value.status_code == 400 and job[0] in refused.value.detail
+
+
 @pytest.mark.parametrize("case", _CASE_IDS)
 def test_hosted_component_with_no_dependent_is_offered_with_its_bytes(monkeypatch, case):
     hosted, files, *_ = HOSTED_CASES[case]
@@ -1215,15 +1608,15 @@ def test_hosted_component_stays_protected_while_its_install_remains(monkeypatch,
 
 
 @pytest.mark.parametrize("case", _CASE_IDS)
-def test_deleting_the_last_install_previews_the_hosted_component_as_freeable(monkeypatch, case):
+def test_deleting_the_last_install_frees_the_hosted_component_too(monkeypatch, case):
     hosted, files, dependent, dependent_files, _second = HOSTED_CASES[case]
     _install(monkeypatch, _repo(hosted, files), _repo(dependent, dependent_files))
     impact = asyncio.run(companion_cleanup.delete_impact_response(dependent, None))
-    assert impact["reclaimed_bytes"] == sum(size for _n, size in dependent_files)
+    assert impact["reclaimed_bytes"] == sum(size for _n, size in [*dependent_files, *files])
     assert impact["blocked_by"] == []
-    assert impact["retained_companions"] == []
-    assert impact["freeable_companions"] == [
-        {"repo_id": hosted, "size_bytes": sum(size for _n, size in files), "needed_by": []}
+    assert impact["retained_companions"] == impact["freeable_companions"] == []
+    assert [(row["repo_id"], row["size_bytes"]) for row in impact["own_parts"]] == [
+        (hosted, sum(size for _n, size in files))
     ]
 
 
@@ -1351,7 +1744,8 @@ def test_a_fully_hosted_speed_load_is_an_install(monkeypatch):
     assert _offered() == {}
     impact = asyncio.run(companion_cleanup.delete_impact_response(base, None))
     assert impact["blocked_by"] == []
-    assert [row["repo_id"] for row in impact["freeable_companions"]] == [_HOSTED_21]
+    assert impact["freeable_companions"] == []
+    assert [row["repo_id"] for row in impact["own_parts"]] == [_HOSTED_21]
     for repo_id, refusal in ((base, 409), (_HOSTED_21, 400)):
         with pytest.raises(HTTPException) as excinfo:
             deletion._delete_cached_model_blocking(repo_id, None, None, only_if_orphan = True)
@@ -1499,7 +1893,10 @@ def test_nothing_an_install_reads_is_offered_while_it_is_cached(monkeypatch, sha
     _install(monkeypatch, *repos)
     assert _offered() == {}
     for repo in repos:
-        if repo.repo_id.lower() in companion_assets._hosted_component_table():
+        if (
+            not repo.repo_id.endswith("-GGUF")
+            and repo.repo_id.lower() in companion_assets._hosted_component_table()
+        ):
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
 
 
@@ -1541,7 +1938,7 @@ def test_nothing_an_install_reads_is_offered_across_two_roots(monkeypatch, shape
     hosted = companion_assets._hosted_component_table()
     assert not {r.lower() for r in _offered()} & set(hosted)
     for repo in repos:
-        if repo.repo_id.lower() in hosted:
+        if not repo.repo_id.endswith("-GGUF") and repo.repo_id.lower() in hosted:
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
 
 

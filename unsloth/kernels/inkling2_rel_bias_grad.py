@@ -6,6 +6,13 @@ import contextlib
 
 import torch
 
+# Triton 3.3 and older resolve a kernel body's names at module level, not in the enclosing function.
+try:
+    import triton
+    import triton.language as tl
+except Exception:
+    triton = tl = None
+
 __all__ = ["band_visibility", "rel_bias_grad", "rel_bias_grad_reference", "triton_available"]
 
 _KERNEL = []
@@ -18,10 +25,7 @@ def triton_available():
 def _kernel():
     if _KERNEL:
         return _KERNEL[0]
-    try:
-        import triton
-        import triton.language as tl
-    except Exception:
+    if triton is None:
         _KERNEL.append(None)
         return None
 
@@ -71,6 +75,7 @@ def _kernel():
         L,
         R,
         scale,
+        LONG_INDEXING: tl.constexpr,  # int64 offsets, only past 2**31 elements: they are slower
         HAS_VISIBLE: tl.constexpr,  # VISIBLE is a [B, L, R] mask; else band + finite lse gate P
         D: tl.constexpr,  # head dim, loaded whole as one tile (must be a power of two)
         BM: tl.constexpr,  # query rows per program
@@ -82,20 +87,24 @@ def _kernel():
         h = bh % H
         hk = h // G
         offs_m = pid_m * BM + tl.arange(0, BM)
+        rows = offs_m
+        if LONG_INDEXING:
+            b, h, hk = b.to(tl.int64), h.to(tl.int64), hk.to(tl.int64)
+            rows = rows.to(tl.int64)
         offs_d = tl.arange(0, D)
         m_ok = offs_m < L
         q = tl.load(
-            Q + b * sqb + h * sqh + offs_m[:, None] * sql + offs_d[None, :] * sqd,
+            Q + b * sqb + h * sqh + rows[:, None] * sql + offs_d[None, :] * sqd,
             mask = m_ok[:, None],
             other = 0.0,
         )
         do = tl.load(
-            DO + b * sob + h * soh + offs_m[:, None] * sol + offs_d[None, :] * sod,
+            DO + b * sob + h * soh + rows[:, None] * sol + offs_d[None, :] * sod,
             mask = m_ok[:, None],
             other = 0.0,
         )
-        lse = tl.load(LSE + b * slb + h * slh + offs_m * sll, mask = m_ok, other = 0.0)
-        delta = tl.load(DELTA + b * slb + h * slh + offs_m * sll, mask = m_ok, other = 0.0)
+        lse = tl.load(LSE + b * slb + h * slh + rows * sll, mask = m_ok, other = 0.0)
+        delta = tl.load(DELTA + b * slb + h * slh + rows * sll, mask = m_ok, other = 0.0)
         row_ok = lse > float("-inf")  # rows that see nothing: flex gives lse = -inf and P = 0
         lo = tl.maximum(pid_m * BM - R + 1, 0)
         lo = (lo // BN) * BN
@@ -103,13 +112,16 @@ def _kernel():
         for start_n in range(lo, hi, BN):
             offs_n = start_n + tl.arange(0, BN)
             n_ok = offs_n < L
+            cols = offs_n
+            if LONG_INDEXING:
+                cols = cols.to(tl.int64)
             k = tl.load(
-                K + b * skb + hk * skh + offs_n[:, None] * skl + offs_d[None, :] * skd,
+                K + b * skb + hk * skh + cols[:, None] * skl + offs_d[None, :] * skd,
                 mask = n_ok[:, None],
                 other = 0.0,
             )
             v = tl.load(
-                V + b * svb + hk * svh + offs_n[:, None] * svl + offs_d[None, :] * svd,
+                V + b * svb + hk * svh + cols[:, None] * svl + offs_d[None, :] * svd,
                 mask = n_ok[:, None],
                 other = 0.0,
             )
@@ -117,20 +129,20 @@ def _kernel():
             band = (dist >= 0) & (dist < R) & m_ok[:, None] & n_ok[None, :]
             s = tl.dot(q, tl.trans(k)) * scale
             bias = tl.load(
-                REL + b * srb + offs_m[:, None] * srl + h * srh + dist * srr, mask = band, other = 0.0
+                REL + b * srb + rows[:, None] * srl + h * srh + dist * srr, mask = band, other = 0.0
             )
             s = s + bias.to(tl.float32)
             visible = band & row_ok[:, None]
             if HAS_VISIBLE:
                 seen = tl.load(
-                    VISIBLE + b * smb + offs_m[:, None] * sml + dist * smr, mask = band, other = 0
+                    VISIBLE + b * smb + rows[:, None] * sml + dist * smr, mask = band, other = 0
                 )
                 visible = visible & (seen != 0)
             p = tl.where(visible, tl.exp(s - lse[:, None]), 0.0)
             dp = tl.dot(do, tl.trans(v))
             ds = p * (dp - delta[:, None])
             tl.store(
-                DREL + b * sdb + offs_m[:, None] * sdl + h * sdh + dist * sdr,
+                DREL + b * sdb + rows[:, None] * sdl + h * sdh + dist * sdr,
                 ds.to(DREL.dtype.element_ty),
                 mask = band,
             )
@@ -161,6 +173,10 @@ def _delta(o, do, dlse):
     return ((do.to(acc) * o.to(acc)).sum(-1) - dlse.to(acc)).contiguous()
 
 
+def _extent(t):
+    return sum((n - 1) * s for n, s in zip(t.shape, t.stride())) + 1
+
+
 def rel_bias_grad(
     q,
     k,
@@ -175,8 +191,6 @@ def rel_bias_grad(
     block_m = 64,
     block_n = 64,
 ):
-    import triton
-
     kernel = _kernel()
     B, H, L, D = q.shape
     R = rel.shape[-1]
@@ -214,6 +228,7 @@ def rel_bias_grad(
             L,
             R,
             scale,
+            LONG_INDEXING = any(_extent(t) > 2**31 for t in (q, k, v, do, rel, drel)),
             HAS_VISIBLE = visible is not None,
             D = D,
             BM = block_m,

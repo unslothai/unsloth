@@ -520,7 +520,7 @@ test("a speaker's own model gets the Thinking of the chat that sent the turn, wh
   (store.getState().applyThreadScopedSettings as (id: null, s: null) => void)(null, null);
   assert.match(
     readSrc("components/assistant-ui/thread.tsx"),
-    /snapshotQueuedChatRunSettings\([\s\S]{0,300}chatThinking: withChatOwnedSettings\(chatStateAtQueueStart\)\.reasoningEnabled/,
+    /const chatOwned = withChatOwnedSettings\(chatStateAtQueueStart\);\s+const runSettingsAtQueueStart = snapshotQueuedChatRunSettings\([\s\S]{0,300}chatThinking: chatOwned\.reasoningEnabled,\s+chatOwned,/,
   );
 });
 

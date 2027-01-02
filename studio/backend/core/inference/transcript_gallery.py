@@ -14,13 +14,17 @@ import sys
 import threading
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
 from core.inference import gallery_flags, temporary_media
+from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.storage_roots import account_path
+
+logger = get_logger(__name__)
 
 _ID_RE = re.compile(r"^[a-f0-9]{32}$")
 _BASE_KEYS = ("id", "title", "text", "model", "duration", "language", "created_at", "archived")
@@ -33,7 +37,7 @@ _SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 class TranscriptPatchError(ValueError):
-    """A speaker rename the record cannot take (an unknown id, a name too long)."""
+    pass
 
 
 def gallery_dir() -> Path:
@@ -45,7 +49,10 @@ def gallery_dir() -> Path:
 def _seconds(value) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
     return value if math.isfinite(value) and value >= 0 else None
 
 
@@ -64,6 +71,9 @@ def _spans(items, limit: int, text_key: str, speakers: bool) -> list[dict] | Non
         speaker = item.get("speaker")
         if speakers and isinstance(speaker, str) and 0 < len(speaker) <= 64:
             span["speaker"] = speaker
+        confidence = _seconds(item.get("confidence"))
+        if confidence is not None and 0 < confidence <= 1:
+            span["confidence"] = confidence
         out.append(span)
     return out
 
@@ -137,11 +147,34 @@ def _write(directory: Path, record: dict) -> None:
         staged.unlink(missing_ok = True)
 
 
+def _recording_of(record: dict | None) -> str | None:
+    source = (record or {}).get("source") or {}
+    return source["id"] if source.get("kind") == "input" else None
+
+
+def _hold_recordings(input_ids, kept: bool) -> None:
+    from core.inference import audio_inputs
+    for input_id in input_ids:
+        try:
+            audio_inputs.hold(input_id, kept)
+        except OSError as exc:
+            logger.warning("transcript_gallery.hold_failed: %s", exc)
+
+
+def _release_recordings(directory: Path, input_ids: set[str]) -> None:
+    if not input_ids:
+        return
+    used = {_recording_of(_cached_row(directory, path.stem)) for path in directory.glob("*.json")}
+    _hold_recordings(input_ids - used, False)
+
+
 def save(result: dict, title: str) -> dict:
     transcript_id = uuid.uuid4().hex
+    if (result.get("source") or {}).get("kind") not in ("clip", "voice"):
+        title = title.replace("\\", "/").rsplit("/", 1)[-1]
     record = {
         "id": transcript_id,
-        "title": title.replace("\\", "/").rsplit("/", 1)[-1][:255] or "Recording",
+        "title": title[:255] or "Recording",
         "text": result["text"],
         "model": result["model"],
         "duration": result.get("duration"),
@@ -159,6 +192,7 @@ def save(result: dict, title: str) -> dict:
     directory = gallery_dir()
     temporary_media.hold(directory, transcript_id)
     _write(directory, record)
+    _hold_recordings(filter(None, [_recording_of(record)]), True)
     return record
 
 
@@ -270,11 +304,37 @@ def _cached_row(directory: Path, transcript_id: str) -> dict | None:
     return row
 
 
+def _by_name(row: dict) -> list:
+    return [
+        int(piece) if index % 2 else piece
+        for index, piece in enumerate(re.split(r"(\d+)", row["title"].casefold()))
+    ]
+
+
+_ORDERS = {
+    "updated": lambda row: row["created_at"],
+    "name": _by_name,
+    "size": lambda row: row["duration"] or 0,
+}
+
+
+def _in_order(rows: list, sort: str, ascending: bool, limit: int, before: str | None) -> tuple:
+    rows = sorted(rows, key = _ORDERS[sort], reverse = not ascending)
+    start = int(before) if before and before.isdecimal() else 0
+    end = start + limit
+    return rows[start:end], str(end) if len(rows) > end else None
+
+
 def list_transcripts(
     limit: int = 50,
     before: str | None = None,
     archived: bool = False,
+    search: str | None = None,
+    sort: str = "updated",
+    ascending: bool = False,
 ) -> dict:
+    newest_first = sort == "updated" and not ascending
+    words = (search or "").casefold().split()
     directory = gallery_dir()
     # Listed before the flags are read: a save in between must not show up without its hold.
     paths = list(directory.glob("*.json"))
@@ -288,21 +348,25 @@ def list_transcripts(
         if row is None:
             continue
         cursor = f"{row['created_at']}|{row['id']}"
-        if before is not None and cursor >= before:
+        if newest_first and before is not None and cursor >= before:
             continue
+        if words:
+            said = f"{row['title']} {row['text']}".casefold()
+            if not all(word in said for word in words):
+                continue
         rows.append(row)
     rows.sort(key = lambda row: (row["created_at"], row["id"]), reverse = True)
+    if newest_first:
+        page = rows[:limit]
+        following = f"{page[-1]['created_at']}|{page[-1]['id']}" if len(rows) > limit else None
+    else:
+        page, following = _in_order(rows, sort, ascending, limit, before)
     visible = []
-    for row in rows[:limit]:
+    for row in page:
         row = copy.deepcopy(row)
         row["archived"] = archived
         visible.append(row)
-    return {
-        "transcripts": visible,
-        "next_cursor": (
-            f"{visible[-1]['created_at']}|{visible[-1]['id']}" if len(rows) > limit else None
-        ),
-    }
+    return {"transcripts": visible, "next_cursor": following}
 
 
 def set_archived(transcript_id: str, archived: bool) -> dict | None:
@@ -317,6 +381,71 @@ def set_archived(transcript_id: str, archived: bool) -> dict | None:
         return record
 
 
+def _store_locked(directory: Path, transcript_id: str, record: dict) -> dict:
+    stored = {key: value for key, value in record.items() if key != "archived"}
+    stored["archived"] = False
+    _write(directory, stored)
+    record["archived"] = gallery_flags.is_archived(gallery_flags.read(directory), transcript_id)
+    return record
+
+
+def set_content(
+    transcript_id: str,
+    text: str | None,
+    segments: list | None,
+    words: list | None,
+    names: dict | None = None,
+) -> dict | None:
+    """Spans left out stay as they were."""
+    directory = gallery_dir()
+    with gallery_flags.exclusive(directory):
+        record = _read(directory, transcript_id)
+        if record is None:
+            return None
+        if text is not None:
+            if not text.strip():
+                raise TranscriptPatchError("A transcript needs some text.")
+            record["text"] = text
+        for key, value, limit, text_key in (
+            ("segments", segments, _MAX_SEGMENTS, "text"),
+            ("words", words, _MAX_WORDS, "word"),
+        ):
+            if value is None:
+                continue
+            spans = _spans(value, limit, text_key, speakers = key == "segments")
+            if spans is None or len(spans) != len(value):
+                raise TranscriptPatchError(f"These {key} are not valid.")
+            if spans:
+                record[key] = spans
+            else:
+                record.pop(key, None)
+        record = _sanitize_details(record)
+        if names is not None:
+            _name_speakers(record, names)
+        return _store_locked(directory, transcript_id, record)
+
+
+def _name_speakers(record: dict, names: dict) -> None:
+    known = {s["id"] for s in record.get("speakers", ())}
+    merged = dict(record.get("speaker_names") or {})
+    for speaker_id, name in names.items():
+        if speaker_id not in known:
+            raise TranscriptPatchError(f"This transcript has no speaker '{speaker_id}'.")
+        name = (name or "").strip()
+        if len(name) > SPEAKER_NAME_MAX:
+            raise TranscriptPatchError(
+                f"Speaker names can be at most {SPEAKER_NAME_MAX} characters."
+            )
+        if name:
+            merged[speaker_id] = name
+        else:
+            merged.pop(speaker_id, None)
+    if merged:
+        record["speaker_names"] = merged
+    else:
+        record.pop("speaker_names", None)
+
+
 def set_speaker_names(transcript_id: str, names: dict) -> dict | None:
     """None or "" unnames; raises ``TranscriptPatchError`` on unknown ids or overlong names."""
     directory = gallery_dir()
@@ -324,53 +453,40 @@ def set_speaker_names(transcript_id: str, names: dict) -> dict | None:
         record = _read(directory, transcript_id)
         if record is None:
             return None
-        known = {s["id"] for s in record.get("speakers", ())}
-        merged = dict(record.get("speaker_names") or {})
-        for speaker_id, name in names.items():
-            if speaker_id not in known:
-                raise TranscriptPatchError(f"This transcript has no speaker '{speaker_id}'.")
-            name = (name or "").strip()
-            if len(name) > SPEAKER_NAME_MAX:
-                raise TranscriptPatchError(
-                    f"Speaker names can be at most {SPEAKER_NAME_MAX} characters."
-                )
-            if name:
-                merged[speaker_id] = name
-            else:
-                merged.pop(speaker_id, None)
-        if merged:
-            record["speaker_names"] = merged
-        else:
-            record.pop("speaker_names", None)
-        stored = {key: value for key, value in record.items() if key != "archived"}
-        stored["archived"] = False
-        _write(directory, stored)
-        record["archived"] = gallery_flags.is_archived(gallery_flags.read(directory), transcript_id)
-        return record
+        _name_speakers(record, names)
+        return _store_locked(directory, transcript_id, record)
 
 
 def delete(transcript_id: str) -> bool:
     directory = gallery_dir()
     with gallery_flags.exclusive(directory):
-        if _read(directory, transcript_id) is None:
+        record = _read(directory, transcript_id)
+        if record is None:
             return False
         (directory / f"{transcript_id}.json").unlink()
         gallery_flags.forget_locked(directory, [transcript_id])
+    _release_recordings(directory, set(filter(None, [_recording_of(record)])))
     return True
 
 
-def clear() -> int:
+def clear(ids: Iterable[str] | None = None) -> int:
     directory = gallery_dir()
+    listed = None if ids is None else set(ids)
     with gallery_flags.exclusive(directory, require_file_lock = True):
         flags = gallery_flags.read_trusted(directory)
         removed = []
+        recordings = set()
         for path in directory.glob("*.json"):
-            if (
-                not gallery_flags.on_shelf(flags, path.stem, False)
-                or _read(directory, path.stem) is None
-            ):
+            if listed is not None and path.stem not in listed:
+                continue
+            if not gallery_flags.on_shelf(flags, path.stem, False):
+                continue
+            record = _read(directory, path.stem)
+            if record is None:
                 continue
             path.unlink()
             removed.append(path.stem)
+            recordings.add(_recording_of(record))
         gallery_flags.forget_locked(directory, removed)
+    _release_recordings(directory, recordings - {None})
     return len(removed)

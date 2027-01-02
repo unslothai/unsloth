@@ -204,13 +204,15 @@ async function loadStoredFiles(keys: readonly string[]) {
 
 function parseStoredQueue(key: string, loaded: ReadonlyMap<string, QueuedPrompt>): QueuedPrompt[] {
   try {
-    return readStoredQueue(key).map(({ prompt, attachments, files, storedFiles }) => {
+    return readStoredQueue(key).map(({ prompt, attachments, files, storedFiles, submission }) => {
+      const sent = submission && { submission };
       if (storedFiles) {
         const found = loaded.get(storedFiles.id);
-        return found ? { ...found, prompt } : { prompt, lostFiles: storedFiles.names };
+        return found ? { ...found, prompt, ...sent } : { prompt, ...sent, lostFiles: storedFiles.names };
       }
       return {
         prompt,
+        ...sent,
         ...(attachments && { attachments }),
         ...(files && { attachmentFiles: files.map(restoreFile) }),
       };
@@ -231,7 +233,9 @@ export function savePromptQueues(
     const write = (inline: boolean) =>
       writeStorage(
         ownKey(threadId),
-        JSON.stringify(items.map((item) => serializeItem(threadId, item, inline))),
+        JSON.stringify(
+          items.map((item) => ({ ...serializeItem(threadId, item, inline), submission: item.submission })),
+        ),
       );
     const written = write(true) || write(false);
     savedQueues.set(threadId, { signature, written });

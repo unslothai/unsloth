@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -275,6 +277,9 @@ def engine(monkeypatch):
                     x, t if step else t[0]
                 )  # the first step has another layout, as a prefix cache's write has
                 idle.step_ended()
+        b.log.append("decode")
+        idle.picture_decoded()
+        raise AssertionError("an idle render kept its picture")
 
     monkeypatch.setattr(b, "_generation_slot", slot, raising = False)
     monkeypatch.setattr(b, "generate", generate, raising = False)
@@ -402,6 +407,263 @@ def test_one_step_warms_a_model_that_does_not_compile(engine):
     assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == [0]
     assert engine.dit.ran == 4 and state.generation_count == 0
     assert all(not m._forward_pre_hooks for m in engine.dit.blocks)
+
+
+@pytest.fixture
+def install(engine, compiles, monkeypatch):
+    import core.inference.diffusion as d
+    from core.inference import rocm_bf16
+
+    monkeypatch.delenv(d.DECODE_AFTER_LOAD_ENV, raising = False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: False)
+    monkeypatch.setattr(d.page_read_ahead, "_busy", lambda: "")
+    for block in engine.dit.blocks:
+        block.compile(backend = compiles[1], dynamic = False)
+    vae = torch.nn.Module()
+    vae.decoder = type("ResnetBlock2D", (torch.nn.Module,), {})()
+    card = types.SimpleNamespace(device = types.SimpleNamespace(type = "cuda"))
+    vae.parameters = lambda recurse = True: iter([card])
+    state = engine.state
+    state.pipe.vae = vae
+    state.after_load = "compile"
+    state.compile_cache_ctx = types.SimpleNamespace(hit = False)
+    released = []
+    monkeypatch.setattr(
+        engine.b, "idle_batch_race_release", lambda: released.append(1) or True, raising = False
+    )
+    engine.released = released
+    engine.drawn = lambda: [e for e in engine.b.log if e != "layer" and not isinstance(e, dict)]
+    return engine
+
+
+def test_an_install_decodes_once_after_the_load(install):
+    b, state = install.b, install.state
+    assert b.after_load_pass(state) is True
+    assert install.drawn() == [0, 1, "decode"] and install.released == [1]
+    assert state.generation_count == 0
+    assert not idle.racing() and not idle.decoding() and not b._generate_lock.locked()
+
+
+def _offloaded(engine, _patch, _d):
+    from core.inference import diffusion_vae_fused
+    _patch.setattr(diffusion_vae_fused, "_has_offload_hook", lambda m: True)
+
+
+def _in_ram(engine, _patch, _d):
+    ram = types.SimpleNamespace(device = types.SimpleNamespace(type = "cpu"))
+    engine.state.pipe.vae.parameters = lambda recurse = True: iter([ram])
+
+
+def _no_blocks(engine, _patch, _d):
+    engine.state.pipe.vae.decoder = torch.nn.Identity()
+
+
+@pytest.mark.parametrize(
+    "without",
+    [
+        lambda e, m, d: setattr(e.state, "compile_cache_ctx", types.SimpleNamespace(hit = True)),
+        lambda e, m, d: setattr(e.state, "compile_cache_ctx", None),
+        lambda e, m, d: m.setattr("core.inference.rocm_bf16.is_rocm_torch", lambda t: True),
+        lambda e, m, d: m.setattr(d.page_read_ahead, "_busy", lambda: "chat needs the PC"),
+        lambda e, m, d: m.setenv(d.DECODE_AFTER_LOAD_ENV, "0"),
+        _offloaded,
+        _in_ram,
+        _no_blocks,
+        lambda e, m, d: setattr(e.state.pipe.vae, "_unsloth_compiled_decode", True),
+        lambda e, m, d: setattr(e.state.pipe.vae, "_unsloth_decode_blocks_bypassed", True),
+        lambda e, m, d: setattr(e.state, "transformer_cache", "fbcache"),
+    ],
+    ids = [
+        "stored compile",
+        "no cache",
+        "radeon",
+        "chat",
+        "switch",
+        "offloaded",
+        "in RAM",
+        "no blocks",
+        "compiled decoder",
+        "bypassed blocks",
+        "step cache",
+    ],
+)
+def test_the_pass_ends_before_the_decode_elsewhere(install, monkeypatch, without):
+    import core.inference.diffusion as d
+
+    without(install, monkeypatch, d)
+    assert install.b.after_load_pass(install.state) is True
+    assert install.drawn() == [0, 1] and install.released == []
+
+
+def test_a_model_on_two_cards_does_not_decode_in_the_pass(install, monkeypatch):
+    import core.inference.diffusion as d
+
+    assert d._first_decode_builds(install.state) is True
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    assert d._first_decode_builds(install.state) is False
+
+
+def test_the_decode_has_the_size_the_page_starts_with(install):
+    state = install.state
+    state.base_repo, state.transformer_quant = "Qwen/Qwen-Image-2.1", "int8"
+    install.b.after_load_pass(state)
+    asked = next(e for e in install.b.log if isinstance(e, dict))
+    assert (asked["width"], asked["height"], asked["steps"]) == (512, 512, 2)
+
+
+QWEN_21 = "Qwen/Qwen-Image-2.1"
+
+
+@pytest.mark.parametrize(
+    "side, repo, scheme, kind, picked, source",
+    [
+        (512, QWEN_21, "int8", "pipeline", None, "explicit"),
+        (512, QWEN_21, "FP8-dynamic", "single_file", None, None),
+        (512, "/home/u/models/Qwen-Image-2.1/transformer", "fp8", "pipeline", None, "explicit"),
+        (512, QWEN_21, "int8", "gguf", "single_file", "explicit"),
+        (1024, QWEN_21, "int8", "pipeline", None, "auto"),
+        (1024, QWEN_21, "int8", "gguf", None, "explicit"),
+        (1024, QWEN_21, "mxfp8", "pipeline", None, "explicit"),
+        (1024, QWEN_21, None, "pipeline", None, "explicit"),
+        (1024, "/models/my-own-copy", "int8", "pipeline", None, "explicit"),
+        (1024, "black-forest-labs/flux-3-image-klein", "int8", "pipeline", None, "explicit"),
+    ],
+)
+def test_the_first_size_follows_the_page(side, repo, scheme, kind, picked, source):
+    import core.inference.diffusion as d
+    state = types.SimpleNamespace(
+        base_repo = None if kind == "single_file" else repo,
+        repo_id = repo,
+        transformer_quant = scheme,
+        kind = kind,
+        picked_kind = picked,
+        resolved = {"transformer_quant": {"source": source}},
+    )
+    assert d._first_picture_size(state) == side
+
+
+def test_the_page_has_no_other_small_model():
+    """A new row in the page's table needs one in _first_picture_size."""
+    page = Path(__file__).parents[2] / "frontend/src/features/images/image-generation-defaults.ts"
+    table = page.read_text(encoding = "utf-8").split("QUANTISED_CANVAS: Array")[1].split("\n];")[0]
+    assert re.findall(r'match: "(.+?)"', table) == ["qwen-image-2.1"]
+    assert re.findall(r'"(\w+)"', table.split("schemes: [")[1].split("]")[0]) == [
+        "fp8",
+        "fp8_dynamic",
+        "int8",
+        "nvfp4",
+    ]
+    assert re.findall(r"(?:width|height): (\d+)", table) == ["512", "512"]
+
+
+def test_a_request_stops_the_decode_between_two_blocks():
+    import core.inference.diffusion as d
+    from core.inference.stop_pacing import StopRequested
+
+    class ResnetBlock2D(torch.nn.Module):
+        def forward(self, x):
+            ran.append(1)
+            if len(ran) == 2:
+                cancel.set()
+            return x
+
+    ran, cancel = [], threading.Event()
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.Sequential(*(ResnetBlock2D() for _ in range(4)))
+    with pytest.raises(StopRequested), d._decode_stops(vae, cancel):
+        vae.decoder(torch.zeros(1))
+    assert len(ran) == 2
+    assert all(not m._forward_pre_hooks for m in vae.decoder)
+
+
+@pytest.mark.parametrize("name", ["AutoencoderKLQwenImage", "AutoencoderKLWan"])
+def test_a_request_stops_the_decoders_with_other_block_names(name):
+    import core.inference.diffusion as d
+    from core.inference.stop_pacing import StopRequested
+
+    diffusers = pytest.importorskip("diffusers")
+    vae = getattr(diffusers, name)(
+        base_dim = 8, z_dim = 4, dim_mult = [1, 2], num_res_blocks = 1, temperal_downsample = [False]
+    ).eval()
+    ran, cancel = [], threading.Event()
+
+    def seen(*_args):
+        ran.append(1)
+        cancel.set()
+
+    residual = [m for m in vae.decoder.modules() if type(m).__name__.endswith("ResidualBlock")]
+    for m in residual:
+        m.register_forward_hook(seen)
+    with torch.no_grad(), pytest.raises(StopRequested), d._decode_stops(vae, cancel):
+        vae.decode(torch.randn(1, 4, 1, 8, 8))
+    assert len(ran) == 1 < len(residual)
+
+
+def test_the_picture_after_a_stopped_decode_is_the_same_and_its_memory_is_free(
+    install, monkeypatch
+):
+    import gc
+    import weakref
+
+    import core.inference.diffusion as d
+
+    diffusers = pytest.importorskip("diffusers")
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKL(
+        down_block_types = ("DownEncoderBlock2D",) * 2,
+        up_block_types = ("UpDecoderBlock2D",) * 2,
+        block_out_channels = (8, 16),
+        norm_num_groups = 4,
+        latent_channels = 4,
+        layers_per_block = 1,
+    ).eval()
+    latents = torch.randn(1, 4, 8, 8)
+    with torch.no_grad():
+        expected = vae.decode(latents).sample
+    monkeypatch.setattr(d, "_first_decode_builds", lambda state: True)
+    b, state = install.b, install.state
+    state.pipe.vae = vae
+    draw, made, stop_after = b.generate, [], 3
+
+    def generate(**kw):
+        cancel = threading.Event()
+        idle.track(cancel)
+        monkeypatch.setattr(idle, "picture_decoded", decode)
+        try:
+            with d._decode_stops(vae, cancel):
+                draw(**kw)
+        finally:
+            idle.untrack(cancel)
+
+    def decode():
+        with torch.no_grad():
+            vae.decode(latents)
+        raise AssertionError("the request did not stop the decode")
+
+    def seen(_module, _args, out):
+        made.append(weakref.ref(out))
+        if len(made) == stop_after:
+            request = threading.Thread(target = idle.activity)
+            request.start()
+            request.join()
+
+    blocks = [m for m in vae.decoder.modules() if type(m).__name__ == "ResnetBlock2D"]
+    assert len(blocks) > stop_after
+    handles = [m.register_forward_hook(seen) for m in blocks]
+    monkeypatch.setattr(b, "generate", generate)
+    gc.collect()
+    gc.disable()
+    try:
+        assert b.after_load_pass(state) is False
+        assert len(made) == stop_after and all(ref() is None for ref in made)
+    finally:
+        gc.enable()
+        for handle in handles:
+            handle.remove()
+    assert install.released == [1]
+    assert all(not m._forward_pre_hooks for m in vae.modules())
+    with torch.no_grad():
+        assert torch.equal(vae.decode(latents).sample, expected)
 
 
 def test_a_request_stops_the_pass_between_two_blocks(engine):
@@ -720,6 +982,16 @@ def test_the_pass_and_the_kernel_timing_never_run_together(engine, monkeypatch):
         defer._reset_for_tests()
 
 
+def test_a_full_card_leaves_the_work_to_the_first_picture(engine, monkeypatch):
+    import core.inference.diffusion as d
+
+    monkeypatch.setattr(d.rocm_card_room, "kernels_fit", lambda state: False)
+    assert engine.b.after_load_pass(engine.state) is False
+    assert engine.b.log == [] and not idle.running()
+    monkeypatch.undo()
+    assert engine.b.after_load_ready(engine.state) is True
+
+
 def test_a_users_image_makes_the_pass_needless(engine):
     engine.state.generation_count = 1
     assert engine.b.after_load_ready(engine.state) is None
@@ -729,6 +1001,7 @@ def test_a_users_image_makes_the_pass_needless(engine):
     "arch, engaged, facts, mode",
     [
         ("gfx1151", "int8", {}, "compile"),
+        ("gfx1100", "int8", {}, None),
         ("gfx1201", "int8", {}, None),
         ("gfx1151", None, {}, None),  # bf16 compiles from its third image
         ("gfx1151", "int8", {"compiled": False}, None),
@@ -754,6 +1027,36 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE")
     monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
     assert tq.rdna_compiles_after_load(target, engaged) is False
+
+
+@pytest.mark.parametrize("arch", ["gfx1200"])
+@pytest.mark.parametrize(
+    "engaged, facts, mode",
+    [
+        ("int8", {}, "compile"),
+        ("int8", {"resident": False, "denoiser_resident": True}, "compile"),
+        ("int8", {"resident": False}, None),
+        ("fp8", {}, None),
+        (None, {}, None),
+        ("int8", {"compiled": False}, None),
+        ("int8", {"background": True}, None),
+    ],
+)
+def test_rx_9060_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, mode):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    facts = {"compiled": True, "resident": True, "background": False, **facts}
+    assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) == mode
+    if facts.get("denoiser_resident"):
+        for other in ("gfx1151", "gfx1201"):
+            monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None, a = other: a)
+            assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) is None
 
 
 @pytest.mark.parametrize(

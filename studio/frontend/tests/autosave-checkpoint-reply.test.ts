@@ -169,6 +169,27 @@ test("a chat opened from the backend sends only the new message and any parent i
   );
 });
 
+test("a message the chat has just saved is left out of the autosave that follows", async () => {
+  const h = harness();
+  const exp = chat("user");
+  h.note("remote-1", [exp.messages[2]]);
+  await h.sync("remote-1", exp);
+  assert.deepEqual(h.sent(), [["u0", "a0"]]);
+  assert.deepEqual(h.leftOut, [["u1"]]);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const append = provider.slice(provider.indexOf("append({ parentId, message }"), provider.indexOf("return trackHistoryAppend(message.id, write)"));
+  assert.match(
+    append,
+    /const stored = await saveStoredChatMessage\(record, thread\);[\s\S]*if \(message\.role === "user" && stored !== record\)\s*noteMessagesStored\(remoteId, \[\s*\{ parentId: parentId \?\? null, message \},/,
+  );
+  const autosave = provider.slice(provider.indexOf("function ThreadBackendAutosave("));
+  assert.ok(
+    autosave.indexOf("pendingHistoryAppendByMessageId.get(message.id)") <
+      autosave.indexOf("await syncExportedRepositoryToBackend("),
+    "the autosave starts with the run: it has to wait for the message on its way up",
+  );
+});
+
 test("a message under another parent or in another chat is sent again", async () => {
   const h = harness();
   const exp = chat("user");

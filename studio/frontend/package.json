@@ -77,7 +77,7 @@
     "micromark-extension-math": "3.1.0",
     "micromark-util-types": "2.0.2",
     "motion": "^12.34.0",
-    "node-forge": "^1.4.3",
+    "node-forge": "^1.4.5",
     "parse5": "7.3.0",
     "radix-ui": "^1.4.3",
     "react": "^19.2.4",

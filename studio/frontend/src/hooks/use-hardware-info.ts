@@ -48,6 +48,10 @@ export interface HardwareInfo {
     videoUnsupportedMessage: string | null;
     // True when only Developer mode admitted a CPU-only host for video.
     videoCpuExperimental: boolean;
+    videoNativeOnly: boolean;
+    // Both only without PyTorch: it is all Restyle lacks, or why Restyle would not run even with it.
+    videoRestyleNeedsPyTorch: boolean;
+    videoRestyleRefusal: string | null;
     loaded: boolean;
 }
 
@@ -75,6 +79,9 @@ const DEFAULT: HardwareInfo = {
     videoUnsupportedReason: null,
     videoUnsupportedMessage: null,
     videoCpuExperimental: false,
+    videoNativeOnly: false,
+    videoRestyleNeedsPyTorch: false,
+    videoRestyleRefusal: null,
     loaded: false,
 };
 
@@ -142,6 +149,10 @@ async function fetchOnce(): Promise<HardwareInfo> {
                 videoUnsupportedReason: data?.video_unsupported_reason ?? null,
                 videoUnsupportedMessage: data?.video_unsupported_message ?? null,
                 videoCpuExperimental: data?.video_cpu_experimental === true,
+                videoNativeOnly: data?.video_native_only === true,
+                // An older server sends only video_native_only.
+                videoRestyleNeedsPyTorch: (data?.video_restyle_needs_pytorch ?? data?.video_native_only) === true,
+                videoRestyleRefusal: data?.video_restyle_refusal ?? null,
                 loaded: true,
             };
             if (generation === cacheGeneration) {

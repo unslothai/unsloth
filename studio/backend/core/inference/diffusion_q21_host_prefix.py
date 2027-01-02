@@ -682,7 +682,8 @@ def admit(
     except Exception as exc:  # noqa: BLE001 - the check's own answer stands
         logger.debug("diffusion.host_prefix: not priced (%s)", exc)
         return None, None
-    if host_mib + _HOST_RESERVE_MIB > free_host:
+    # Nothing of the store in system memory: the reserve is not needed either.
+    if host_mib and host_mib + _HOST_RESERVE_MIB > free_host:
         message = verdict.message
         if refused and memory is not (whole := dm.with_other_programs(memory)):
             again = {k: v for k, v in guard_kwargs.items() if k != "logger"}

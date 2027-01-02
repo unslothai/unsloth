@@ -9,6 +9,7 @@ import {
   sameBrowserAccount,
 } from "@/lib/account-transition";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { DEFAULT_TRANSLATE_MODEL } from "./models";
 import type { TranslateHistoryEntry } from "./translate-history";
 
 const URL = "/api/settings/translate-history";
@@ -75,17 +76,20 @@ export const removeTranslateHistory = (id: string) =>
     "Failed to delete the translation",
   );
 
-export const clearTranslateHistory = () =>
-  entries(send("DELETE", URL), "Failed to clear the translation history");
+export const clearTranslateHistory = (ids: string[]) =>
+  entries(
+    send("DELETE", URL, { ids }),
+    "Failed to clear the translation history",
+  );
 
 const PREFERENCES_URL = "/api/settings/client-preferences";
 
-export const loadTranslateModel = () =>
-  entries(
-    send("GET", PREFERENCES_URL),
-    "Failed to load preferences",
-    "translate",
-  );
+export async function loadTranslateModel() {
+  const res = await send("GET", PREFERENCES_URL);
+  if (!res.ok) throw new Error(await readFastApiError(res, "Failed to load preferences"));
+  const { translate, restoreId } = await res.json();
+  return translate ?? (restoreId ? { modelId: DEFAULT_TRANSLATE_MODEL } : null);
+}
 
 export const saveTranslateModel = async (translate: {
   modelId: string;

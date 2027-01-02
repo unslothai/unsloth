@@ -185,7 +185,8 @@ async function followRecipeJob({
             typeof event.payload.artifact_path === "string"
               ? event.payload.artifact_path
               : latestExecution.artifact_path,
-          error: null,
+          error:
+            typeof event.payload.error === "string" ? event.payload.error : null,
         };
         onUpsert(latestExecution);
         wakePollSleep?.();
@@ -248,8 +249,11 @@ async function followRecipeJob({
       }
       const mappedStatus = mapJobStatus(status.status);
       lastStatus = mappedStatus;
-      latestExecution = applyExecutionStatusSnapshot(latestExecution, status);
-      onUpsert(latestExecution);
+      const updated = applyExecutionStatusSnapshot(latestExecution, status);
+      if (updated !== latestExecution) {
+        latestExecution = updated;
+        onUpsert(latestExecution);
+      }
 
       done = isTerminalStatus(mappedStatus);
       if (!done && Date.now() - lastDatasetPollAt >= 2500) {

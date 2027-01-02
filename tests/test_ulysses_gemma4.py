@@ -206,6 +206,16 @@ def _cp_groups(world, size):
     return mine
 
 
+def _layer_heads(text):
+    layers = getattr(text, "per_layer_config", None)
+    if layers:
+        return [(layer.num_key_value_heads, layer.head_dim) for layer in layers]
+    fewer = text.attention_k_eq_v and text.num_global_key_value_heads
+    full = (fewer or text.num_key_value_heads, text.global_head_dim)
+    own = (text.num_key_value_heads, text.head_dim)
+    return [full if kind == "full_attention" else own for kind in text.layer_types]
+
+
 def _model_case(
     rank,
     world,
@@ -280,8 +290,8 @@ def _model_case(
         text = _config(case["kind"])
         assert len(calls) == runs * text.num_hidden_layers, (len(calls), runs)
         expected = {
-            (text.num_attention_heads, layer.num_key_value_heads, layer.head_dim)
-            for layer in text.per_layer_config
+            (text.num_attention_heads, kv_heads, head_dim)
+            for kv_heads, head_dim in _layer_heads(text)
         }
         assert set(calls) == expected, (set(calls), expected)
 
@@ -370,8 +380,9 @@ def test_gemma4_negative_controls_fail():
 
 def test_gemma4_head_counts_are_read_per_layer():
     model = _model("moe", dtype = torch.float32)
-    with pytest.raises(RuntimeError, match = "per-layer attribute"):
-        model.config.num_key_value_heads
+    if getattr(model.config, "per_layer_config", None):
+        with pytest.raises(RuntimeError, match = "per-layer attribute"):
+            model.config.num_key_value_heads
     assert cp._model_heads(model) == [(4, 1), (4, 2)]
     assert cp._model_heads(_model("e2b", dtype = torch.float32)) == [(4, 1)]
     cp._check_cp_model(model, 2, "ulysses")
@@ -397,7 +408,7 @@ def test_gemma4_global_layer_heads_that_cannot_split_refuse_before_any_collectiv
     text = _config(
         "moe", num_attention_heads = 6, num_key_value_heads = 6, num_global_key_value_heads = 3
     )
-    assert {layer.num_key_value_heads for layer in text.per_layer_config} == {3, 6}
+    assert {kv_heads for kv_heads, _ in _layer_heads(text)} == {3, 6}
     model = types.SimpleNamespace(config = text)
     assert cp._model_heads(model) == [(6, 3), (6, 6)]
     with pytest.raises(ValueError, match = r"key/value heads \(3\)"):

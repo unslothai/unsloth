@@ -121,7 +121,7 @@ export function toSavePayload(draft: CharacterDraft): {
 }
 
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
-  const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
+  const { temperature, topP, webSearch, codeTools, knowledgeBaseId, projectId, contextMessages, replyLanguage } = assistant;
   const { mcpTools, thinking, thinkingEffort } = assistant;
   const { topK, minP, repetitionPenalty, presencePenalty, webFetch, deepResearch } = assistant;
   const language = replyLanguage?.trim();
@@ -140,6 +140,7 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
     ...(deepResearch ? { deepResearch } : {}),
     ...(codeTools ? { codeTools } : {}),
     ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+    ...(projectId ? { projectId } : {}),
     ...(contextMessages === undefined ? {} : { contextMessages: clampNumber(contextMessages, 1, MAX_CONTEXT_MESSAGES) }),
     ...(language ? { replyLanguage: language } : {}),
     ...(mcpTools ? { mcpTools } : {}),

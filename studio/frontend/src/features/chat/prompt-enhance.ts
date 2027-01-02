@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ownAnsweringModel } from "@/features/characters/answering-model";
+import { resolveCharacterTurn } from "@/features/characters/chat-runtime";
+import {
+  restoreDisplacedChatModel,
+  speakerModelRun,
+} from "@/features/characters/speaker-model-run";
 import {
   pinnedCheckpoint,
   servedCheckpoint,
 } from "@/features/hub/lib/model-identity";
+import { getLocale, translate } from "@/i18n";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
@@ -131,17 +138,49 @@ export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
 
 export class PromptEnhanceError extends Error {}
 
-/** External ids as is; a local one only while it is served. */
 async function enhanceModel(
   signal: AbortSignal,
+  threadId?: string | null,
 ): Promise<{ model: string; windowSized: boolean }> {
+  const chat = useChatRuntimeStore.getState();
+  const turn = await resolveCharacterTurn({
+    threadId: (threadId === undefined ? chat.activeThreadId : threadId) ?? undefined,
+    messages: [],
+  });
+  const solo = turn?.cast.length === 1 ? turn : null;
+  const own = solo && ownAnsweringModel(solo.cast[0], chat);
+  const speaking =
+    solo &&
+    (await speakerModelRun(solo, chat, signal, chat.reasoningEnabled, false));
+  if (!speaking) {
+    const { checkpoint } = chat.params;
+    await restoreDisplacedChatModel(
+      checkpoint,
+      isExternalModelId(checkpoint) ? null : (chat.activeGgufVariant ?? null),
+      signal,
+    );
+  }
   const { params, loadedModels, activeGgufVariant } =
-    useChatRuntimeStore.getState();
+    speaking?.runtime ?? chat;
   const picked = params.checkpoint;
   if (!picked) throw new PromptEnhanceError("Load a model first.");
-  if (isExternalModelId(picked)) return { model: picked, windowSized: false };
-  const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
-  const status = await getInferenceStatus(signal, served || undefined);
+  if (isExternalModelId(picked)) {
+    // A reply may fall back from a local model to a connection; a draft or a diff must not.
+    if (solo && own && !isExternalModelId(own.id)) {
+      throw new PromptEnhanceError(
+        translate(
+          "characters.speakerModel.fallbackTitle",
+          { name: solo.cast[0].name },
+          getLocale(),
+        ),
+      );
+    }
+    return { model: picked, windowSized: false };
+  }
+  const served =
+    speaking?.served ??
+    servedCheckpoint(loadedModels, picked, activeGgufVariant);
+  const status = speaking?.status ?? await getInferenceStatus(signal, served || undefined);
   if (!status.active_model || status.is_audio || status.is_diffusion) {
     throw new PromptEnhanceError("Load a chat model first.");
   }
@@ -190,8 +229,9 @@ export async function askChatModel(
   length: number,
   signal: AbortSignal,
   onText: (text: string) => void,
+  threadId?: string | null,
 ): Promise<string> {
-  const { model, windowSized } = await enhanceModel(signal);
+  const { model, windowSized } = await enhanceModel(signal, threadId);
   const base = await buildShortRequest(model, "", system);
   if (!base)
     throw new PromptEnhanceError("This model is not available right now.");
@@ -235,7 +275,11 @@ export function enhancePrompt(
   instruction: string,
   signal: AbortSignal,
   onText: (text: string) => void,
-  { system = SYSTEM_PROMPT, note = "" } = {},
+  {
+    system = SYSTEM_PROMPT,
+    note = "",
+    threadId,
+  }: { system?: string; note?: string; threadId?: string | null } = {},
 ): Promise<string> {
   return askChatModel(
     system,
@@ -243,6 +287,7 @@ export function enhancePrompt(
     draft.length,
     signal,
     onText,
+    threadId,
   );
 }
 
@@ -251,6 +296,7 @@ export async function enhanceTyped(
   instruction: string,
   signal: AbortSignal,
   onText: (text: string) => void,
+  threadId?: string | null,
 ): Promise<string> {
   const typed = parts.filter(isTypedPart);
   const pastes = parts.filter((part) => part.pasted);
@@ -261,6 +307,7 @@ export async function enhanceTyped(
     return inPlace(
       await enhancePrompt(own, instruction, signal, (text) => onText(inPlace(text)), {
         system: `${SYSTEM_PROMPT} ${ATTACHED_NOTE}`,
+        threadId,
       }),
     );
   }
@@ -280,6 +327,7 @@ export async function enhanceTyped(
     });
   const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
     note: `${PLACEHOLDER_NOTE}\n\n`,
+    threadId,
   });
   const endsLine = (text: string, placeholder: string) => /^[^\S\n]*(\n|$)/.test(text.slice(text.indexOf(placeholder) + placeholder.length));
   const kept = (rewrite.match(/\[pasted text \d+\]/g) ?? []).filter((name) => placeholders.includes(name));

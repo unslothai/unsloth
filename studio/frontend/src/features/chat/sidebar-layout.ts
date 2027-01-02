@@ -6,6 +6,8 @@ import {
   useSidebarOrganizationStore, type SidebarCustomSection, type SidebarOrganizationState,
 } from "./stores/sidebar-organization-store.ts";
 
+export const SIDEBAR_SECTIONS_IMPORTED_EVENT = "unsloth-sidebar-sections-imported";
+
 export interface SidebarLayout {
   sections: Record<string, Omit<SidebarCustomSection, "id">>;
   sectionByChatId: Record<string, string>;

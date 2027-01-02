@@ -197,6 +197,7 @@ def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached
         cpu_offload = False,
         loras = loras,
         hub_cache_dir = lambda: None,
+        dense_dit_on_disk = lambda: True,
     )
     assert (turing is not None) == (picked == "turing")
     assert (small is not None) == (picked == "small_host")
@@ -352,3 +353,15 @@ def test_a_declined_hosted_read_returns_to_the_auto_per_row_route(read):
         assert ns["pipe_kwargs"]["transformer"] is hosted
         assert ns["native_scheme"] == tq.TQ_INT8 and ns["hosted_native_scheme"] == tq.TQ_INT8
         assert ns["small_host_hosted"] == "small host"
+
+
+def test_ram_freed_during_the_download_keeps_the_only_file_on_disk(host, monkeypatch):
+    host["now"] = HIGH_RAM
+    reason = lambda on_disk, **k: FH.small_host_hosted_int8_reason(  # noqa: E731
+        _fam(), T4, base = BASE, dense_on_disk = lambda: on_disk, **k
+    )
+    assert "only the hosted file is on disk" in reason(False, require_cached = True)
+    assert reason(True, require_cached = True) is None
+    assert reason(False) is None
+    monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: None)
+    assert reason(False, require_cached = True) is None

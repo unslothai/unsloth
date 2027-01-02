@@ -16,6 +16,24 @@ def new_path() -> str:
     return os.path.join(tempfile.gettempdir(), f"unsloth-dl-heartbeat-{uuid.uuid4().hex}")
 
 
+def speed_path() -> Optional[Path]:
+    from hub.utils.state_dir import state_root
+    root = state_root(create = True)
+    return root / "download_speed.txt" if root else None
+
+
+def last_speed() -> Optional[float]:
+    """Bytes per second of the last big download."""
+    try:
+        return float(speed_path().read_text(encoding = "utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def checked_path(pid: int) -> str:
+    return os.path.join(tempfile.gettempdir(), f"unsloth-dl-checked-{pid}")
+
+
 def read(path: Optional[str]) -> Optional[int]:
     if not path:
         return None

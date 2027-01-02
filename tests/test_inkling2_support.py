@@ -673,13 +673,27 @@ def test_merged_16bit_matches_the_adapter(loop, tmp_path):
         with model.disable_adapter():
             original = model(input_ids = ids).logits
     inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
-    merged = AutoModelForImageTextToText.from_pretrained(tmp_path / "merged", dtype = torch.float32)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "exact"), dtype = torch.float32)
+    # Logits only in float32: bf16 rounding can select another expert where two router scores are nearly equal.
+    merged = AutoModelForImageTextToText.from_pretrained(tmp_path / "exact", dtype = torch.float32)
     with torch.no_grad():
         logits = merged(input_ids = ids).logits
     effect = (reference - original).abs().max()
     assert effect > 0.1
-    assert (logits - reference).abs().max() < 0.05 * effect
+    assert (logits - reference).abs().max() < 1e-3 * effect
     import json
+
+    from safetensors.torch import load_file
+
+    def tensors(folder):
+        return {
+            k: v for f in (tmp_path / folder).glob("*.safetensors") for k, v in load_file(f).items()
+        }
+
+    rounded, exact = tensors("merged"), tensors("exact")
+    assert rounded.keys() == exact.keys()
+    assert any(v.dtype == torch.bfloat16 for v in rounded.values())
+    assert [k for k, v in rounded.items() if not torch.equal(v, exact[k].to(v.dtype))] == []
 
     names = json.loads((tmp_path / "merged" / "model.safetensors.index.json").read_text())[
         "weight_map"

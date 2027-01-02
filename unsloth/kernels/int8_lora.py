@@ -4,6 +4,7 @@
 """Rotated INT8 frozen-base GEMMs for LoRA (opt-in: UNSLOTH_LORA_BASE_INT8=1); W is stored as codes of W @ H."""
 
 import contextlib
+import functools
 import math
 import os
 import threading
@@ -13,6 +14,7 @@ from typing import Optional
 
 import torch
 
+from .._graph_pool import idle_reserved_bytes
 from ..rocm_build import is_rocm_torch
 from . import fp8_lora as _fp8
 from .fp8_lora import (
@@ -25,12 +27,17 @@ from .fp8_lora import (
     _opaque_under_compile,
     offload_supported,
 )
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 try:
     import triton
     import triton.language as tl
 except Exception:
     triton = None
+try:
+    from triton.tools.tensor_descriptor import TensorDescriptor
+except Exception:
+    TensorDescriptor = None
 
 __all__ = [
     "INT8_LORA_STATS",
@@ -55,6 +62,7 @@ INT8_LORA_STATS = {
     "fwd_16bit": 0,
     "dgrad_16bit": 0,
     "quantize": 0,
+    "quantize_streamed": 0,
     "x_quant": 0,
     "x_quant_shared": 0,
     "x_quant_kernel": 0,
@@ -66,9 +74,14 @@ INT8_LORA_STATS = {
     "nf4_tile_decode": 0,
     "nvfp4_decode": 0,
     "fp8_row_decode": 0,
+    "fwd_tma": 0,
+    "dgrad_fast": 0,
+    "dgrad_tma": 0,
 }
 # Below this many rows the activation quantization costs more than the int8 GEMM saves.
 _MIN_ROWS = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_ROWS", "2048"))
+# Each micro-batch joined into one product (_merged_accumulation.py) must reach the limit alone, so joining never makes 16-bit products int8.
+JOINED = [1]
 # Models narrower than this convert nothing: too few output columns to amortize the quantization.
 MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2048"))
 ROCM_MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", "2560"))
@@ -88,6 +101,14 @@ _TILE = (128, 128, 64, 8, 4, 4)
 # Input gradient (BLOCK_M, BLOCK_R, GROUP_M, warps, stages)
 _DGRAD_TILE = (128, 128, 8, 8, 3)
 _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
+# TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
+_FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
+_TMA_CAPS = {(12, 0)}
+# TMA's longer CPU launch shows on a large card with few rows: an RTX 5090 (170 SMs) trained 5% slower at 100-400 rows; an RTX 5060 Ti (36 SMs) trained faster.
+_TMA_LARGE_CARD_ROWS = 512
+_TMA_LARGE_CARD_SMS = 80
+_FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
+_FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
 _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
 _ONE_PASS_MAX = 16384
@@ -133,7 +154,11 @@ def _blackwell_triton_floor(capability):
     return (3, 3) if capability[0] == 10 else (3, 3, 1)
 
 
-_TRITON_SPLITS_8BIT_PREFETCH = _triton_version() >= (3, 8)
+_TRITON = _triton_version()
+_TRITON_SPLITS_8BIT_PREFETCH = _TRITON >= (3, 8)
+# Triton 3.3 cannot build the fast input gradient. With 3.4 and 3.5 the forward product gains nothing from TMA.
+_FAST_DGRAD_TRITON = (3, 4)
+_FWD_TMA_TRITON = (3, 7)
 
 
 def reset_int8_lora_stats():
@@ -191,6 +216,7 @@ def _arch(device) -> _Arch:
     return arch
 
 
+_NO_CONTEXT = contextlib.nullcontext()
 _PREFETCH = threading.local()
 _PREFETCH_SENTINEL = "_unsloth_int8_lora_prefetch_skip"
 _PREFETCH_INSTALLED = []
@@ -225,12 +251,13 @@ def _install_prefetch_skip() -> bool:
     return ok
 
 
-@contextlib.contextmanager
 def _no_prefetch(active):
+    return _prefetch_skipped() if active else _NO_CONTEXT
+
+
+@contextlib.contextmanager
+def _prefetch_skipped():
     # PREFETCH_OFF gives these compiles their own Triton cache key, so stock and no-prefetch never mix.
-    if not active:
-        yield
-        return
     previous = getattr(_PREFETCH, "skip", False)
     _PREFETCH.skip = True
     try:
@@ -687,6 +714,180 @@ if triton is not None:
             c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
         )
 
+    @triton.jit
+    def _swizzled_tile(
+        M,
+        N,
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_N: tl.constexpr,  # columns of c per program
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+    ):
+        pid = tl.program_id(0)
+        num_pid_in_group = GROUP_M * tl.cdiv(N, BLOCK_N)
+        first_pid_m = (pid // num_pid_in_group) * GROUP_M
+        group_size_m = min(tl.cdiv(M, BLOCK_M) - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        return pid_m * BLOCK_M, ((pid % num_pid_in_group) // group_size_m) * BLOCK_N
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_mm_tma_kernel(
+        as_ptr,
+        bs_ptr,
+        d_ptr,
+        la_ptr,
+        lb_ptr,
+        M,
+        N,
+        K,
+        stride_d,
+        R,
+        stride_la,
+        stride_lbr,
+        stride_lbn,
+        alpha,
+        inv_alpha,
+        a_desc,
+        b_desc,
+        c_desc,
+        HAS_D: tl.constexpr,  # add d (the LoRA term), as _int8_mm_kernel
+        HAS_L: tl.constexpr,  # add alpha * (la @ lb), as _int8_mm_lora_kernel
+        BLOCK_R: tl.constexpr,  # rank step, >= 16 (smallest tl.dot)
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_N: tl.constexpr,  # columns of c per program
+        BLOCK_K: tl.constexpr,  # reduction step; K % BLOCK_K == 0
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+        OUT_DTYPE: tl.constexpr,  # dtype of c (also the launch cache key of the descriptors)
+    ):
+        # _int8_mm_kernel / _int8_mm_lora_kernel with a, b and c moved by TMA: the same bits.
+        om, on = _swizzled_tile(M, N, BLOCK_M, BLOCK_N, GROUP_M)
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.int32)
+        for k in range(0, tl.cdiv(K, BLOCK_K)):
+            a = a_desc.load([om, k * BLOCK_K])
+            b = b_desc.load([on, k * BLOCK_K])
+            acc = tl.dot(a, b.T, acc, out_dtype = tl.int32)
+        offs_m = om.to(tl.int64) + tl.arange(0, BLOCK_M)
+        offs_n = on.to(tl.int64) + tl.arange(0, BLOCK_N)
+        rm = offs_m % M
+        rn = offs_n % N
+        y = acc.to(tl.float32) * tl.load(as_ptr + rm)[:, None] * tl.load(bs_ptr + rn)[None, :]
+        if HAS_D:
+            mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
+            y += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_n[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        if HAS_L:
+            y = y * inv_alpha
+            offs_r = tl.arange(0, BLOCK_R)
+            for r0 in range(0, R, BLOCK_R):
+                rr = r0 + offs_r
+                la = tl.load(
+                    la_ptr + rm[:, None] * stride_la + rr[None, :], mask = rr[None, :] < R, other = 0.0
+                )
+                lb = tl.load(
+                    lb_ptr + rr[:, None] * stride_lbr + rn[None, :] * stride_lbn,
+                    mask = rr[:, None] < R,
+                    other = 0.0,
+                )
+                y = tl.dot(la, lb, y, out_dtype = tl.float32)
+            y = y * alpha
+        c_desc.store([om, on], y.to(OUT_DTYPE))
+
+    @triton.jit
+    def _butterfly(
+        x,
+        BLOCK_M: tl.constexpr,  # rows of x
+        G: tl.constexpr,  # columns of x
+        SPAN: tl.constexpr,  # distance of the paired columns
+    ):
+        # The columns (i, i + SPAN) of x become (x_i + x_(i + SPAN), x_i - x_(i + SPAN)).
+        x = tl.permute(tl.reshape(x, (BLOCK_M, G // (2 * SPAN), 2, SPAN)), (0, 1, 3, 2))
+        a, b = tl.split(x)
+        return tl.reshape(tl.permute(tl.join(a + b, a - b), (0, 1, 3, 2)), (BLOCK_M, G))
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_dgrad_fast_kernel(
+        as_ptr,
+        d_ptr,
+        la_ptr,
+        lb_ptr,
+        c_ptr,
+        M,
+        N,
+        K,
+        stride_d,
+        R,
+        stride_la,
+        stride_lbr,
+        stride_lbk,
+        alpha,  # runtime fp32 LoRA scale: one binary for every scale
+        inv_alpha,
+        a,  # dyq [M, N]: a TMA descriptor, else the tensor
+        b,  # the transposed codes [K, N], likewise
+        HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
+        HAS_L: tl.constexpr,  # add alpha * (la @ lb), the LoRA input gradient, in the epilogue
+        TMA: tl.constexpr,  # a and b are descriptors
+        BLOCK_LR: tl.constexpr,  # LoRA rank step: 16 when R <= 16, else 32
+        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
+        G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_R: tl.constexpr,  # reduction (N) step
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+        PREFETCH_OFF: tl.constexpr,  # compiled without the sm_8x prefetch pass (cache key only)
+    ):
+        # _int8_dgrad_kernel with a cheaper way back from the rotated basis: the seven butterflies of H_128 in fp32
+        # instead of two products with H.
+        om, ok = _swizzled_tile(M, K, BLOCK_M, G, GROUP_M)
+        offs_m = om.to(tl.int64) + tl.arange(0, BLOCK_M)
+        offs_k = ok.to(tl.int64) + tl.arange(0, G)
+        rm = tl.max_contiguous(tl.multiple_of(offs_m % M, BLOCK_M), BLOCK_M)
+        offs_r = tl.arange(0, BLOCK_R)
+        acc = tl.zeros((BLOCK_M, G), dtype = tl.int32)
+        for r0 in range(0, N, BLOCK_R):
+            if TMA:
+                at = a.load([om, r0])
+                bt = b.load([ok, r0]).T
+            else:
+                rmask = r0 + offs_r < N
+                at = tl.load(
+                    a + rm[:, None] * N + (r0 + offs_r)[None, :], mask = rmask[None, :], other = 0
+                )
+                bt = tl.load(
+                    b + offs_k[None, :] * N + (r0 + offs_r)[:, None], mask = rmask[:, None], other = 0
+                )
+            acc = tl.dot(at, bt, acc, out_dtype = tl.int32)
+        z = acc.to(tl.float32)
+        z = _butterfly(z, BLOCK_M, G, 64)
+        z = _butterfly(z, BLOCK_M, G, 32)
+        z = _butterfly(z, BLOCK_M, G, 16)
+        z = _butterfly(z, BLOCK_M, G, 8)
+        z = _butterfly(z, BLOCK_M, G, 4)
+        z = _butterfly(z, BLOCK_M, G, 2)
+        z = _butterfly(z, BLOCK_M, G, 1)
+        z = z * (tl.load(as_ptr + rm)[:, None] * INV_SQRT_G)
+        mask = offs_m[:, None] < M
+        if HAS_D:
+            z += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_k[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        if HAS_L:
+            z = z * inv_alpha
+            offs_lr = tl.arange(0, BLOCK_LR)
+            for l0 in range(0, R, BLOCK_LR):
+                rr = l0 + offs_lr
+                la = tl.load(
+                    la_ptr + rm[:, None] * stride_la + rr[None, :], mask = rr[None, :] < R, other = 0.0
+                )
+                lb = tl.load(
+                    lb_ptr + rr[:, None] * stride_lbr + offs_k[None, :] * stride_lbk,
+                    mask = rr[:, None] < R,
+                    other = 0.0,
+                )
+                z = tl.dot(la, lb, z, out_dtype = tl.float32)
+            z = z * alpha
+        tl.store(
+            c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
+        )
+
     @triton.jit(do_not_specialize = ["M"])
     def _int8_scale_epilogue_kernel(
         acc_ptr,
@@ -778,19 +979,23 @@ if triton is not None:
 
 
 def _device_ctx(t):
-    return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
+    return torch.cuda.device(t.device) if _MULTI_GPU else _NO_CONTEXT
 
 
-def quantize_rotated_rows(x: torch.Tensor):
-    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M])."""
+def quantize_rotated_rows(x: torch.Tensor, out = None):
+    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M]), in `out` if given."""
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
     if _arch(x.device).cublas and not _ROCM:
         # ROCm keeps the Triton kernel: its fp32 accumulation does not round rotated bf16 values before quantizing.
-        return _quantize_rotated_rows_cublas(x)
-    q = torch.empty((M, K), device = x.device, dtype = torch.int8)
-    s = torch.empty((M,), device = x.device, dtype = torch.float32)
+        codes = _quantize_rotated_rows_cublas(x)
+        return codes if out is None else tuple(o.copy_(c) for o, c in zip(out, codes))
+    if out is None:
+        q = torch.empty((M, K), device = x.device, dtype = torch.int8)
+        s = torch.empty((M,), device = x.device, dtype = torch.float32)
+    else:
+        q, s = out
     h = _hadamard_pm1(x.device, x.dtype)
     width = _one_pass_block(K)
     if width is not None and _arch(x.device).rotq_one_pass:
@@ -970,8 +1175,9 @@ def _dgrad_chunk_rows(
 def _free_device_bytes(device):
     """Driver free memory plus the caching allocator's unused memory, within its memory fraction."""
     free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    allocated, reserved = torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device)
+    idle = idle_reserved_bytes(device, reserved, allocated)
+    usable = free + idle
     # Studio caps the allocator via set_per_process_memory_fraction; older torch may lack the getter.
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
@@ -979,7 +1185,7 @@ def _free_device_bytes(device):
     except Exception:
         fraction = 1.0
     if fraction < 1.0:
-        usable = min(usable, int(total * fraction) - allocated)
+        usable = min(usable, int(total * fraction) - max(allocated, reserved - idle))
     return usable
 
 
@@ -1031,6 +1237,241 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
     return out
 
 
+_TMA_STATE = {}  # (kernel, device index) -> its TMA form passed the check on this card
+_FAST_DGRAD_OFF = set()  # device indices on which the fast input gradient could not be launched
+
+
+def _warn_off(what, index, error):
+    message = (
+        f"Unsloth: {what} of the INT8 LoRA base off on cuda:{index} ({error}); "
+        "the kernels without it run instead."
+    )
+    try:
+        from transformers.utils import logging as hf_logging
+        hf_logging.get_logger("unsloth").warning(message)
+    except Exception:
+        print(message)
+
+
+def _reraise_foreign(error):
+    # A full card and tracing errors are not for the fallbacks here.
+    if is_out_of_memory(error) or type(error).__module__.startswith("torch._dynamo"):
+        raise error
+
+
+def _tma_failed(kind, index, error):
+    _reraise_foreign(error)
+    _TMA_STATE[(kind, index)] = False
+    _warn_off("TMA", index, f"{type(error).__name__}: {error}")
+
+
+def _capability(device):
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    return tuple(torch.cuda.get_device_capability(index))
+
+
+def _tma_ready(kind, probe, *tensors) -> bool:
+    """Probes the kernel against fp64 once per card; later calls skip it, and _tma_descriptor checks their tensors."""
+    if not _FAST_KERNELS or _ROCM or TensorDescriptor is None:
+        return False
+    index = tensors[0].device.index
+    state = _TMA_STATE.get((kind, index))
+    if state is None:
+        if _capability(tensors[0].device) not in _TMA_CAPS:
+            return False
+        if any(
+            _tma_unreadable(t.data_ptr(), t.stride(), t.element_size(), t.shape) for t in tensors
+        ):
+            return False
+        if torch.cuda.is_current_stream_capturing():
+            return False
+        from torch.utils._python_dispatch import _disable_current_modes
+
+        try:
+            with _disable_current_modes(), torch.no_grad():
+                state = probe()
+        except Exception as error:
+            _tma_failed(kind, index, error)
+            return False
+        _TMA_STATE[(kind, index)] = state
+        if not state:
+            _warn_off("TMA", index, "wrong result in the check")
+    return state
+
+
+_PROBE_SIZE = 0.1  # the size of the base product in both checks
+
+
+def _probe_lora(lora, M, C, g):
+    # Same rank, dtype and stride pattern as the caller's LoRA, so the check compiles nothing extra. No larger than the
+    # base product: else a wrong base passes.
+    if lora is None:
+        return None, 0.0
+    la, lb, alpha = lora
+    R, device = la.shape[1], la.device
+    XA = torch.randn((M, R), device = device, generator = g) * (
+        _PROBE_SIZE / (abs(alpha) * math.sqrt(R))
+    )
+    XA = XA.to(la.dtype)
+    if lb.stride(1) == 1:
+        Bt = torch.randn((R, C), device = device, generator = g).to(lb.dtype)
+    else:
+        Bt = torch.randn((C, R), device = device, generator = g).to(lb.dtype).t()
+    return (XA, Bt, alpha), float(alpha) * (XA.double() @ Bt.double())
+
+
+def _probe_codes(rows, cols, device, g):
+    codes = torch.randint(-127, 128, (rows, cols), device = device, generator = g, dtype = torch.int8)
+    return codes, torch.rand(rows, device = device, generator = g) + 0.5
+
+
+def _close(out, ref) -> bool:
+    return bool((out.double() - ref).norm() <= 0.02 * ref.norm())
+
+
+def _probe_mm_tma(delta, lora, out_dtype, device):
+    M, N, K = 200, 256, 384  # a partial last row tile
+    g = torch.Generator(device = device).manual_seed(3407)
+    a, xs = _probe_codes(M, K, device, g)
+    b, ws = _probe_codes(N, K, device, g)
+    xs, ws = xs * 1e-3, ws * 1e-3
+    lora, ref = _probe_lora(lora, M, N, g)
+    ref = ref + (a.double() @ b.double().t()) * xs.double()[:, None] * ws.double()[None, :]
+    if delta is not None:
+        delta = (torch.randn((M, N), device = device, generator = g) * _PROBE_SIZE).to(delta.dtype)
+        ref = ref + delta.double()
+    out = torch.empty((M, N), device = device, dtype = out_dtype)
+    _launch_mm_tma(a, xs, b, ws, delta, lora, out)
+    return _close(out, ref)
+
+
+class _Unreadable(Exception):
+    """TMA cannot read this tensor: the kernel without TMA takes the call, and the next one may use TMA again."""
+
+
+def _tma_unreadable(address, strides, element_size, shape):
+    return address & 15 or strides[0] * element_size & 15 or not (shape[0] and shape[1])
+
+
+_TMA_FIELDS = {}
+
+
+def _tma_descriptor(t, block):
+    """TensorDescriptor.from_tensor(t, block); from the second time on without Triton's slow checks of dtype and block."""
+    strides, shape = t.stride(), t.shape
+    known = _TMA_FIELDS.get((t.dtype, block))
+    if known is None:
+        element_size = t.element_size()
+        if _tma_unreadable(t.data_ptr(), strides, element_size, shape):
+            raise _Unreadable
+        desc = TensorDescriptor.from_tensor(t, list(block))
+        fields = {k: v for k, v in vars(desc).items() if k not in ("base", "shape", "strides")}
+        _TMA_FIELDS[t.dtype, block] = (fields, element_size)
+        return desc
+    if _tma_unreadable(t.data_ptr(), strides, known[1], shape):
+        raise _Unreadable
+    desc = TensorDescriptor.__new__(TensorDescriptor)
+    desc.__dict__ = {**known[0], "base": t, "shape": shape, "strides": strides}
+    return desc
+
+
+def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
+    M, K = xq.shape
+    N = wq.shape[0]
+    bm, bn, bk, gm, warps, stages = _TILE
+    d = delta if delta is not None else out
+    la, lb, alpha = lora if lora is not None else (out, out, 1.0)
+    R = la.shape[1] if lora is not None else 0
+    sizes = (M, N, K, d.stride()[0], R, la.stride()[0], *lb.stride())
+    with _device_ctx(xq):
+        _launch(
+            _int8_mm_tma_kernel,
+            (((M + bm - 1) // bm) * ((N + bn - 1) // bn),),
+            (
+                xs,
+                ws,
+                d,
+                la,
+                lb,
+                *sizes,
+                alpha,
+                1.0 / alpha,
+                _tma_descriptor(xq, (bm, bk)),
+                _tma_descriptor(wq, (bn, bk)),
+                _tma_descriptor(out, (bm, bn)),
+            ),
+            5,
+            {
+                "HAS_D": delta is not None,
+                "HAS_L": lora is not None,
+                "BLOCK_R": 16 if R <= 16 else 32,
+                "BLOCK_M": bm,
+                "BLOCK_N": bn,
+                "BLOCK_K": bk,
+                "GROUP_M": gm,
+                "OUT_DTYPE": tl.bfloat16 if out.dtype is torch.bfloat16 else tl.float16,
+            },
+            xq.device.index,
+            same = (*sizes, delta is None, lora is None, out.dtype, _TILE),
+            num_warps = warps,
+            num_stages = stages,
+        )
+
+
+_NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
+
+
+@functools.lru_cache(maxsize = None)
+def _sm_count(index):
+    return torch.cuda.get_device_properties(index).multi_processor_count
+
+
+def _tma_tail(tiles, device) -> bool:
+    """Tile counts at which TMA makes the product up to 5% slower. On an RTX 5060 Ti (36 SMs): 176 and 320, where about one
+    tile per SM is left after one or two full rounds of four. On an RTX 5090 (170 SMs) TMA was 4 to 8% faster at the four
+    counts measured in those two bands (816, 880, 1,472, 1,552) and slower at none of the 57 counts measured from 144 to
+    3,552. Cards between the two are not measured and keep the rule."""
+    sms = _sm_count(device.index)
+    if sms >= _NO_SLOW_TAIL_SMS:
+        return False
+    rounds, left = divmod(tiles, 4 * sms)
+    return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
+
+
+def _few_rows_on_a_large_card(rows, device) -> bool:
+    return (
+        rows < _TMA_LARGE_CARD_ROWS
+        and _capability(device) in _TMA_CAPS
+        and _sm_count(device.index) >= _TMA_LARGE_CARD_SMS
+    )
+
+
+def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
+    """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
+    if out.dtype not in (torch.bfloat16, torch.float16) or _TRITON < _FWD_TMA_TRITON:
+        return False
+    passed = _FAST_KERNELS and _TMA_STATE.get(("fwd", xq.device.index))
+    if passed is False or (not passed and (_ROCM or _capability(xq.device) not in _TMA_CAPS)):
+        return False
+    if _few_rows_on_a_large_card(out.shape[0], xq.device):
+        return False
+    if _tma_tail(-(-out.shape[0] // _TILE[0]) * -(-out.shape[1] // _TILE[1]), xq.device):
+        return False
+    if not passed:
+        probe = lambda: _probe_mm_tma(delta, lora, out.dtype, xq.device)
+        if not _tma_ready("fwd", probe, xq, wq, out):
+            return False
+    try:
+        _launch_mm_tma(xq, xs, wq, ws, delta, lora, out)
+    except _Unreadable:
+        return False
+    except Exception as error:
+        _tma_failed("fwd", xq.device.index, error)
+        return False
+    _count("fwd_tma")
+    return True
+
+
 def _mm(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
@@ -1041,6 +1482,8 @@ def _mm(xq, xs, wq, ws, delta, out_dtype):
     bm, bn, bk, gm, warps, stages = _TILE
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()  # the epilogue reads rows with a unit column stride
+    if _mm_tma(xq, xs, wq, ws, delta, None, out):
+        return out
     d = delta if delta is not None else out
     off = _arch(xq.device).prefetch_off
     with _device_ctx(xq), _no_prefetch(off):
@@ -1119,6 +1562,8 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
         XA = XA.contiguous()
     alpha = float(alpha)
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
+    if _mm_tma(xq, xs, wq, ws, None, (XA, Bt, alpha), out):
+        return out
     bm, bn, bk, gm, warps, stages = _ROCM_TILE if _ROCM else _TILE
     off = _arch(xq.device).prefetch_off
     with _device_ctx(xq), _no_prefetch(off):
@@ -1159,6 +1604,109 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
     return out
 
 
+def _fast_dgrad_ok(device) -> bool:
+    if not _FAST_KERNELS or _ROCM or _TRITON < _FAST_DGRAD_TRITON:
+        return False
+    cap = _capability(device)
+    # With the prefetch pass on, sm_8x tiles of 8-bit dots spill.
+    split = cap[0] == 8 and _TRITON_SPLITS_8BIT_PREFETCH and not _arch(device).prefetch_off
+    return cap in _FAST_DGRAD_CAPS and not split
+
+
+def _probe_dgrad_tma(delta, lora, out_dtype, device):
+    M, N, K = 200, 256, 384  # a partial last row tile
+    g = torch.Generator(device = device).manual_seed(3407)
+    a, dys = _probe_codes(M, N, device, g)
+    bt, _ = _probe_codes(K, N, device, g)
+    dys = dys * 1e-6
+    lora, ref = _probe_lora(lora, M, K, g)
+    rot = ((a.double() @ bt.double().t()) * dys.double()[:, None]).view(M, K // GROUP, GROUP)
+    H = _hadamard_pm1(device, torch.bfloat16).double() / math.sqrt(GROUP)
+    ref = ref + (rot @ H).reshape(M, K)
+    if delta is not None:
+        delta = (torch.randn((M, K), device = device, generator = g) * _PROBE_SIZE).to(delta.dtype)
+        ref = ref + delta.double()
+    out = torch.empty((M, K), device = device, dtype = out_dtype)
+    _launch_dgrad_fast(a, dys, bt, delta, lora, out, True)
+    return _close(out, ref)
+
+
+def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
+    M, N = dyq.shape
+    K = wqt.shape[0]
+    bm, br, gm, warps, stages = _FAST_DGRAD_TILE
+    d = delta if delta is not None else out
+    la, lb, alpha = lora if lora is not None else (out, out, 1.0)
+    R = la.shape[1] if lora is not None else 0
+    off = _arch(dyq.device).prefetch_off
+    sizes = (M, N, K, d.stride()[0], R, la.stride()[0], *lb.stride())
+    with _device_ctx(dyq), _no_prefetch(off):
+        _launch(
+            _int8_dgrad_fast_kernel,
+            (((M + bm - 1) // bm) * (K // GROUP),),
+            (
+                dys,
+                d,
+                la,
+                lb,
+                out,
+                *sizes,
+                alpha,
+                1.0 / alpha,
+                _tma_descriptor(dyq, (bm, br)) if tma else dyq,
+                _tma_descriptor(wqt, (GROUP, br)) if tma else wqt,
+            ),
+            5,
+            {
+                "HAS_D": delta is not None,
+                "HAS_L": lora is not None,
+                "TMA": tma,
+                "BLOCK_LR": 16 if R <= 16 else 32,
+                "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
+                "G": GROUP,
+                "BLOCK_M": bm,
+                "BLOCK_R": br,
+                "GROUP_M": gm,
+                "PREFETCH_OFF": off,
+            },
+            dyq.device.index,
+            # Without TMA the last two arguments are tensors, which Triton looks at too.
+            same = (*sizes, delta is None, lora is None, off, _FAST_DGRAD_TILE) if tma else None,
+            num_warps = warps,
+            num_stages = stages,
+        )
+
+
+def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
+    """The product into out by the kernel that un-rotates with butterflies; False = nothing launched."""
+    index = dyq.device.index
+    passed = _FAST_KERNELS and _TMA_STATE.get(("dgrad", index))
+    if index in _FAST_DGRAD_OFF or not (passed or _fast_dgrad_ok(dyq.device)):
+        return False
+    if _FAST_KERNELS and _few_rows_on_a_large_card(dyq.shape[0], dyq.device):
+        return False
+    probe = lambda: _probe_dgrad_tma(delta, lora, out.dtype, dyq.device)
+    if passed or _tma_ready("dgrad", probe, dyq, wqt):
+        try:
+            _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, True)
+            _count("dgrad_fast")
+            _count("dgrad_tma")
+            return True
+        except _Unreadable:
+            pass
+        except Exception as error:
+            _tma_failed("dgrad", index, error)
+    try:
+        _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, False)
+    except Exception as error:
+        _reraise_foreign(error)
+        _FAST_DGRAD_OFF.add(index)
+        _warn_off("fast input gradient", index, f"{type(error).__name__}: {error}")
+        return False
+    _count("dgrad_fast")
+    return True
+
+
 def _dgrad_mm(
     dyq,
     dys,
@@ -1183,6 +1731,8 @@ def _dgrad_mm(
         if la.stride(1) != 1:
             la = la.contiguous()
     alpha = float(alpha)
+    if _dgrad_fast(dyq, dys, wqt, delta, None if lora is None else (la, lb, alpha), out):
+        return out
     h = _hadamard_pm1(dyq.device, torch.bfloat16)
     off = arch.prefetch_off
     with _device_ctx(dyq), _no_prefetch(off):
@@ -1541,7 +2091,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     def _use_fp8(self, X):
         # An offloaded master would rebuild the dense weight every 16-bit call, so any row count runs int8.
         return X.dtype in (torch.bfloat16, torch.float16) and (
-            self.offloaded or X.numel() // max(X.shape[-1], 1) >= _MIN_ROWS
+            self.offloaded or X.numel() // max(X.shape[-1], 1) >= _MIN_ROWS * JOINED[0]
         )
 
     def matmul(
@@ -1675,6 +2225,7 @@ def _int8_base_forward(self, x):
     """nn.Linear.forward of a converted base when Unsloth's fused LoRA kernels do not run it."""
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    x = _fp8.round_input(self, x)
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
         x = x if x.dtype == dtype else x.to(dtype)
@@ -1694,6 +2245,19 @@ def _int8_base_forward(self, x):
     return y
 
 
+def int8_lora_add(self, x):
+    """Returns add(delta) = delta + this converted base's output without bias, rounded once; None: the base comes first."""
+    state, weight = self.__dict__.get("_unsloth_fp8_lora"), self.weight
+    if state is None or weight.requires_grad or weight.device != x.device:
+        return None
+    x = _fp8.round_input(self, x)
+    state.refresh(weight)
+    if not state._use_fp8(x):
+        _count("fwd_16bit")
+        return lambda delta: torch.addmm(delta, x, state._dense(weight).to(x.dtype).t())
+    return lambda delta: _Int8FrozenLinearAdd.apply(delta, x, weight, state.wq, state.ws, state.wqt)
+
+
 def _device_refusal(device) -> Optional[str]:
     why = int8_lora_supported(device)
     if why is not None:
@@ -1705,8 +2269,8 @@ def _device_refusal(device) -> Optional[str]:
     return f"{cls} ({device}): {gate.reason}" if gate.status == "refused" else None
 
 
-def eligible_base(module) -> Optional[str]:
-    why = _fp8.eligible_base(module)
+def eligible_base(module, streamed = False) -> Optional[str]:
+    why = _fp8.eligible_base(module, streamed)
     if why is not None:
         return why
     weight = getattr(module, "weight", None)
@@ -1739,8 +2303,12 @@ def _codes_in_place_of_the_master(weight) -> Int8LoRABaseState:
         raise
 
 
-def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABaseState:
-    """Quantize the frozen nn.Linear `module` once and route its GEMMs through the rotated int8 kernels."""
+def attach_int8_lora_base(
+    module,
+    offload: Optional[bool] = None,
+    device = None,
+) -> Int8LoRABaseState:
+    """`device`: a weight that is in host RAM stays there, and only its codes go to that GPU."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")
@@ -1753,13 +2321,14 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         try:
             state = _fp8.unpark_fp8_lora_base(module, to_host, Int8LoRABaseState)
             if state is None:
-                state = Int8LoRABaseState(module.weight)
-        except torch.cuda.OutOfMemoryError:
+                state = Int8LoRABaseState(module.weight, device)
+        except out_of_memory_errors():
             if not to_host or not (module.weight.is_cuda or _fp8._OFFLOAD_CPU_WEIGHTS):
                 raise
             state = None
         if state is None:
             state = _codes_in_place_of_the_master(module.weight)
+        _fp8.keep_rounding_forward(module, state)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)
@@ -1770,6 +2339,166 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         offload = offload_supported()
     if offload:
         state.offload(module)
+    return state
+
+
+_STREAM_ROWS = 128
+_STREAM_SCRATCH = {}  # shared scratch: safe only while every user runs on the compute stream
+
+
+def _stream_scratch(device, rows, cols):
+    q, s = _STREAM_SCRATCH.get(device, (None, None))
+    if q is None or q.numel() < _STREAM_ROWS * cols:
+        q = torch.empty(_STREAM_ROWS * cols, dtype = torch.int8, device = device)
+    if s is None or s.numel() < rows:
+        s = torch.empty(rows, dtype = torch.float32, device = device)
+    _STREAM_SCRATCH[device] = q, s
+    return q, s
+
+
+def _codes_in_place(weight):
+    N, K = weight.shape
+    raw = weight.view(torch.int8).view(-1)
+    first, scales = _stream_scratch(weight.device, N, K)
+    row = min(N, _STREAM_ROWS)
+    quantize_rotated_rows(weight[:row], (first[: row * K].view(row, K), scales[:row]))
+    raw[: row * K].copy_(first[: row * K])
+    while row < N:
+        # Codes of rows [row, end) end at byte end * K <= 2 * row * K, where these rows' weights begin.
+        end = min(2 * row, N)
+        out = raw[row * K : end * K].view(end - row, K), scales[row:end]
+        quantize_rotated_rows(weight[row:end], out)
+        row = end
+    ws = raw[N * K : N * K + 4 * N].view(torch.float32)
+    ws.copy_(scales[:N])
+    return raw[: N * K].view(N, K), ws
+
+
+class Int8StreamedBaseState(Int8LoRABaseState):
+    """Codes take the 16-bit copy's place on the card; while the layer is there, the weight is the host master."""
+
+    _unsloth_int8_streamed = True
+
+    def __init__(self, module, device):
+        self.dtype, self.device = module.weight.dtype, torch.device(device)
+        self.shape = (module.out_features, module.in_features)
+        self.w8 = self.w8t = self.w_inv = self.w_inv_fwd = self.w_inv_dgrad = self.unit_scale = None
+        self.scaling, self.quantizations = "int8_rotated", 0
+        with torch.inference_mode(False):
+            self.wq = torch.empty(0, dtype = torch.int8, device = self.device)
+            self.ws = torch.empty(0, dtype = torch.float32, device = self.device)
+        self._gone = (self.wq.data, self.ws.data)
+        self.wqt = None
+        self.place = None
+        self.ready = False
+
+    @property
+    def offloaded(self):
+        return self.place is not None
+
+    @property
+    def _key(self):
+        return None
+
+    @_key.setter
+    def _key(self, _):
+        self.ready = False
+
+    def arrived(self, weight, host):
+        place = weight.data
+        if place.data_ptr() == host.data_ptr():
+            return False  # never write over the master
+        try:
+            self.wq.data, self.ws.data = _codes_in_place(place)
+        except out_of_memory_errors():
+            place.copy_(host)
+            self.wq.data, self.ws.data = self._gone
+            return False
+        self.place, weight.data, self.ready = place, host, True
+        self.quantizations += 1
+        return True
+
+    def left(self):
+        self.ready, self.place = False, None
+        self.wq.data, self.ws.data = self._gone
+
+    def refresh(self, weight):
+        if self.place is None or self.ready or _compiling():
+            return self
+        with torch.inference_mode(False), torch.no_grad():
+            place, host = self.place, weight.data
+            place.copy_(host)
+            weight.data = place
+            self.place = None
+            self.arrived(weight, host)
+        return self
+
+    def offload(self, module):
+        return False
+
+    def restore(self, module):
+        if self.place is None:
+            return False
+        with torch.inference_mode(False), torch.no_grad():
+            place = self.place
+            place.copy_(module.weight.data)
+            module.weight.data = place
+        self.left()
+        return True
+
+    def _use_fp8(self, X):
+        return self.ready and X.dtype in (torch.bfloat16, torch.float16)
+
+    def resident_bytes(self, module = None):
+        return {"fp8": 0, "int8": 0, "master_device": 0, "master_host": 0}
+
+
+class StreamedCodes:
+    def __init__(
+        self,
+        bases,
+        swapper = None,
+        index = None,
+    ):
+        self.bases = [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases]
+        self.swapper = (lambda: None) if swapper is None else weakref.ref(swapper)
+        self.index = index
+        for _, state in self.bases:
+            _stream_scratch(state.device, *state.shape)
+
+    def arrived(self):
+        swapper, made = self.swapper(), 0
+        if swapper is None:
+            return
+        with torch.inference_mode(False), torch.no_grad():
+            for module, state in self.bases:
+                if state.place is not None or module.__dict__.get("_unsloth_fp8_lora") is not state:
+                    continue
+                host = swapper.host_copy(self.index, module.weight)
+                made += host is not None and state.arrived(module.weight, host)
+        if made:
+            _count("quantize_streamed")
+
+    def left(self):
+        for _, state in self.bases:
+            state.left()
+
+
+def attach_int8_streamed_base(module, device) -> Int8StreamedBaseState:
+    import types
+
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is not None:
+        return state
+    state = Int8StreamedBaseState(module, device)
+    _warm_activation_consts(state.device, module.in_features)
+    _fp8.keep_rounding_forward(module, state)
+    module.__dict__["_unsloth_fp8_lora"] = state
+    module.forward = types.MethodType(_int8_base_forward, module)
+    module._apply = types.MethodType(_fp8_base_apply, module)
+    module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
+        _fp8_requantize_after_load
+    )
     return state
 
 
@@ -2149,6 +2878,7 @@ def _int8_nf4_base_forward(self, x):
     if state.wq is None:
         own = getattr(state, "module_methods", {}).get("forward")
         return type(self).forward(self, x) if own is None else own(x)
+    x = _fp8.round_input(self, x)
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
         x = x if x.dtype == dtype else x.to(dtype)
@@ -2164,9 +2894,14 @@ def _int8_nf4_base_forward(self, x):
 
 def _int8_nf4_lora_add(self, x):
     """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+    from .utils import forward_replaced
+
+    if forward_replaced(self, _int8_nf4_base_forward):
+        return None
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if state.wq is None:
         return None
+    x = _fp8.round_input(self, x)
     if not state._use_fp8(x):
         _count("fwd_16bit")
         return lambda delta: torch.addmm(delta, x, state._dense(None).to(x.dtype).t())

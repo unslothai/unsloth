@@ -102,6 +102,78 @@ def test_the_12b_model_on_a_12_gb_card_keeps_its_parked_chats_too(tmp_path):
         ("gemma4_12b_q4kxl", 12, 32, 2, 18432): ((155648, 1964), (179712, 2109)),
         ("gemma4_12b_q4kxl", 12, 64, 4, 38912): ((146944, 6702), (169472, 7092)),
         ("gemma4_12b_q4kxl", 12, 32, 2, 17408): ((155648, 0), (179712, 0)),
+        ("gemma4_12b_q4kxl", 12, 64, 3, 58368): ((143360, 8133), (165120, 7857)),
         ("gemma4_12b_q4kxl", 12, 64, 4, 58368): ((146944, 11566), (169472, 11324)),
     }
     check(tmp_path, cases, "UNSLOTH_GEMMA12_SHARED_MTP_CTX")
+
+
+@linux
+def test_mtp_plus_ngram_chosen_by_hand_prices_the_launched_assistant_and_keeps_parking(tmp_path):
+    profiles = {
+        "g26_np4": {"n_parallel": 4, "avail_mib": 58368, "spec": "mtp+ngram"},
+        "g26_np2_tight": {"n_parallel": 2, "avail_mib": 23552, "spec": "mtp+ngram"},
+        "g12_np4": {"n_parallel": 4, "avail_mib": 58368, "spec": "mtp+ngram"},
+    }
+    ids = [
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|g26_np4",
+        "rocm-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|g26_np4",
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_np2_tight",
+        "cuda-linux|gemma4_12b_q4kxl|v12|g4|r64|g12_np4",
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    switch = "UNSLOTH_GEMMA_CHOSEN_MTP_NGRAM_CTX"
+    off, on = H.plan_variants(
+        tmp_path / "plans",
+        [(ids, {switch: "0"}, release), (ids, {}, release)],
+        profiles,
+    )
+    for cid in ids:
+        c_off, p_off = _facts(off[cid])
+        c_on, p_on = _facts(on[cid])
+        assert H.flag(on[cid][2], "--spec-type") == "ngram-mod,draft-mtp"
+        assert H.flag(on[cid][2], "--spec-draft-n-ubatch") == H.flag(on[cid][2], "--parallel")
+        if "g26_np2_tight" in cid:
+            assert p_off > 0 and p_on > 0 and c_on >= c_off
+        else:
+            assert c_on - c_off >= 19_456
+            if p_off > 0:
+                assert p_on > 0
+
+
+@linux
+def test_forced_parking_keeps_room_for_the_third_chat(tmp_path):
+    # Forced parking may start with RAM for one waiting chat: a longer context made the third chat wait.
+    cases = {("gemma4_12b_q4kxl", 12, 32, 3, 26746): ((143360, 4000), (143360, 4000))}
+    check(
+        tmp_path,
+        cases,
+        "UNSLOTH_GEMMA12_SHARED_MTP_CTX",
+        env = {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"},
+    )
+
+
+@linux
+def test_three_chats_get_the_longer_context_only_where_it_was_measured(tmp_path):
+    profiles = {"three": {"n_parallel": 3, "free_mib": 11705, "spec": "mtp"}}
+    ids = {
+        group: f"{group}|gemma4_12b_q4kxl|v12|g4|r64|three"
+        for group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win")
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    switch = "UNSLOTH_GEMMA12_SHARED_MTP_CTX"
+    off, on = H.plan_variants(
+        tmp_path / "plans",
+        [(list(ids.values()), {switch: "0"}, release), (list(ids.values()), {}, release)],
+        profiles,
+    )
+    got = {
+        group: tuple(int(H.flag(plan[cid][2], "-c")) for plan in (off, on))
+        for group, cid in ids.items()
+    }
+    assert got == {
+        "cuda-linux": (143360, 165120),
+        "cuda-win": (98048, 98048),
+        "rocm-linux": (143360, 143360),
+        "rocm-win": (143360, 143360),
+    }

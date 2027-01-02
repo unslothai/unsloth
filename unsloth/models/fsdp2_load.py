@@ -282,6 +282,8 @@ def bnb4_on_load(kwargs):
 
 def quantized_load_bytes(index, kwargs):
     """Estimated bytes one rank holds after a whole bitsandbytes 4-bit load; `index` is {tensor: file}."""
+    from importlib.metadata import version
+
     from safetensors import safe_open
 
     from ..parallel_auto import _DTYPE_BYTES, _is_quantizable
@@ -293,6 +295,9 @@ def quantized_load_bytes(index, kwargs):
         qc = {}
     skip = [m for m in (qc.get("llm_int8_skip_modules") or ()) if isinstance(m, str)]
     dtype = kwargs.get("dtype", kwargs.get("torch_dtype"))
+    if dtype is None and int(version("transformers").partition(".")[0]) >= 5:
+        # Transformers 5.0 to 5.11 move the dtype into the config; 4.x then loads in fp16.
+        dtype = getattr(kwargs.get("config"), "dtype", None)
     dense = 4 if dtype in (torch.float32, "float32") else 2
     by_file = collections.defaultdict(list)
     for key, path in index.items():
@@ -1021,6 +1026,7 @@ def _tag_decompressed_chunks(model):
                 f"but its '{name}' {tuple(q.shape)} lost the row tag after the load; load this model in full "
                 "(UNSLOTH_FSDP2_SHARDED_LOAD_PREQUANTIZED=0 or no sharded loading)."
             )
+        del module.__dict__[_CT_CHUNK]  # only now: a retry after the error above must raise again
 
 
 def begin_shard(model, mesh, config):

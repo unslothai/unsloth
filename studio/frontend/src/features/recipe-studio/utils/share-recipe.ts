@@ -287,6 +287,9 @@ function sanitizeSeedForShare(payload: unknown): unknown {
       ? (seedConfig.source as Record<string, unknown>)
       : null;
 
+  // Holds raw settings: tokens, commands, local paths.
+  delete ui?.unfinished;
+
   if (source && "token" in source) {
     delete source.token;
   }

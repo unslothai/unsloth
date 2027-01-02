@@ -10,14 +10,14 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from state.tool_policy import tools_force_disabled
 from studio_mcp import profile
 from studio_mcp.caller import current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
-from studio_mcp.inputs import ImageInput, resolve_images
+from studio_mcp.inputs import SKIP_BLANK, SKIP_BLANK_IMAGES, ImageInput, resolve_images
 from studio_mcp.outputs import (
     ChatResult,
     DecisionAnswer,
@@ -28,6 +28,7 @@ from studio_mcp.outputs import (
 )
 from studio_mcp.progress import with_heartbeat
 from studio_mcp.tools import READ_ONLY, WRITES, integer, number, opt_text, present, route_json
+from utils.lazy_model import BaseModel
 
 MAX_EMBED_INPUTS = 2048
 DEFAULT_TOP_K = 10
@@ -70,7 +71,7 @@ async def chat(
     messages: Optional[list[ChatTurn]] = None,
     prompt: Optional[str] = None,
     system: Optional[str] = None,
-    images: Optional[list[ImageInput]] = None,
+    images: Annotated[Optional[list[ImageInput]], SKIP_BLANK_IMAGES] = None,
     max_tokens: Optional[int] = None,
     temperature: Optional[float] = None,
     enable_thinking: Annotated[
@@ -84,6 +85,7 @@ async def chat(
         Field(
             description = "Reasoning depth on models with effort levels; unset keeps the model's default."
         ),
+        SKIP_BLANK,
     ] = None,
     response_format: Annotated[
         Optional[dict[str, Any]],
@@ -93,7 +95,9 @@ async def chat(
     ] = None,
     model: Optional[str] = None,
     cancel_id: Annotated[
-        Optional[str], Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$")
+        Optional[str],
+        Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$"),
+        SKIP_BLANK,
     ] = None,
     ctx: Optional[Context] = None,
 ) -> ChatResult:
@@ -263,7 +267,9 @@ async def system_one(
     questions: Annotated[
         dict[str, DecisionQuestion], Field(min_length = 1, max_length = MAX_DECISION_QUESTIONS)
     ],
-    images: Annotated[Optional[list[ImageInput]], Field(max_length = MAX_DECISION_IMAGES)] = None,
+    images: Annotated[
+        Optional[list[ImageInput]], Field(max_length = MAX_DECISION_IMAGES), SKIP_BLANK_IMAGES
+    ] = None,
     model: str = "default",
 ) -> SystemOneResult:
     """Ask the decision model typed questions about a state. ``questions``: {name: {"type", "instructions", "criteria"}}. "noul": the probability of yes; "choice": criteria maps each option to a description; "score": criteria lists 1 to 10 levels, lowest first. ``images`` (up to 4) need a Clef model. The Decision API must be on (Settings > API)."""

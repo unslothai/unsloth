@@ -10,14 +10,16 @@ type Feature = "hardware" | "text" | "datasets" | "media" | "quantization";
 type Settings = {
   features: Feature[];
   effectiveFeatures: Feature[];
+  automaticFeatures: Feature[];
   disabledByEnv: boolean;
 };
 
 function settingsApi(fetch: (url: string, init?: RequestInit) => Promise<Response>) {
   return loadWithStubs<{
     loadMlWarmupSettings(): Promise<Settings>;
-    updateMlWarmupSettings(features: readonly Feature[]): Promise<Settings>;
+    updateMlWarmupSettings(features: readonly Feature[], keepMediaAutomatic?: boolean): Promise<Settings>;
     updateWarmupSelection(selected: readonly Feature[], feature: Feature, enabled: boolean): Feature[];
+    keepsMediaAutomatic(settings: Pick<Settings, "automaticFeatures">, changed: Feature): boolean;
     hardwareWarmupRequired(features: readonly Feature[]): boolean;
   }>(
     new URL("../src/features/settings/api/ml-warmup.ts", import.meta.url),
@@ -43,12 +45,14 @@ test("reads fresh requested and effective preferences independently", async () =
   assert.deepEqual(await api.loadMlWarmupSettings(), {
     features: [],
     effectiveFeatures: [],
+    automaticFeatures: [],
     disabledByEnv: true,
   });
   features = ["text"];
   assert.deepEqual(await api.loadMlWarmupSettings(), {
     features: ["text"],
     effectiveFeatures: ["hardware", "text"],
+    automaticFeatures: [],
     disabledByEnv: true,
   });
 });
@@ -67,6 +71,7 @@ test("saves only the user's selections and returns expanded server features", as
   assert.deepEqual(await api.updateMlWarmupSettings(["text"]), {
     features: ["text"],
     effectiveFeatures: ["hardware", "text"],
+    automaticFeatures: [],
     disabledByEnv: false,
   });
 });
@@ -77,6 +82,33 @@ test("removing text restores hardware's explicit saved preference", () => {
   assert.deepEqual(api.updateWarmupSelection(["hardware", "text"], "text", false), ["hardware"]);
   assert.deepEqual(api.updateWarmupSelection(["media"], "text", true), ["text", "media"]);
   assert.deepEqual(api.updateWarmupSelection(["text"], "text", true), ["text"]);
+});
+
+test("media that is on by itself survives every other switch and ends with its own", async () => {
+  const sent: unknown[] = [];
+  const answer = {
+    features: [],
+    effective_features: ["media"],
+    automatic_features: ["media"],
+    disabled_by_env: false,
+  };
+  const api = settingsApi(async (_url, init) => {
+    if (init?.body) sent.push(JSON.parse(init.body as string));
+    return Response.json(answer);
+  });
+  const settings = await api.loadMlWarmupSettings();
+  assert.deepEqual(settings.automaticFeatures, ["media"]);
+  for (const feature of ["hardware", "text", "datasets", "quantization"] as const) {
+    assert.equal(api.keepsMediaAutomatic(settings, feature), true);
+  }
+  assert.equal(api.keepsMediaAutomatic(settings, "media"), false);
+  assert.equal(api.keepsMediaAutomatic({ automaticFeatures: [] }, "text"), false);
+  await api.updateMlWarmupSettings(["datasets"], true);
+  await api.updateMlWarmupSettings(api.updateWarmupSelection([], "media", false), false);
+  assert.deepEqual(sent, [
+    { features: ["datasets"], keep_media_automatic: true },
+    { features: [] },
+  ]);
 });
 
 test("only text, media and quantization lock the hardware switch", () => {

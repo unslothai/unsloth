@@ -137,13 +137,25 @@ def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def default_video_track(container: Any, switch: str) -> int:
+    from utils.media_tracks import picture_track
+
     videos = container.streams.video
     if len(videos) > 1 and os.environ.get(switch, "1") != "0":
         for index, stream in enumerate(videos):
             flags = getattr(stream, "disposition", 0) or 0
             if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
-                return index
-    return 0
+                return picture_track(container, index)
+    return picture_track(container)
+
+
+def frame_rotation(frame: Any, stream: Any) -> int:
+    """PyAV's counterclockwise degrees. A bare left-right mirror reads as 180, turning the clip upside down."""
+    rotation = int(getattr(frame, "rotation", 0) or 0) % 360
+    if rotation != 180:
+        return rotation
+    from core.training.diffusion_h3_clips import display_rotation_degrees
+
+    return display_rotation_degrees(frame, stream)
 
 
 def pixel_aspect(stream: Any) -> float:

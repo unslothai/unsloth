@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from itertools import count
 from types import SimpleNamespace
 
 import httpx
@@ -60,6 +61,7 @@ def _create(
     queries = ("similar tools",),
     provider = None,
     question = QUESTION,
+    instructions = "",
     **budgets,
 ):
     research_db.create_run(
@@ -72,7 +74,7 @@ def _create(
             "model": "local-model",
             "inferenceRequest": {"model": "local-model", **(provider or {})},
             "ragScope": rag_scope,
-            "instructions": "",
+            "instructions": instructions,
             "question": question,
             "budgets": {
                 "maxSteps": 8,
@@ -357,6 +359,116 @@ def test_a_run_saved_before_page_parts_still_resumes(research_home, monkeypatch)
     assert "Paragraph 0010." in prompts["synthesis"][0][1]
 
 
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("scope", [{"kb_id": "kb"}, {"project_id": "project-1"}])
+def test_found_passages_reach_the_report_to_their_end(research_home, monkeypatch, scope, resumed):
+    sources = [
+        {
+            "chunkId": f"c{i}",
+            "documentId": "d",
+            "filename": "handbook.pdf",
+            "page": i,
+            "text": "Filler sentence. " * 130 + f"Fact {i} stands last.",
+        }
+        for i in range(5)
+    ]
+    documents = "text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources)
+    _create(rag_scope = scope, maxSteps = 2)
+    search = {"action": "search", "title": "Find", "query": "similar tools"}
+    _, _, prompts = _process(monkeypatch, [search], documents = documents)
+    if resumed:
+        _resume()
+        _, _, prompts = _process(monkeypatch, [FINISH], documents = documents)
+
+    for phase in ("synthesis_audit", "synthesis"):
+        prompt = prompts[phase][0][1]
+        assert [i for i in range(5) if f"Fact {i} stands last." not in prompt] == []
+
+
+ENGLISH = "Check every number against the official sources and name the page. "
+CHINESE = "请以严谨的分析师身份回答，优先使用官方来源，并注明每个结论所在的页码。"
+TABLE = "| 2024-03 | 1,204.50 | 38.2% | 17,433 | 0.914 |\n"
+
+
+@pytest.mark.parametrize(
+    "context_length, instructions, passage, searches, kept",
+    [
+        (16_384, CHINESE, ENGLISH * 30, 2, 19_500),
+        (16_384, ENGLISH, ENGLISH * 30, 2, 21_500),
+        (32_768, CHINESE, TABLE * 19, 3, 26_500),
+        (32_768, ENGLISH, TABLE * 19, 3, 27_700),
+    ],
+)
+def test_more_passages_leave_room_beside_long_instructions(
+    research_home, monkeypatch, context_length, instructions, passage, searches, kept
+):
+    queries = [f"rule {n}" for n in range(searches)]
+    _create({"kb_id": "kb"}, queries, instructions = (instructions * 250)[:8_000], maxSteps = 4)
+    split, found = worker._split_rag_result, count()
+
+    def hits(_result):
+        search = next(found)
+        chunks = [
+            {"chunkId": f"{search}-{n}", "documentId": "d", "filename": "a.pdf", "page": n}
+            for n in range(10)
+        ]
+        sources = [{**chunk, "text": f"{chunk['chunkId']} {passage}"} for chunk in chunks]
+        return split("text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources))
+
+    monkeypatch.setattr(worker, "_split_rag_result", hits)
+    steps = [{"action": "search", "title": query, "query": query} for query in queries]
+    page = [("text", LINKED, "Short.")]
+    finished, _, prompts = _process(
+        monkeypatch, steps, page, documents = "found", context_length = context_length
+    )
+
+    assert finished["status"] == "completed"
+    prompt = "".join(prompts["synthesis"][0])
+    evidence = prompt.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
+    beside = worker._prompt_cost(prompt.replace(evidence, "")) * 2 // 3
+    assert worker._prompt_cost(evidence) + beside <= 3 * (context_length - 2_048) + 500
+    assert len(evidence.split("### Passages found")[1]) >= kept
+
+
+@pytest.mark.parametrize("context_length", [None, 16_384, 65_536])
+@pytest.mark.parametrize("refused", ["synthesis_audit", "synthesis"])
+@pytest.mark.parametrize(
+    "error", [RuntimeError("context exceeded"), worker.ModelFirstOutputTimeout("too slow")]
+)
+def test_a_refused_request_is_asked_again_without_the_added_passages(
+    research_home, monkeypatch, context_length, refused, error
+):
+    sources = [
+        {
+            "chunkId": f"c{n}",
+            "documentId": "d",
+            "filename": "a.pdf",
+            "page": n,
+            "text": f"Passage {n}. " + "word " * 780,
+        }
+        for n in range(5)
+    ]
+
+    def respond(phase, prompt):
+        if phase == refused and len(_evidence(prompt)) > 7_000:
+            raise error
+
+    _create({"kb_id": "kb"}, maxSteps = 2)
+    finished, _, prompts = _process(
+        monkeypatch,
+        [{"action": "search", "title": "Find", "query": "similar tools"}],
+        [("text", LINKED, "Short.")],
+        "text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources),
+        context_length,
+        respond,
+    )
+
+    assert finished["status"] == "completed"
+    first, again = (_evidence(prompt) for _, prompt in prompts[refused])
+    assert len(first) > 10_000 > 7_000 >= len(again) > 5_000
+    assert "Passage 0." in again
+
+
 def test_cut_document_passages_say_so(research_home, monkeypatch):
     sources = [
         {
@@ -364,9 +476,9 @@ def test_cut_document_passages_say_so(research_home, monkeypatch):
             "documentId": "d",
             "filename": "a.pdf",
             "page": i,
-            "text": "word " * 600,
+            "text": "word " * 1_200,
         }
-        for i in range(4)
+        for i in range(6)
     ]
     documents = "text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources)
     _create(rag_scope = {"kb_id": "kb"}, maxSteps = 2)
@@ -378,8 +490,9 @@ def test_cut_document_passages_say_so(research_home, monkeypatch):
     )
 
     documents = prompts["synthesis"][0][1].split("Knowledge base:\n", 1)[1]
-    assert documents.split("\n</untrusted", 1)[0].endswith("[Evidence truncated]")
-    assert len(documents.split("\n</untrusted", 1)[0]) == 6000
+    documents = documents.split("\n</untrusted", 1)[0]
+    assert documents.endswith("[Evidence truncated]")
+    assert 16_000 < len(documents) <= 6_000 + worker._MORE_PASSAGES_CHARS
 
 
 def test_cut_app_results_say_so():

@@ -126,3 +126,94 @@ def test_mlx_streams_a_hub_dataset(tmp_path):
         dataset_streaming = True,
     )
     assert any("Streaming dataset" in s for s in events.statuses())
+
+
+def test_mlx_streams_a_local_dataset(tmp_path):
+    rows = _rows(tmp_path)
+    evals = tmp_path / "eval.jsonl"
+    evals.write_bytes(rows.read_bytes())
+    events, _ = _train(
+        tmp_path,
+        "stream_local",
+        local_eval_datasets = [str(evals)],
+        eval_steps = 0.5,
+        dataset_streaming = True,
+    )
+    assert any("Streaming local files" in s for s in events.statuses())
+
+
+def _chats(tmp_path, cut):
+    """10 chats that fit, and `cut` more whose answer starts past the maximum length."""
+    path = tmp_path / f"chats_{cut}.jsonl"
+    rows = [
+        (f"Add {i} and {i}. " + "Be brief. " * (200 if i >= 10 else 0), f"It is {2 * i}.")
+        for i in range(10 + cut)
+    ]
+    with path.open("w", encoding = "utf-8") as f:
+        for question, answer in rows:
+            turns = [
+                {"role": "user", "content": question},
+                {"role": "assistant", "content": answer},
+            ]
+            f.write(json.dumps({"messages": turns}) + "\n")
+    return path
+
+
+def _train_chats(tmp_path, name, cut, **overrides):
+    return _train(
+        tmp_path,
+        name,
+        local_datasets = [str(_chats(tmp_path, cut))],
+        train_on_completions = True,
+        batch_size = 2,
+        gradient_accumulation_steps = 2,
+        **{"max_steps": 0, **overrides},
+    )
+
+
+def _curve(events):
+    steps = [e for e in events.of("progress") if e.get("loss") is not None]
+    return [(e["step"], e["total_steps"], e["loss"], e["learning_rate"]) for e in steps]
+
+
+def test_mlx_epochs_count_only_the_chats_that_are_left(tmp_path):
+    schedule = {"num_epochs": 2, "warmup_steps": None, "warmup_ratio": 0.5}
+    dropped, _ = _train_chats(tmp_path, "dropped", 3, **schedule)
+    clean, _ = _train_chats(tmp_path, "clean", 0, **schedule)
+
+    assert [step[:2] for step in _curve(dropped)] == [(i, 6) for i in range(1, 7)]
+    assert dropped.of("progress")[-1]["epoch"] == 2
+    for ours, wanted in zip(_curve(dropped), _curve(clean), strict = True):
+        assert ours == pytest.approx(wanted, rel = 1e-4)
+
+
+def test_mlx_fixed_steps_ignore_the_chats_that_were_left_out(tmp_path):
+    events, _ = _train_chats(tmp_path, "fixed", 3, max_steps = 4)
+    assert [step[:2] for step in _curve(events)] == [(i, 4) for i in range(1, 5)]
+
+
+@pytest.mark.parametrize("masks", [False, True])
+def test_mlx_trains_a_prompt_completion_pair_as_the_chat_it_shows(tmp_path, masks):
+    pairs = [(f"Add {i} and {i}.", f"{i} plus {i} is {2 * i}.") for i in range(8)]
+    files = {
+        "pair": [{"prompt": p, "completion": c} for p, c in pairs],
+        "chat": [
+            {"messages": [{"role": "user", "content": p}, {"role": "assistant", "content": c}]}
+            for p, c in pairs
+        ],
+    }
+    curves = {}
+    for name, rows in files.items():
+        path = tmp_path / f"{name}.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding = "utf-8")
+        events, _ = _train(
+            tmp_path,
+            name,
+            local_datasets = [str(path)],
+            format_type = "auto",
+            train_on_completions = masks,
+            max_steps = 4,
+        )
+        curves[name] = [step[2] for step in _curve(events)]
+    assert len(curves["pair"]) == 4
+    assert curves["pair"] == pytest.approx(curves["chat"], rel = 1e-4)

@@ -62,11 +62,12 @@ class _Net(torch.nn.Module):
         self,
         n: int = 3,
         ops: int = 400,
+        fullgraph: bool = True,
     ) -> None:
         super().__init__()
         self.blocks = torch.nn.ModuleList(_LongBlock(ops) for _ in range(n))
         for blk in self.blocks:
-            blk.compile(backend = "eager", fullgraph = True, dynamic = False)
+            blk.compile(backend = "eager", fullgraph = fullgraph, dynamic = False)
         ds.guard_compiled_blocks(self, LOG)
         self._unsloth_bg_yield = True
 
@@ -418,6 +419,246 @@ def test_model_offloaded_render_waits_for_an_idle_compile():
     # Parking would let offload hooks move the half-traced compile's weights to the host.
     assert d._wait_or_pause_bg_compile(fake, state, None, threading.Event()) is None
     assert fake.calls == [("wait",)]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("lora_beside", [False, True])
+@pytest.mark.parametrize("policy", ["none", "group", "streaming", "model", "sequential"])
+@pytest.mark.parametrize("yields", [False, True])
+def test_only_a_lora_that_runs_uncompiled_ends_the_compile(yields, policy, lora_beside, stopped):
+    from core.inference import diffusion as d
+
+    named = (d.OFFLOAD_NONE, d.OFFLOAD_GROUP, d.OFFLOAD_STREAMING, d.OFFLOAD_MODEL)
+    assert named == ("none", "group", "streaming", "model")
+    fake = _FakeBg()
+    fake.stopped = stopped
+    fake.yields = lambda: yields
+    fake.stop = lambda cancel = None: fake.calls.append(("stop",)) or 0.1
+    pipe = SimpleNamespace(_unsloth_loras = (), _unsloth_eager_render_s = 9.9)
+    state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = policy)
+    loras = [("a/lora", 1.0)]
+    assert d._wait_or_pause_bg_compile(fake, state, loras, threading.Event(), lora_beside) is None
+    ends = stopped or (lora_beside and policy != "sequential")
+    assert fake.calls == [("stop",) if ends else ("wait",)]
+
+
+@needs_monitoring
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("unet", [False, True])
+@pytest.mark.parametrize("by", ["lora", "unload"])
+def test_a_long_block_is_left_in_the_middle_and_nothing_stays_behind(by, unet, frozen):
+    from core.inference import diffusion as d
+
+    net = _Net(n = 2, ops = 1500).eval()
+    net._unsloth_bg_yield = unet  # only a U-Net parks between its blocks
+    job = _armed(net)
+    assert job.kick()
+    _wait_for(lambda: _in_dynamo(job))
+    time.sleep(0.2)
+    if frozen:
+        job.pause(freeze = True)
+        _wait_for(lambda: job._frozen, timeout = 5.0)
+    graphs = _compiled_frames()
+    state = SimpleNamespace(
+        pipe = SimpleNamespace(_unsloth_loras = ()), speed_optims = (), offload_policy = "none"
+    )
+    t0 = time.perf_counter()
+    if by == "lora":
+        d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)
+    else:
+        job.close()
+    waited = time.perf_counter() - t0
+    assert waited < 3.0 and not job.compiling() and job.state == "failed", waited
+    assert _compiled_frames() == graphs
+    assert bg._STOP_TARGET[0] is None
+    tool = bg._FREEZE_TOOL[0]
+    assert not any(sys.monitoring.get_local_events(tool, code) for code in bg._stop_codes())
+    if frozen:
+        job.resume()
+    job.close()
+    with torch.no_grad(), bg.force_eager():
+        x = torch.ones(2, 8)
+        want = net(x)
+    again = _armed(net)
+    again.idle = False
+    again.kick()
+    again.wait()
+    assert again.state == "done", again.error
+    with torch.no_grad():
+        assert torch.equal(net(x), want)
+    assert _compiled_frames() > graphs
+
+
+class _StopJob(bg.BackgroundCompile):
+    def __init__(self, unwind = lambda step: None) -> None:
+        super().__init__(torch.nn.Linear(2, 2))
+        self.unwind = unwind
+        self.state = "compiling"
+        self._thread = threading.Thread(target = self._steps, daemon = True)
+        self._thread.start()
+        _wait_for(lambda: self._tid is not None)
+
+    @staticmethod
+    def _step() -> None:
+        from torch._dynamo.symbolic_convert import InstructionTranslatorBase
+        try:
+            InstructionTranslatorBase.step(None)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _steps(self) -> None:
+        self._tid = threading.get_ident()
+        try:
+            while True:
+                self._step()
+        except bg._Closed:
+            self.unwind(self._step)
+        self.state = "failed"
+
+
+@needs_monitoring
+def test_a_stop_that_fires_while_its_events_go_on_leaves_none_on(monkeypatch):
+    import torch._inductor.graph  # noqa: F401
+
+    tool = bg._freeze_tool()
+    turn = bg._set_stop_events
+
+    def slow(on):
+        if not on:
+            return turn(on)
+        codes = sorted(bg._STOP_CODES[0], key = lambda code: code.co_name != "step")
+        assert len(codes) > 1
+        for code in codes:
+            sys.monitoring.set_local_events(tool, code, sys.monitoring.events.PY_START)
+            time.sleep(0.05)
+
+    monkeypatch.setattr(bg, "_set_stop_events", slow)
+    job = _StopJob()
+    job.stop()
+    assert not job.compiling() and bg._STOP_TARGET[0] is None
+    assert not any(sys.monitoring.get_local_events(tool, code) for code in bg._stop_codes())
+
+
+@needs_monitoring
+def test_a_second_stop_does_not_end_the_clean_up_of_the_first():
+    unwinding, again, cleaned = threading.Event(), threading.Event(), []
+
+    def unwind(step):
+        unwinding.set()
+        again.wait(10)
+        step()
+        cleaned.append(True)
+
+    job = _StopJob(unwind)
+    job.stop(SimpleNamespace(is_set = unwinding.is_set))
+    job._end_early()
+    again.set()
+    job._thread.join(10)
+    assert cleaned == [True] and bg._STOP_TARGET[0] is None
+
+
+@needs_monitoring
+@pytest.mark.parametrize("with_kwargs", [False, True])
+def test_an_ended_compile_runs_the_hooks_that_undo_a_pre_hook(with_kwargs):
+    from core.inference.diffusion_offload_prefetch import forward_raised
+
+    net = _Net(n = 2, ops = 1500).eval()
+    entered, raised = [], []
+
+    def undo(*args):
+        entered.pop()
+        raised.append(forward_raised(args[-1]))
+
+    net.register_forward_pre_hook(lambda _m, _a: entered.append(1))
+    net.register_forward_hook(undo, always_call = True, with_kwargs = with_kwargs)
+    job = _armed(net)
+    raised.clear()
+    assert job.kick()
+    _wait_for(lambda: entered and _in_dynamo(job))
+    job.stop()
+    assert job.state == "failed" and not entered and raised == [True]
+    job.close()
+
+
+@needs_monitoring
+@pytest.mark.parametrize("policy", ["group", "streaming"])
+@pytest.mark.parametrize("by", ["lora", "unload"])
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_a_streamed_block_leaves_the_card_with_the_ended_compile(
+    monkeypatch, by, prefetched, policy
+):
+    group_offloading = pytest.importorskip("diffusers.hooks.group_offloading")
+    from core.inference import diffusion as d
+    from core.inference import diffusion_offload_prefetch as prefetch
+
+    on_card: set = set()
+    monkeypatch.setattr(
+        group_offloading.ModuleGroup,
+        "onload_",
+        torch.compiler.disable(lambda g: on_card.add(id(g))),
+    )
+    monkeypatch.setattr(
+        group_offloading.ModuleGroup,
+        "offload_",
+        torch.compiler.disable(lambda g: on_card.discard(id(g))),
+    )
+    net = _Net(n = 2, ops = 1500, fullgraph = False).eval()
+    cpu = torch.device("cpu")
+    config = dict(offload_type = "block_level", num_blocks_per_group = 1)
+    group_offloading.apply_group_offloading(net, cpu, cpu, **config)
+    ended = []
+    if prefetched:
+        from core.inference.diffusion_memory import _offload_groups
+
+        def end(aborted = False):
+            ended.append(aborted)
+            on_card.clear()
+
+        pf = SimpleNamespace(end = end)
+        setattr(net, prefetch.PREFETCHER_ATTR, pf)
+        for group in _offload_groups(net):
+            group._unsloth_prefetcher = pf
+    job = _armed(net)
+    assert job.kick()
+    _wait_for(lambda: _in_dynamo(job) and on_card)
+    state = SimpleNamespace(
+        pipe = SimpleNamespace(_unsloth_loras = ()), speed_optims = (), offload_policy = policy
+    )
+    if by == "lora":
+        d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)
+    else:
+        job.close()
+    assert not job.compiling() and job.state == "failed"
+    assert not on_card and ended == ([True] if prefetched else [])
+    job.close()
+
+
+@pytest.mark.parametrize("unet", [True, False])
+@pytest.mark.parametrize("idle", [True, False])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_stop_takes_one_block_and_the_next_compile_ends_the_rest(monkeypatch, held, idle, unet):
+    net, job, _state = _fake_job(monkeypatch, None, n = 6, compile_s = 0.4)
+    net._unsloth_bg_yield = unet
+    job.idle = idle
+    if held:
+        job.pause()
+    else:
+        job.finish(cancel = SimpleNamespace(is_set = lambda: bool(net.compiled_blocks)))
+    waited = job.stop()
+    assert waited < 1.2 and not job.compiling() and job.state == "failed" and job.stopped
+    done = set(net.compiled_blocks)
+    assert len(done) < 4
+    if held:
+        job.resume()
+    job.close()
+    again = bg.arm(net, logger = LOG)
+    again.idle = False
+    with torch.no_grad(), bg.force_eager():
+        net(torch.randn(2, 4))
+    assert net.compiled_blocks == done
+    again.kick()
+    again.wait()
+    assert again.state == "done" and len(net.compiled_blocks) == 6
 
 
 def test_lora_render_still_waits_for_an_idle_compile():

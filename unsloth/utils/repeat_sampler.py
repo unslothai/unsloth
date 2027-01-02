@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resumable epochs for TRL's RepeatSampler, which has no set_epoch."""
+"""Resumable epochs for TRL's RepeatSampler, which has no set_epoch before TRL 1.21."""
 
 import functools
 
@@ -102,7 +102,8 @@ def forward_repeat_sampler_set_epoch(dataloader):
         return dataloader
     inner = getattr(batch_sampler, "batch_sampler", None)
     sampler = getattr(batch_sampler if inner is None else inner, "sampler", None)
-    hook = getattr(sampler, "_unsloth_set_epoch", None)
+    # TRL 1.21 has its own set_epoch, but accelerate does not reach it on several GPUs after a resume.
+    hook = getattr(sampler, "_unsloth_set_epoch", None) or getattr(sampler, "set_epoch", None)
     if not _is_trl_repeat_sampler(sampler) or not callable(hook):
         return dataloader
     batch_sampler.set_epoch = hook

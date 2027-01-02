@@ -38,6 +38,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
     "settings.general.notifications.showLoadedModels",
+    "settings.general.notifications.showMiniPlayer",
     "settings.general.notifications.updateReminders",
     "settings.general.previewSharing.sectionTitle",
     "settings.general.previewSharing.enableLabel",
@@ -75,6 +76,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.profile.description",
     "settings.profile.displayName",
     "settings.profile.nickname",
+    "tokenLimit.title",
     // Only always-rendered labels: the avatarShape popover and conditional cards have no anchor.
     "settings.profile.stats.title",
     "settings.profile.stats.lifetimeTokens",
@@ -148,6 +150,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.resources.gpu.title",
     "settings.resources.modelMemory.title",
     "settings.resources.modelMemory.keepResident",
+    "settings.general.modelAutoSwitch.idleUnload",
     "settings.resources.modelMemory.noRamReserve",
     "settings.resources.modelMemory.multiModel",
     "settings.general.modelAutoSwitch.mediaIdleUnload",
@@ -235,7 +238,6 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.tabsTitle",
     "browser.switchToNewTabsSetting",
     "browser.defaultZoomSetting",
-    "browser.blockAdsSetting",
     "browser.addressBarTitle",
     "browser.searchEngineSetting",
     "browser.showFullUrlSetting",
@@ -258,6 +260,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.capture.microphone",
     "browser.capture.sites",
     "browser.browsingDataTitle",
+    "browser.blockAdsSetting",
+    "browser.blockHarmfulSetting",
     "browser.saveHistorySetting",
     "browser.historyRetentionSetting",
     "browser.importHistorySetting",
@@ -454,6 +458,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.keyboardShortcuts.actions.forkChat.label",
     "settings.keyboardShortcuts.actions.openCommandPalette.label",
     "settings.keyboardShortcuts.actions.searchChats.label",
+    "settings.keyboardShortcuts.actions.openAudioTools.label",
     "settings.keyboardShortcuts.actions.renameChat.label",
     "settings.keyboardShortcuts.actions.openKeyboardShortcuts.label",
   ],
@@ -463,6 +468,10 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.sandbox.levelLabel",
     "settings.sandbox.levelRowLabel",
     "settings.sandbox.trustedFoldersTitle",
+    "settings.sandbox.network.title",
+    "settings.sandbox.modelChecks.title",
+    "settings.sandbox.modelChecks.gguf.label",
+    "settings.sandbox.modelChecks.remoteCode.label",
     "settings.sandbox.toolsSection",
     "settings.sandbox.python",
     "settings.sandbox.terminal",
@@ -534,7 +543,10 @@ export function createSettingsSearchIndex({
         ? (["settings.appearance.gpuRendering.label", key] as const)
         : [key],
     ),
-    browser: [...SETTINGS_SEARCH_INDEX.browser, "browser.downloadLocationSetting"],
+    browser: [
+      ...SETTINGS_SEARCH_INDEX.browser,
+      "browser.downloadLocationSetting",
+    ],
     about: SETTINGS_SEARCH_INDEX.about.filter(
       (key) => key !== "settings.about.updates",
     ),
@@ -559,6 +571,10 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.mlWarmup.mediaLabel",
   "settings.general.mlWarmup.quantizationLabel",
   "settings.sandbox.trustedFoldersTitle",
+  "settings.sandbox.network.title",
+  "settings.sandbox.modelChecks.title",
+  "settings.sandbox.modelChecks.gguf.label",
+  "settings.sandbox.modelChecks.remoteCode.label",
   "settings.sandbox.toolsSection",
   "settings.sandbox.python",
   "settings.sandbox.terminal",
@@ -608,6 +624,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.resources.modelMemory.multiModel":
     "settings.resources.modelMemory.multiModelKeywords",
+  "settings.general.modelAutoSwitch.idleUnload":
+    "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.general.modelAutoSwitch.mediaIdleUnload":
     "settings.resources.modelMemory.mediaIdleUnloadKeywords",
   "settings.general.modelAutoSwitch.keepKv":

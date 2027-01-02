@@ -14,8 +14,8 @@ export function modelDownloadState(
   model: SelectedModelView,
 ): ModelDownloadState {
   return {
-    isDownloaded: model.isDownloaded,
-    isPartial: model.isPartial ?? false,
+    isDownloaded: model.isDownloaded || model.oneFileReady === true,
+    isPartial: model.isPartial === true && model.oneFileReady !== true,
     partialTransport: model.partialTransport ?? null,
     partialResumable: model.partialResumable === true,
   };

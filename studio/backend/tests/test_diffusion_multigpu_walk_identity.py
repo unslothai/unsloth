@@ -10,6 +10,9 @@ import pytest
 import torch
 
 from core.inference import diffusion_multigpu as mg
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard
+
+install_peft_torchao_dispatch_guard()
 
 
 # Verbatim reference: the implementations before the single-walk rewrite.

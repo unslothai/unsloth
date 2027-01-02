@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import sys
+import types
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -43,7 +46,15 @@ def test_every_selectable_family_is_a_row_sized_from_its_registry(selectable):
     sizes = {f.name: f.bf16_components_gb for f in video_families._FAMILIES}
     for row in videos:
         assert row["size_bytes"] == round(sum(sizes[row["family"]]) * 1e9)
-    assert {"id", "kind", "family", "display_name", "size_bytes", "low_vram"} == set(rows[0])
+    assert set(rows[0]) == {
+        "id",
+        "kind",
+        "family",
+        "display_name",
+        "size_bytes",
+        "low_vram",
+        "video_limits",
+    }
     kinds = [row["kind"] for row in rows]
     assert kinds == sorted(kinds)
 
@@ -54,6 +65,31 @@ def test_video_gguf_repos_are_low_vram_rows_without_a_size(selectable):
     assert [(row["id"], row["family"]) for row in ggufs] == expected
     assert {row["size_bytes"] for row in ggufs} == {None}
     assert {row["kind"] for row in ggufs} == {"video"}
+
+
+def test_with_nothing_loaded_a_row_says_what_a_clip_may_ask_for(selectable):
+    families = {fam.name: fam for fam in video_families._FAMILIES}
+    rows = _rows()
+    assert all(row["video_limits"] is None for row in rows if row["kind"] == "image")
+    videos = [row for row in rows if row["kind"] == "video"]
+    assert {row["family"] for row in videos} == set(families)
+    for row in videos:
+        fam, limits = families[row["family"]], row["video_limits"]
+        check = video_families.validate_video_request_shape
+        assert limits["resolution_presets"]
+        for width, height in limits["resolution_presets"]:
+            check(fam, width, height, limits["num_frames"], limits["fps"])
+        step, offset = limits["frame_step"], limits["frame_offset"]
+        shortest = next(
+            n
+            for n in range(limits["min_num_frames"], limits["min_num_frames"] + step)
+            if (n - offset) % step == 0
+        )
+        check(fam, num_frames = shortest)
+        with pytest.raises(video_families.VideoShapeError):
+            check(fam, num_frames = shortest + 1 if step > 1 else limits["max_num_frames"] + 1)
+        with pytest.raises(video_families.VideoShapeError):
+            check(fam, limits["resolution_multiple"] + 1, limits["resolution_multiple"])
 
 
 def test_mirror_ids_resolve_back_to_their_family(selectable):
@@ -245,3 +281,45 @@ def test_a_builder_failure_answers_503_without_its_text(client, monkeypatch):
     assert response.status_code == 503
     assert "Unsloth Studio could not list image and video models right now." in response.text
     assert "exploded" not in response.text
+
+
+@pytest.mark.parametrize("torch_installed", [True, False])
+def test_every_listed_model_passes_the_check_of_its_load(selectable, monkeypatch, torch_installed):
+    from core.inference import diffusion, diffusion_engine_router, torch_free, video
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.video import VideoBackend
+
+    # On a PC with an NVIDIA card and every library in place, no row may be refused.
+    monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_k: True)
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "1")
+    monkeypatch.setattr(diffusion_families, "family_pipeline_available", lambda _fam: True)
+    monkeypatch.setattr(diffusion, "assert_pipeline_class_available", lambda *_a, **_k: None)
+    monkeypatch.setattr(video, "_assert_diffusers_has", lambda _fam: None)
+    monkeypatch.setattr(
+        video,
+        "resolve_diffusion_device_target",
+        lambda **_k: types.SimpleNamespace(device = "cuda"),
+    )
+    monkeypatch.setattr(torch_free, "_torch_spec", lambda: object() if torch_installed else None)
+    if not torch_installed:
+        monkeypatch.setitem(sys.modules, "torch", None)
+    backends = {"image": DiffusionBackend(), "video": VideoBackend()}
+    refused = {}
+    for row in _rows():
+        file = (
+            "minimax_h3_fl2va-Q4_K_M.gguf" if row["family"] == "minimax-h3" else "model-Q4_K_M.gguf"
+        )
+        gguf = {"gguf_filename": file} if row["id"].endswith("-GGUF") else {}
+        kind = "gguf" if gguf else "pipeline"
+        try:
+            fam = backends[row["kind"]].validate_load_request(row["id"], model_kind = kind, **gguf)
+            assert fam.name == row["family"]
+        except Exception as exc:  # noqa: BLE001 - every wrong row in one run
+            refused[row["id"]] = str(exc)
+    assert refused == {}
+    if not torch_installed:
+        assert "QuantStack/FLUX.1-Krea-dev-GGUF" in {row["id"] for row in _rows()}
+        return
+    ids = {row["family"]: row["id"] for row in _rows() if row["kind"] == "image"}
+    assert ids["moss-image"] == "OpenMOSS-Team/MOSS-Image-SFT"
+    assert ids["qwen-image-layered"] == "unsloth/Qwen-Image-Layered-GGUF"

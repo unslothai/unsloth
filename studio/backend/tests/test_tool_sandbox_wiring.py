@@ -27,18 +27,14 @@ from core.inference.os_sandbox import (
     SandboxUnavailableError,
     ToolLaunchPlan,
 )
+from core.inference.tool_confinement import Confinement
 
 _SESSION = "__LOCALID_sandbox_wiring"
 
 
-class _PassthroughAccountConfinement:
-    preexec = None
+class _PassthroughAccountConfinement(Confinement):
     # tools.py only takes the managed path when `confines` is true.
     confines = True
-
-    @staticmethod
-    def wrap(argv):
-        return argv
 
 
 def test_execute_tool_keeps_every_parameter_it_had_in_the_same_order():
@@ -100,7 +96,9 @@ def test_the_executors_take_the_mode_keyword_only_and_default_it(function):
 def test_managed_account_launch_does_not_require_a_generic_sandbox_record(
     monkeypatch, function, payload
 ):
-    monkeypatch.setattr(tools, "_account_confinement", lambda: _PassthroughAccountConfinement())
+    monkeypatch.setattr(
+        tools, "_account_confinement", lambda: _PassthroughAccountConfinement("passthrough")
+    )
     tools._last_tool_execution_record = None
 
     assert "MANAGED_OK" in function(payload, None, 60, _SESSION)
@@ -2320,16 +2318,12 @@ def test_an_unknown_execution_mode_is_refused_whatever_the_account(monkeypatch):
 
 def test_the_unconfined_placeholder_is_not_treated_as_a_boundary():
     """`unconfined-by-owner` records permission to run unconfined, not a boundary."""
-    from core.inference.tool_confinement import Confinement
-
     assert Confinement(mechanism = "unconfined-by-owner").confines is False
     assert Confinement(mechanism = "landlock", preexec = lambda: None).confines is True
     assert Confinement(mechanism = "sandbox-exec", wrapper = ("sandbox-exec",)).confines is True
 
 
 def test_a_managed_account_without_confinement_still_refuses_required(monkeypatch):
-    from core.inference.tool_confinement import Confinement
-
     monkeypatch.setattr(
         tools,
         "_account_confinement",

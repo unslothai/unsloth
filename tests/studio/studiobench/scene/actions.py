@@ -70,7 +70,10 @@ async (samples) => {
 def paint_floor_ms(page, samples: int = 9) -> float | None:
     try:
         return round(page.evaluate(PAINT_FLOOR_JS, samples), 2)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        # Nothing after this can be measured either, and None would hide the reason.
+        if "drew no frame" in str(exc):
+            raise
         return None
 
 

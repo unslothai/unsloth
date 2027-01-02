@@ -4,23 +4,25 @@
 import { authFetch } from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
-import {
-  type GpuDevice,
-  type SystemGpuInfo,
-  type SystemInfoResponse,
-  fetchSystemInfo,
-} from "@/hooks/use-system";
+import { monitorGpus } from "@/components/monitor-cards";
+import { type SystemInfoResponse, fetchSystemInfo } from "@/hooks/use-system";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
+import { historyAvailable, useMonitorHistoryStore } from "./history-store";
 import {
   type GpuSample,
   type LiveCounters,
   type MonitorSample,
   accumulateEnergy,
   appendSample,
+  isPollingGap,
   throughputAt,
 } from "./live-history";
-import { retainWindowMs, useMonitorWindowStore } from "./window-store";
+import {
+  retainWindowMs,
+  selectedWindowMs,
+  useMonitorWindowStore,
+} from "./window-store";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -30,6 +32,7 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
+  systemFailures: number;
   energyWh: Record<string, number>;
 }
 
@@ -40,35 +43,18 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   counters: null,
   api: null,
   failures: 0,
+  systemFailures: 0,
   energyWh: {},
 }));
-
-export function displayedGpu(
-  system: SystemInfoResponse | null,
-): SystemGpuInfo | null {
-  if (!system) {
-    return null;
-  }
-  return system.gpu?.available
-    ? system.gpu
-    : (system.inference_gpu ?? system.gpu ?? null);
-}
-
-export function gpuKey(device: GpuDevice, position: number): string {
-  return String(device.visible_ordinal ?? device.index ?? position);
-}
+let lastIntervalMs = 0;
 
 function finite(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function gpuSamples(system: SystemInfoResponse | null): GpuSample[] {
-  const gpu = displayedGpu(system);
-  if (!gpu?.available) {
-    return [];
-  }
-  return gpu.devices.map((device, position) => ({
-    key: gpuKey(device, position),
+  return monitorGpus(system).map(({ key, device }) => ({
+    key,
     load: finite(device.gpu_utilization_pct),
     vramUsedGb: finite(device.vram_used_gb),
     temperatureC: finite(device.temperature_c),
@@ -107,22 +93,40 @@ function settled<T>(result: PromiseSettledResult<T | null>): T | null {
 }
 
 async function poll(intervalMs: number): Promise<void> {
+  const before = useLiveMonitorStore.getState().samples.at(-1);
+  const gap =
+    before !== undefined &&
+    isPollingGap(Date.now() - before.t, intervalMs, lastIntervalMs);
+  lastIntervalMs = intervalMs;
+  const { windowMs, customMinutes } = useMonitorWindowStore.getState();
+  const hasHistory = historyAvailable(
+    useMonitorHistoryStore.getState().status,
+  );
+  const windowSeconds =
+    selectedWindowMs(windowMs, customMinutes, hasHistory) / 1000;
+  const since =
+    gap || (before?.decode == null && !before?.byModel)
+      ? undefined
+      : useLiveMonitorStore.getState().api?.activity?.sampled_at;
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
     fetchCounters(),
-    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
+    withTimeout(getApiMonitor(windowSeconds, since), REQUEST_TIMEOUT_MS),
   ]);
   const system = settled(systemResult);
   const counters = settled(countersResult);
   const api = settled(apiResult);
   useLiveMonitorStore.setState((state) => {
+    const systemFailures = system ? 0 : state.systemFailures + 1;
     if (!(system || counters || api)) {
-      return { failures: state.failures + 1 };
+      return { failures: state.failures + 1, systemFailures };
     }
-    const rates = throughputAt(api, state.api);
+    // Replies that finished during a gap did not all run at once.
+    const rates = throughputAt(api, gap ? null : state.api);
     const memory = system?.memory;
     const sample: MonitorSample = {
       t: Date.now(),
+      ...(gap ? { gap } : {}),
       cpu: system ? finite(system.cpu?.usage_percent) : null,
       cpuTempC: finite(counters?.cpu.temperature_c),
       ramUsedGb:
@@ -130,8 +134,7 @@ async function poll(intervalMs: number): Promise<void> {
           ? Math.max(0, memory.total_gb - memory.available_gb)
           : null,
       gpus: gpuSamples(system),
-      decode: rates.decode,
-      prefill: rates.prefill,
+      ...rates,
       diskRead: counters?.disk?.read_bytes_per_s ?? null,
       diskWrite: counters?.disk?.write_bytes_per_s ?? null,
       netRecv: counters?.network?.recv_bytes_per_s ?? null,
@@ -148,8 +151,61 @@ async function poll(intervalMs: number): Promise<void> {
       counters: counters ?? state.counters,
       api: api ?? state.api,
       failures: 0,
+      systemFailures,
     };
   });
+}
+
+const pollers = new Map<symbol, number>();
+let timer: number | null = null;
+let inFlight = false;
+
+function fastestIntervalMs(): number {
+  return Math.min(...pollers.values());
+}
+
+function schedule(delayMs: number): void {
+  if (timer !== null) {
+    window.clearTimeout(timer);
+  }
+  timer = window.setTimeout(tick, delayMs);
+}
+
+function tick(): void {
+  if (timer !== null) {
+    window.clearTimeout(timer);
+    timer = null;
+  }
+  if (inFlight || pollers.size === 0 || document.hidden) {
+    return;
+  }
+  inFlight = true;
+  void poll(fastestIntervalMs()).finally(() => {
+    inFlight = false;
+    if (pollers.size > 0 && !document.hidden) {
+      schedule(fastestIntervalMs());
+    }
+  });
+}
+
+function onVisibility(): void {
+  if (!document.hidden) {
+    tick();
+  }
+}
+
+function reschedule(): void {
+  if (inFlight || pollers.size === 0) {
+    return;
+  }
+  const last = useLiveMonitorStore.getState().samples.at(-1);
+  const age = last ? Date.now() - last.t : Number.POSITIVE_INFINITY;
+  const wait = fastestIntervalMs() - age;
+  if (wait > 0 && age >= 0) {
+    schedule(wait);
+  } else {
+    tick();
+  }
 }
 
 export function useLiveMonitorPolling(
@@ -160,42 +216,22 @@ export function useLiveMonitorPolling(
     if (paused) {
       return;
     }
-    let cancelled = false;
-    let timer: number | null = null;
-    let inFlight = false;
-
-    const tick = () => {
-      timer = null;
-      if (cancelled || document.hidden) {
-        return;
-      }
-      inFlight = true;
-      void poll(intervalMs).finally(() => {
-        inFlight = false;
-        if (!(cancelled || document.hidden)) {
-          timer = window.setTimeout(tick, intervalMs);
-        }
-      });
-    };
-
-    const onVisibility = () => {
-      if (document.hidden || inFlight || cancelled) {
-        return;
-      }
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
-      tick();
-    };
-
-    tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    const id = Symbol("live-monitor");
+    if (pollers.size === 0) {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    pollers.set(id, intervalMs);
+    reschedule();
     return () => {
-      cancelled = true;
-      if (timer !== null) {
-        window.clearTimeout(timer);
+      pollers.delete(id);
+      if (pollers.size > 0) {
+        return;
       }
       document.removeEventListener("visibilitychange", onVisibility);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
     };
   }, [intervalMs, paused]);
 }

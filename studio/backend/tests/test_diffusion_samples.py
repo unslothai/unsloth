@@ -432,6 +432,7 @@ def test_cfg_combination_matches_each_pipeline():
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-4B", 28, 4.0, True, "uncond", None),
         ("sdxl", "stabilityai/stable-diffusion-xl-base-1.0", 20, 5.0, True, "uncond", None),
         ("sdxl", "stabilityai/sdxl-turbo", 4, 0.0, False, "uncond", None),
+        ("sdxl", "SG161222/RealVisXL_V5.0_Lightning", 6, 0.0, False, "uncond", None),
     ],
 )
 def test_family_sample_settings(family, base, steps, guidance, uses_cfg, mode, mu):

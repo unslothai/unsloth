@@ -135,6 +135,7 @@ def test_a_read_overlapping_a_save_does_not_cache_the_old_device(monkeypatch, re
     assert config.embed_device_preference() == "gpu"
 
 
+@pytest.mark.usefixtures("torch_stand_in_where_missing")
 @pytest.mark.parametrize("env, retried", [("auto", True), ("gpu", False)])
 def test_a_failed_gpu_load_retries_on_cpu_unless_the_environment_insists(
     monkeypatch, tmp_path, released, env, retried

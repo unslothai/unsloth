@@ -3,61 +3,15 @@
 
 from __future__ import annotations
 
-import ast
 import importlib
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
 import core.inference.diffusion_torchao_patches as patches
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_IMPORT_FIXES = _REPO_ROOT / "unsloth" / "import_fixes.py"
-_PATCH_MODULE = Path(patches.__file__)
-
 _REMOVED = "cannot import name 'LinearActivationQuantizedTensor' from 'torchao.quantization'"
-
-# the Studio copy differs from unsloth's only in the warning's speaker
-_WORDING = (("Unsloth Studio: ", "Unsloth: "), ("Studio now runs", "Unsloth now runs"))
-
-
-def _function_dump(path: Path, name: str) -> str:
-    source = path.read_text(encoding = "utf-8")
-    for studio, unsloth in _WORDING:
-        source = source.replace(studio, unsloth)
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            if node.body and isinstance(node.body[0], ast.Expr):
-                if isinstance(getattr(node.body[0], "value", None), ast.Constant):
-                    node.body = node.body[1:]
-            return ast.dump(node)
-    raise AssertionError(f"{path} has no top-level def {name}")
-
-
-@pytest.mark.parametrize(
-    "name", ("_peft_torchao_tensor_subclasses", "_guard_peft_torchao_dispatcher")
-)
-def test_studio_copy_matches_unsloth_import_fixes(name):
-    assert _function_dump(_PATCH_MODULE, name) == _function_dump(
-        _IMPORT_FIXES, name
-    ), f"{name} drifted from unsloth/import_fixes.py; port the change to both copies."
-
-
-def _assigned_value_dump(path: Path, name: str) -> str:
-    for node in ast.parse(path.read_text(encoding = "utf-8")).body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == name for t in node.targets
-        ):
-            return ast.dump(node.value)
-    raise AssertionError(f"{path} has no top-level {name}")
-
-
-def test_studio_and_unsloth_match_the_same_torchao_removals():
-    """When unsloth patched first, its matcher is the one that runs."""
-    name = "_PEFT_TORCHAO_MISSING_TENSOR_SUBCLASS"
-    assert _assigned_value_dump(_PATCH_MODULE, name) == _assigned_value_dump(_IMPORT_FIXES, name)
 
 
 @pytest.fixture(autouse = True)

@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -705,6 +706,74 @@ def test_an_update_leaves_only_the_cmd_where_smart_app_control_is_on(
     assert shim.exists() is kept
 
 
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize(
+    "switched_on, cmd, drop",
+    [(True, "ours", True), (True, "foreign", False), (False, "ours", False)],
+)
+def test_studio_start_drops_an_exe_that_smart_app_control_refuses(
+    monkeypatch, studio, tmp_path, switched_on, cmd, drop, running
+):
+    """The first update inside Unsloth Desktop runs the old version's code, so the next start drops it."""
+    _configure_windows(monkeypatch, studio, tmp_path)
+    monkeypatch.setattr(studio, "smart_app_control_is_on", lambda: switched_on)
+    shim = _shim(studio)
+    body = b" ".join(studio._CMD_SHIM_MARKERS) if cmd == "ours" else b"@echo off"
+    shim.with_suffix(".cmd").write_bytes(body)
+    unlink = studio.Path.unlink
+
+    def in_use(path, *args, **kwargs):
+        if running and path == shim:
+            raise PermissionError(13, "The process cannot access the file")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(studio.Path, "unlink", in_use)
+
+    for _ in range(2):
+        assert studio._drop_refused_shim() is not (running and drop)
+
+    assert shim.exists() is (running or not drop)
+    assert shim.with_suffix(".cmd").read_bytes() == body
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_an_update_typed_as_unsloth_deletes_the_refused_exe_when_it_ends(
+    monkeypatch, studio, tmp_path, running
+):
+    _configure_windows(monkeypatch, studio, tmp_path)
+    shim = _shim(studio)
+    monkeypatch.setattr(studio, "_drop_refused_shim", lambda: not running)
+    at_exit = []
+    monkeypatch.setattr(studio.atexit, "register", lambda *call: at_exit.append(call))
+
+    _shared_setup_4(monkeypatch, studio)
+
+    assert at_exit == ([(studio._delete_after_exit, shim)] if running else [])
+
+
+def test_an_exe_in_use_is_deleted_once_it_is_free(studio, tmp_path):
+    shim = tmp_path / "with space" / "unsloth.exe"
+    shim.parent.mkdir()
+    shim.write_bytes(b"MZ")
+    with shim.open("rb"):
+        studio._delete_after_exit(shim)
+        time.sleep(1.5)
+        assert shim.exists() is (sys.platform == "win32")
+    deadline = time.monotonic() + 9
+    while shim.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not shim.exists()
+
+
+def test_every_start_of_the_server_drops_the_refused_exe_first(studio):
+    lines = [
+        line.strip() for line in Path(studio.__file__).read_text(encoding = "utf-8").splitlines()
+    ]
+    starts = [i for i, line in enumerate(lines) if line.endswith("run_server(**run_kwargs)")]
+    assert len(starts) == 2
+    assert all("_drop_refused_shim()" in lines[i - 3 : i] for i in starts)
+
+
 @pytest.mark.parametrize("winerror", POLICY_WINERRORS)
 def test_installer_setup_survives_a_policy_blocked_launcher(
     monkeypatch, studio, tmp_path, winerror
@@ -996,7 +1065,9 @@ def real_venv(tmp_path_factory):
     site_packages = next(iter(root.glob("lib/python*/site-packages")), None) or (
         root / "Lib" / "site-packages"
     )
-    return python, site_packages
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("PYTHONPATH", raising = False)  # it may hold this checkout with its unsloth_cli
+        yield python, site_packages
 
 
 def test_orphaned_install_metadata_is_not_a_runnable_cli(monkeypatch, studio, real_venv):

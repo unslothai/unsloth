@@ -19,15 +19,25 @@ function isSavedHfTokenResponse(value: unknown): value is SavedHfTokenResponse {
 }
 
 
+export class HfTokenRequestError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "HfTokenRequestError";
+    this.status = status;
+  }
+}
+
 async function parse(response: Response): Promise<SavedHfTokenResponse> {
   const body = (await response.json().catch(() => null)) as
     | SavedHfTokenResponse
     | { detail?: unknown }
     | null;
   if (!response.ok) {
-    throw new Error(
+    throw new HfTokenRequestError(
       formatApiErrorBody(body) ??
         `Hugging Face credential request failed (${response.status})`,
+      response.status,
     );
   }
   if (!isSavedHfTokenResponse(body)) {

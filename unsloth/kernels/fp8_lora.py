@@ -14,7 +14,11 @@ import torch
 
 try:
     from .._module_walk import walk_modules
+    from ..out_of_memory import is_out_of_memory
 except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
 
     def walk_modules(model):
         return list(model.modules())
@@ -32,6 +36,24 @@ except ImportError:
     _rocm_build = _importlib_util.module_from_spec(_spec)
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
+
+try:
+    from .input_rounding import (
+        keep_rounding_forward,
+        round_input,
+        rounds_output,
+    )
+except ImportError:
+
+    def keep_rounding_forward(module, state):
+        return None
+
+    def round_input(base, x):
+        return x
+
+    def rounds_output(module):
+        return False
+
 
 _ROCM = is_rocm_torch(torch)
 
@@ -106,11 +128,6 @@ def _scaling_for(device):
     return scaling_for_class(gpu_class)
 
 
-def _is_oom(exc) -> bool:
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
-
-
 def _cuda_context_ok(device) -> bool:
     """After a failed GEMM: synchronize surfaces its error, then a small op confirms the context still works."""
     if device.type != "cuda":
@@ -163,13 +180,13 @@ def rowwise_supported(device) -> bool:
             return True
         rows = torch.ones((64, 1), device = device, dtype = torch.float32)
     except Exception as exc:  # no tensorwise fp8 GEMM either: nothing proven
-        if _cuda_context_ok(device) and not _is_oom(exc):
+        if _cuda_context_ok(device) and not is_out_of_memory(exc):
             _TENSORWISE_MISSING.add(device)
         return True
     try:
         verdict = _probe_gemm(x, rows, rows.t())
     except Exception as exc:
-        if _is_oom(exc):
+        if is_out_of_memory(exc):
             return True
         verdict = False
     if not verdict:
@@ -218,6 +235,7 @@ def _launch(
     constexprs,
     device_index,
     enable_fp_fusion = True,
+    same = None,
     **options,
 ):
     if _fast_launch is not None and not _compiling():
@@ -228,6 +246,7 @@ def _launch(
             n_tensors,
             constexprs,
             device_index,
+            same,
             enable_fp_fusion = enable_fp_fusion,
             **options,
         )
@@ -620,7 +639,7 @@ if triton is not None:
         offset = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         row, col = offset // N, offset % N
         mask = offset < numel
-        raw = tl.load(raw_ptr + row * raw_s0 + col * raw_s1, mask, other = 0)
+        raw = tl.load(raw_ptr + row * raw_s0 + col * raw_s1, mask, other = 0).to(tl.float32)
         sx = tl.load(x_inv_ptr + tl.where(ROW_SCALE, row, 0), mask, other = 0)
         sw = tl.load(w_inv_ptr + tl.where(ROW_SCALE, col, 0), mask, other = 0)
         delta = tl.load(delta_ptr + row * delta_s0 + col * delta_s1, mask, other = 0).to(tl.float32)
@@ -1002,6 +1021,7 @@ def _autocast_dtype_for(x):
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    x = round_input(self, x)
     dtype = _autocast_dtype_for(x)  # what F.linear would compute in
     if dtype is not None and x.dtype != dtype:
         x = x.to(dtype)
@@ -1037,15 +1057,16 @@ def _fp8_base_forward(self, x):
     return y
 
 
-def eligible_base(module) -> Optional[str]:
+def eligible_base(module, streamed = False) -> Optional[str]:
+    """streamed: offload_layers holds the weight, so it may be empty now."""
     if type(module) is not torch.nn.Linear:
         return f"{type(module).__name__} is not a plain nn.Linear"
     weight = module.weight
     if type(weight) not in (torch.Tensor, torch.nn.Parameter):
         return f"weight is a {type(weight).__name__}"
-    if getattr(weight, "_unsloth_fsdp2_preload", None) is not None or tuple(weight.shape) != (
-        module.out_features,
-        module.in_features,
+    if getattr(weight, "_unsloth_fsdp2_preload", None) is not None or (
+        tuple(weight.shape) != (module.out_features, module.in_features)
+        and not (streamed and weight.numel() == 0)
     ):
         return f"weight is a {tuple(weight.shape)} shard of {module.out_features} x {module.in_features}"
     if not weight.is_contiguous():
@@ -1058,6 +1079,8 @@ def eligible_base(module) -> Optional[str]:
         return f"{module.in_features} x {module.out_features} is not a multiple of 16"
     if getattr(module, "weight_fake_quantizer", None) is not None:
         return "QAT fake-quantized"
+    if rounds_output(module):
+        return "the checkpoint rounds its output"
     return None
 
 
@@ -1111,6 +1134,7 @@ def attach_fp8_lora_base(module, offload: Optional[bool] = None) -> Fp8LoRABaseS
         )
         if state is None:
             state = Fp8LoRABaseState(module.weight)
+        keep_rounding_forward(module, state)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_fp8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)

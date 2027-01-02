@@ -44,6 +44,7 @@ def own_prequant_file(folder: Optional[str], filename: Optional[str]) -> Optiona
         PREQUANT_FORMATS,
     )
     from .prequant_safetensors import read_prequant_header
+    from utils.paths.path_utils import left_unread_in_a_list
 
     try:
         root = Path(folder).expanduser()
@@ -54,7 +55,7 @@ def own_prequant_file(folder: Optional[str], filename: Optional[str]) -> Optiona
         return None
     if path.suffix.lower() != ".safetensors":
         return None
-    header = read_prequant_header(str(path))
+    header = None if left_unread_in_a_list(path) else read_prequant_header(str(path))
     if not header or header["format"] not in PREQUANT_FORMATS:
         return None
     stated = header["metadata"]

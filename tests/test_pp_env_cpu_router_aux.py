@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import functools
 import types
 
@@ -220,9 +221,86 @@ def test_wrapper_coefficient_restored_when_the_stage_raises(plain_helpers):
     assert stage.ctx.moe.config.router_aux_loss_coef == 0.001
 
 
+@pytest.mark.parametrize("fails", [False, True], ids = ["runs", "raises"])
+@pytest.mark.parametrize("call", ["step", "eval_loss"])
+def test_the_models_own_copy_of_the_coefficient_is_put_back(plain_helpers, call, fails):
+    stage = _WrapperStage(coef = 0.001)
+    owner = stage.ctx.moe.owner = types.SimpleNamespace(router_aux_loss_coef = 0.002)
+
+    def run(*a, **k):
+        stage.seen.append((owner.router_aux_loss_coef, stage.ctx.moe.config.router_aux_loss_coef))
+        if fails:
+            raise RuntimeError("stage failed")
+        return torch.tensor(1.0)
+
+    setattr(stage, call, run)
+    trainer, model = _trainer(stage, zoo_wrapped = False), torch.nn.Linear(2, 2)
+    with pytest.raises(RuntimeError, match = "stage failed") if fails else contextlib.nullcontext():
+        if call == "step":
+            pp_env._pp_training_step(trainer, model, _batch(), num_items_in_batch = 6)
+        else:
+            pp_env._pp_prediction_step(trainer, model, _batch(), prediction_loss_only = True)
+    assert stage.seen == [(0.5, 0.5)]
+    assert (owner.router_aux_loss_coef, stage.ctx.moe.config.router_aux_loss_coef) == (0.002, 0.001)
+
+
 def test_trl_without_a_coefficient_leaves_the_config_alone(plain_helpers):
     stage = _WrapperStage(coef = 0.001)
     pp_env._pp_training_step(
         _trainer(stage, coef = None), torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6
     )
     assert stage.seen == [0.001]
+
+
+def test_the_refusal_of_reentrant_checkpointing_names_the_setting_that_helps():
+    from torch.utils.checkpoint import checkpoint
+
+    from unsloth.models.pp_native import _refuse_aux_with_reentrant_checkpointing
+
+    layer = torch.nn.Linear(2, 2)
+    layer.gradient_checkpointing = True
+    layer._gradient_checkpointing_func = functools.partial(checkpoint, use_reentrant = True)
+    config = types.SimpleNamespace(output_router_logits = True)
+    # TRL < 1 sets reentrant checkpointing itself, so use_reentrant = False in the trainer's config does not help.
+    with pytest.raises(ValueError, match = "use_gradient_checkpointing = False"):
+        _refuse_aux_with_reentrant_checkpointing(layer, config)
+    layer.gradient_checkpointing = False
+    _refuse_aux_with_reentrant_checkpointing(layer, config)
+
+
+def test_reentrant_checkpointing_asked_for_is_refused_before_training():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 16,
+        moe_intermediate_size = 8,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        num_experts = 2,
+        num_experts_per_tok = 1,
+        output_router_logits = True,
+        router_aux_loss_coef = 0.5,
+    )
+    model = transformers.Qwen3MoeForCausalLM(config)
+
+    def check(**args):
+        args = {
+            "gradient_checkpointing": True,
+            "gradient_checkpointing_kwargs": {"use_reentrant": True},
+            **args,
+        }
+        pp_env._refuse_reentrant_router_aux_at_init(
+            transformers.Trainer, types.SimpleNamespace(**args), model
+        )
+
+    with pytest.raises(ValueError, match = "Leave use_reentrant = True out"):
+        check()
+    check(gradient_checkpointing = False)
+    check(gradient_checkpointing_kwargs = None)
+    check(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    check(_unsloth_pinned_reentrant = True)
+    config.output_router_logits = False
+    check()

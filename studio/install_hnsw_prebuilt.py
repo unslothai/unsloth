@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -33,6 +34,14 @@ _LOCK_STALE_S = 1800.0
 LOCK = ".unsloth-hnsw.lock"
 # A failed install is retried after this, or with --force.
 FAILED_RETRY_S = 7 * 86400
+# Below the 10 minutes after which a running Studio asks again (hnsw_runtime.RETRY_S).
+NETWORK_RETRY_S = 300
+# uv, then pip, which ends with "No matching distribution" without a network too.
+_NETWORK_FAULT = re.compile(
+    r"Request failed after \d+ retries|error sending request|connection broken by"
+    r"|error decoding response body|network timeout"
+    r"|issue with network connectivity|Max retries exceeded|Read timed out"
+)
 # TLS/proxy/index only: a user's UV_CONSTRAINT or uv.toml would break --require-hashes.
 _CHILD_ENV_KEYS = {
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR",
@@ -194,6 +203,7 @@ def _write_marker(
     fp: str,
     ok: bool | None,
     reason: str = "",
+    retry_s: float = FAILED_RETRY_S,
 ) -> None:
     path = Path(prefix) / MARKER
     tmp = path.with_name(path.name + ".tmp")
@@ -204,6 +214,7 @@ def _write_marker(
         "result": "unverified" if ok is None else ("ok" if ok else "failed"),
         "reason": reason[:500],
         "time": time.time(),
+        "retry_s": retry_s,
     }
     try:
         with open(tmp, "w", encoding = "utf-8") as fh:
@@ -221,7 +232,9 @@ def _marker_says(marker: dict | None, fp: str) -> str | None:
 
 def _failure_is_fresh(marker: dict | None) -> bool:
     try:
-        return time.time() - float((marker or {}).get("time", 0)) < FAILED_RETRY_S
+        marker = marker or {}
+        age = time.time() - float(marker.get("time", 0))
+        return age < float(marker.get("retry_s", FAILED_RETRY_S))
     except (TypeError, ValueError):
         return False
 
@@ -426,16 +439,23 @@ def _pip_cmd(
     return cmds  # fmt: skip
 
 
+class NetworkFault(RuntimeError):
+    """The index did not answer, which says nothing about the wheels."""
+
+
 def _run_first(cmds: list[list[str]], timeout: float) -> None:
     errors = []
+    network = False
     for cmd in cmds:
         try:
             proc = _run(cmd, timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(f"{os.path.basename(cmd[0])}: {type(exc).__name__}")
+            network = network or isinstance(exc, subprocess.TimeoutExpired)
             continue
         if proc.returncode == 0:
             return
+        network = network or bool(_NETWORK_FAULT.search(proc.stderr or proc.stdout or ""))
         out = (proc.stderr or proc.stdout).strip().splitlines()
         tail = next(
             (l for l in out if "no usable wheels" in l or "No matching distribution" in l), None
@@ -443,7 +463,7 @@ def _run_first(cmds: list[list[str]], timeout: float) -> None:
         errors.append(
             f"{os.path.basename(cmd[0])}: {(tail or (out[-1] if out else f'exit {proc.returncode}'))[:300]}"
         )
-    raise RuntimeError("; ".join(errors) or "no installer available")  # fmt: skip
+    raise (NetworkFault if network else RuntimeError)("; ".join(errors) or "no installer available")  # fmt: skip
 
 
 def probe(
@@ -531,6 +551,9 @@ def _install(python: str, info: dict, timeout: float) -> dict:
             reason = f"{type(exc).__name__}: {exc}"[:500]
             if not any(after["installed"].get(n) for n in ours):
                 # Nothing landed (no wheel or no network): record the failure to back off.
+                if isinstance(exc, NetworkFault):
+                    _write_marker(prefix, fp, False, reason, NETWORK_RETRY_S)
+                    return _result("failed", reason, after)
                 _write_marker(prefix, fp, False, reason)
                 status = (
                     "unsupported"

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Optional, TypeVar, Union, get_args, get_origin
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
+from pydantic import AfterValidator, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from hub.utils.host_paths import redact_paths_in_text
+from utils.lazy_model import BaseModel
 
 RouteText = Annotated[str, AfterValidator(redact_paths_in_text)]
 
@@ -246,6 +247,12 @@ class StudioStatus(ToolOutput):
     unavailable: dict[str, RouteText] = {}
 
 
+class VideoLimits(ToolOutput):
+    size_presets: list[RouteText] = []
+    frame_counts: Optional[RouteText] = None
+    fps: Optional[RouteText] = None
+
+
 class ModelEntry(ToolOutput):
     id: RouteText
     kind: RouteText
@@ -258,6 +265,7 @@ class ModelEntry(ToolOutput):
     low_vram: Optional[bool] = None
     fits_now: Optional[bool] = None
     source: Optional[RouteText] = None
+    video_limits: Optional[VideoLimits] = None
     audio_workflows: Optional[list[RouteText]] = None
 
 
@@ -400,7 +408,6 @@ class ImageRow(ToolOutput):
     height: Optional[int] = None
     seed: Optional[int] = None
     created_at: Optional[float] = None
-    pinned: bool = False
 
 
 class AudioClip(ToolOutput):
@@ -455,7 +462,6 @@ class AudioRow(ToolOutput):
     duration_s: Optional[float] = None
     sample_rate: Optional[int] = None
     created_at: Optional[RouteText] = None
-    pinned: bool = False
 
 
 class VoiceRow(ToolOutput):
@@ -557,7 +563,6 @@ class VideoRow(ToolOutput):
     seed: Optional[int] = None
     has_audio: bool = False
     created_at: Optional[RouteText] = None
-    pinned: bool = False
 
 
 class MediaPage(ToolOutput):

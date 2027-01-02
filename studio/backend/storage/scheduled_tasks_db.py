@@ -104,6 +104,7 @@ def _task_from_row(row: sqlite3.Row) -> dict:
         "allowModelLoad": bool(row["allow_model_load"]),
         "archiveSuccessful": bool(row["archive_successful"]),
         "projectId": row["project_id"],
+        "useProjectFolder": bool(row["use_project_folder"]),
         "tools": json.loads(row["tools_json"]),
         "skills": None if row["skills_json"] is None else json.loads(row["skills_json"]),
         "access": row["access"],
@@ -194,6 +195,7 @@ _TASK_COLUMNS = (
     "allow_model_load",
     "archive_successful",
     "project_id",
+    "use_project_folder",
     "tools_json",
     "skills_json",
     "access",
@@ -221,6 +223,7 @@ def _task_values(task: dict) -> tuple:
         1 if task.get("allowModelLoad") else 0,
         1 if task.get("archiveSuccessful") else 0,
         task.get("projectId"),
+        1 if task.get("useProjectFolder", True) else 0,
         json.dumps(task.get("tools", [])),
         None if task.get("skills") is None else json.dumps(task["skills"]),
         task.get("access", "sandboxed"),
@@ -268,6 +271,8 @@ def update_task(
             return None
         stored = _task_from_row(row)
         task = {**stored, **changes}
+        if task["projectId"] != stored["projectId"]:
+            task["useProjectFolder"] = True
         if reschedule is not None and any(task[key] != stored[key] for key in _TIMING_FIELDS):
             task["nextRunAt"] = reschedule(task)
         conn.execute(

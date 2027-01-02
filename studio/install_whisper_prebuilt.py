@@ -232,7 +232,19 @@ def auto_detect_backend(host: HostInfo) -> str:
 
 
 def resolve_backend(host: HostInfo, requested: str | None, *, cpu_fallback: bool) -> str:
-    return core.resolve_backend(_OPS, host, requested, cpu_fallback = cpu_fallback)
+    backend = core.resolve_backend(_OPS, host, requested, cpu_fallback = cpu_fallback)
+    if cpu_fallback or (requested or "auto").strip().lower() not in ("", "auto"):
+        return backend
+    runtime = installed_llama_runtime()
+
+    def ships(name: str) -> bool:
+        glob = SLIM_BACKEND_MODULE_GLOBS[name].get(host.whisper_os)
+        return bool(glob) and any(path.is_file() for path in runtime[0].glob(glob))
+
+    # Whisper runs on llama.cpp's libraries: a Radeon that llama.cpp drives through Vulkan has no ROCm module here.
+    if runtime and (backend == "cpu" or not ships(backend)) and ships("vulkan"):
+        return "vulkan"
+    return backend
 
 
 def whisper_asset_name(release_tag: str, host: HostInfo, accel: str) -> str:

@@ -15,6 +15,14 @@ try:
 except Exception:
     _HAS_DEQUANTIZE = False
 
+try:
+    from transformers.quantizers.base import HfQuantizer
+
+    # Two parts of one model type: Transformers before it converts the weights of the first part only.
+    _CONVERTS_EVERY_PART = hasattr(HfQuantizer, "update_weight_conversions")
+except Exception:
+    _CONVERTS_EVERY_PART = False
+
 ROOT = Path(__file__).resolve().parents[1]
 BLOCK = 8
 
@@ -117,6 +125,9 @@ def _quantize_checkpoint(src):
 
 
 @pytest.mark.skipif(not _HAS_DEQUANTIZE, reason = "transformers has no fp8 dequantize flag")
+@pytest.mark.skipif(
+    not _CONVERTS_EVERY_PART, reason = "this transformers converts one part per model type"
+)
 def test_composite_model_keeps_every_scoped_counterpart(tmp_path):
     from safetensors.torch import load_file
     from transformers.conversion_mapping import get_model_conversion_mapping
@@ -217,6 +228,9 @@ def test_explicit_and_automatic_dequantize_reload(tmp_path, explicit, monkeypatc
 
 
 @pytest.mark.skipif(not _HAS_DEQUANTIZE, reason = "transformers has no fp8 dequantize flag")
+@pytest.mark.skipif(
+    not _CONVERTS_EVERY_PART, reason = "this transformers converts one part per model type"
+)
 def test_heterogeneous_composite_keeps_one_copy_of_an_unwrapped_converter(monkeypatch):
     import transformers.conversion_mapping as cm
     from types import SimpleNamespace

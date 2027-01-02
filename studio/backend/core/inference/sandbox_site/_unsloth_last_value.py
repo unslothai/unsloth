@@ -53,6 +53,46 @@ except BaseException as error:
     sys.excepthook(type(error), error, error.__traceback__)
     sys.exit(1)
 
+
+def _table(value):
+    pandas = sys.modules.get("pandas")
+    if type(value) is not getattr(pandas, "DataFrame", None):
+        return ""
+
+    def label(name):
+        text = " / ".join(map(str, name)) if isinstance(name, tuple) else str(name)
+        return "" if name is None else text[:120]
+
+    view = value.iloc[:60, :50]
+    levels = [view.index.get_level_values(n) for n in range(view.index.nlevels)]
+    formatter = sys.modules["pandas.io.formats.format"].DataFrameFormatter
+    with pandas.option_context("display.max_colwidth", 120):
+        cells = [
+            formatter(part).format_col(n)
+            for part in (*(level.to_frame(index = False) for level in levels), view)
+            for n in range(part.shape[1])
+        ]
+    rows, room = [], 20_000
+    for row in zip(*cells):
+        rows.append([cell.strip(" ")[:120] for cell in row])
+        room -= sum(map(len, rows[-1])) + 4 * len(row)
+        if room < 0:
+            break
+    data = {
+        "shape": value.shape,
+        "index": [label(level.name) for level in levels],
+        "columns": [label(name) for name in view.columns],
+        "dtypes": [str(dtype)[:40] for dtype in view.dtypes],
+        "rows": rows,
+    }
+    # pandas has loaded json; an import here could find the user's file.
+    return sys.modules["json"].dumps(data, ensure_ascii = False)
+
+
+def _hex(text):
+    return b" " + text.encode("utf-8", "replace").hex().encode("ascii")
+
+
 value = main.__dict__.pop(_NAME, None)
 # repr may print or be slow; a forked child must not write.
 if quiet and value is not None and getpid() == pid:
@@ -61,9 +101,11 @@ if quiet and value is not None and getpid() == pid:
         more = len(text) - _LIMIT
         if more > 0:
             text = f"{text[:_LIMIT]}\n... ({more} more chars)"
+        try:
+            table = _table(value)
+        except Exception:  # noqa: BLE001 - the text alone still answers
+            table = ""
         with open(path, "ab") as stream:
-            stream.write(
-                b"\n# " + str(text).encode("utf-8", "replace").hex().encode("ascii") + b"\n"
-            )
+            stream.write(b"\n#" + _hex(str(text)) + _hex(table) + b"\n")
     except BaseException:  # noqa: BLE001 - a value that cannot be shown is left out
         pass

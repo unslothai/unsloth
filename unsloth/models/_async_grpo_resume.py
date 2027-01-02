@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""Resumes AsyncGRPOTrainer without retraining groups consumed after TRL's cursor (TRL >= 1.19)."""
+"""Resumes AsyncGRPOTrainer without retraining groups consumed after TRL's cursor (TRL >= 1.19).
+
+TRL >= 1.21 records them itself; this still covers checkpoints an older TRL wrote."""
 
 import functools
 import itertools
@@ -61,6 +63,10 @@ class _SkipConsumedQueue:
         self.skipped_rows += 1
         # An int is TRL's dropped-group marker: the group counts as consumed for the cursor and the stop target.
         return int(item.group_id)
+
+    def get_nowait(self):
+        # TRL >= 1.21 drains the queue with it: __getattr__ would hand out the raw queue's, which skips nothing.
+        return self.get(block = False)
 
 
 def _skip_consumed_loop():

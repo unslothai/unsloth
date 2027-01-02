@@ -13,7 +13,6 @@ from PIL import Image
 from core.inference.diffusion import (
     DiffusionBackend,
     _compile_shape_dims,
-    _kontext_render_size,
     _family_workflows,
     _is_trusted_diffusion_repo,
 )
@@ -24,6 +23,7 @@ from core.inference.diffusion_families import (
     detect_family_for_pick,
 )
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401
     _FakePipe,
     _FakeTransformer,
@@ -106,7 +106,7 @@ def layered(fake_runtime, tmp_path, monkeypatch):
     diffusers.QwenImageLayeredPipeline = _FakeLayeredPipeline
     diffusers.QwenImageTransformer2DModel = _FakeTransformer
     _FakeLayeredPipe.calls = []
-    (tmp_path / "qwen-image-layered-UD-Q4_K_XL.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "qwen-image-layered-UD-Q4_K_XL.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend,
@@ -228,8 +228,6 @@ def test_registered_shape_is_the_decomposition_canvas(size, expected):
     src = Image.new("RGBA", size)
     # 640 x 640 area at the input aspect on the 32 px grid, as the pipeline sizes it
     assert _compile_shape_dims("edit", src, 1024, 1024, fam) == expected
-    kontext = detect_family("black-forest-labs/FLUX.1-Kontext-dev")
-    assert _compile_shape_dims("edit", src, 1024, 1024, kontext) == _kontext_render_size(size)
 
 
 def _saved(root, class_name):

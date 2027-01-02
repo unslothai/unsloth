@@ -200,9 +200,11 @@ class ToolLaunchPlan:
     cancel_event: Any = None
     # Network only via a per-call proxy refusing metadata and local addresses; unhonoured if unsupported.
     egress_proxy: bool = False
+    egress_gate: Any = None
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
+    host_fallback: bool = True
     # Owned by tools.py: a backend never deletes it.
     private_temp_dir: str | None = None
 
@@ -729,10 +731,10 @@ def trusted_tool_folder_roots() -> tuple[str, ...]:
         pass
     try:
         from core.inference.skills import enabled_skill_folders
-        folders.extend(enabled_skill_folders())
+        skills = enabled_skill_folders()
     except Exception:  # noqa: BLE001
-        pass
-    return grantable_trusted_roots(folders)
+        skills = ()
+    return grantable_trusted_roots(folders, skills = skills)
 
 
 _TRUSTED_FOLDER_SCAN_LIMIT = 100_000
@@ -740,28 +742,33 @@ _TRUSTED_FOLDER_SCAN_SECONDS = 10.0
 _APPROVED_FOLDER_SCAN_LIMIT = 5000
 
 
-def grantable_trusted_roots(candidates) -> tuple[str, ...]:
+def grantable_trusted_roots(candidates, *, skills: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Granted whole, so any sandboxed call could read a credential anywhere inside."""
     from storage.studio_db import is_denied_system_path
 
     # Saved as real paths: one that now resolves elsewhere was swapped for a link since.
     stable = tuple(
         path
-        for path in candidates
+        for path in dict.fromkeys((*candidates, *skills))
         if path and os.path.realpath(path) == path and not is_denied_system_path(path)
     )
-    state = studio_state_roots()
     return tuple(
         root
-        for root in _grantable_read_roots(stable)
-        if not overlaps_studio_state(root, state) and trusted_folder_problem(root) is None
+        for root in _grantable_read_roots(stable, trusted_skills = frozenset(skills))
+        if trusted_folder_problem(root) is None
     )
 
 
-def overlaps_studio_state(path: str, state = None) -> bool:
+def overlaps_studio_state(
+    path: str,
+    state = None,
+    *,
+    skill: bool = False,
+) -> bool:
     return any(
         _is_within(path, root) or _is_within(root, path)
         for root in (studio_state_roots() if state is None else state)
+        if not (skill and os.path.dirname(path) == os.path.join(root, "skills"))
     )
 
 
@@ -905,7 +912,9 @@ def trusted_folder_problem(folder: str, shown: int = 1) -> "str | None":
     return f"holds {listed}{' and more' if len(found) > shown else ''}"
 
 
-def _grantable_read_roots(candidates) -> tuple[str, ...]:
+def _grantable_read_roots(
+    candidates, *, trusted_skills: frozenset[str] | None = None
+) -> tuple[str, ...]:
     from . import tool_path_approval
 
     state = studio_state_roots()
@@ -925,7 +934,10 @@ def _grantable_read_roots(candidates) -> tuple[str, ...]:
             continue
         if any(_is_within(home, real) for home in hf_homes) or _holds_a_credential_file(real):
             continue
-        if any(_paths_overlap(real, root) for root in state):
+        if trusted_skills is not None:
+            if overlaps_studio_state(real, state, skill = real in trusted_skills):
+                continue
+        elif any(_paths_overlap(real, root) for root in state):
             continue
         if real not in kept:
             kept.append(real)
@@ -1394,6 +1406,15 @@ def note_tool_isolation(
         _tool_isolation[tool] = (bool(available), backend, reason, key)
 
 
+def lost_promised_sandbox(tool: str | None, reason: str) -> SandboxBuildError:
+    # Noted, so the next card no longer promises the sandbox and that call can run.
+    note_tool_isolation(tool, False, backend = "none", reason = reason)
+    return SandboxBuildError(
+        "The OS sandbox stopped working after this call was approved, so it did not run. "
+        "Call the tool again to ask for approval without the sandbox."
+    )
+
+
 def tool_isolation_generation() -> int:
     """Take before a check and pass to note_tool_isolation(generation=...): an older check stays out."""
     global _tool_isolation_generation
@@ -1446,6 +1467,23 @@ def has_tool_isolation_answer(tool: str) -> bool:
 def cached_tool_isolation(tool: str) -> bool | None:
     cached = cached_tool_capability(tool)
     return None if cached is None else cached[0]
+
+
+def network_confinement_available() -> bool:
+    if sys.platform == "win32" or not refresh_tool_isolation("python"):
+        return False
+    cached = cached_tool_capability("python")
+    if cached is None or cached[1] not in ("bubblewrap", "macos-seatbelt"):
+        return False
+    if sys.platform != "linux":
+        return True
+    from . import sandbox_linux
+
+    try:
+        bwrap = sandbox_linux._trusted_bwrap_path()
+        return sandbox_linux._private_network_works(bwrap, sandbox_linux.empty_proc_layout(bwrap))
+    except SandboxUnavailableError:
+        return False
 
 
 def _host_key() -> str:

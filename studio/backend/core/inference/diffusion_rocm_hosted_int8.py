@@ -162,6 +162,50 @@ def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
     return native_convrot_read(active)
 
 
+def list_native_read_scope(fam: Any, scheme: Optional[str]) -> Any:
+    """No probe: a card whose compile check has not run counts as able, since only a passing load fetches this file."""
+    from .diffusion_prequant import native_convrot_read
+
+    try:
+        active = _automatic_load_reads_hosted_int8(fam, scheme)
+    except Exception:  # noqa: BLE001
+        active = False
+    return native_convrot_read(active)
+
+
+def _automatic_load_reads_hosted_int8(fam: Any, scheme: Optional[str]) -> bool:
+    from core._torchao_stub import is_stubbed
+
+    if (
+        scheme != "int8"
+        or not is_stubbed("torchao")
+        or not rocm_image_hosted_int8_enabled()
+        or not rocm_image_hosted_int8_family_ok(fam)
+    ):
+        return False
+    from .diffusion_device import resolve_diffusion_device_target
+    from .diffusion_speed import compile_eligible
+    from .diffusion_transformer_quant import (
+        RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
+        dense_transformer_supported,
+        rdna_auto_w8a8_row,
+    )
+
+    if (
+        fam.name not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+        and not rocm_image_hosted_int8_auto_enabled()
+    ):
+        return False
+    target = resolve_diffusion_device_target()
+    return (
+        getattr(target, "device", None) == "cuda"
+        and not dense_transformer_supported(target)
+        and _target_arch_measured(target, fam.name)
+        and rdna_auto_w8a8_row(target, fam.name) is not None
+        and compile_eligible(target, is_gguf = False, family = fam, probe = False)
+    )
+
+
 def _compile_answer_known(target: Any) -> bool:
     try:
         from .diffusion_rocm_compile import rocm_block_compile_known

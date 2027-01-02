@@ -25,7 +25,7 @@ from urllib.parse import parse_qs
 import httpx
 
 # FastFlowLM modes with no chat endpoint.
-_NOT_CHAT = frozenset({"embeddings", "transcription", "realtime-transcription"})
+_NOT_CHAT = frozenset({"embeddings", "reranking", "transcription", "realtime-transcription"})
 _HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
 _HOP_HEADERS = {
     "connection",

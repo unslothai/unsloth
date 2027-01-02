@@ -113,6 +113,7 @@ class LemonadeServer:
         self._log_lock = threading.Lock()
         self.cache_dir = Path(cache_dir)
         self.config_dir = Path(config_dir)
+        self.models_dir = self.cache_dir / "models"
         self.flm_model_dir = Path(flm_model_dir)
         self.flm_config_path = Path(flm_config_path) if flm_config_path else None
         self.flm_binary = flm_binary
@@ -264,6 +265,20 @@ class LemonadeServer:
             s.bind(("127.0.0.1", 0))
             return int(s.getsockname()[1])
 
+    def _pick_models_dir(self) -> Path:
+        """Windows uses a short "oga" folder: ryzenai-server 1.9 can't open paths of 260+ characters."""
+        default = self.cache_dir / "models"
+        if sys.platform != "win32":
+            return default
+        short = self.cache_dir.parent.parent / "oga"
+        if default.is_dir() and not short.exists():
+            try:
+                default.replace(short)
+            except OSError as exc:
+                logger.warning("Could not move the ONNX models to %s: %s", short, exc)
+                return default
+        return short
+
     def _write_config(self) -> None:
         self.config_dir.mkdir(parents = True, exist_ok = True)
         path = self.config_dir / "config.json"
@@ -274,7 +289,8 @@ class LemonadeServer:
         except (OSError, ValueError):
             config = {}
         config.update(_CONFIG_OVERRIDES)
-        config["models_dir"] = str(self.cache_dir / "models")
+        self.models_dir = self._pick_models_dir()
+        config["models_dir"] = str(self.models_dir)
         config.setdefault("flm", {})["prefer_system"] = False
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(config, indent = 2) + "\n", encoding = "utf-8")
@@ -329,6 +345,8 @@ class LemonadeServer:
         # Lemonade CI mode forces debug over config.json.
         env.pop("LEMONADE_CI_MODE", None)
         env["LEMONADE_API_KEY"] = api_key
+        # Else a key in the user's environment rules, and lemond answers a load with flm_args 403.
+        env["LEMONADE_ADMIN_API_KEY"] = api_key
         env["FLM_MODEL_PATH"] = str(self.flm_model_dir)
         env["FLM_DISABLE_UPDATE_CHECK"] = "1"
         if self.flm_binary is not None:

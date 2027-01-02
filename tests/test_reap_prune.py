@@ -342,6 +342,7 @@ def test_full_layer_rerun_matches_residual_shortcut(monkeypatch):
 
 def test_save_directory_becomes_the_merge_base(tmp_path):
     model = _qwen3_moe()
+    model._unsloth_hub_subfolder = "checkpoint-1"
     reap.reap_prune(
         model,
         None,
@@ -353,6 +354,7 @@ def test_save_directory_becomes_the_merge_base(tmp_path):
     # Later merged / GGUF saves of a LoRA read the base checkpoint from config._name_or_path.
     assert model.config._name_or_path == str((tmp_path / "pruned").resolve())
     assert model._unsloth_reap_saved == model.config._name_or_path == model.name_or_path
+    assert not model._unsloth_hub_subfolder
     saved = json.loads((tmp_path / "pruned" / "config.json").read_text(encoding = "utf-8"))
     assert saved.get("num_experts", saved.get("num_local_experts")) == 12
 

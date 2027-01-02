@@ -135,3 +135,64 @@ def test_eval_batch_restores_shrunk_request_and_refuses_partial_groups():
     trainer = _eval_case(1, strategy = "no", eval_dataset = False)
     with pytest.raises(ValueError, match = "multiple of 2"):
         trainer._get_eval_sampler()
+
+
+def _vllm_case(
+    eval_bs,
+    generations = 2,
+    **case,
+):
+    """TRL's engine appears after Trainer.__init__, so setup itself cannot check the evaluation batch."""
+    from unsloth.models import tp_native
+
+    trainer = _eval_case(8, generations = generations, **case)
+    trainer.args.per_device_eval_batch_size = eval_bs
+    trainer.use_vllm = True
+    trainer.get_eval_dataloader = lambda: trainer._get_eval_sampler()
+
+    def share():
+        trainer._unsloth_tp_shared_vllm = True
+
+    tp_native._tp_grpo_eval_batch(trainer, 1)
+    return trainer, tp_native._tp_before_loaders(trainer, 1, share)
+
+
+def test_vllm_eval_batch_is_checked_when_rows_are_asked_for():
+    trainer, before = _vllm_case(1)
+    for _ in range(2):  # a retried train() is refused again
+        with pytest.raises(ValueError, match = "multiple of 2"):
+            before()
+    trainer.args.per_device_eval_batch_size = 2
+    before()
+    trainer.get_eval_dataloader()
+
+    trainer, before = _vllm_case(8, generations = 8)
+    sampler = trainer._get_eval_sampler
+    before()
+    before()
+    assert trainer._get_eval_sampler is sampler
+
+    class Config:
+        def __init__(self, per_device_eval_batch_size = 4):
+            pass
+
+    # Unsloth's default of 4 holds half of 8 generations: raised, as on one card. A chosen 2 is refused.
+    for size, want in ((4, 8), (2, None)):
+        trainer, before = _vllm_case(size, generations = 8)
+        args = Config()
+        args.__dict__.update(vars(trainer.args))
+        trainer.args = args
+        if want is None:
+            with pytest.raises(ValueError, match = "multiple of 8"):
+                before()
+        else:
+            before()
+            assert args.per_device_eval_batch_size == want
+
+    trainer, before = _vllm_case(1, strategy = "no", eval_dataset = False)
+    before()
+    sampler = trainer._get_eval_sampler
+    before()
+    assert trainer._get_eval_sampler is sampler
+    with pytest.raises(ValueError, match = "multiple of 2"):
+        trainer.get_eval_dataloader()

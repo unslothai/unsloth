@@ -17,6 +17,7 @@ from utils.models.gguf_metadata import (
     read_gguf_int,
     read_gguf_string,
 )
+from utils.paths.path_utils import left_unread_in_a_list
 
 logger = get_logger(__name__)
 
@@ -42,6 +43,8 @@ class GgufLoraTarget:
 
 def read_gguf_lora_keys(path: Union[str, Path]) -> Dict[str, Union[str, int]]:
     found: Dict[str, Union[str, int]] = {}
+    if left_unread_in_a_list(path):
+        return found
     try:
         with open(path, "rb") as f:
             _, kv_count = read_gguf_counts(f)

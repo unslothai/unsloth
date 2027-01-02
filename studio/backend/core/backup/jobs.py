@@ -116,6 +116,10 @@ def _run_backup(automatic: bool) -> None:
         archive.sweep_leftovers(studio_root(), folder, install_id)
         from utils.studio_version import get_studio_version
 
+        later_backups, notes = 1, []
+        if settings["enabled"]:
+            made_before = len(_own_automatic(folder, install_id))
+            later_backups = max(1, settings["keep"] + 1 - made_before)
         made = archive.create(
             root = studio_root(),
             folder = folder,
@@ -124,11 +128,13 @@ def _run_backup(automatic: bool) -> None:
             automatic = automatic,
             app_version = get_studio_version(),
             install_id = install_id,
+            later_backups = later_backups,
+            warn = notes.append,
             progress = _set_progress,
             cancelled = _cancelled.is_set,
         )
         now = time.time()
-        done = {"last_backup_at": now, "last_error": None}
+        done = {"last_backup_at": now, "last_error": notes[0] if notes else None}
         if automatic:
             done["last_automatic_at"] = now
         backup_settings.update(**done)
@@ -238,13 +244,7 @@ def list_backups() -> list[dict]:
     return rows
 
 
-def prune(
-    folder: Path,
-    keep: int,
-    install_id: str,
-    *,
-    newest: Optional[Path] = None,
-) -> list[str]:
+def _own_automatic(folder: Path, install_id: str) -> list[tuple[float, Path]]:
     mine = []
     for path, info in _files(folder):
         found = _inspect(path, info) if archive.is_generated_name(path.name) else None
@@ -253,7 +253,18 @@ def prune(
             and found.automatic
             and found.install_id == install_id
         ):
-            mine.append((path == newest, _age(found), path))
+            mine.append((_age(found), path))
+    return mine
+
+
+def prune(
+    folder: Path,
+    keep: int,
+    install_id: str,
+    *,
+    newest: Optional[Path] = None,
+) -> list[str]:
+    mine = [(path == newest, age, path) for age, path in _own_automatic(folder, install_id)]
     removed = []
     for _, _, path in sorted(mine, reverse = True)[max(1, keep) :]:
         try:

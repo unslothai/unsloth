@@ -215,7 +215,7 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
     else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
-  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId", "pillsUnderResearch"]) {
+  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId", "pillsUnderResearch", "inheritedParams"]) {
     if (key in source) next[key] = source[key];
   }
   return next as T;

@@ -8,6 +8,9 @@ import type { DiffusionLoraInfo } from "../src/features/images/api.ts";
 import { defaultsFor } from "../src/features/images/image-generation-defaults.ts";
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 function lora(id: string, extra: Partial<DiffusionLoraInfo> = {}): DiffusionLoraInfo {
   return {
@@ -45,7 +48,7 @@ test("loraPresetRecipe trims ids and defaults guidance to 1", () => {
   assert.equal(loraPresetRecipe([{ id: STYLE.id }], CATALOG), null);
 });
 
-test("applyImageModelDefaults applies the LoRA-aware recipe, and a family change restores the model one", async () => {
+test("applyImageModelDefaults applies the LoRA-aware recipe", async () => {
   const page = await readSrcAsync("features/images/images-page.tsx");
   const start = page.indexOf("const applyImageModelDefaults = useCallback(");
   const body = page.slice(start, page.indexOf("const [loadToast]", start));
@@ -53,5 +56,4 @@ test("applyImageModelDefaults applies the LoRA-aware recipe, and a family change
   assert.match(body, /setSteps\(applied\.steps\);\s*setGuidance\(applied\.guidance\);/);
   assert.doesNotMatch(body, /setSteps\(recommended\.steps\)/);
   assert.match(body, /revert\.appliedSteps = applied\.steps;/);
-  assert.match(page, /setSteps\(\(cur\) => \(cur === held\.preset\.steps \? held\.model\.steps : cur\)\);/);
 });

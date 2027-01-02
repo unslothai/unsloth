@@ -46,6 +46,7 @@ def _k_blocks(rng, qtype, rows, cols):
 def _write(path, seed = 0):
     rng = np.random.default_rng(seed)
     writer = gguf.GGUFWriter(str(path), "flux")
+    writer.add_array("test.sizes", [64, 512])
     dense = rng.standard_normal((64, 512)).astype(np.float32)
     raw = gguf.quants.quantize(dense, T.Q8_0)
     writer.add_tensor("blocks.0.attn.to_q.weight", raw, raw_shape = raw.shape, raw_dtype = T.Q8_0)
@@ -103,6 +104,10 @@ def test_mapped_load_equals_the_stock_copy(tmp_path):
     assert mlu.load_gguf_checkpoint is gm._mapped_load_gguf_checkpoint
     mapped = mlu.load_gguf_checkpoint(str(path))
     _assert_same(stock, mapped)
+    if hasattr(stock, "metadata"):
+        assert mapped.metadata == stock.metadata
+        header = mlu.load_gguf_checkpoint(str(path), return_tensors = False)
+        assert not header and header.metadata == stock.metadata
     assert [p for p, _n in gm.MAPPED_LOADS] == [str(path)]
     assert gm.MAPPED_LOADS[0][1] == sum(t.numel() * t.element_size() for t in mapped.values())
     # from_single_file reads through load_state_dict
@@ -204,10 +209,11 @@ def test_a_changed_upstream_loader_is_left_alone(monkeypatch):
     assert mlu.load_gguf_checkpoint is load_gguf_checkpoint
 
 
-def test_off_on_windows(monkeypatch):
+def test_no_mapping_on_windows(monkeypatch):
     monkeypatch.setattr(gm.os, "name", "nt")
     assert gm.gguf_mmap_enabled() is False
-    assert gm.install_gguf_mmap() is False
+    gm.install_gguf_mmap()
+    assert mlu.load_gguf_checkpoint is not gm._mapped_load_gguf_checkpoint
 
 
 def _write_bf16_mix(path):
@@ -327,3 +333,58 @@ def test_bf16_norm_gguf_loads_and_runs_through_from_single_file(tmp_path, dtype)
         return_dict = False,
     )[0]
     assert out.shape == (1, 16, 16) and bool(torch.isfinite(out).all())
+
+
+def _sixteen_bit(path, kind):
+    writer = gguf.GGUFWriter(str(path), "flux")
+    ones = np.ones((1024, 2048), dtype = np.float16)
+    data = ones if kind is T.F16 else gguf.quants.quantize(ones.astype(np.float32), T.BF16)
+    shape = None if kind is T.F16 else data.shape
+    for i in range(3):  # 12 MiB
+        writer.add_tensor(f"blocks.{i}.weight", data, raw_shape = shape, raw_dtype = kind)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@needs_posix
+def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeypatch):
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion_batched import HostMemoryLoadError
+
+    free = {"room": (5, 6)}
+    monkeypatch.setattr(dm, "linux_host_room_mib", lambda: free["room"])
+    f16, bf16 = (
+        _sixteen_bit(tmp_path / "m-F16.gguf", T.F16),
+        _sixteen_bit(tmp_path / "m-BF16.gguf", T.BF16),
+    )
+    with pytest.raises(
+        HostMemoryLoadError, match = "m-F16.gguf needs .* BF16 file of the same model"
+    ):
+        gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    with pytest.raises(HostMemoryLoadError, match = "m-BF16.gguf needs .* Q8_0"):
+        gm.refuse_cast_without_ram(bf16, torch.float16)  # a card without bfloat16
+    gm.refuse_cast_without_ram(bf16, torch.bfloat16)
+    gm.refuse_cast_without_ram(f16, torch.float16)
+    monkeypatch.setenv(gm.GGUF_MMAP_ENV, "0")  # the whole file is read into RAM either way
+    gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    monkeypatch.delenv(gm.GGUF_MMAP_ENV)
+    free["room"] = (15, 5)
+    low = _sixteen_bit(tmp_path / "low-F16.gguf", T.F16)
+    gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    with pytest.raises(HostMemoryLoadError, match = "m-F16.gguf with low-F16.gguf needs"):
+        gm.refuse_cast_without_ram(f16, torch.bfloat16, low)
+    gm.refuse_cast_without_ram(f16, torch.float16, low)
+    free["room"] = (24, 0)
+    gm.refuse_cast_without_ram(f16, torch.bfloat16, low)
+    for free["room"] in ((12, 0), (6, 6), None):  # swap counts; not Linux or unreadable: as before
+        gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    # float32 takes twice the file
+    free["room"] = (23, 0)
+    for path in (f16, bf16):
+        with pytest.raises(HostMemoryLoadError, match = "Q8_0"):
+            gm.refuse_cast_without_ram(path, torch.float32)
+    free["room"] = (24, 0)
+    gm.refuse_cast_without_ram(bf16, torch.float32)

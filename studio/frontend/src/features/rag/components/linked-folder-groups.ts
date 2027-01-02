@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { listLinkedFolders } from "../api/rag-api";
-import type { RagDocument } from "../types/rag";
+import { type RagDocument, isLinkedFolderManaged } from "../types/rag";
 
 export function useLinkedFolderNames(
   projectId: string | null,
@@ -27,6 +27,30 @@ export function useLinkedFolderNames(
   return names;
 }
 
+const UPLOADED = "uploaded:";
+
+function uploadedFolderOf(doc: RagDocument): string | null {
+  const end = doc.filename.indexOf("/");
+  return end > 0 && !isLinkedFolderManaged(doc)
+    ? doc.filename.slice(0, end)
+    : null;
+}
+
+export function uploadedFolderName(folderId: string): string | null {
+  return folderId.startsWith(UPLOADED) ? folderId.slice(UPLOADED.length) : null;
+}
+
+// A folder card has no Retry, so a file needing one keeps its own card.
+export function groupForCards<T extends RagDocument>(docs: T[]) {
+  const needsRetry = (doc: T) =>
+    !isLinkedFolderManaged(doc) &&
+    (doc.status === "failed" || Boolean(doc.unreadPages?.length));
+  const { loose, folders } = groupByLinkedFolder(
+    docs.filter((doc) => !needsRetry(doc)),
+  );
+  return { loose: [...docs.filter(needsRetry), ...loose], folders };
+}
+
 /** A folder is one item: it can hold thousands of files. */
 export function groupByLinkedFolder<T extends RagDocument>(
   docs: T[],
@@ -37,7 +61,8 @@ export function groupByLinkedFolder<T extends RagDocument>(
   const loose: T[] = [];
   const folders = new Map<string, T[]>();
   for (const doc of docs) {
-    const folderId = doc.linkedFolderId;
+    const uploaded = uploadedFolderOf(doc);
+    const folderId = doc.linkedFolderId ?? (uploaded && UPLOADED + uploaded);
     if (!folderId) {
       loose.push(doc);
       continue;

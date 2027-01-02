@@ -49,6 +49,15 @@ def has_real_cuda() -> bool:
     return _REAL_CUDA
 
 
+def has_real_nvidia() -> bool:
+    """False on every ROCm build, including one whose only sign is the +rocm version tag."""
+    if not has_real_cuda():
+        return False
+    import torch
+
+    return not torch.version.hip and "rocm" not in str(torch.__version__).lower()
+
+
 def hide_accelerators(env = None):
     env = os.environ if env is None else env
     env.update(HIDDEN_ACCELERATORS)

@@ -24,17 +24,23 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   // Unload the replaced model just before /load: Always refuses it as a third.
   assert.match(
     slotHook,
-    /audioModelToReplace\(statusRef\.current, loadId \|\| repoId\)[\s\S]*?const replacePrevious = previous\s*\? \(\) =>\s*unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\) \?\? previous,\s*\}\)[\s\S]*?const res = await loadModel\([\s\S]*?beforeRequest: replacePrevious,/,
+    /audioModelToReplace\(statusRef\.current, loadId \|\| repoId, ggufVariant, ggufFilename\)[\s\S]*?const replacePrevious = previous\s*\? \(\) =>\s*unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\) \?\? previous,\s*\}\)[\s\S]*?const res = await loadModel\([\s\S]*?beforeRequest: replacePrevious,/,
   );
   assert.doesNotMatch(slotHook, /await unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\)/);
   assert.match(
     slotHook,
-    /lastTtsLoadRequest\.current = request;[\s\S]*?\} catch \(error\) \{[\s\S]*?if \(\s*restore &&\s*pending\.requestStarted &&\s*isCurrent\(\) &&\s*shouldRestorePreviousModel\(error\)\s*\) \{[\s\S]*?pendingTtsLoad\.current = rollback;[\s\S]*?await loadModel\(restore\.request, \{\s*signal: rollback\.controller\.signal,[\s\S]*?\} finally \{/,
+    /lastTtsLoadRequest\.current = \{\s*\.\.\.request,\s*gguf_variant: request\.gguf_variant \?\? res\.gguf_variant \?\? null,\s*\};[\s\S]*?\} catch \(error\) \{[\s\S]*?if \(\s*restore &&\s*pending\.requestStarted &&\s*isCurrent\(\) &&\s*shouldRestorePreviousModel\(error\)\s*\) \{[\s\S]*?pendingTtsLoad\.current = rollback;[\s\S]*?await loadModel\(restore\.request, \{\s*signal: rollback\.controller\.signal,[\s\S]*?\} finally \{/,
   );
   assert.match(
     slotHook,
     /restore = \{\s*label: audioModelLabel\(previous\),\s*request: audioRestoreRequest\(\s*statusRef\.current,\s*audioSlotRoutingId\(previous\) \?\? previous,\s*lastTtsLoadRequest\.current,/,
   );
+  assert.match(slotHook, /lastTtsLoadVariant\.current,\s*\),\s*\};/);
+  assert.match(slotHook, /lastTtsLoadVariant\.current = res\.gguf_variant \?\? ggufVariant \?\? null;/);
+  assert.match(slotHook, /selectedSpeaker\.current =\s*res\.is_audio && res\.gguf_variant \? `\$\{loadedId\}:\$\{res\.gguf_variant\}` : loadedId;/);
+  assert.equal(slotHook.match(/^\s*(?:pending|queued)\.ggufVariant,$/gm)?.length, 3);
+  assert.equal(slotHook.match(/^\s*ggufVariant(?:: meta\.ggufVariant)?,$/gm)?.length, 6);
+  assert.equal(slotHook.match(/^\s*meta\.ggufVariant,$/gm)?.length, 2);
   // A refused unload must stop the switch, or the busy old model keeps answering.
   assert.match(
     slotHook,
@@ -54,13 +60,13 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   );
   assert.match(
     slotHook,
-    /const slotModel = audioSlotRoutingId\(activeModel\);\s*const slotEject =\s*slotModel !== null \|\| \(statusRef\.current\?\.serving\?\.length \?\? 0\) > 1;/,
+    /const slotModel = audioSlotRoutingId\(activeModel\);[\s\S]*?const target = slotModel \?\? \(shown && audioEjectId\(shown\)\) \?\? activeModel;\s*const slotEject =\s*slotModel !== null \|\| \(statusRef\.current\?\.serving\?\.length \?\? 0\) > 1;/,
   );
   assert.match(
     slotHook,
-    /if \(slotEject\) \{\s*requestScopedLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\} else \{\s*cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}\s*await unloadModel\(\{\s*model_path: slotModel \?\? activeModel,[\s\S]*?if \(!slotEject\) requestLocalPromptQueueStop\(\);/,
+    /if \(slotEject\) \{\s*requestScopedLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\} else \{\s*cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}\s*await unloadModel\(\{\s*model_path: target,[\s\S]*?if \(!slotEject\) requestLocalPromptQueueStop\(\);/,
   );
-  assert.match(slotHook, /const stopDecision = slotEject\s*\? await confirmStopRunningChatsIfNeeded\(\s*"Unloading this model",\s*"unloadOne",\s*slotModel \?\? activeModel,/);
+  assert.match(slotHook, /const stopDecision = slotEject\s*\? await confirmStopRunningChatsIfNeeded\(\s*"Unloading this model",\s*"unloadOne",\s*target,/);
   assert.match(slotHook, /const evicted = evictedSlotsFrom\(res\);/);
   assert.match(slotHook, /resyncEvicted\(evicted, "audio"\);/);
 });
@@ -107,7 +113,7 @@ test("Keep multiple models loaded is read from every status, not only after Sett
 test("the Audio page shows and runs its own speech model, not the chat model", () => {
   assert.match(
     audioPage,
-    /const view = await describeAudioSlot\(\s*next,\s*\(model\) =>\s*getInferenceStatus\(undefined, model\),\s*selectedSpeaker\.current,\s*\);[\s\S]*?setAudioSlotModel\(view\.slotModel, view\.slotLabel\);\s*setStatus\(view\.status\);/,
+    /const view = await describeAudioSlot\(\s*next,\s*\(model\) =>\s*getInferenceStatus\(undefined, model\),\s*selectedSpeaker\.current,\s*\);[\s\S]*?setAudioSlotModel\(view\.slotModel, view\.slotLabel, view\.status\.model_ref \?\? null\);\s*storyModelIs\(view\.status\.active_model \?\? null\);\s*setStatus\(view\.status\);/,
   );
   // Requests naming no model reach the active one, here the chat model.
   assert.match(

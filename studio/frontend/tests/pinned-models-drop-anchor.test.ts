@@ -40,6 +40,20 @@ test("a row lands above or below its target, moving either way", () => {
   assert.deepEqual(drop(list, "d", "a", "top"), ["d", "a", "b", "c"]);
 });
 
+test("a one-pin row in the chat picker lands where movePinned puts it", () => {
+  const list = ["a", "b", "c", "d"];
+  for (const from of list) {
+    for (const target of list) {
+      for (const edge of ["top", "bottom"] as const) {
+        const expected = drop(list, from, target, edge);
+        usePinnedModelsStore.setState({ pinned: list });
+        usePinnedModelsStore.getState().movePinnedKeys([from], target, edge);
+        assert.deepEqual(usePinnedModelsStore.getState().pinned, expected);
+      }
+    }
+  }
+});
+
 test("a drop into the slot a row already holds is a no-op", () => {
   const list = ["a", "b", "c"];
   assert.equal(pinDropAnchor(list, "b", "b", "top"), null);

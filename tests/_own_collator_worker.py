@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
+from test_trl_fake_train_cpu import _cpu_only_torch, _require_stack  # noqa: E402, F401
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+# conftest undoes the harness's spoof after the first file that loads it.
+_spoof.apply()
+
+ANSWER = " It is"
+
+
+def _mask_question(tokenizer, ids):
+    start = tokenizer(ANSWER)["input_ids"]
+    at = next(i for i in range(len(ids)) if ids[i : i + len(start)] == start)
+    return [-100] * at + ids[at:]
+
+
+class AnswersOnly(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        rows = [
+            {
+                "input_ids": list(row["input_ids"]),
+                "attention_mask": [1] * len(row["input_ids"]),
+                "labels": _mask_question(self.tokenizer, list(row["input_ids"])),
+            }
+            for row in features
+        ]
+        return super().__call__(rows, return_tensors)
+
+
+class AnswersOnlyLM(DataCollatorForLanguageModeling):
+    def torch_call(self, examples):
+        return AnswersOnly(self.tokenizer)(examples)
+
+
+class NoLabels(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        rows = [{"input_ids": list(row["input_ids"])} for row in features]
+        return super().__call__(rows, return_tensors)
+
+
+def _tiny_lora():
+    from unsloth import FastLanguageModel
+
+    model, tokenizer = FastLanguageModel.from_pretrained(
+        "trl-internal-testing/tiny-Qwen3ForCausalLM",
+        load_in_4bit = False,
+        dtype = torch.float32,
+        max_seq_length = 256,
+        device_map = {"": "cpu"},
+        use_gradient_checkpointing = False,
+    )
+    model = FastLanguageModel.get_peft_model(
+        model, r = 4, target_modules = ["q_proj"], use_gradient_checkpointing = False
+    )
+    return model, tokenizer
+
+
+@pytest.mark.parametrize(
+    "collator, stored",
+    [(c, s) for c in (AnswersOnly, AnswersOnlyLM) for s in ("text", "input_ids", "labels")]
+    + [(NoLabels, "text"), (NoLabels, "input_ids")],
+)
+def test_the_batches_come_from_the_users_collator(collator, stored, tmp_path):
+    from datasets import Dataset
+    import trl
+    from unsloth.models import llama
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        model, tokenizer = _tiny_lora()
+        texts = [f"What comes next?{' Then' * i}{ANSWER} {'yes ' * (7 - i)}" for i in range(6)]
+        rows = [{"text": text} for text in texts]
+        extra = {}
+        if stored != "text":
+            rows = [dict(tokenizer(text)) for text in texts]
+            extra = {"dataset_kwargs": {"skip_prepare_dataset": True}}
+        if stored == "labels":
+            rows = [{**row, "labels": row["input_ids"]} for row in rows]
+        rows = Dataset.from_list(rows)
+        kwargs = {"mlm": False} if collator is AnswersOnlyLM else {}
+        trainer = trl.SFTTrainer(
+            model = model,
+            processing_class = tokenizer,
+            train_dataset = rows,
+            eval_dataset = rows,
+            data_collator = collator(tokenizer, **kwargs),
+            args = trl.SFTConfig(
+                output_dir = str(tmp_path),
+                per_device_train_batch_size = 2,
+                per_device_eval_batch_size = 2,
+                max_steps = 1,
+                max_length = 256,
+                report_to = "none",
+                save_strategy = "no",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                **extra,
+            ),
+        )
+        for loader in (trainer.get_train_dataloader(), trainer.get_eval_dataloader()):
+            count = 0
+            for batch in loader:
+                for ids, labels in zip(batch["input_ids"], batch["labels"]):
+                    real = ids != tokenizer.pad_token_id
+                    ids, wanted = ids[real].tolist(), ids[real].tolist()
+                    if collator is not NoLabels:
+                        wanted = _mask_question(tokenizer, ids)
+                    assert labels[real].tolist() == wanted
+                    count += 1
+            assert count == len(rows)
+        trainer.train()
+        assert trainer.state.global_step == 1
+
+
+_TALKS = [("Name a bird:", " Hawk"), ("Name a big sea animal:", " A blue whale")]
+
+
+def _tokenized(tokenizer, **columns):
+    rows = []
+    for prompt, answer in _TALKS:
+        start = tokenizer(prompt)["input_ids"]
+        ids = start + tokenizer(answer + tokenizer.eos_token)["input_ids"]
+        mask = [0] * len(start) + [1] * (len(ids) - len(start))
+        labels = [token if bit else -100 for token, bit in zip(ids, mask)]
+        made = {"completion_mask": mask, "assistant_masks": mask, "labels": labels}
+        rows.append({"input_ids": ids, **{name: made[name] for name in columns}})
+    return rows
+
+
+def _rows(kind, tokenizer):
+    if kind == "pairs":
+        return [{"prompt": prompt, "completion": answer} for prompt, answer in _TALKS]
+    if kind == "text":
+        return [{"text": prompt + answer + tokenizer.eos_token} for prompt, answer in _TALKS]
+    return _tokenized(tokenizer, **{name: True for name in kind.split()})
+
+
+class KeepsLabels(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        names = ("input_ids", "labels")
+        rows = [{name: row[name] for name in names if name in row} for row in features]
+        return super().__call__(rows, return_tensors)
+
+
+class MakesLabels(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        rows = [
+            {"input_ids": row["input_ids"], "labels": self.wanted[tuple(row["input_ids"])]}
+            for row in features
+        ]
+        return super().__call__(rows, return_tensors)
+
+
+_BOTH = (True, True)
+
+
+@pytest.mark.parametrize(
+    "used", [DataCollatorForSeq2Seq, DataCollatorForLanguageModeling, KeepsLabels]
+)
+@pytest.mark.parametrize(
+    "train, evals, answers_only, config, batch_size",
+    [
+        ("pairs", "pairs", _BOTH, {}, 1),
+        ("pairs", "pairs", _BOTH, {}, 2),
+        ("pairs", "pairs", _BOTH, {"completion_only_loss": True}, 1),
+        ("pairs", "pairs", (False, False), {"completion_only_loss": False}, 1),
+        ("completion_mask", "completion_mask", _BOTH, {"completion_only_loss": True}, 2),
+        ("assistant_masks", "assistant_masks", _BOTH, {}, 1),
+        ("assistant_masks", "assistant_masks", _BOTH, {}, 2),
+        ("text", "labels", (False, True), {}, 1),
+        ("text", "pairs", (False, False), {}, 1),
+        ("text", "text", (False, False), {}, 2),
+    ],
+)
+def test_a_masked_prompt_is_never_trained(
+    tmp_path, train, evals, answers_only, config, used, batch_size
+):
+    from datasets import Dataset
+    import trl
+    from unsloth.models import llama
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        model, tokenizer = _tiny_lora()
+        kwargs = {"mlm": False} if used is DataCollatorForLanguageModeling else {}
+        trainer = trl.SFTTrainer(
+            model = model,
+            processing_class = tokenizer,
+            train_dataset = Dataset.from_list(_rows(train, tokenizer)),
+            eval_dataset = Dataset.from_list(_rows(evals, tokenizer)),
+            data_collator = used(tokenizer, **kwargs),
+            args = trl.SFTConfig(
+                output_dir = str(tmp_path),
+                per_device_train_batch_size = batch_size,
+                per_device_eval_batch_size = batch_size,
+                max_steps = 1,
+                max_length = 128,
+                report_to = "none",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                **config,
+            ),
+        )
+        wanted = {
+            tuple(row["input_ids"]): row["labels"] for row in _tokenized(tokenizer, labels = True)
+        }
+        loaders = trainer.get_train_dataloader(), trainer.get_eval_dataloader()
+        for loader, only in zip(loaders, answers_only):
+            seen = set()
+            for batch in loader:
+                for ids, mask, labels in zip(
+                    batch["input_ids"], batch["attention_mask"], batch["labels"]
+                ):
+                    tokens = tuple(ids[mask.bool()].tolist())
+                    assert labels[mask.bool()].tolist() == (
+                        wanted[tokens] if only else list(tokens)
+                    )
+                    assert (labels[mask == 0] == -100).all()
+                    seen.add(tokens)
+            assert seen == wanted.keys()
+        if used is not KeepsLabels and answers_only == (
+            False,
+            False,
+        ):
+            assert type(trainer.data_collator) is DataCollatorForLanguageModeling
+
+
+@pytest.mark.parametrize("used", [DataCollatorForSeq2Seq, KeepsLabels, MakesLabels])
+@pytest.mark.parametrize("mask", ["completion_mask", "assistant_masks"])
+def test_a_mask_on_unprepared_rows_is_used_or_refused(tmp_path, mask, used):
+    from datasets import Dataset
+    import trl
+    from unsloth.models import llama
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        model, tokenizer = _tiny_lora()
+        wanted = {
+            tuple(row["input_ids"]): row["labels"] for row in _tokenized(tokenizer, labels = True)
+        }
+        MakesLabels.wanted = wanted
+
+        def batches():
+            trainer = trl.SFTTrainer(
+                model = model,
+                processing_class = tokenizer,
+                train_dataset = Dataset.from_list(_rows(mask, tokenizer)),
+                data_collator = used(tokenizer),
+                args = trl.SFTConfig(
+                    output_dir = str(tmp_path),
+                    per_device_train_batch_size = 1,
+                    max_steps = 1,
+                    report_to = "none",
+                    use_cpu = True,
+                    bf16 = False,
+                    fp16 = False,
+                    completion_only_loss = True,
+                    dataset_kwargs = {"skip_prepare_dataset": True},
+                ),
+            )
+            return list(trainer.get_train_dataloader())
+
+        refuses = hasattr(trl.SFTTrainer, "_reject_skip_prepare_without_labels")
+        if refuses and used is not MakesLabels:
+            with pytest.raises(ValueError, match = "skip_prepare_dataset"):
+                batches()
+            return
+        seen = {tuple(b["input_ids"][0].tolist()): b["labels"][0].tolist() for b in batches()}
+        assert seen == wanted
+
+
+class PreferenceSeq2Seq(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        return {**type(self).trl(features), "seen_by": type(self).__name__}
+
+
+class PreferenceLM(DataCollatorForLanguageModeling):
+    def torch_call(self, examples):
+        return {**type(self).trl(examples), "seen_by": type(self).__name__}
+
+
+def test_dpo_uses_the_users_collator(tmp_path):
+    from datasets import Dataset
+    import trl
+    from unsloth.models import llama
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        rows = Dataset.from_list(
+            [{"prompt": f"Say {i}", "chosen": f" {i}", "rejected": " no"} for i in range(4)]
+        )
+
+        def trainer(**kwargs):
+            model, tokenizer = _tiny_lora()
+            args = trl.DPOConfig(
+                output_dir = str(tmp_path),
+                per_device_train_batch_size = 2,
+                max_length = 64,
+                remove_unused_columns = False,
+                report_to = "none",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+            )
+            kwargs = {name: make(tokenizer) for name, make in kwargs.items()}
+            return trl.DPOTrainer(
+                model = model,
+                processing_class = tokenizer,
+                train_dataset = rows,
+                args = args,
+                **kwargs,
+            )
+
+        stock = trainer().data_collator
+        PreferenceSeq2Seq.trl = PreferenceLM.trl = staticmethod(stock)
+        for own in (PreferenceSeq2Seq, lambda t: PreferenceLM(t, mlm = False)):
+            used = trainer(data_collator = own).data_collator
+            batch = used([dict(row) for row in trainer().train_dataset])
+            assert batch["seen_by"] == type(used).__name__
+            assert set(batch) - {"seen_by"} == set(
+                stock([dict(row) for row in trainer().train_dataset])
+            )

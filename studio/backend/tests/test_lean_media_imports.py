@@ -181,7 +181,8 @@ def test_the_checks_before_a_load_import_none_of_them(run, tmp_path, first):
         "import transformers.generation.candidate_generator\nclass DiffusionPipeline: pass"
     )
     body = (
-        "import utils.torch_warmup as warm\nwarm.close_dynamo_import_window = lambda log: True\n"
+        "import contextlib, utils.torch_warmup as warm\nwarm.close_dynamo_import_window = lambda log: True\n"
+        "warm.diffusers_import_window = lambda log: contextlib.nullcontext()\n"
         f"{first}\nprint(json.dumps(['diffusers' in sys.modules, heavy()]))"
     )
     assert run(body) == [True, []]

@@ -526,7 +526,7 @@ def test_gate_is_noop_off_win32(monkeypatch):
 def test_gate_disables_when_triton_missing(monkeypatch):
     records = _gate(monkeypatch, triton_importable = False, headers_ok = True)
     assert os.environ["TORCHDYNAMO_DISABLE"] == "1"
-    assert any("Triton not found" in msg for _, msg in records)
+    assert any("Triton not found" in msg and sys.executable in msg for _, msg in records)
 
 
 def test_gate_disables_when_headers_unreachable(monkeypatch):

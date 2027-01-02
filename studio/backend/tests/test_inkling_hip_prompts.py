@@ -530,6 +530,7 @@ def plans(tmp_path_factory):
         )
     ]
     off, on = H.plan_variants(root, [(cells, {GROUP: "0"}), (cells, {})], profiles)
+    H.materialize(str(root / "models"), [H.cell_from_id(c) for c in cells])
     return root / "models", off, on
 
 

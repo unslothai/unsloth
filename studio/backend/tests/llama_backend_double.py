@@ -42,6 +42,7 @@ class FakeLlamaCppBackend:
     _vision_disabled_by_user = False
     _requested_reasoning_budget = -1
     _requested_reasoning_budget_message = ""
+    reasoning_budget_without_reload = False
     requested_spec_mode = None
     requested_parallel_slots = 1
     effective_parallel_slots = 1

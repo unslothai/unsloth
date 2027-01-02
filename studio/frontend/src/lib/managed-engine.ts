@@ -60,7 +60,7 @@ export function engineLoadsModel(
     : formats.includes("safetensors") || formats.includes("exl3");
 }
 
-const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
+export const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
 
 export function loadPathForEngine(
   engine: unknown,

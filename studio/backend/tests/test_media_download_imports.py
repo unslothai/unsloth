@@ -140,6 +140,29 @@ def test_a_stopped_download_does_not_wait(warm, monkeypatch):
     assert warm.imports[1:] == ["done", "plan"]
 
 
+def _load_video(monkeypatch, fetch):
+    from core.inference import video as vmod
+
+    repo = "Lightricks/LTX-2.5-Diffusers"
+    backend = vmod.VideoBackend()
+    backend._load_token = 7
+    backend._loading = vmod._VideoLoadingState(repo_id = repo, base_repo = repo)
+    for name, answer in {
+        "_estimate_download_bytes": 40 * GIB,
+        "_cache_bytes": 0,
+        "_h3_te_base_index_source": repo,
+        "_fetch_te_prequant": (),
+        "_fetch_h3_te_quant": (),
+        "_fetch_denoiser_prequant": None,
+    }.items():
+        monkeypatch.setattr(backend, name, lambda *a, _answer = answer, **k: _answer)
+    monkeypatch.setattr(backend, "_predownload_base", fetch)
+    loads = []
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kw: loads.append(kw))
+    backend._run_load(repo_id = repo, model_kind = "pipeline", _load_token = 7)
+    return backend, loads
+
+
 def test_a_video_download_too(warm, monkeypatch):
     from core.inference import video as vmod
 
@@ -223,6 +246,37 @@ def test_a_broken_diffusers_reports_the_same_error(tmp_path):
         for on in ("1", "0")
     ]
     assert outputs[0] == outputs[1] == ["ERROR broken here False False"]
+
+
+@pytest.mark.parametrize("page", ["images", "video"])
+@pytest.mark.parametrize("case", ["broken", "missing", "once"])
+def test_a_diffusers_that_cannot_be_imported_ends_the_download(warm, monkeypatch, page, case):
+    def prewarm(**kwargs):
+        monkeypatch.setattr(torch_warmup, "_diffusers_import_failed", True)
+        return False
+
+    monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
+    monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: case != "missing")
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace() if case == "once" else None)
+    stopped = []
+
+    def fetch(
+        *args,
+        cancel_event = None,
+        **kwargs,
+    ):
+        torch_warmup.wait_for_media_imports("test")
+        stopped.append(cancel_event.is_set())
+        if cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        return "file"
+
+    backend, loads = (_load if page == "images" else _load_video)(monkeypatch, fetch)
+    if case == "once":
+        assert not any(stopped) and len(loads) == 1 and backend._loading is None
+    else:
+        assert False not in stopped and loads == []
+        assert "diffusers" in backend._loading.error and "Cancelled" not in backend._loading.error
 
 
 def test_the_plan_reads_the_model_source_and_imports_nothing():

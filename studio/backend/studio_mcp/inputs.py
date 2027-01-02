@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import re
@@ -12,12 +13,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 from studio_mcp.media import image_gallery_path, video_frame_path, video_gallery_path
+from utils.lazy_model import BaseModel
 
 PATH_REMOTE = (
     "File paths work only when the agent runs on the Unsloth Studio computer. "
@@ -29,22 +31,35 @@ _DATA_URL = re.compile(r"^data:(image/(?:png|jpeg|webp));base64,(.*)$", re.DOTAL
 _MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
+def _blank_to_none(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+# Some chat models fill every unused field with "".
+SKIP_BLANK = BeforeValidator(_blank_to_none)
+_BlankStr = Annotated[Optional[str], SKIP_BLANK]
+
+
 class ImageInput(BaseModel):
     """Exactly one of ``path`` (a file on the Unsloth Studio computer), ``data_url`` (data:image/png|jpeg|webp;base64,...), ``gallery_id`` (an image in the Unsloth Studio Images gallery) or ``video_id`` (one frame of a clip in the Unsloth Studio Video gallery, picked by ``frame``: "first", "last" or seconds from the start; default "first"). Inline data rides in the MCP request, which is limited to 4 MiB."""
 
     model_config = ConfigDict(extra = "forbid")
 
-    path: Optional[str] = None
-    data_url: Optional[str] = None
-    gallery_id: Optional[str] = None
-    video_id: Optional[str] = None
-    frame: Optional[Union[Literal["first", "last"], Annotated[float, Field(ge = 0)]]] = None
+    path: _BlankStr = None
+    data_url: _BlankStr = None
+    gallery_id: _BlankStr = None
+    video_id: _BlankStr = None
+    frame: Annotated[
+        Optional[Union[Literal["first", "last"], Annotated[float, Field(ge = 0)]]], SKIP_BLANK
+    ] = None
 
     @model_validator(mode = "after")
     def _exactly_one(self) -> "ImageInput":
         sources = (self.path, self.data_url, self.gallery_id, self.video_id)
         if sum(value is not None for value in sources) != 1:
             raise ValueError("Give exactly one of path, data_url, gallery_id or video_id.")
+        if self.frame in ("first", 0) and self.video_id is None:
+            self.frame = None
         if self.frame is not None and self.video_id is None:
             raise ValueError("frame goes with video_id.")
         if self.gallery_id is not None and not _MEDIA_ID.fullmatch(self.gallery_id):
@@ -52,6 +67,35 @@ class ImageInput(BaseModel):
         if self.video_id is not None and not _MEDIA_ID.fullmatch(self.video_id):
             raise ValueError("Unsloth Studio video ids are letters, digits, - and _.")
         return self
+
+
+_DETAILS = {"frame", "start_s", "end_s"}
+
+
+def _default_detail(value: Any) -> bool:
+    return value in ("first", 0, "0") or _blank_to_none(value) is None
+
+
+def _skip_blank_media(model: type[BaseModel]) -> BeforeValidator:
+    def blank(value: Any) -> bool:
+        if isinstance(value, dict):
+            # An unknown key is a misspelled source, which must fail.
+            return value.keys() <= model.model_fields.keys() and all(
+                _default_detail(item) if key in _DETAILS else _blank_to_none(item) is None
+                for key, item in value.items()
+            )
+        return _blank_to_none(value) is None
+
+    def skip(value: Any) -> Any:
+        if isinstance(value, list):
+            return [item for item in value if not blank(item)]
+        return None if blank(value) else value
+
+    return BeforeValidator(skip)
+
+
+SKIP_BLANK_IMAGES = _skip_blank_media(ImageInput)
+OptionalImageInput = Annotated[Optional[ImageInput], SKIP_BLANK_IMAGES]
 
 
 def sniff_image(data: bytes) -> Optional[str]:
@@ -99,7 +143,7 @@ async def resolve_image(
     mimes: tuple[str, ...] = IMAGE_MIMES,
 ) -> tuple[bytes, str]:
     if image.path is not None:
-        data = read_local(caller, image.path, max_bytes)
+        data = await asyncio.to_thread(read_local, caller, image.path, max_bytes)
     elif image.data_url is not None:
         match = _DATA_URL.match(image.data_url)
         if match is None:
@@ -153,15 +197,18 @@ class AudioInput(BaseModel):
 
     model_config = ConfigDict(extra = "forbid")
 
-    path: Optional[str] = None
-    data_base64: Optional[str] = None
-    filename: Optional[str] = None
-    input_id: Optional[str] = None
-    clip_id: Optional[str] = None
-    voice_id: Optional[str] = None
-    video_id: Optional[str] = None
-    start_s: Optional[Annotated[float, Field(ge = 0, le = 3600)]] = None
-    end_s: Optional[Annotated[float, Field(gt = 0, le = 3600)]] = None
+    path: _BlankStr = None
+    data_base64: _BlankStr = None
+    filename: _BlankStr = None
+    input_id: _BlankStr = None
+    clip_id: _BlankStr = None
+    voice_id: _BlankStr = None
+    video_id: _BlankStr = None
+    start_s: Annotated[Optional[Annotated[float, Field(ge = 0, le = 3600)]], SKIP_BLANK] = None
+    end_s: Annotated[
+        Optional[Annotated[float, Field(gt = 0, le = 3600)]],
+        BeforeValidator(lambda value: None if value == 0 else _blank_to_none(value)),
+    ] = None
 
     @model_validator(mode = "after")
     def _exactly_one(self) -> "AudioInput":
@@ -179,6 +226,8 @@ class AudioInput(BaseModel):
             )
         if (self.filename is not None) != (self.data_base64 is not None):
             raise ValueError("filename goes with data_base64, and data_base64 needs one.")
+        if self.start_s == 0 and self.video_id is None:
+            self.start_s = None
         if (self.start_s is not None or self.end_s is not None) and self.video_id is None:
             raise ValueError("start_s and end_s go with video_id.")
         if self.end_s is not None and self.end_s <= (self.start_s or 0):
@@ -191,6 +240,10 @@ class AudioInput(BaseModel):
     @property
     def is_upload(self) -> bool:
         return self.path is not None or self.data_base64 is not None
+
+
+SKIP_BLANK_AUDIOS = _skip_blank_media(AudioInput)
+OptionalAudioInput = Annotated[Optional[AudioInput], SKIP_BLANK_AUDIOS]
 
 
 def audio_bytes(caller: Caller, audio: AudioInput) -> tuple[bytes, str]:
@@ -214,7 +267,7 @@ async def upload_audio(caller: Caller, data: bytes, name: str) -> str:
 
 async def audio_ref(caller: Caller, audio: AudioInput) -> dict[str, str]:
     if audio.is_upload:
-        data, name = audio_bytes(caller, audio)
+        data, name = await asyncio.to_thread(audio_bytes, caller, audio)
         return {"input_id": await upload_audio(caller, data, name)}
     if audio.video_id is not None:
         trim = {"start_s": audio.start_s, "end_s": audio.end_s}

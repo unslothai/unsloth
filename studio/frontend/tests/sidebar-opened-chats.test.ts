@@ -122,7 +122,7 @@ function renderHook(slots: Record<string, unknown>) {
         settleLegacyChatImport: async () => true,
       },
       "../utils/repair-legacy-chat-titles": { repairLegacyChatTitles: async () => 0 },
-      "../utils/chat-thread-tombstones": { isChatThreadDeleted: () => false },
+      "../utils/chat-thread-tombstones": { isChatThreadDeleted: () => false, noteThreadsListed: () => {} },
       "../utils/remote-history-watch": { watchRemoteHistory: () => () => {} },
       "../utils/sidebar-row-pager": { RowPager },
       "../utils/sidebar-row-query": rowQuery,

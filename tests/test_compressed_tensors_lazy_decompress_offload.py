@@ -311,3 +311,125 @@ def test_installed_quantizer_hook_registers_the_unwrap(monkeypatch):
     cls._process_model_after_weight_loading(types.SimpleNamespace(), model)
     model(torch.randn(2, 4))
     assert _caches(model) == 0
+
+
+def test_split_layers_checkpoint_through_the_forward_their_class_has_today():
+    modeling_layers = pytest.importorskip("transformers.modeling_layers")
+    from unsloth.models._block_compile import _checkpointing, _is_hf_checkpoint_wrapper
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    class Layer(modeling_layers.GradientCheckpointingLayer):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.eye(4))
+
+        def forward(
+            self,
+            x,
+            scale = 1.0,
+        ):
+            return x @ self.weight * scale
+
+    if not _is_hf_checkpoint_wrapper(Layer.forward):
+        pytest.skip(reason = "this transformers checkpoints in __call__")
+    model = _split_device_metadata(nn.Sequential(Layer(), nn.Linear(4, 4)))
+    assert _remove_same_device_compressed_tensors_offload(model) == 2
+    calls, blocks = [], []
+
+    def checkpoint(function, *args):
+        calls.append(args)
+        return function(*args)
+
+    layer = model[0].train()
+    layer.gradient_checkpointing, layer._gradient_checkpointing_func = True, checkpoint
+    x = torch.randn(2, 4, requires_grad = True)
+    expected = layer(x, scale = 2.0)
+    assert len(calls) == 1
+
+    stock = Layer.forward.__wrapped__
+
+    def compiled(self, *args, **kwargs):
+        blocks.append(self)
+        return stock(self, *args, **kwargs)
+
+    Layer.forward = _checkpointing(compiled)
+    assert torch.equal(layer(x, scale = 2.0), expected)
+    assert len(calls) == 2 and blocks == [layer]
+
+
+def test_split_layers_without_checkpointing_all_run_the_compiled_block():
+    from unsloth.models._block_compile import _checkpointing
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    class Layer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.eye(4))
+            self.gradient_checkpointing = False
+
+        def forward(self, x):
+            return x @ self.weight
+
+        def _gradient_checkpointing_func(self, function, *args):
+            raise AssertionError("checkpointed with use_gradient_checkpointing = False")
+
+    model = _split_device_metadata(nn.Sequential(Layer(), Layer(), Layer())).train()
+    assert _remove_same_device_compressed_tensors_offload(model) == 3
+    x = torch.randn(2, 4, requires_grad = True)
+    expected, stock, blocks = model(x), Layer.forward, []
+
+    def compiled(self, x):
+        blocks.append(self)
+        return stock(self, x)
+
+    Layer.forward = _checkpointing(compiled)
+    assert torch.equal(model(x), expected)
+    assert blocks == list(model)
+
+
+def _with_unsloths_rotary(layers, cards, monkeypatch):
+    from unsloth.models import llama
+
+    monkeypatch.setattr(llama, "get_current_device", lambda: "cpu")
+    model = nn.ModuleList(layers)
+    model.append(llama.LlamaRotaryEmbedding(dim = 8, max_position_embeddings = 16, device = "cpu"))
+    for index, module in enumerate(model):
+        offload_module_lib.offload_module(module, torch.device("cpu"), torch.device("cpu"))
+        if module is not model[-1]:
+            for cache in (module._parameters, module._buffers):
+                cache.onload_device = cache.offload_device = torch.device("cuda", index % cards)
+    return model
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+def test_unsloths_rotary_answers_on_the_device_of_its_input(cards, monkeypatch):
+    from unsloth.models.llama import LlamaRotaryEmbedding
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    model = _with_unsloths_rotary([nn.Linear(4, 4) for _ in range(2)], cards, monkeypatch)
+    assert _remove_same_device_compressed_tensors_offload(model) == 3
+    # A wrapper would move the input to the CPU, where its constants are, and the answer with it.
+    assert model[-1].forward.__func__ is LlamaRotaryEmbedding.forward
+
+
+def test_layers_beside_unsloths_rotary_run_the_compiled_block_on_one_card(monkeypatch):
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    class Layer(nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    model = _with_unsloths_rotary([Layer() for _ in range(4)], 1, monkeypatch)
+    assert _remove_same_device_compressed_tensors_offload(model) == 5
+    stock, blocks = Layer.forward, []
+
+    def compiled(self, x):
+        blocks.append(self)
+        return stock(self, x)
+
+    Layer.forward = compiled
+    x = torch.zeros(1)
+    for layer in model[:-1]:
+        x = layer(x)
+    assert x.item() == 4
+    assert blocks == list(model[:-1])

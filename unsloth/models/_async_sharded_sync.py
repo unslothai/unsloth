@@ -6,6 +6,7 @@
 import hashlib
 import inspect
 import io
+import itertools
 import os
 import textwrap
 import tokenize
@@ -45,8 +46,23 @@ def _digest_source(source):
     return hashlib.sha256(" ".join(kept).encode()).hexdigest()[:16]
 
 
-# Known digests: TRL's walk (1.19; 1.20+ also moves offloaded shards to device), its sync loop, and send_weights.
 _KNOWN_WALKS = frozenset(("b21d64571d7850c0", "7bc40c4c546f078e"))
+# TRL 1.21's walks (AsyncGRPO, AsyncDistillation) also send checkpoint names and layout.
+_REVERTING_WALKS = frozenset(("f56e1d2abece869e", "98ba1ad7d173f491"))
+# transformers' conversions that only move values, so casting before them changes nothing.
+_LAYOUT_OPS = frozenset(
+    (
+        "_IdentityOp",
+        "Chunk",
+        "Split",
+        "Concatenate",
+        "Interleave",
+        "MergeModulelist",
+        "SplitModulelist",
+        "Transpose",
+        "PermuteForRope",
+    )
+)
 _KNOWN_SYNCS = frozenset(("c31c309579f94c1f",))
 _KNOWN_SENDS = frozenset(("67e4415ffd546890", "d190b0e31e10c9f0"))
 
@@ -68,12 +84,44 @@ def _recognised(trainer):
         module is None
         or client is None
         or not all(hasattr(module, name) for name in needed)
-        or _digest(walk) not in _KNOWN_WALKS
+        or _digest(walk) not in _KNOWN_WALKS | _REVERTING_WALKS
         or _digest(sync) not in _KNOWN_SYNCS
         or _digest(getattr(client, "send_weights", None)) not in _KNOWN_SENDS
     ):
-        return None
-    return module
+        return None, None
+    if _digest(walk) not in _REVERTING_WALKS:
+        return module, None
+    revert = _reverter(module)
+    return (None, None) if revert is None else (module, revert)
+
+
+def _reverter(module):
+    revert = getattr(module, "_revert_weight_conversion", None)
+    if callable(revert):
+        return lambda base, name, tensor: list(revert(base, name, tensor))
+    revert = getattr(module, "revert_weight_conversion", None)
+    if callable(revert):
+        return lambda base, name, tensor: list(revert(base, {name: tensor}).items())
+    return None
+
+
+def _reverts_only_layout(base):
+    try:
+        from transformers.core_model_loading import revert_weight_conversion  # noqa: F401
+    except ImportError:
+        return True
+    try:
+        conversions = getattr(base, "_weight_conversions", None)
+        if conversions is None:
+            from transformers.conversion_mapping import get_model_conversion_mapping
+            conversions = get_model_conversion_mapping(base, add_legacy = False)
+        return all(
+            type(op).__name__ in _LAYOUT_OPS
+            for conversion in conversions or ()
+            for op in getattr(conversion.reverse_transform(), "operations", None) or ()
+        )
+    except Exception:
+        return False
 
 
 def install_sharded_stream(trainer):
@@ -81,10 +129,16 @@ def install_sharded_stream(trainer):
         return False
     if getattr(trainer, "_lora_sync", False) or "_streaming_iter" in vars(trainer):
         return False
-    module = _recognised(trainer)
+    module, revert = _recognised(trainer)
     if module is None:
+        if getattr(getattr(trainer, "accelerator", None), "is_main_process", True):
+            print(
+                f"Unsloth: {type(trainer).__name__}'s weight sync is not one Unsloth knows, so TRL's own runs: the "
+                "same weights reach vLLM, but every GPU gathers all of them at each sync.",
+                flush = True,
+            )
         return False
-    trainer._streaming_iter = lambda: _stream(trainer, module)
+    trainer._streaming_iter = lambda: _stream(trainer, module, revert)
     trainer._unsloth_sharded_sync = True
     return True
 
@@ -137,6 +191,17 @@ def _plan(trainer, module, count, device):
     return plan
 
 
+def _revert_plan(trainer, revert, base, params):
+    cached = getattr(trainer, "_unsloth_sharded_sync_revert", None)
+    if cached is None or len(cached[0]) != len(params):
+        counts = [
+            len(revert(base, name, torch.empty(p.shape, dtype = p.dtype, device = "meta")))
+            for name, p in params
+        ]
+        cached = trainer._unsloth_sharded_sync_revert = counts, _reverts_only_layout(base)
+    return cached
+
+
 def _gather_to_sender(param, dtype, dist, rank, world):
     """Gathers a plain `Shard(0)` DTensor's rows to rank 0 (None elsewhere); False if it doesn't qualify."""
     from torch.distributed.tensor import Shard
@@ -182,7 +247,11 @@ def _cast_commutes(param):
     return all(isinstance(p, (Shard, Replicate)) for p in param.placements)
 
 
-def _stream(trainer, module):
+def _stream(
+    trainer,
+    module,
+    revert = None,
+):
     device = trainer.accelerator.device
     model = trainer.accelerator.unwrap_model(trainer.model)
     lora_layers = {}
@@ -195,14 +264,24 @@ def _stream(trainer, module):
             if isinstance(layer, module.LoraLayer)
         }
     params = list(module._iter_vllm_named_params(model))
+    base, counts, layout_only = None, [1] * len(params), True
+    if revert is not None:
+        base = model.get_base_model() if module.is_peft_model(model) else model
+        counts, layout_only = _revert_plan(trainer, revert, base, params)
     if any(isinstance(p, module.DTensor) for _, p in params):
-        plan = _plan(trainer, module, len(params), device)
+        plan = _plan(trainer, module, sum(counts), device)
     else:
-        plan = [(None, True)] * len(params)
+        plan = [(None, True)] * sum(counts)
     dist, rank, world = _world()
-    for (name, param), (dtype, sent) in zip(params, plan):
-        if not sent:
-            yield name, None
+    plan = iter(plan)
+    for (name, param), count in zip(params, counts):
+        entries = list(itertools.islice(plan, count))
+        dtype = entries[0][0] if len({entry[0] for entry in entries}) == 1 else None
+        if not layout_only:
+            dtype = None
+        if not any(sent for _, sent in entries):
+            for _ in entries:
+                yield name, None
             continue
         # NCCL gathers into chunk views, which autograd refuses to write, hence no_grad.
         with torch.no_grad():
@@ -226,4 +305,8 @@ def _stream(trainer, module):
                 full = param.detach()
             if full is not None and full.device != device:
                 full = full.to(device)
-        yield name, full
+        if revert is None or full is None:
+            for _ in entries:
+                yield name, full
+        else:
+            yield from revert(base, name, full)

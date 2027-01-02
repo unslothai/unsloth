@@ -18,6 +18,24 @@ HIDREAM_LLAMA_REPO = "unsloth/Meta-Llama-3.1-8B-Instruct"
 HIDREAM_LLAMA_BF16_BYTES = 16_060_556_376
 
 
+def hidream_te4_plan_files(
+    api: Any,
+    hf_token: Optional[str] = None,
+    *,
+    dense: bool,
+) -> tuple[Optional[str], dict[str, int]]:
+    from . import hub_reachability
+
+    info = hub_reachability.model_info(api, HIDREAM_LLAMA_REPO, files_metadata = True, token = hf_token)
+    kinds = (".json", ".safetensors") if dense else (".json",)
+    files = {
+        s.rfilename: int(s.size or 0)
+        for s in info.siblings or []
+        if "/" not in s.rfilename and s.rfilename.endswith(kinds)
+    }
+    return getattr(info, "sha", None), files
+
+
 def hidream_te4_kwargs(
     dtype: Any,
     hf_token: Optional[str] = None,

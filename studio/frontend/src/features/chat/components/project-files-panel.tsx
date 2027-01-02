@@ -36,8 +36,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -62,6 +64,7 @@ import {
   changeStatusTone,
   closeSubtree,
   dirStateAt,
+  filterProjectChanges,
   flattenFileTree,
   pathsToLoad,
   splitProjectPath,
@@ -239,37 +242,37 @@ function ChatMark({ mark }: { mark?: "A" | "M" }): ReactElement | null {
   );
 }
 
-function FlatFileRow({
+const FlatFileRow = memo(function FlatFileRow({
   path,
-  leading,
+  status,
   mark,
   onCopy,
   onAdd,
   onOpen,
 }: {
   path: string;
-  leading?: ReactNode;
+  status?: ProjectChangeStatus;
   mark?: "A" | "M";
   onCopy: (path: string) => void;
   onAdd: (path: string) => void;
-  onOpen?: (path: string) => void;
+  onOpen?: (path: string, status?: ProjectChangeStatus) => void;
 }): ReactElement {
   return (
     <div className={ROW_CLASS}>
       <FileBody
         path={path}
-        onOpen={onOpen}
+        onOpen={onOpen && (() => onOpen(path, status))}
         className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-1.5 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]"
       >
-        {leading}
+        {status && <ChangeStatusLabel status={status} />}
         <FileIcon path={path} />
         <PathLabel path={path} />
-        {leading ? null : <ChatMark mark={mark} />}
+        {status ? null : <ChatMark mark={mark} />}
       </FileBody>
       <RowActions path={path} file={true} onCopy={onCopy} onAdd={onAdd} />
     </div>
   );
-}
+});
 
 function ChangeStatusLabel({
   status,
@@ -291,6 +294,119 @@ function ChangeStatusLabel({
     </span>
   );
 }
+
+const indentOf = (depth: number) => ({
+  paddingLeft: `calc((${depth} * 1rem + 0.75rem) * var(--ui-space-scale, 1))`,
+});
+
+const TreeDirRow = memo(function TreeDirRow({
+  path,
+  name,
+  hidden,
+  depth,
+  open,
+  loading,
+  onToggle,
+  onCopy,
+  onAdd,
+}: {
+  path: string;
+  name: string;
+  hidden: boolean;
+  depth: number;
+  open: boolean;
+  loading: boolean;
+  onToggle: (path: string) => void;
+  onCopy: (path: string) => void;
+  onAdd: (path: string) => void;
+}): ReactElement {
+  return (
+    <div className={ROW_CLASS}>
+      <button
+        type="button"
+        data-project-row={path}
+        aria-expanded={open}
+        onClick={() => onToggle(path)}
+        className={cn(
+          "peer flex min-w-0 flex-1 self-stretch items-center gap-2.5 rounded-full py-1.5 pe-3 [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))] text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          hidden && "text-muted-foreground",
+        )}
+        style={indentOf(depth)}
+      >
+        <HugeiconsIcon
+          icon={ChevronRightStandardIcon}
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform",
+            open && "rotate-90",
+          )}
+        />
+        <HugeiconsIcon
+          icon={open ? FolderOpenIcon : Folder02Icon}
+          strokeWidth={1.75}
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {loading && <Spinner className="size-3 text-muted-foreground" />}
+      </button>
+      <RowActions
+        path={path}
+        file={false}
+        onCopy={onCopy}
+        onAdd={onAdd}
+      />
+    </div>
+  );
+});
+
+const TreeFileRow = memo(function TreeFileRow({
+  path,
+  name,
+  size,
+  hidden,
+  depth,
+  mark,
+  onCopy,
+  onAdd,
+  onOpen,
+}: {
+  path: string;
+  name: string;
+  size?: number | null;
+  hidden: boolean;
+  depth: number;
+  mark?: "A" | "M";
+  onCopy: (path: string) => void;
+  onAdd: (path: string) => void;
+  onOpen?: (path: string) => void;
+}): ReactElement {
+  return (
+    <div className={ROW_CLASS}>
+      <FileBody
+        path={path}
+        onOpen={onOpen}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 py-1.5 pe-3 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]",
+          hidden && "text-muted-foreground",
+        )}
+        style={indentOf(depth)}
+      >
+        <span className="size-3.5 shrink-0" />
+        <FileIcon path={path} />
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        <ChatMark mark={mark} />
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden">
+          {size == null ? "" : formatBytes(size)}
+        </span>
+      </FileBody>
+      <RowActions
+        path={path}
+        file={true}
+        onCopy={onCopy}
+        onAdd={onAdd}
+      />
+    </div>
+  );
+});
 
 type PanelProps = {
   projectId: string;
@@ -421,10 +537,15 @@ function ProjectFiles({
     };
   }, []);
 
+  const repo = changes.status === "ready" && changes.data.repo;
+  const changeCount = repo ? changes.data.changes.length : 0;
+  const view = repo && mode === "changes" ? "changes" : "all";
+
   const trimmed = query.trim();
+  const folderQuery = view === "all" ? trimmed : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: searchNonce is the refetch trigger for Refresh and Retry.
   useEffect(() => {
-    if (!trimmed) {
+    if (!folderQuery) {
       setSearch(null);
       return;
     }
@@ -434,11 +555,11 @@ function ProjectFiles({
     );
     const timer = window.setTimeout(() => {
       const find = showHidden ? searchAllProjectFiles : searchProjectFiles;
-      find(projectId, trimmed, controller.signal).then(
+      find(projectId, folderQuery, controller.signal).then(
         (data) => {
           if (controller.signal.aborted) return;
           setSearch({ status: "ready", data });
-          setFoundFor(trimmed);
+          setFoundFor(folderQuery);
         },
         (error) => {
           if (!controller.signal.aborted) {
@@ -451,7 +572,7 @@ function ProjectFiles({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [projectId, trimmed, searchNonce, showHidden]);
+  }, [projectId, folderQuery, searchNonce, showHidden]);
 
   const refresh = useCallback(() => {
     for (const controller of dirControllers.current.values()) {
@@ -515,6 +636,17 @@ function ProjectFiles({
     [projectId, t],
   );
 
+  const opens = useRef({ onOpenFile, onOpenChange });
+  useLayoutEffect(() => {
+    opens.current = { onOpenFile, onOpenChange };
+  });
+  const openFile = useCallback((path: string) => opens.current.onOpenFile?.(path), []);
+  const openChange = useCallback((path: string, status?: ProjectChangeStatus) => {
+    const { onOpenChange: change, onOpenFile: file } = opens.current;
+    if (change && status) change(path, status);
+    else file?.(path);
+  }, []);
+
   const list = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const navigateRows = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -548,12 +680,8 @@ function ProjectFiles({
   const rows = useMemo(() => flattenFileTree(dirs, open), [dirs, open]);
   const rootState = dirs[""];
   const rootListing = rootState?.status === "ready" ? rootState.listing : null;
-  const repo = changes.status === "ready" && changes.data.repo;
-  const changeCount = repo ? changes.data.changes.length : 0;
-  const view = repo && mode === "changes" ? "changes" : "all";
-
   let body: ReactNode;
-  if (trimmed) {
+  if (folderQuery) {
     if (!search || search.status === "loading") {
       body = (
         <StatusRow>
@@ -581,7 +709,7 @@ function ProjectFiles({
                 mark={changedByChat?.get(result.path)}
                 onCopy={copyPath}
                 onAdd={addToChat}
-                onOpen={onOpenFile}
+                onOpen={onOpenFile && openFile}
               />
             ))
           )}
@@ -592,33 +720,32 @@ function ProjectFiles({
       );
     }
   } else if (view === "changes" && changes.status === "ready") {
-    const list = changes.data.changes;
+    const list = filterProjectChanges(changes.data.changes, trimmed);
     body = (
       <>
         {list.length === 0 ? (
-          <StatusRow>{t("chatExtras.edits.noChanges")}</StatusRow>
+          <StatusRow>
+            {t(trimmed ? "chatExtras.edits.noMatch" : "chatExtras.edits.noChanges")}
+          </StatusRow>
         ) : (
           list.map((change) => (
             <FlatFileRow
               key={`${change.status}:${change.path}`}
               path={change.path}
-              leading={<ChangeStatusLabel status={change.status} />}
-              mark={changedByChat?.get(change.path)}
+              status={change.status}
               onCopy={copyPath}
               onAdd={addToChat}
               onOpen={
-                onOpenChange
-                  ? (path) => onOpenChange(path, change.status)
-                  : change.status === "deleted"
-                    ? undefined
-                    : onOpenFile
+                onOpenChange || (change.status !== "deleted" && onOpenFile)
+                  ? openChange
+                  : undefined
               }
             />
           ))
         )}
         {changes.data.truncated && (
           <StatusRow>
-            {t("chatExtras.projectFiles.firstChanges", { count: list.length })}
+            {t("chatExtras.projectFiles.firstChanges", { count: changeCount })}
           </StatusRow>
         )}
       </>
@@ -657,75 +784,32 @@ function ProjectFiles({
         );
       }
       const { entry, path, depth } = row;
-      const indent = {
-        paddingLeft: `calc((${depth} * 1rem + 0.75rem) * var(--ui-space-scale, 1))`,
-      };
-      if (entry.kind === "dir") {
-        const loading =
-          row.open && dirStateAt(dirs, path)?.status === "loading";
-        return (
-          <div key={key} className={ROW_CLASS}>
-            <button
-              type="button"
-              data-project-row={path}
-              aria-expanded={row.open}
-              onClick={() => toggleDir(path)}
-              className={cn(
-                "peer flex min-w-0 flex-1 self-stretch items-center gap-2.5 rounded-full py-1.5 pe-3 [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))] text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                entry.hidden && "text-muted-foreground",
-              )}
-              style={indent}
-            >
-              <HugeiconsIcon
-                icon={ChevronRightStandardIcon}
-                className={cn(
-                  "size-3.5 shrink-0 text-muted-foreground/70 transition-transform",
-                  row.open && "rotate-90",
-                )}
-              />
-              <HugeiconsIcon
-                icon={row.open ? FolderOpenIcon : Folder02Icon}
-                strokeWidth={1.75}
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-              {loading && <Spinner className="size-3 text-muted-foreground" />}
-            </button>
-            <RowActions
-              path={path}
-              file={false}
-              onCopy={copyPath}
-              onAdd={addToChat}
-            />
-          </div>
-        );
-      }
-      return (
-        <div key={key} className={ROW_CLASS}>
-          <FileBody
-            path={path}
-            onOpen={onOpenFile}
-            className={cn(
-              "flex min-w-0 flex-1 items-center gap-2.5 py-1.5 pe-3 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]",
-              entry.hidden && "text-muted-foreground",
-            )}
-            style={indent}
-          >
-            <span className="size-3.5 shrink-0" />
-            <FileIcon path={path} />
-            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-            <ChatMark mark={changedByChat?.get(path)} />
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden">
-              {entry.size == null ? "" : formatBytes(entry.size)}
-            </span>
-          </FileBody>
-          <RowActions
-            path={path}
-            file={true}
-            onCopy={copyPath}
-            onAdd={addToChat}
-          />
-        </div>
+      return entry.kind === "dir" ? (
+        <TreeDirRow
+          key={key}
+          path={path}
+          name={entry.name}
+          hidden={entry.hidden}
+          depth={depth}
+          open={row.open}
+          loading={row.open && dirStateAt(dirs, path)?.status === "loading"}
+          onToggle={toggleDir}
+          onCopy={copyPath}
+          onAdd={addToChat}
+        />
+      ) : (
+        <TreeFileRow
+          key={key}
+          path={path}
+          name={entry.name}
+          size={entry.size}
+          hidden={entry.hidden}
+          depth={depth}
+          mark={changedByChat?.get(path)}
+          onCopy={copyPath}
+          onAdd={addToChat}
+          onOpen={onOpenFile && openFile}
+        />
       );
     });
   }
@@ -761,8 +845,13 @@ function ProjectFiles({
                 event.preventDefault();
                 first?.focus();
               }
-              if (event.key === "Enter" && trimmed && foundFor === trimmed)
+              if (
+                event.key === "Enter" &&
+                trimmed &&
+                (view === "changes" || foundFor === trimmed)
+              ) {
                 first?.click();
+              }
             }}
             className="h-full min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground"
           />

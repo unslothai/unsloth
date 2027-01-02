@@ -15,6 +15,8 @@ from core.inference import diffusion_content as dc
 from core.inference import diffusion_families as df
 from hub.services.models import catalog_classification as cc
 
+from ._whole_model_files import gguf_header, write_whole
+
 _FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "sdxl_whole_pipeline_gguf_header.json").read_text(
         encoding = "utf-8"
@@ -31,29 +33,6 @@ _LEGACY = {
 }
 
 
-def _write_gguf(
-    path: Path,
-    shapes: dict,
-    arch: str | None = None,
-) -> Path:
-    """Like sd.cpp's convert, writes no metadata unless arch is given."""
-
-    def s(text):
-        b = text.encode()
-        return struct.pack("<Q", len(b)) + b
-
-    out = struct.pack("<IIQQ", 0x46554747, 3, len(shapes), 1 if arch else 0)
-    if arch:
-        out += s("general.architecture") + struct.pack("<I", 8) + s(arch)
-    for name, shape in shapes.items():
-        dims = list(reversed(shape))
-        out += s(name) + struct.pack("<I", len(dims)) + struct.pack(f"<{len(dims)}Q", *dims)
-        out += struct.pack("<IQ", 0, 0)
-    path.parent.mkdir(parents = True, exist_ok = True)
-    path.write_bytes(out)
-    return path
-
-
 def test_fixture_is_the_three_part_sd_cpp_layout():
     tops = {k.split(".", 1)[0] for k in _SHAPES}
     assert tops == {"model", "conditioner", "first_stage_model"}
@@ -61,7 +40,7 @@ def test_fixture_is_the_three_part_sd_cpp_layout():
 
 
 def test_whole_pipeline_gguf_is_an_sdxl_checkpoint(tmp_path):
-    path = _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    path = write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     info = dc.inspect_checkpoint(str(path))
     assert (info.role, info.family, info.page, info.whole_pipeline) == (
         "dit",
@@ -74,7 +53,7 @@ def test_whole_pipeline_gguf_is_an_sdxl_checkpoint(tmp_path):
 
 @pytest.mark.parametrize("shapes", [_UNET, _NO_VAE], ids = ["unet_only", "no_vae"])
 def test_partial_sdxl_gguf_is_not_a_whole_pipeline(tmp_path, shapes):
-    path = _write_gguf(tmp_path / "sdxl_unet-q8_0.gguf", shapes)
+    path = write_whole(tmp_path / "sdxl_unet-q8_0.gguf", shapes)
     info = dc.inspect_checkpoint(str(path))
     assert info.family == "sdxl" and not info.whole_pipeline
     assert dc.whole_pipeline_gguf_family(str(path)) is None
@@ -83,7 +62,7 @@ def test_partial_sdxl_gguf_is_not_a_whole_pipeline(tmp_path, shapes):
 def test_legacy_sd_cpp_text_encoder_layout_is_refused_up_front(tmp_path):
     from core.inference.diffusion import get_diffusion_backend
 
-    path = _write_gguf(tmp_path / "stable-diffusion-xl-base-1.0-Q4_0.gguf", _LEGACY)
+    path = write_whole(tmp_path / "stable-diffusion-xl-base-1.0-Q4_0.gguf", _LEGACY)
     assert dc.whole_pipeline_gguf_family(str(path)) is None
     with pytest.raises(ValueError, match = "also carries the text encoders and VAE"):
         get_diffusion_backend().validate_load_request(
@@ -101,28 +80,28 @@ def test_whole_pipeline_safetensors_still_reports_its_layout(tmp_path):
 
 
 def test_whole_pipeline_gguf_lists_on_the_images_page(tmp_path):
-    path = _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    path = write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     assert cc._gguf_file_task(path, ()) == "text-to-image"
 
 
 def test_denoiser_only_sdxl_gguf_keeps_its_old_classification(tmp_path):
-    path = _write_gguf(tmp_path / "sdxl_unet-q8_0.gguf", _UNET)
+    path = write_whole(tmp_path / "sdxl_unet-q8_0.gguf", _UNET)
     assert cc._gguf_file_task(path, ()) == cc._arch_to_task(None, name_hints = ())
 
 
 def test_llm_gguf_classification_is_unchanged(tmp_path):
-    path = _write_gguf(
+    path = write_whole(
         tmp_path / "Qwen3-0.6B-Q8_0.gguf", {"token_embd.weight": [151936, 1024]}, "qwen3"
     )
     assert cc._gguf_file_task(path, ()) == "text-generation"
-    other = _write_gguf(tmp_path / "mystery.gguf", {"blk.0.attn_q.weight": [8, 8]})
+    other = write_whole(tmp_path / "mystery.gguf", {"blk.0.attn_q.weight": [8, 8]})
     assert cc._gguf_file_task(other, ()) == cc._arch_to_task(None, name_hints = ())
 
 
 def test_validation_accepts_a_whole_pipeline_gguf(tmp_path):
     from core.inference.diffusion import get_diffusion_backend
 
-    _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     fam = get_diffusion_backend().validate_load_request(
         str(tmp_path), gguf_filename = "RealVisXL_V4.0-q8_0.gguf", model_kind = "gguf"
     )
@@ -133,7 +112,7 @@ def test_comfy_checkpoints_layout_validates_too(tmp_path):
     from core.inference.diffusion import get_diffusion_backend
 
     folder = tmp_path / "ComfyUI" / "models" / "checkpoints"
-    _write_gguf(folder / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    write_whole(folder / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     fam = get_diffusion_backend().validate_load_request(
         str(folder), gguf_filename = "RealVisXL_V4.0-q8_0.gguf", model_kind = "gguf"
     )
@@ -143,7 +122,7 @@ def test_comfy_checkpoints_layout_validates_too(tmp_path):
 @pytest.mark.parametrize("shapes", [_UNET, _NO_VAE], ids = ["unet_only", "no_vae"])
 def test_validation_refuses_a_partial_sdxl_gguf_precisely(tmp_path, shapes):
     from core.inference.diffusion import get_diffusion_backend
-    _write_gguf(tmp_path / "sdxl_unet-q8_0.gguf", shapes)
+    write_whole(tmp_path / "sdxl_unet-q8_0.gguf", shapes)
     with pytest.raises(ValueError, match = "also carries the text encoders and VAE"):
         get_diffusion_backend().validate_load_request(
             str(tmp_path), gguf_filename = "sdxl_unet-q8_0.gguf", model_kind = "gguf"
@@ -184,7 +163,7 @@ def hub_cache(tmp_path, monkeypatch):
         repo_dir = root / ("models--" + repo_id.replace("/", "--"))
         (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
         (repo_dir / "refs" / "main").write_text(sha)
-        return _write_gguf(repo_dir / "snapshots" / sha / filename, shapes)
+        return write_whole(repo_dir / "snapshots" / sha / filename, shapes)
 
     return put
 
@@ -216,14 +195,14 @@ def test_hub_cached_partial_sdxl_gguf_is_still_refused(hub_cache, shapes):
 
 
 @pytest.fixture
-def hub_header(monkeypatch, hub_cache, tmp_path):
+def hub_header(monkeypatch, hub_cache):
     from core.inference import diffusion_compat
     from core.inference import diffusion_hub_evidence as evidence
 
     reads = []
 
     def serve(shapes: dict):
-        raw = _write_gguf(tmp_path / "remote.gguf", shapes).read_bytes()
+        raw = gguf_header(shapes)[0]
 
         def read(repo_id, filename, hf_token, **kw):
             reads.append((repo_id, filename, kw.get("max_bytes")))
@@ -386,7 +365,7 @@ def test_bundle_loader_redirects_only_its_own_file(monkeypatch):
 
 
 def test_family_detection_for_the_pick_is_sdxl(tmp_path):
-    _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     fam = df.detect_family_for_pick(str(tmp_path), "RealVisXL_V4.0-q8_0.gguf")
     assert fam is not None and fam.name == "sdxl"
 
@@ -396,7 +375,7 @@ def test_whole_pipeline_gguf_stages_only_the_base_config(tmp_path, monkeypatch):
 
     from core.inference.diffusion import DiffusionBackend
 
-    _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     names = [
         "model_index.json",
         "unet/config.json",
@@ -491,7 +470,7 @@ def test_status_reports_the_header_variant_recipe(tmp_path):
     assert (got["steps"], got["guidance"]) != df.default_generation_params(
         "black-forest-labs/FLUX.1-schnell"
     )
-    _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     got = _generation_defaults_for(
         str(tmp_path), "RealVisXL_V4.0-q8_0.gguf", "stabilityai/stable-diffusion-xl-base-1.0"
     )
@@ -501,7 +480,7 @@ def test_status_reports_the_header_variant_recipe(tmp_path):
 def test_lora_on_a_whole_pipeline_gguf_is_refused_before_the_load(tmp_path):
     from core.inference.diffusion import get_diffusion_backend
 
-    _write_gguf(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
+    write_whole(tmp_path / "RealVisXL_V4.0-q8_0.gguf", _SHAPES)
     backend = get_diffusion_backend()
     with pytest.raises(ValueError, match = "LoRA is not available on a whole-pipeline GGUF"):
         backend.begin_load(

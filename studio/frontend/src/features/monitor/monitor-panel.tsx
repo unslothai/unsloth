@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { useNavigate } from "@tanstack/react-router";
@@ -9,7 +10,6 @@ import { type ReactElement, useEffect, useRef, useState } from "react";
 import { HiddenCardsHint, MonitorGrid } from "./monitor-grid";
 import { IconButton, Segmented, useMonitorCards } from "./monitor-page";
 import { LiveDot, MONITOR_ROOT } from "./monitor-parts";
-import { PlayIcon } from "./play-icon";
 
 export function MonitorPanel({ active }: { active: boolean }): ReactElement {
   const navigate = useNavigate();
@@ -25,7 +25,8 @@ export function MonitorPanel({ active }: { active: boolean }): ReactElement {
   }, []);
   const { widgets, status, stale, windowMs, windowOptions, setWindowMs } = useMonitorCards(
     "overview",
-    paused || !active || !onScreen,
+    paused,
+    !active || !onScreen,
   );
   const shownStatus = paused || (active && onScreen) ? status : null;
   const openPage = () => void navigate({ to: "/monitor" });
@@ -40,7 +41,7 @@ export function MonitorPanel({ active }: { active: boolean }): ReactElement {
             </>
           ) : null}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Segmented legend="Time window" value={windowMs} options={windowOptions} onChange={setWindowMs} />
           <IconButton
             label={paused ? "Resume" : "Pause"}

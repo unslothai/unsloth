@@ -66,6 +66,7 @@ function settledPickerFit(
     deviceGb,
     device: ramGb > 0 ? ("GPU + RAM" as const) : ("GPU" as const),
     status,
+    ramGb: status === "offload" && !fit.fits ? measuredRamGb : undefined,
   };
 }
 

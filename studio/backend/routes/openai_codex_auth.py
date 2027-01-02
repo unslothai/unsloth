@@ -8,13 +8,15 @@ from typing import Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import authenticated_via_api_key, get_current_credential
 from core.inference import openai_codex_auth as codex_auth
 from core.inference import openai_codex_client as codex_client
 from routes.provider_credentials import current_credential_write, require_ui_session
 from storage import providers_db
+from utils.encryption_support import EncryptionUnavailable
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 logger = structlog.get_logger(__name__)
@@ -42,6 +44,8 @@ def _provider(provider_id: str) -> dict:
 def _safe_error(exc: Exception) -> HTTPException:
     if isinstance(exc, codex_auth.CodexAuthError):
         return HTTPException(status_code = 400, detail = str(exc))
+    if isinstance(exc, EncryptionUnavailable):
+        return HTTPException(status_code = 503, detail = str(exc))
     return HTTPException(status_code = 502, detail = "ChatGPT authorization failed. Please retry.")
 
 

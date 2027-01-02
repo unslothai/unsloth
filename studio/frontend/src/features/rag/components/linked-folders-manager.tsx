@@ -152,10 +152,12 @@ function FolderReport({ folder }: { folder: LinkedFolder }) {
 export function LinkedFoldersManager({
   scope,
   compact = false,
+  className,
   onSourcesChanged,
 }: {
   scope?: LinkedFolderScope;
   compact?: boolean;
+  className?: string;
   onSourcesChanged?: () => void;
 }) {
   const manager = useLinkedFolders(scope, onSourcesChanged);
@@ -294,8 +296,12 @@ export function LinkedFoldersManager({
     </AlertDialog>
   );
 
+  if (scope && !isTauri && !canLink && manager.folders.length === 0) return null;
+
   return (
-    <section className={cn("flex min-w-0 flex-col gap-3", compact && "gap-2")}>
+    <section
+      className={cn("flex min-w-0 flex-col gap-3", compact && "gap-2", className)}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-sm font-medium text-foreground">
@@ -307,7 +313,7 @@ export function LinkedFoldersManager({
               : `${sourceFolderUnavailableMessage(isTauri)} Existing source folders continue to sync.`}
           </p>
         </div>
-        {scope ? (
+        {scope && (canLink || isTauri) ? (
           <Button
             type="button"
             size="sm"

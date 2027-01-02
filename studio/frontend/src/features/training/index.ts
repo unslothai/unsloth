@@ -26,9 +26,15 @@ export {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  showsAudioLoraSwitch,
+  showsImageLoraSwitches,
   trainingTakesContextLength,
 } from "./lib/training-methods";
-export { readsOwnColumns } from "./lib/fresh-dataset-check";
+export { datasetCheckWarning, readsOwnColumns } from "./lib/fresh-dataset-check";
+export {
+  datasetFormatLabel,
+  datasetReadyDetail,
+} from "./lib/dataset-format-label";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
 export { parseRlHistory } from "./lib/training-sse-stream";
 export {
@@ -47,6 +53,8 @@ export {
 export { useMaxStepsEpochsToggle } from "./hooks/use-max-steps-epochs-toggle";
 export { useDrafterCapability } from "./hooks/use-drafter-capability";
 export { drafterEligible } from "./lib/drafter-config";
+export { shownWarmupSteps } from "./lib/embedding-warmup";
+export { evalStepsForField, evalStepsFromField } from "./lib/eval-steps-field";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {
@@ -54,6 +62,8 @@ export {
   DatasetFormatError,
   aiAssistMapping,
   checkDatasetFormat,
+  findTrainingDataset,
+  linkTrainingDataset,
   uploadNativeTrainingDataset,
   uploadTrainingDataset,
 } from "./api/datasets-api";
@@ -93,6 +103,7 @@ export type {
   TrainingRunDeleteResponse,
 } from "./types/history";
 export {
+  listNewestTrainingRuns,
   listTrainingRuns,
   getTrainingRun,
   deleteTrainingRun,
@@ -145,6 +156,7 @@ export {
   classifyNativeTrainingDatasetDrop,
   isTrainingDatasetUploadPath,
   nativeDropPositionHitsBounds,
+  nativePathFilename,
 } from "./lib/native-dataset-drop";
 export {
   isTrainableModelFormat,

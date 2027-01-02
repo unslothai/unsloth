@@ -3,38 +3,6 @@
 
 // No app imports, for the node test runner.
 
-export const WAVEFORM_BARS = 240;
-
-export function computePeaks(
-  channels: readonly Float32Array[],
-  bars: number = WAVEFORM_BARS,
-): number[] {
-  const count = Math.max(1, Math.floor(bars));
-  const length = channels.reduce(
-    (longest, channel) => Math.max(longest, channel.length),
-    0,
-  );
-  const peaks = new Array<number>(count).fill(0);
-  if (length === 0) return peaks;
-  for (let bar = 0; bar < count; bar += 1) {
-    const start = Math.floor((bar * length) / count);
-    const end = Math.max(start + 1, Math.floor(((bar + 1) * length) / count));
-    let peak = 0;
-    for (const channel of channels) {
-      const stop = Math.min(end, channel.length);
-      for (let index = start; index < stop; index += 1) {
-        const value = Math.abs(channel[index]);
-        if (value > peak) peak = value;
-      }
-    }
-    peaks[bar] = Number.isFinite(peak) ? peak : 0;
-  }
-  const loudest = Math.max(...peaks);
-  // Below about -60 dBFS everywhere is treated as silence.
-  if (loudest < 0.001) return peaks.map(() => 0);
-  return peaks.map((peak) => Math.min(1, peak / loudest));
-}
-
 export function resamplePeaks(
   peaks: readonly number[],
   count: number,

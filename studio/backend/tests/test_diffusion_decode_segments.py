@@ -67,6 +67,7 @@ def fresh(monkeypatch):
     monkeypatch.setattr(D, "_usable", None)
     monkeypatch.setattr(D, "_depth", 0)
     monkeypatch.setattr(D, "_platform_ok", lambda: True)
+    monkeypatch.setattr(D, "_vmm_refused", lambda torch: False)
     for name in D._ALLOC_CONF_VARS + (D.DECODE_EXPANDABLE_ENV,):
         monkeypatch.delenv(name, raising = False)
 
@@ -247,6 +248,77 @@ def test_refused_setting_disables_for_the_process(fresh):
     with D.expandable_decode(vae, _cuda_z()):
         ran.append(1)
     assert ran == [1] and D._usable is False
+
+
+class _Driver:
+    """Answers ``code`` to ``failing``, on ``card`` and (``exportable``) for shareable handles only."""
+
+    MADE = {
+        "cuMemAddressFree": "cuMemAddressReserve",
+        "cuMemRelease": "cuMemCreate",
+        "cuMemUnmap": "cuMemMap",
+    }
+
+    def __init__(
+        self,
+        failing = "",
+        code = 801,
+        card = 0,
+        exportable = False,
+    ):
+        self.failing, self.code, self.card, self.exportable = failing, code, card, exportable
+        self.at, self.live = 0, []
+
+    def __getattr__(self, name):
+        def call(*args):
+            if name == "cuMemCreate":
+                prop = args[2]._obj
+                self.at = prop.location.id
+                refuse = not self.exportable or prop.requestedHandleTypes == 1
+            else:
+                refuse = True
+            if name in self.MADE:
+                self.live.remove(self.MADE[name])
+            elif name == self.failing and self.at == self.card and refuse:
+                return self.code
+            elif name in self.MADE.values():
+                self.live.append(name)
+            return 0
+
+        return call
+
+
+@pytest.mark.parametrize(
+    "driver, engages",
+    [
+        (dict(), True),
+        (dict(failing = "cuMemAddressReserve"), False),
+        (dict(failing = "cuMemCreate"), False),
+        (dict(failing = "cuMemCreate", exportable = True), False),
+        (dict(failing = "cuMemMap"), False),
+        (dict(failing = "cuMemSetAccess"), False),
+        (dict(failing = "cuMemCreate", card = 1), False),
+        (dict(failing = "cuMemCreate", code = 2), True),
+        (dict(failing = "cuMemAddressReserve", code = 3), True),
+    ],
+)
+def test_vgpu_driver_that_refuses_virtual_memory_never_engages(monkeypatch, driver, engages):
+    from core.inference import diffusion_stable_arena as A
+
+    lib = _Driver(**driver)
+    monkeypatch.setattr(A, "_driver", lambda: lib)
+    monkeypatch.setattr(D, "_usable", None)
+    monkeypatch.setattr(D, "_depth", 0)
+    monkeypatch.setattr(D, "_platform_ok", lambda: True)
+    for name in D._ALLOC_CONF_VARS + (D.DECODE_EXPANDABLE_ENV,):
+        monkeypatch.delenv(name, raising = False)
+    fake = _FakeTorch()
+    fake.cuda.device_count = lambda: 2
+    monkeypatch.setattr(D, "_torch", lambda: fake)
+    _decode(_vae(), fake)
+    assert bool(fake.calls) is engages
+    assert D._usable is engages
+    assert lib.live == []
 
 
 def test_platform_gate(monkeypatch):

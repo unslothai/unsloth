@@ -570,6 +570,7 @@ def test_tiny_qwen_image_21_pipeline_renders_the_same_with_release(snapshot_root
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/pagemap"), reason = "Linux only")
+@pytest.mark.usefixtures("readable_pagemap")
 def test_pages_that_this_process_holds_skip_the_ring(tmp_path, monkeypatch):
     from core.inference import diffusion_fast_load as fast
     from safetensors import safe_open

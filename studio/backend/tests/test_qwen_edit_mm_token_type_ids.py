@@ -130,11 +130,14 @@ def test_loader_installs_it():
     source = (
         Path(__file__).resolve().parents[1] / "core" / "inference" / "diffusion.py"
     ).read_text(encoding = "utf-8")
-    calls = [
-        node
-        for node in ast.walk(ast.parse(source))
+    callers = [
+        function.name
+        for function in ast.walk(ast.parse(source))
+        if isinstance(function, ast.FunctionDef)
+        for node in ast.walk(function)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id == "forward_mm_token_type_ids"
     ]
-    assert len(calls) == 1
+    # The workflow pipelines need it too: they share the loader's prompt cache entries.
+    assert sorted(callers) == ["_controlnet_pipe", "_workflow_pipe", "load_pipeline"]

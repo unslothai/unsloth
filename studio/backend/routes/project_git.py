@@ -9,12 +9,13 @@ from contextlib import contextmanager
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject
 from core import github_sign_in, project_files, project_git, project_pulls
 from loggers import get_logger
 from utils.account_context import is_owner_context, via_api_key_context
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 router = APIRouter(prefix = "/projects/{project_id}/git", dependencies = [Depends(get_current_subject)])

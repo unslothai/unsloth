@@ -3,8 +3,6 @@
 
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { modelIdsMatch, publicModelId } from "@/features/hub/lib/model-identity";
-import { splitQuantSuffix } from "@/features/model-picker/model-config/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { useNpuDisplayNames } from "@/features/npu/use-npu-display-name";
 import type {
@@ -58,6 +56,7 @@ import {
   PANEL_TOP_MARGIN,
   placeFloatingPanel,
 } from "./panel-placement";
+import { servedModelNames } from "./served-models";
 import { computeStats } from "./use-api-monitor";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
@@ -67,7 +66,6 @@ const MIN_PANEL_WIDTH = 280;
 const MIN_PANEL_HEIGHT = 200;
 const IDLE_POLL_MS = 5000;
 const VISIBLE_ENTRIES = 4;
-const REARM_QUIET_MS = 60_000;
 
 const API_INFERENCE_PREFIX_RE = /^\/api\/inference/;
 const V1_PREFIX_RE = /^\/v1\//;
@@ -146,7 +144,7 @@ function StatCell({
 }
 
 export function ApiMonitorOverlay(): ReactElement | null {
-  const { isOpen, suppressed, autoOpen, open, close, setAutoOpen } =
+  const { isOpen, autoOpen, open, openForTraffic, close, setAutoOpen } =
     useApiMonitorOverlayStore();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const onFullPage = pathname === "/api-monitor";
@@ -165,7 +163,6 @@ export function ApiMonitorOverlay(): ReactElement | null {
   );
 
   const watchRef = useRef<ApiMonitorWatch>(createWatch(0));
-  const lastNewEntryAtRef = useRef(0);
 
   useEffect(() => {
     if (onFullPage || (!autoOpen && !isOpen)) {
@@ -235,26 +232,10 @@ export function ApiMonitorOverlay(): ReactElement | null {
     if (data == null) {
       return;
     }
-    const hasNewTraffic = observeResponse(
-      watchRef.current,
-      data,
-      performance.now(),
-    );
-    if (!hasNewTraffic) {
-      return;
+    if (observeResponse(watchRef.current, data, performance.now())) {
+      openForTraffic();
     }
-    const now = Date.now();
-    const quietFor = now - lastNewEntryAtRef.current;
-    lastNewEntryAtRef.current = now;
-    if (!autoOpen || isOpen) {
-      return;
-    }
-    // A dismissal holds until the API goes quiet.
-    if (suppressed && quietFor < REARM_QUIET_MS) {
-      return;
-    }
-    open();
-  }, [data, autoOpen, suppressed, isOpen, open]);
+  }, [data, openForTraffic]);
 
   useEffect(() => {
     if (onFullPage) {
@@ -307,29 +288,10 @@ function ApiMonitorPanel({
   const stats = useMemo(() => computeStats(entries), [entries]);
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
-  const servedNames = useMemo(() => {
-    const active = data?.active_model;
-    const activeId = active ? (splitQuantSuffix(active)?.[0] ?? active) : null;
-    const names = loadedModels
-      // /status can list a local primary by path or file name; `active` already names it.
-      .filter(
-        (model) =>
-          !(
-            activeId &&
-            publicModelId(model.id) !== model.id.trim() &&
-            modelIdsMatch(publicModelId(model.checkpoint ?? model.id), activeId) &&
-            modelIdsMatch(model.checkpoint ?? model.id, residentCheckpoint)
-          ),
-      )
-      .map((model) =>
-        model.quant && !model.id.includes(":")
-          ? `${model.id}:${model.quant}`
-          : model.id,
-      );
-    if (!active) return names;
-    const key = active.toLowerCase();
-    return [active, ...names.filter((name) => name.toLowerCase() !== key)];
-  }, [loadedModels, residentCheckpoint, data?.active_model]);
+  const servedNames = useMemo(
+    () => servedModelNames(data, loadedModels, residentCheckpoint),
+    [data, loadedModels, residentCheckpoint],
+  );
   const serverStatus =
     SERVER_STATUS[
       data?.status === "idle" && servedNames.length > 0

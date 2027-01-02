@@ -65,6 +65,7 @@ interface BackendLoraDefaults {
   finetune_language_layers?: boolean;
   finetune_attention_modules?: boolean;
   finetune_mlp_modules?: boolean;
+  finetune_audio_layers?: boolean | null;
 }
 
 interface BackendLoggingDefaults {
@@ -99,6 +100,7 @@ export interface ModelConfigResponse {
   decision_layout?: DecisionLayout | null;
   is_audio: boolean;
   // False means tokenizer_config.json was unreadable: is_audio unknown.
+  audio_type?: string | null;
   audio_type_known?: boolean;
   is_lora: boolean;
   base_model?: string | null;

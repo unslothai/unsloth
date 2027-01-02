@@ -18,6 +18,7 @@ from core.inference import diffusion_int8_fused as int8_fused  # noqa: E402
 from core.inference import diffusion_int8_gemm as gemm  # noqa: E402
 from core.inference import diffusion_int8_lora_columns as cols  # noqa: E402
 from core.inference import diffusion_lora_addmm as addmm  # noqa: E402
+from core.inference.diffusion_multigpu import _mirror_scales  # noqa: E402
 
 BF = torch.bfloat16
 K = 512
@@ -383,7 +384,8 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
 
 @pytest.mark.parametrize("size, split", [(0.002, 1), (0.006, 2), (0.012, None)])
 def test_a_lora_at_a_high_strength_is_split_as_a_load_at_that_strength(monkeypatch, size, split):
-    m, x = _attn(size = 0.01), _x()
+    # 0.013: two copies with room to spare; the random factors differ between torch versions
+    m, x = _attn(size = 0.013), _x()
     linears, fresh = tuple(getattr(m, t) for t in QKV), _attn(size = size)
     set_strength = _pinned(m, monkeypatch)
     with torch.no_grad():
@@ -700,8 +702,35 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         )
         assert cols.rebuild_replica(m, replica) == 3
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
-        assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
+        before = cols.forward(replica.to_q, x)
+        assert torch.equal(before, cols.forward(m.to_q, x))
+        for t in QKV:
+            getattr(m, t).scaling["style"].fill_(0.3)
+            assert not _mirror_scales(getattr(replica, t).scaling, getattr(m, t).scaling)
+        after = cols.forward(replica.to_q, x)
+        assert torch.equal(after, cols.forward(m.to_q, x)) and not torch.equal(after, before)
     assert cols.rebuild_replica(_attn(), _attn()) == 0
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+def test_a_copy_without_memory_for_its_columns_still_adds_the_lora(monkeypatch, failing):
+    m, replica, x = _attn(), _attn(), _x()
+    real, calls = cols._factors, []
+
+    def full(*args, **kw):
+        calls.append(1)
+        if len(calls) == failing:
+            raise torch.OutOfMemoryError("no memory")
+        return real(*args, **kw)
+
+    with torch.no_grad():
+        cols.install(m)
+        monkeypatch.setattr(cols, "_factors", full)
+        cols.rebuild_replica(m, replica)
+        assert len(calls) == failing
+        layers = [getattr(replica, t) for t in QKV]
+        assert _err([layer(x) for layer in layers], _exact(m, x, ("style",))) < 0.003
+        assert all(cols.REC not in layer.__dict__ for layer in layers)
 
 
 def _size_for(strength):
@@ -878,3 +907,62 @@ def test_an_eager_load_keeps_its_bit_identical_routes():
         gemm.lora_base(getattr(m, t)).__dict__[gemm._EXACT] = True
     with torch.no_grad():
         assert cols.install(m) == 0
+
+
+@pytest.mark.parametrize("raised", [1.5, 2.0])
+def test_a_raised_strength_reaches_the_columns_on_the_second_card(monkeypatch, raised):
+    from core.inference import diffusion_multigpu as mg
+
+    m, replica = _attn(), _attn()
+    set_strength, x = _pinned(m, monkeypatch), _close_rows(m, 0.45)
+    pipe = types.SimpleNamespace()
+    router = types.SimpleNamespace(
+        replica = replica,
+        module_ref = lambda: m,
+        fingerprint = None,
+        warm_primary = {1},
+        warm_replica = {1},
+        stats = {},
+    )
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", types.SimpleNamespace(get = lambda _pipe: router))
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.rebuild_replica(m, replica) == 3
+        its = replica.to_q.__dict__[cols.REC]
+        for strength in (raised, 0.3, raised):
+            assert set_strength(strength)
+            assert mg.mirror_cfg_replica_adapter_scales(pipe)
+            assert replica.to_q.__dict__[cols.REC] is its
+            assert all(map(torch.equal, its.wide, m.to_q.__dict__[cols.REC].wide))
+            for t in QKV:
+                assert torch.equal(
+                    cols.forward(getattr(replica, t), x), cols.forward(getattr(m, t), x)
+                )
+    assert router.warm_replica == {1}
+
+
+@pytest.mark.parametrize("rank, targets", [(16, QKV), (6, QKV), (16, ("to_k",))])
+def test_another_lora_reaches_the_columns_on_the_second_card(rank, targets):
+    from core.inference import diffusion_lora_slot as slot
+    m, replica, other, x = _attn(), _attn(), _attn(rank = rank, own = {"style": (rank, targets)}), _x()
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.rebuild_replica(m, replica) == 3
+        its = replica.to_q.__dict__[cols.REC]
+        held = [t.data_ptr() for t in (*its.args, its.scales, *its.wide)]
+        for t in targets:
+            torch.nn.init.normal_(getattr(other, t).lora_B["style"].weight, std = 0.002)
+        before = cols.forward(replica.to_k, x).clone()
+        new = _trade(m, other, rank, targets)
+        layers = {id(getattr(m, t)): getattr(m, t) for t in QKV}
+        rows = [(layers[key], a, b, (base, 1), n) for (key, _s), (a, b, base, n) in new.items()]
+        planned, weights = [("style", {"transformer": rows})], {"style": 1.0, "other": 1.0}
+        _put(m, new)
+        assert slot.write_copy(m, replica, planned, weights)
+        assert replica.to_q.__dict__[cols.REC] is its
+        assert held == [t.data_ptr() for t in (*its.args, its.scales, *its.wide)]
+        assert all(map(torch.equal, its.args, m.to_q.__dict__[cols.REC].args))
+        assert all(map(torch.equal, its.wide, m.to_q.__dict__[cols.REC].wide))
+        for t in QKV:
+            assert torch.equal(cols.forward(getattr(replica, t), x), cols.forward(getattr(m, t), x))
+        assert not torch.equal(before, cols.forward(replica.to_k, x))

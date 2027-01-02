@@ -4,13 +4,14 @@
 import { authFetch, getAuthToken } from "@/features/auth";
 import { accountTransitionPending } from "@/lib/account-transition";
 import { apiUrl } from "@/lib/api-base";
+import type { MediaSort } from "@/features/create/wall-sort";
 import {
   formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
 import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
-import type { AudioCatalogResponse } from "./audio-catalog-rows";
+import type { AudioCatalogResponse, AudioSearchResponse } from "./audio-catalog-rows";
 import type { ConnectionSpeechModel } from "./speak-connection-models";
 import {
   type AudioRunRequest,
@@ -18,6 +19,7 @@ import {
   type AudioVoiceCreateRequest,
   buildAudioRunBody,
   buildVoiceCreateBody,
+  sourceFileUrl,
   transcribeUrl,
 } from "./audio-run-request";
 
@@ -55,6 +57,9 @@ export interface GenerateAudioOptions {
   seed?: number;
   /** A GGUF audio model's own options; keys come from its status `audio_options` schema. */
   audio_options?: Record<string, boolean | number | string>;
+  take?: number;
+  group_id?: string;
+  part?: boolean;
   signal?: AbortSignal;
 }
 
@@ -88,14 +93,25 @@ export async function fetchAudioCatalog(): Promise<AudioCatalogResponse> {
   return parseJson<AudioCatalogResponse>(response);
 }
 
+export async function searchAudioModels(query: string): Promise<AudioSearchResponse> {
+  const response = await authFetch(
+    `/api/inference/audio/search?${new URLSearchParams({ q: query })}`,
+  );
+  return parseJson<AudioSearchResponse>(response);
+}
+
 // The speech model kept beside the chat model; null when it is the active one.
 let audioSlotModel: string | null = null;
 let audioSlotLabel: string | null = null;
+// The model the page shows. The server refuses a run when another window has loaded a different one.
+let audioModelShown: string | null = null;
 
 export function setAudioSlotModel(
   model: string | null,
   label: string | null = model,
+  shown: string | null = null,
 ): void {
+  audioModelShown = shown;
   audioSlotModel = model;
   audioSlotLabel = model ? label : null;
 }
@@ -112,12 +128,29 @@ function withAudioSlotModel<T extends object>(body: T): T {
   return audioSlotModel ? { ...body, model: audioSlotModel } : body;
 }
 
+function forShownModel(path: string): string {
+  return audioModelShown ? `${path}?expect_model=${encodeURIComponent(audioModelShown)}` : path;
+}
+
+let modelRefused: (() => void) | null = null;
+export function onAudioModelRefused(listener: () => void): () => void {
+  modelRefused = listener;
+  return () => {
+    if (modelRefused === listener) modelRefused = null;
+  };
+}
+
+function noteRefusal(reply: Response): Response {
+  if (reply.status === 409) modelRefused?.();
+  return reply;
+}
+
 export async function generateAudio(
   text: string,
   options: GenerateAudioOptions = {},
 ): Promise<GenerateAudioResponse> {
   const { signal, ...sampling } = options;
-  const response = await authFetch("/api/inference/audio/generate", {
+  const response = await authFetch(forShownModel("/api/inference/audio/generate"), {
     method: "POST",
     headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(
@@ -129,7 +162,7 @@ export async function generateAudio(
     ),
     signal,
   });
-  return parseJson<GenerateAudioResponse>(await readPaddedReply(response));
+  return parseJson<GenerateAudioResponse>(noteRefusal(await readPaddedReply(response)));
 }
 
 export interface AudioGalleryClip {
@@ -141,7 +174,6 @@ export interface AudioGalleryClip {
   sample_rate: number;
   duration_s: number;
   created_at: string;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
   /** Older servers omit it; read it through clipWorkflow. */
@@ -165,13 +197,11 @@ export interface AudioGalleryListResponse {
   has_more: boolean;
   next_before_mtime: number | null;
   next_before_id: string | null;
-  next_before_pin?: number | null;
 }
 
 export interface AudioGalleryCursor {
   mtime: number;
   id: string;
-  pin?: number | null;
 }
 
 export function audioGalleryCursor(
@@ -181,7 +211,6 @@ export function audioGalleryCursor(
     ? {
         mtime: page.next_before_mtime,
         id: page.next_before_id,
-        pin: page.next_before_pin ?? null,
       }
     : null;
 }
@@ -192,12 +221,8 @@ export async function listAudioGallery(
   before?: AudioGalleryCursor | null,
   archived = false,
 ): Promise<AudioGalleryListResponse> {
-  const pin =
-    before?.pin !== null && before?.pin !== undefined
-      ? `&before_pin=${encodeURIComponent(before.pin)}`
-      : "";
   const cursor = before
-    ? `&before_mtime=${encodeURIComponent(before.mtime)}&before_id=${encodeURIComponent(before.id)}${pin}`
+    ? `&before_mtime=${encodeURIComponent(before.mtime)}&before_id=${encodeURIComponent(before.id)}`
     : "";
   const response = await authFetch(
     `/api/inference/audio/gallery?offset=${offset}&limit=${limit}&archived=${archived}${cursor}`,
@@ -205,9 +230,20 @@ export async function listAudioGallery(
   return parseJson<AudioGalleryListResponse>(response);
 }
 
+export async function getAudioClip(
+  id: string,
+): Promise<AudioGalleryClip | null> {
+  const response = await authFetch(
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
+  );
+  return response.status === 404
+    ? null
+    : parseJson<AudioGalleryClip>(response);
+}
+
 export async function setAudioClipFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<AudioGalleryClip> {
   const response = await authFetch(
     `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
@@ -220,61 +256,13 @@ export async function setAudioClipFlags(
   return parseJson<AudioGalleryClip>(response);
 }
 
-export async function moveAudioClip(
-  id: string,
-  afterId: string | null,
-): Promise<AudioGalleryClip> {
+export async function deleteAudioClip(id: string, scope?: "archive"): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
   const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}/move`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ after_id: afterId }),
-    },
-  );
-  return parseJson<AudioGalleryClip>(response);
-}
-
-export async function addAudioClipToProject(
-  id: string,
-  projectId: string,
-): Promise<{ path: string; already: boolean }> {
-  const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}/project`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId }),
-    },
-  );
-  return parseJson<{ path: string; already: boolean }>(response);
-}
-
-export async function deleteAudioClip(id: string): Promise<void> {
-  const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}${query}`,
     { method: "DELETE" },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
-}
-
-export async function deleteAudioGroup(groupId: string): Promise<void> {
-  const response = await authFetch(
-    `/api/inference/audio/gallery/group/${encodeURIComponent(groupId)}`,
-    { method: "DELETE" },
-  );
-  if (!response.ok) throw new Error(await readFastApiError(response));
-}
-
-export async function clearAudioGallery(
-  workflow?: "speak" | "clone" | "edit" | "convert" | "music" | "separate",
-): Promise<number> {
-  const query = workflow ? `?workflow=${workflow}` : "";
-  const response = await authFetch(`/api/inference/audio/gallery${query}`, {
-    method: "DELETE",
-  });
-  const body = await parseJson<{ removed: number }>(response);
-  return body.removed;
 }
 
 export async function fetchAudioPeaks(
@@ -283,12 +271,6 @@ export async function fetchAudioPeaks(
 ): Promise<number[]> {
   const response = await authFetch(`${fileUrl}?peaks=true`, { signal });
   return (await parseJson<{ peaks: number[] }>(response)).peaks;
-}
-
-export async function fetchClipBlob(url: string): Promise<Blob> {
-  const response = await authFetch(url);
-  if (!response.ok) throw new Error(await readFastApiError(response));
-  return response.blob();
 }
 
 export function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
@@ -314,6 +296,8 @@ export async function fetchAudioSignedUrl(
 export async function listTranscripts(
   archived = false,
   before?: string | null,
+  search = "",
+  sort?: MediaSort,
 ): Promise<{
   transcripts: import("./transcript-stream").TranscriptRecord[];
   next_cursor: string | null;
@@ -323,6 +307,12 @@ export async function listTranscripts(
     limit: "50",
   });
   if (before) params.set("before", before);
+  // The server refuses more.
+  if (search) params.set("search", search.slice(0, 200));
+  if (sort) {
+    params.set("sort", sort.by);
+    params.set("ascending", String(sort.ascending));
+  }
   return parseJson(
     await authFetch(`/api/inference/audio/transcripts?${params}`),
   );
@@ -344,14 +334,28 @@ export async function archiveTranscript(
   );
 }
 
-export async function deleteTranscript(id?: string): Promise<void> {
+export async function deleteTranscript(
+  id: string,
+  { keepalive = false }: { keepalive?: boolean } = {},
+): Promise<void> {
   await parseJson(
     await authFetch(
-      `/api/inference/audio/transcripts${id ? `/${encodeURIComponent(id)}` : ""}`,
+      `/api/inference/audio/transcripts/${encodeURIComponent(id)}?archived_only=true`,
       {
         method: "DELETE",
+        keepalive,
       },
     ),
+  );
+}
+
+export async function deleteTranscripts(ids: readonly string[]): Promise<void> {
+  await parseJson(
+    await authFetch("/api/inference/audio/transcripts", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
   );
 }
 
@@ -472,18 +476,25 @@ export async function uploadAudioInput(
 }
 
 /** GET, not HEAD: FastAPI answers HEAD with 405. */
-export async function audioInputAlive(inputId: string): Promise<boolean> {
+export async function audioFileAlive(
+  url: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
   try {
-    const response = await authFetch(
-      `/api/inference/audio/inputs/${encodeURIComponent(inputId)}/file`,
-      { headers: { Range: "bytes=0-0" } },
-    );
+    const response = await authFetch(url, {
+      headers: { Range: "bytes=0-0" },
+      cache: "no-store",
+      signal,
+    });
     void response.body?.cancel().catch(() => undefined);
     return response.status !== 404;
   } catch {
     return true;
   }
 }
+
+export const audioInputAlive = (inputId: string): Promise<boolean> =>
+  audioFileAlive(sourceFileUrl({ kind: "input", id: inputId }));
 
 async function audioFileResponse(
   url: string,
@@ -521,6 +532,8 @@ interface TranscribeInputResponse {
   model: string;
 }
 
+export type AudioTranscriptionPurpose = "reference" | "convert" | "edit";
+
 export async function transcribeAudioInput(
   ref: AudioSourceRef,
   body: {
@@ -529,7 +542,7 @@ export async function transcribeAudioInput(
     device?: string;
     context_length?: number;
     language?: string;
-    purpose?: "reference" | "convert";
+    purpose?: AudioTranscriptionPurpose;
   },
   signal?: AbortSignal,
 ): Promise<TranscribeInputResponse> {
@@ -562,13 +575,13 @@ export async function runAudio(
   request: AudioRunRequest,
   signal?: AbortSignal,
 ): Promise<AudioRunResponse> {
-  const response = await authFetch("/api/inference/audio/run", {
+  const response = await authFetch(forShownModel("/api/inference/audio/run"), {
     method: "POST",
     headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
+  return parseAudioJson<AudioRunResponse>(noteRefusal(await readPaddedReply(response)));
 }
 
 export async function runSpeechOnConnection(
@@ -579,6 +592,8 @@ export async function runSpeechOnConnection(
     voice: string;
     instructions: string | null;
     speed: number;
+    take?: number;
+    group_id?: string;
   },
   signal?: AbortSignal,
 ): Promise<AudioRunResponse> {
@@ -593,6 +608,7 @@ export async function runSpeechOnConnection(
       voice: request.voice,
       speed: request.speed,
       ...(request.instructions ? { instructions: request.instructions } : {}),
+      ...(request.take ? { take: request.take, group_id: request.group_id } : {}),
     }),
     signal,
   });
@@ -633,6 +649,8 @@ export interface AudioVoice {
   sample_rate: number;
   created_at: string;
   url: string;
+  description?: string | null;
+  tags?: string[];
 }
 
 export async function listVoices(): Promise<AudioVoice[]> {
@@ -660,6 +678,8 @@ export async function updateVoice(
     name?: string;
     transcript?: string | null;
     language?: string | null;
+    description?: string | null;
+    tags?: string[];
   },
 ): Promise<AudioVoice> {
   return parseAudioJson<AudioVoice>(

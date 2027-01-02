@@ -480,12 +480,6 @@ _warn_bnb_no_rocm_binary() {
 _install_bnb_rocm() {
     _label="$1"
     _venv_py="$2"
-    if ! "$_venv_py" -m pip --version >/dev/null 2>&1; then
-        if ! run_maybe_quiet "$_venv_py" -m ensurepip --upgrade; then
-            run_maybe_quiet uv pip install --python "$_venv_py" pip || \
-                substep "[WARN] could not bootstrap pip; bitsandbytes install will likely fail" "$C_WARN"
-        fi
-    fi
     # A migrated venv keeps a bnb that meets the floor, except bnb's continuous-release_main (rebuilt per commit).
     _bnb_force=""
     if "$_venv_py" -I -c "
@@ -493,11 +487,11 @@ import sys
 from importlib.metadata import distribution
 sys.exit('/releases/download/continuous-release' not in (distribution('bitsandbytes').read_text('direct_url.json') or ''))
 " >/dev/null 2>&1; then
-        _bnb_force="--force-reinstall"
+        _bnb_force="--reinstall-package=bitsandbytes"
     fi
     substep "installing bitsandbytes for AMD ROCm ($_BNB_ROCM_PYPI_FALLBACK)..."
-    run_install_cmd "$_label" "$_venv_py" -m pip install \
-        $_bnb_force --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
+    run_install_cmd "$_label" uv pip install --python "$_venv_py" \
+        $_bnb_force --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
     _bnb_pypi_rc=$?
     _warn_bnb_no_rocm_binary
     return $_bnb_pypi_rc
@@ -1284,6 +1278,7 @@ _cleanup_install_temporaries() {
     [ -n "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" ] && rm -rf "$_UV_INSTALL_NAME_TOOL_SHIM_DIR" 2>/dev/null || true
     [ -n "${_UV_VENV_CAPTURE_DIR:-}" ] && rm -rf "$_UV_VENV_CAPTURE_DIR" 2>/dev/null || true
     [ -n "${_UNSLOTH_TORCH_OVERRIDES:-}" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES" 2>/dev/null || true
+    [ -n "${_STUDIO_PINS:-}" ] && rm -f "$_STUDIO_PINS" 2>/dev/null || true
     # The pinned uv path cleans up only on return; a Ctrl-C would leave staging files on PATH.
     [ -n "${_UIP_WORK:-}" ] && rm -rf "$_UIP_WORK" 2>/dev/null || true
     [ -n "${_UIP_STAGE:-}" ] && rm -f "$_UIP_STAGE" 2>/dev/null || true
@@ -1332,6 +1327,7 @@ _UV_OVERRIDE_TMPDIR=""
 _UV_INSTALL_NAME_TOOL_SHIM_DIR=""
 _UV_VENV_CAPTURE_DIR=""
 _UNSLOTH_TORCH_OVERRIDES=""
+_STUDIO_PINS=""
 _UIP_WORK=""
 _UIP_STAGE=""
 _UIP_STAGE2=""
@@ -2842,6 +2838,7 @@ print(f"{v.value // 1000}.{v.value % 1000 // 10}")
 
 _has_usable_nvidia_gpu() {
     _nv_smi_wedged=""
+    _nv_proc_only=""
     if _cvd_hides_nvidia; then
         return 1
     fi
@@ -2864,6 +2861,7 @@ _has_usable_nvidia_gpu() {
     fi
     if [ -d /proc/driver/nvidia/gpus ] && \
        [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ]; then
+        _nv_proc_only=1
         return 0
     fi
     _nvidia_library_inventory >/dev/null 2>&1 && return 0
@@ -4769,6 +4767,7 @@ _amd_prefer_discrete_gfx() {
 
 _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
+    _AMD_REFUSED_IGPU=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
     _AMD_REQUEST_TARGET_SOURCE=""
     _amd_visible_masks_select_no_gpu && return 1
@@ -4830,6 +4829,15 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
+    # CUDA_VISIBLE_DEVICES also masks HIP, but doesn't mean the user chose AMD.
+    if [ "${1:-}" = nvidia ] && _amd_gfx_is_shadowing_integrated "$_arwr_sel" && \
+       [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ] && \
+       { [ -z "${_nv_proc_only:-}" ] || _nvidia_library_inventory >/dev/null 2>&1; }; then
+        case "${_PREV_TORCH_VER:-}" in
+            *+rocm*|*+gfx*) ;;
+            *) _AMD_REFUSED_IGPU="$_arwr_sel"; return 1 ;;
+        esac
+    fi
     _AMD_REQUEST_TARGET_GFX="$_arwr_sel"
     _AMD_REQUEST_TARGET_SOURCE=probe
     return 0
@@ -4838,7 +4846,7 @@ _amd_request_has_a_wheel_route() {
 # Single answer to "does NVIDIA win" so index selection and reroutes agree (#10450).
 _nvidia_gpu_wins_over_amd() {
     _has_usable_nvidia_gpu || return 1
-    if _rocm_torch_explicitly_requested && _amd_request_has_a_wheel_route; then
+    if _rocm_torch_explicitly_requested && _amd_request_has_a_wheel_route nvidia; then
         return 1
     fi
     return 0
@@ -5708,6 +5716,7 @@ _rocm_bnb_compatible_generic_tag() {
 
 # Mirrors Get-TorchIndexUrl in install.ps1.
 get_torch_index_url() {
+    _AMD_REFUSED_IGPU=""
     _AMD_REQUEST_TARGET_GFX=""
     _AMD_REQUEST_TARGET_SOURCE=""
     _base="${UNSLOTH_PYTORCH_MIRROR:-https://download.pytorch.org/whl}"
@@ -5739,10 +5748,13 @@ get_torch_index_url() {
     fi
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
-       _amd_request_has_a_wheel_route; then
+       _amd_request_has_a_wheel_route nvidia; then
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
         echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
+    elif [ -n "${_AMD_REFUSED_IGPU:-}" ]; then
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_AMD_REFUSED_IGPU, so CUDA PyTorch stays for the NVIDIA GPU." >&2
+        echo "[INFO] Set HIP_VISIBLE_DEVICES to the AMD GPU to use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH=$_AMD_REFUSED_IGPU for the integrated one." >&2
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
         case "$(uname -m)" in
@@ -6171,7 +6183,7 @@ _pypi_unsloth_admits_torch() {
         esac
     fi
     _pua_out=$(_run_bounded --secs "$_pua_secs" "$VENV_DIR/bin/python" - "$@" 2>/dev/null <<'PY' || true
-import gzip, json, re, signal, sys, urllib.request
+import gzip, json, platform, re, signal, sys, urllib.request
 want, urls = sys.argv[1], sys.argv[2:]
 def rel(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) + (0,) * (3 - len(re.findall(r"\d+", v)[:3]))
@@ -6191,8 +6203,16 @@ def fetch(url):
     finally:
         signal.alarm(0)
     return json.loads(gzip.decompress(body) if packed else body)
+def here(req):
+    # Unsloth can name one torch range per platform. A term this does not know counts as true.
+    env = {"sys_platform": sys.platform, "platform_machine": platform.machine()}
+    def term(text):
+        m = re.fullmatch(r"\s*(sys_platform|platform_machine)\s*(==|!=)\s*[\"']([^\"']+)[\"']\s*", text)
+        return m is None or (env[m.group(1)] == m.group(3)) == (m.group(2) == "==")
+    marker = req.partition(";")[2]
+    return not marker.strip() or any(all(map(term, re.split(r"\s+and\s+", g))) for g in re.split(r"\s+or\s+", marker))
 def admits(reqs):
-    specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q]
+    specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q and here(q)]
     if len(specs) != 1:
         raise ValueError(specs)
     ops = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
@@ -6278,6 +6298,16 @@ _torch_spec_with_extra() {
 }
 
 _install_torch_default_index() {
+    # ROCm 7 torch has no metadata file on PyTorch's index, and the server often sends uv all 6 GB when it asks for a part:
+    # downloaded twice. --no-deps needs no metadata; the install below keeps this torch, or does it all if this failed.
+    if [ $# -eq 0 ]; then
+        case "${_torch_index_leaf:-}" in
+            rocm*)
+                _pinned_attempt "install PyTorch" uv pip install --python "$_VENV_PY" --no-deps \
+                    "$(_torch_spec_with_extra "$TORCH_CONSTRAINT")" --default-index "$TORCH_INDEX_URL" || true
+                ;;
+        esac
+    fi
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"
@@ -7937,6 +7967,17 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
         print(_p + '==' + version(_p))
     except PackageNotFoundError:
         pass
+# torch for ROCm and XPU brings triton under a name of its own; PyPI's would land over it and setup would swap it back.
+try:
+    import re
+    from importlib.metadata import requires
+    for _r in requires('torch') or ():
+        _n = re.match('[A-Za-z0-9._-]*', _r).group().lower()
+        if 'triton' in _n and _n != 'triton' and version(_n):
+            print('triton; sys_platform == \'never\'')
+            break
+except Exception:
+    pass
 " 2>/dev/null) || _torch_trio_pins=""
     _warn_torch_shadowed "$(printf '%s\n' "$_torch_trio_pins" | sed -n 's/^torch==//p' | head -n 1)"
     case "$_torch_trio_pins" in
@@ -7984,12 +8025,35 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
     esac
 }
 
+_write_studio_pins() {
+    _STUDIO_PINS=""
+    [ "$OS" != "macos" ] && [ -z "${UV_CONSTRAINT:-}" ] || return 0
+    _pinned_attempt "download unsloth" uv pip install --python "$_VENV_PY" --no-deps \
+        --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$1" "$_unsloth_zoo_install_spec" || return 0
+    _STUDIO_PINS=$(mktemp) || { _STUDIO_PINS=""; return 0; }
+    if ! "$_VENV_PY" -I -m studio.install_python_stack --write-installer-constraints "$_STUDIO_PINS" >/dev/null 2>&1; then
+        _drop_studio_pins
+    fi
+}
+
+_drop_studio_pins() {
+    rm -f "$_STUDIO_PINS" 2>/dev/null || true
+    _STUDIO_PINS=""
+}
+
+_pinned_attempt() {
+    _pa_spare=${_UNSLOTH_MIRROR_SPARE:-}
+    run_install_cmd "$@" && return 0
+    _UNSLOTH_MIRROR_SPARE=$_pa_spare
+    return 1
+}
+
 _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.16}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.13"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.19}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.16"
 
 # A lagging index may lack these floors (#14031); the marker stops Desktop preflight repairing forever.
 _UNSLOTH_FEED_CEILING_MARKER="$VENV_DIR/unsloth_feed_ceiling.json"
@@ -8001,6 +8065,33 @@ _rfi_newest() {
         --output-file "$_rfi_out" - > /dev/null 2>&1 || { rm -f "$_rfi_out"; return 1; }
     sed -n "s/^$1==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
     rm -f "$_rfi_out"
+}
+# uv reuses a package list for 10 minutes, so keep --refresh-package. Python, not timeout(1): macOS lacks it.
+_read_newest_unsloth() {
+    _newest_unsloth=""
+    [ "${PACKAGE_NAME:-unsloth}" = unsloth ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
+    _newest_unsloth=$("$_VENV_PY" -I -c '
+import os, re, subprocess, sys, tempfile
+os.environ["UV_HTTP_RETRIES"] = "1"
+with tempfile.TemporaryDirectory() as scratch:
+    out = scratch + "/probe.txt"
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps", "--resolution", "highest"]
+    argv += ["--no-header", "--no-annotate", "--quiet", "--output-file", out, "-"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    null = subprocess.DEVNULL
+    subprocess.run(argv, input=b"unsloth\nunsloth-zoo\n", stdout=null, stderr=null, timeout=8, check=True)
+    print(re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", open(out).read()).group(1))
+' 2>/dev/null) || _newest_unsloth=""
+}
+_warn_if_unsloth_stayed_behind() {
+    [ -n "${_newest_unsloth:-}" ] || return 0
+    "$_VENV_PY" -I -c '
+import re, sys
+a, b = ([int(n) for n in re.findall("[0-9]+", v.split("+")[0])] for v in sys.argv[1:])
+sys.exit(a >= b)
+' "$1" "$_newest_unsloth" 2>/dev/null || return 0
+    substep "[WARN] unsloth $_newest_unsloth is out, but $1 stays installed: a package that the newer version needs" "$C_WARN"
+    substep "is not available for this setup yet. Run \"unsloth studio update\" again later." "$C_WARN"
 }
 _rfi_no_torch_pair() {
     "$_VENV_PY" -I - "$1" "$2" <<'UNSLOTH_PAIR_PY'
@@ -8116,6 +8207,7 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
+_read_newest_unsloth
 _relax_unsloth_floors_to_index
 
 if [ "$_MIGRATED" = true ]; then
@@ -8389,9 +8481,21 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         if [ "$PACKAGE_NAME" = "unsloth" ] && [ -n "$_unsloth_desktop_install_spec" ]; then
             _unsloth_install_pkg="$_unsloth_desktop_install_spec"
         fi
-        run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
+        _STUDIO_PINS=""
+        [ "$PACKAGE_NAME" != "unsloth" ] || _write_studio_pins "$_unsloth_install_pkg"
+        if [ -n "$_STUDIO_PINS" ] && _pinned_attempt "install unsloth (pinned)" uv pip install --python "$_VENV_PY" \
             ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
-            --upgrade-package unsloth -- "$_unsloth_install_pkg"
+            -c "$_STUDIO_PINS" -- "$_unsloth_install_pkg"; then
+            _drop_studio_pins
+        else
+            if [ -n "$_STUDIO_PINS" ]; then
+                _drop_studio_pins
+                substep "installing the newest dependencies instead; setup replaces them" "$C_WARN"
+            fi
+            run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
+                ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
+                --upgrade-package unsloth -- "$_unsloth_install_pkg"
+        fi
     fi
     [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"
     _UNSLOTH_TORCH_OVERRIDES=""
@@ -8463,6 +8567,7 @@ elif [ -n "$_installed_package_version" ]; then
         _installed_package_change=" (was $_PREV_PACKAGE_VERSION)"
     fi
     step "$PACKAGE_NAME" "$_installed_package_version installed$_installed_package_change"
+    _warn_if_unsloth_stayed_behind "$_installed_package_version"
 else
     substep "[WARN] installed $PACKAGE_NAME version could not be determined" "$C_WARN"
 fi

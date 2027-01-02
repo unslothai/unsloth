@@ -26,6 +26,8 @@ def _func_src(rel, name):
 
 def _patch(monkeypatch, *, torch: bool, device, apple: bool):
     monkeypatch.setattr(hw, "_has_torch", lambda: torch)
+    # Without it the answer depends on whether an earlier test imported torch.
+    monkeypatch.setattr(hw, "unloaded_torch", lambda: None)
     monkeypatch.setattr(hw, "get_device", lambda: device)
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: apple)
     monkeypatch.setattr(hw, "_running_under_rosetta", lambda: False)
@@ -100,7 +102,9 @@ def test_apple_no_torch_install_reports_no_torch(monkeypatch):
     cap = hw.export_capability()
     assert cap["export_supported"] is False
     assert cap["export_unsupported_reason"] == "no_torch"
-    assert "--no-torch" in cap["export_unsupported_message"]
+    said = cap["export_unsupported_message"]
+    assert "needs PyTorch, which this install does not have" in said
+    assert "Upgrade to the full install" in said and "--no-torch" not in said
     assert "unsloth studio update" not in cap["export_unsupported_message"]
 
 

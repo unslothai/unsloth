@@ -32,6 +32,7 @@ def _packed_linear(
 
 class _Fake:
     _MIN_ROWS = 4
+    JOINED = [1]
 
     def __init__(self):
         self.calls = []

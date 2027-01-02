@@ -14,12 +14,13 @@ import {
   useUpdateNodeInternals,
 } from "@xyflow/react";
 import { memo, type ReactElement, useEffect } from "react";
+import { useAvailableVariableEntries } from "../hooks/use-config-names";
 import { useRecipeStudioStore } from "../stores/recipe-studio";
 import type { LlmConfig, Score, ScoreOption } from "../types";
 import { AUX_HANDLE_CLASS } from "../utils/handle-layout";
 import { HANDLE_IDS } from "../utils/handles";
 import { findInvalidJinjaReferences } from "../utils/refs";
-import { getAvailableVariableEntries } from "../utils/variables";
+import type { AvailableVariableEntry } from "../utils/variables";
 import { AvailableReferencesInline } from "./shared/available-references-inline";
 import { BaseNode, BaseNodeContent, BaseNodeHeader, BaseNodeHeaderTitle } from "./rf-ui/base-node";
 
@@ -67,7 +68,7 @@ function updateOptionAt(
 function AuxVariableBadges({
   entries,
 }: {
-  entries: ReturnType<typeof getAvailableVariableEntries>;
+  entries: AvailableVariableEntry[];
 }): ReactElement | null {
   return <AvailableReferencesInline entries={entries} />;
 }
@@ -77,7 +78,7 @@ function AuxNodeBase({
   data,
 }: NodeProps<RecipeGraphAuxNodeType>): ReactElement | null {
   const config = useRecipeStudioStore((state) => state.configs[data.llmId]);
-  const configs = useRecipeStudioStore((state) => state.configs);
+  const variableEntries = useAvailableVariableEntries(data.llmId);
   const updateConfig = useRecipeStudioStore((state) => state.updateConfig);
   const updateNodeInternals = useUpdateNodeInternals();
 
@@ -129,7 +130,6 @@ function AuxNodeBase({
 
   if (data.kind === "llm-prompt-input") {
     const value = data.field === "prompt" ? config.prompt : config.system_prompt;
-    const variableEntries = getAvailableVariableEntries(configs, data.llmId);
     const availableRefs = variableEntries.map((entry) => entry.name);
     const hasInvalidRefs =
       findInvalidJinjaReferences(value, availableRefs).length > 0;

@@ -460,13 +460,14 @@ test("the chat Rename dialog offers Regenerate title like the Library, off while
     new URL("../src/components/app-sidebar.tsx", import.meta.url),
     "utf8",
   ).replace(/\s+/g, " ");
-  const start = sidebar.indexOf('{renamingTarget?.kind === "chat" && (');
+  const start = sidebar.indexOf('{target?.kind === "chat" && (');
   assert.ok(start >= 0, "the button is gated to chat targets");
   const button = sidebar.slice(start, sidebar.indexOf("</Button>", start));
-  assert.match(button, /onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\}/);
+  assert.match(button, /onClick=\{\(\) => onRegenerate\(target\.item\)\} disabled=\{generating\}/);
+  assert.match(sidebar, /onRegenerate=\{regenerateRenamingChatTitle\}/);
   assert.match(
-    button,
-    /disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\),? ?\)\}/,
+    sidebar,
+    /generating=\{ renamingTarget\?\.kind === "chat" && getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\)\) \}/,
   );
   assert.match(button, /\{t\("library\.menu\.regenerateTitle"\)\} $/);
   // The dialog closes before the title is written, so no stale draft can overwrite it.

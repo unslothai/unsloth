@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from core.inference.diffusion_families import _FAMILIES, DiffusionFamily, detect_family
+from core.inference.diffusion_families import (
+    _FAMILIES,
+    DiffusionFamily,
+    default_generation_params,
+    detect_family,
+)
 from models.inference import DiffusionStatusResponse
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
@@ -99,3 +104,27 @@ def test_ideogram4_tip_asks_for_json_captions():
     hint = detect_family("ideogram-4").prompt_hint
     assert "JSON caption" in hint
     assert "blocked by safety filter" in hint
+
+
+@pytest.mark.parametrize(
+    ("name", "want"),
+    [
+        ("someMix_Flux2Klein_v4_Base-Q4_K_M.gguf", {"steps": 20, "guidance": 5.0}),
+        ("someMix_Flux2Klein_v4-Q4_K_M.gguf", {"steps": 4, "guidance": 1.0}),
+    ],
+)
+def test_sd_cpp_status_carries_the_recipe_of_the_file(name, want):
+    backend = _loaded_sd_cpp_backend("flux.2-klein")
+    backend._state = dataclasses.replace(backend._state, repo_id = "/models/mine", gguf_filename = name)
+    status = DiffusionStatusResponse(**backend.status())
+    assert status.generation_defaults == want
+    assert status.generation_defaults_from_header is False
+
+
+def test_mlx_status_carries_the_recipe_of_the_file(env):
+    backend, _runtime, _calls = env
+    assert _load_mlx(backend)["phase"] == "ready"
+    family = backend._state.family
+    status = DiffusionStatusResponse(**backend.status())
+    steps, guidance = default_generation_params(backend._state.gguf_filename, family.base_repo)
+    assert status.generation_defaults == {"steps": steps, "guidance": guidance}

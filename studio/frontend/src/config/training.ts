@@ -322,6 +322,7 @@ export const DEFAULT_HYPERPARAMS = {
   finetuneLanguageLayers: true,
   finetuneAttentionModules: true,
   finetuneMLPModules: true,
+  finetuneAudioLayers: true,
   targetModules: TARGET_MODULES,
   s3Config: null as import("@/types/training").S3Config | null,
 };

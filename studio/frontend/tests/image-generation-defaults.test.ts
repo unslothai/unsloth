@@ -12,9 +12,13 @@ import {
   residentDefaultsKey,
   residentRecipeFor,
   resolutionFor,
+  storedRecipeIsChosen,
 } from "../src/features/images/image-generation-defaults.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 test("distinguishes Klein base checkpoints from distilled checkpoints", () => {
   for (const size of ["4B", "9B"]) {
@@ -152,7 +156,7 @@ test("an auto-engaged Qwen-Image-2.1 quant keeps the 1024 canvas; a picked quant
 test("every images-page canvas seed passes the quant provenance", () => {
   const source = readSrc("features/images/images-page.tsx");
   const calls = source.split("resolutionFor(").slice(1);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   for (const call of calls) {
     assert.match(call.slice(0, 400), /transformerQuantSource: (?:status|loaded)\??\.resolved\?\.transformer_quant\?\.source/);
   }
@@ -236,7 +240,40 @@ test("the Images page applies the loaded family recipe only to an untouched fall
   const ready = src.slice(src.indexOf('if (p.phase === "ready")'), src.indexOf('if (p.phase === "error")'));
   assert.match(ready, /loadedRecipeFor\(\s*pickDefaults\.current/);
   assert.match(ready, /!pickRecipeSuperseded\.current\?\.\(\)/);
-  assert.match(ready, /cur === DEFAULT_GEN\.steps \? loadedRecipe\.steps : cur/);
+  assert.match(ready, /cur === held\.shown\.steps \? own\.steps : cur/);
+  assert.match(ready, /picked = pickDefaults\.current \?\? DEFAULT_GEN/);
+  assert.match(ready, /loadedRecipe \? withModelDefaults\(held\.model, picked, loadedRecipe\) : held\.model/);
+  assert.match(src, /pickDefaults\.current = saved \? null : recommended/);
+  const kept = src.slice(src.indexOf("const keptParams = useMemo("), src.indexOf("const imagePresets = useMediaGenerationPresets("));
+  assert.match(kept, /\[[^\]]*pendingModelDefaults\]/, "a pick that leaves the fields alone still updates the stored recipe");
+});
+
+test("a renamed file whose header names its model gets that model's steps", () => {
+  const pick = defaultsFor("/models/Qwen-Image-2.1-INT8-ConvRot.safetensors");
+  assert.equal(pick.steps, 25);
+  const turbo = { steps: 8, guidance: 1 };
+  assert.deepEqual(loadedRecipeFor(pick, "x", turbo, true), turbo);
+  assert.equal(loadedRecipeFor(pick, "x", turbo), null);
+  assert.equal(loadedRecipeFor(pick, "x", { ...pick }, true), null);
+  assert.equal(loadedRecipeFor(null, "x", turbo, true), null);
+});
+
+test("a Klein file with Base as a word of its name is not a 4-step model", () => {
+  for (const [id, steps] of [
+    ["/models/flux.2-klein-mix-base.safetensors", 20],
+    ["someone/klein/flux-2-klein-4b_Base-fp8.safetensors", 20],
+    ["/base/flux-2-klein-4b.safetensors", 4],
+    ["someone/flux-2-klein-database.safetensors", 4],
+    ["someone/base/flux-2-klein-4b-Q4_K.gguf", 4],
+  ] as const)
+    assert.equal(defaultsFor(id).steps, steps, id);
+  for (const [repo, file, steps] of [
+    ["/models/flux.2-klein-4b", "someMix_Flux2Klein_v4_Base_fp8.safetensors", 20],
+    ["someone/flux.2-klein-4b-mix", "v4_Base.safetensors", 20],
+    ["/models/flux.2-klein-4b", "myDatabase.safetensors", 4],
+    ["someone/x", "base\\flux-2-klein-4b.safetensors", 4],
+  ] as const)
+    assert.equal(defaultsFor(defaultsKeyFor(repo, null, file)).steps, steps, file);
 });
 
 test("the resident recipe prefers the backend-reported one", () => {
@@ -358,7 +395,7 @@ test("distilled checkpoints get their publishers' recipes, not their family's", 
   ]) {
     assert.deepEqual(defaultsFor(id), { steps: 8, guidance: 3.25 }, id);
   }
-  assert.deepEqual(defaultsFor("hunyuanvideo-community/HunyuanImage-2.1-Diffusers"), { steps: 50, guidance: 3.25 });
+  assert.deepEqual(defaultsFor("hunyuanvideo-community/HunyuanImage-2.1-Diffusers"), { steps: 50, guidance: 3.5 });
   assert.deepEqual(defaultsFor("anima-turbo-v1.1.safetensors"), { steps: 10, guidance: 1 });
   assert.equal(
     defaultsKeyFor("circlestone-labs/Anima", "anima", "split_files/diffusion_models/anima-turbo-v1.1.safetensors"),
@@ -412,4 +449,16 @@ test("Kromoss picks take the MOSS-Image recipe", () => {
     assert.deepEqual(defaultsFor(id), { steps: 25, guidance: 2.5 }, id);
   }
   assert.equal(defaultsKeyFor("molbal/Kromoss-GGUF", null, "kromoss-Q8_0.gguf"), "kromoss-Q8_0.gguf");
+});
+
+test("settings an empty page stored by itself do not outrank a model loaded from the viewer or Chat", () => {
+  assert.equal(storedRecipeIsChosen({ steps: 9, guidance: 0 }), false);
+  assert.equal(storedRecipeIsChosen({ steps: 9, guidance: 1 }), true);
+  assert.equal(storedRecipeIsChosen({ steps: 30, guidance: 0 }), true);
+  const page = readSrc("features/images/images-page.tsx");
+  const seed = page.slice(page.indexOf("if (imagePresets.storedRecipe) {"));
+  assert.match(
+    seed.slice(0, seed.indexOf("return;")),
+    /if \(!storedRecipeIsChosen\(formSettings\.current\)\) \{\s*setSteps\(localDefaultRecipe\.steps\);\s*setGuidance\(localDefaultRecipe\.guidance\);/,
+  );
 });

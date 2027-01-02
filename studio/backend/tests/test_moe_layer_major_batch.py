@@ -216,13 +216,13 @@ def _with(
 
 def test_gemma_hip_auto_default_on(hip_auto):
     trial, child = hip_auto()
-    assert trial == _with("--fit-target", "1088")
+    assert trial == _with("--fit-target", "1200")
     assert child == {
         "GGML_CUDA_INPUT_BATCH": "1",
         "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
         "LLAMA_MOE_LAYER_MAJOR_BATCH": "8192",
         "LLAMA_LM_HOST_FAST": "1",
-        "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
+        "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "352",
     }
     text = [x for x in _HIP_AUTO_CMD if x not in ("--mmproj", "mmproj-F16.gguf")] + [
         "--no-mmproj-auto"
@@ -282,15 +282,18 @@ def test_gemma_hip_auto_vram_band_and_card(hip_auto):
 
 
 def test_gemma_hip_auto_any_auto_ctx(hip_auto):
-    assert lc._gemma_hip_auto_margin_mib(166400) == 1088
-    assert lc._gemma_hip_auto_margin_mib(65536) == 1088
-    assert lc._gemma_hip_auto_margin_mib(200000) == 512 + 693
+    assert lc._gemma_hip_auto_margin_mib(166400) == 1200
+    assert lc._gemma_hip_auto_margin_mib(65536) == 1200
+    assert lc._gemma_hip_auto_margin_mib(200000) == 624 + 693
     assert lc._gemma_hip_auto_host_need_mib(166400) == 2861 + 3072
     for n in (32768, 65536, 131072, 159488, 166400):
         trial, _ = hip_auto(_with("-c", str(n)))
-        assert trial[trial.index("--fit-target") + 1] == "1088", n
+        assert trial[trial.index("--fit-target") + 1] == "1200", n
     trial, _ = hip_auto(_with("-c", "200000"), avail = 40000)
-    assert trial[trial.index("--fit-target") + 1] == "1205"
+    assert trial[trial.index("--fit-target") + 1] == "1317"
+    q8 = [*_with("-c", "200000"), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    trial, _ = hip_auto(q8, avail = 40000)
+    assert trial[trial.index("--fit-target") + 1] == "1200"
     for n in ("auto", "0", "-1"):
         assert hip_auto(_with("-c", n)) is None, n
     need = 19343 + lc._gemma_hip_auto_host_need_mib(166400)

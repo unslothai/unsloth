@@ -29,11 +29,13 @@ const memo = (make: () => any, deps?: unknown[]) => {
   return slot.value;
 };
 export const react = {
+  memo: (component: unknown) => component,
   useState: (init: any) => {
     const slot = hook(() => (typeof init === "function" ? init() : init));
     return [slot.value, (next: any) => (slot.value = typeof next === "function" ? next(slot.value) : next)];
   },
   useRef: (init: unknown) => hook(() => ({ current: init })).value,
+  useContext: () => undefined,
   useId: () => `id${cursor}`,
   useEffectEvent: (handler: unknown) => handler,
   useEffect: effect,

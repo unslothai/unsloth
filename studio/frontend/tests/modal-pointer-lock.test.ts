@@ -23,7 +23,7 @@ class FakeElement {
   constructor(name: string, className = "", role?: string) {
     this.name = name;
     if (className) this.attrs.set("class", className);
-    if (role) this.attrs.set("role", role);
+    if (role) this.attrs.set("role", role).set("data-state", "open");
   }
   append(...kids: FakeElement[]): this {
     for (const kid of kids) {
@@ -31,6 +31,11 @@ class FakeElement {
       this.children.push(kid);
     }
     return this;
+  }
+  remove(): void {
+    const siblings = this.parentElement?.children ?? [];
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
   }
   getAttribute(name: string): string | null {
     return this.attrs.get(name) ?? null;
@@ -55,9 +60,14 @@ class FakeElement {
   }
   querySelectorAll(selector: string): FakeElement[] {
     assert.match(selector, /\[role="dialog"\]/);
-    return this.descendants().filter((el) =>
-      ["dialog", "alertdialog", "menu", "listbox"].includes(el.getAttribute("role") ?? ""),
+    return this.descendants().filter(
+      (el) =>
+        ["dialog", "alertdialog", "menu", "listbox"].includes(el.getAttribute("role") ?? "") &&
+        (!selector.endsWith("[data-state]") || el.hasAttribute("data-state")),
     );
+  }
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
   }
 }
 
@@ -290,6 +300,28 @@ test("a layer already lower when the lock goes up is marked at once", () => {
   deliverStyle(body);
   assert.deepEqual(marked(), {});
   nonModalMenu.style.pointerEvents = "";
+});
+
+test("a dialog and its menu that leave together take the lock with them", () => {
+  for (const portal of body.children.slice(1)) portal.remove();
+  const browser = new FakeElement("browser", "", "dialog");
+  browser.removeAttribute("data-state");
+  const dialog = new FakeElement("dialog", "", "dialog");
+  const menu = new FakeElement("menu", "", "menu");
+  body.append(browser, dialog, menu);
+  body.style.pointerEvents = "none";
+  deliverStyle(body);
+  menu.remove();
+  deliverChildList(body);
+  assert.equal(body.style.pointerEvents, "none", "the dialog is still open");
+  dialog.remove();
+  deliverChildList(body);
+  assert.equal(body.style.pointerEvents, "");
+  assert.deepEqual(marked(), {});
+  // Radix can put the old lock back after the last layer is gone.
+  body.style.pointerEvents = "none";
+  deliverStyle(body);
+  assert.equal(body.style.pointerEvents, "");
 });
 
 test("a second watcher on the same document is a no-op", () => {

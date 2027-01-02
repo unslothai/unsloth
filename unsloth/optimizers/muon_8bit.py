@@ -7,6 +7,14 @@ import os
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     import triton
     import triton.language as tl
 except Exception:
@@ -193,7 +201,7 @@ def _kernel_ok(device):
                 )  # fmt: skip
                 backend.synchronize(device)
             _OK[key] = bool(q.eq(127).all().item()) and abs(float(s[0, 0]) - 0.5) < 1e-6
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             return False
         except Exception as exc:
             print(f"Unsloth: the 8-bit Muon momentum kernel is unavailable on {device} ({exc}).")

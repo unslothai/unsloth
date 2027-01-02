@@ -415,6 +415,7 @@ def merge(
         _restore([e for e in layers if e.backup])
         for entry in layers:
             entry.backup = {}
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "diffusion.lora_merge: merge failed, keeping the adapter layers: %s", exc

@@ -205,23 +205,3 @@ test("a failed poll preserves the whole reading on screen, not just its status",
   assert.equal(settled.status, "unavailable", "a placeholder does move, once, off pending");
   assert.equal(onFailure(settled), settled, "and does not churn on every later failure");
 });
-
-test("a success published by another consumer clears a placeholder but not a reading", () => {
-  // Nothing retries a settled placeholder while polling is off.
-  const rule = lift(
-    hookSrc,
-    /\(previous\) => \(previous\.status === "ready" \? previous : info\)/,
-    "the subscribeSystemInfo callback",
-    "use-system.ts",
-  );
-  const info = { status: "ready", device_backend: "rocm" };
-  const onPublish = new Function("info", `return ${rule};`)(info) as (
-    previous: unknown,
-  ) => unknown;
-
-  for (const status of ["pending", "unavailable"]) {
-    assert.equal(onPublish({ status }), info, `a ${status} placeholder takes the snapshot`);
-  }
-  const mine = { status: "ready", device_backend: "cuda" };
-  assert.equal(onPublish(mine), mine, "a reading already on screen is left to its own poll");
-});

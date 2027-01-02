@@ -11,6 +11,8 @@ import sys
 import threading
 from typing import Any, Callable, Optional
 
+from . import host_huge_pages
+
 logger = logging.getLogger(__name__)
 
 NUMPY_HUGE_PAGES_ENV = "UNSLOTH_DIFFUSION_NUMPY_HUGE_PAGES_AUTO"
@@ -47,7 +49,8 @@ def refresh() -> bool:
             share = 1.0 if auto in ("0", "off", "false", "no") else _available_share()
             if share is None:
                 return _previous is not None
-            if _previous is None and share < _OFF_BELOW:
+            quick = auto in ("0", "off", "false", "no") or host_huge_pages.wanted()
+            if _previous is None and (share < _OFF_BELOW or not quick):
                 setter = _setter()
                 if setter is None:
                     return False
@@ -56,7 +59,7 @@ def refresh() -> bool:
                     "host memory: %.0f%% of the RAM is available, numpy arrays use normal pages",
                     share * 100,
                 )
-            elif _previous is not None and share > _ON_ABOVE:
+            elif _previous is not None and share > _ON_ABOVE and quick:
                 _setter()(_previous)
                 _previous = None
             return _previous is not None

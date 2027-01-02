@@ -582,7 +582,10 @@ def _left_out(root: str, found: list[str]) -> list[str]:
     from core.inference import file_history, tools
 
     left, copied = [], {os.path.join(root, *rel.split("/")) for rel in found}
-    for base, dirs, _names in os.walk(root):
+    for base, dirs, names in os.walk(root):
+        if tools._is_app_data(base[len(root) :].strip(os.sep).replace(os.sep, "/"), names):
+            dirs.clear()
+            continue
         for name in list(dirs):
             path, top = os.path.join(base, name), base == root
             silent = name == "__pycache__" or (

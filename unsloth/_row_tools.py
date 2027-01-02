@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import importlib
+import inspect
 import itertools
 import json
 import os
@@ -88,6 +89,10 @@ def _maybe_apply_chat_template(example, *args, **kwargs):
     own = row_tools(example.get("tools"))
     if own is not None and len(args) < 2:
         kwargs["tools"] = own
+    options = example.get("chat_template_kwargs")
+    if isinstance(options, dict) and not _ORIGINAL["reads_row_options"]:
+        own = {k: v for k, v in _without_nulls(options).items() if k not in _TRAINER_ONLY}
+        kwargs = {**own, **kwargs}
     return _ORIGINAL["maybe_apply_chat_template"](example, *args, **kwargs)
 
 
@@ -100,6 +105,11 @@ def patch_trl_row_tools():
     if original is _maybe_apply_chat_template:
         return
     _ORIGINAL["maybe_apply_chat_template"] = original
+    try:
+        source = inspect.getsource(data_utils.apply_chat_template)
+    except (AttributeError, OSError, TypeError):
+        source = "chat_template_kwargs"
+    _ORIGINAL["reads_row_options"] = "chat_template_kwargs" in source
     # A trainer module imported earlier holds the function under its own name.
     for name, module in list(sys.modules.items()):
         if name.partition(".")[0] == "trl" and module is not None:

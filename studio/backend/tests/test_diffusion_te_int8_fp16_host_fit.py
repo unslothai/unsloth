@@ -362,3 +362,45 @@ def test_an_interrupted_encoder_download_is_not_priced_from_its_cached_shard(tmp
     assert sh.snapshot_weights_complete(root)
     fits, why = tpq.dense_fp16_encoder_fits_host(_fam(), BASE)
     assert fits is False and "snapshot" in why
+
+
+@pytest.mark.parametrize(
+    "offline, int8_on_disk, dense_on_disk, want",
+    [
+        (True, True, False, True),
+        (True, True, True, False),
+        (True, False, False, False),
+        (False, True, False, False),
+    ],
+)
+def test_ram_freed_during_the_download_keeps_the_encoder_that_was_downloaded(
+    tmp_path, monkeypatch, offline, int8_on_disk, dense_on_disk, want
+):
+    monkeypatch.setattr(D, "resolve_diffusion_device_target", lambda ordinal = None: CUDA_FP16)
+    monkeypatch.setattr(D, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
+    _host(monkeypatch, HOST_51)
+
+    def cached(repo, name):
+        folder = tmp_path / f"models--{repo.replace('/', '--')}"
+        path = folder / "snapshots" / "rev" / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"x")
+        (folder / "refs").mkdir(exist_ok = True)
+        (folder / "refs" / "main").write_text("rev", encoding = "utf-8")
+
+    cached(BASE, "model_index.json")
+    if dense_on_disk:
+        cached(BASE, "text_encoder/model.safetensors")
+    if int8_on_disk:
+        _host(monkeypatch, HOST_31)
+        source = _sources(AutoTeQuant("int8"))
+        _host(monkeypatch, HOST_51)
+        cached(source.location, source.filename)
+    backend = D.DiffusionBackend()
+    monkeypatch.setattr(backend, "_pipeline_planned_denoiser_scheme", lambda fam, **k: None)
+    kwargs = {"repo_id": BASE, "local_files_only": offline}
+    pick, _ = backend._te_fp16_pick(
+        _fam(), BASE, "pipeline", kwargs, AutoTeQuant("int8"), (), False
+    )
+    assert pick is want

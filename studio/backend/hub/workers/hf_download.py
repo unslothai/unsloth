@@ -32,6 +32,7 @@ activate_native_tls()
 activate_happy_eyeballs()
 survive_refused_windows_libraries()
 
+from hub.utils.download_heartbeat import last_speed, speed_path
 from hub.utils.snapshot_filters import (
     SNAPSHOT_IGNORE_PATTERNS,
 )
@@ -222,8 +223,9 @@ def _terminate_orphaned_self(heartbeat: str | None = None) -> None:
         pass
     # The parent owns heartbeat cleanup and is gone, so remove it here.
     try:
-        from hub.utils.download_heartbeat import remove
+        from hub.utils.download_heartbeat import checked_path, remove
         remove(heartbeat)
+        remove(checked_path(os.getpid()))
     except Exception:
         pass
     os._exit(130)
@@ -653,6 +655,149 @@ def _rebuild_header_only_ggufs(
         print(f"GGUF header reuse skipped for {repo_id}: {exc}", file = sys.stderr)
 
 
+_fetching: tuple[int, float] = (0, 0.0)
+_heartbeat = None
+_SPEED_BYTES = 100_000_000
+
+
+def _keep_speed() -> None:
+    size, began = _fetching
+    if size < _SPEED_BYTES:
+        return
+    try:
+        speed = size / (time.monotonic() - began)
+        speed_path().write_text(f"{speed:.0f}", encoding = "utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _start_clock(repo_type: RepoType, repo_id: str, files: list) -> None:
+    global _fetching
+    from hub.utils.download_registry import existing_blob_bytes
+
+    hashes = frozenset(f.sha256 for f in files if getattr(f, "sha256", None))
+    have = existing_blob_bytes(repo_type, repo_id, hashes) if hashes else 0
+    _fetching = (sum(int(f.size or 0) for f in files) - have, time.monotonic())
+
+
+def _at_lowest_priority(work, *args) -> None:
+    """In a thread of its own, as the download after it runs at the normal priority again."""
+    from core.inference.page_read_ahead import _lowest_priority
+
+    def run() -> None:
+        _lowest_priority()
+        work(*args)
+
+    thread = threading.Thread(target = run, daemon = True)
+    thread.start()
+    thread.join()
+
+
+def _copy_cached_tables(
+    repo_id: str, commit_hash, to_download: list, hf_token: str | None, spare: int | None
+) -> None:
+    """A quant's table shard and the repo's standalone Engram table differ in a few header bytes: copy, don't fetch."""
+    try:
+        from core.inference.engram_tables import cached_table_files
+        from hub.utils.download_manifest import expected_path_is_safe, normalized_commit_hash
+        from hub.utils.gguf_header_delta import (
+            delta_enabled,
+            hub_range_fetcher,
+            rebuild_from_older_snapshot,
+            resumable_bytes,
+        )
+        from hub.utils.snapshot_reuse import _needs_reuse, repo_cache_dir
+
+        commit = normalized_commit_hash(commit_hash)
+        if not commit or not delta_enabled():
+            return
+        repo_dir = repo_cache_dir("model", repo_id)
+        tables: dict[int, list[Path]] = {}
+        for table in cached_table_files(repo_dir):
+            tables.setdefault(table.stat().st_size, []).append(table)
+        if not tables:
+            return
+        for item in to_download:
+            size = int(getattr(item, "size", 0) or 0)
+            path = getattr(item, "path", None)
+            digest = getattr(item, "sha256", None) or ""
+            if size not in tables or not expected_path_is_safe(path):
+                continue
+            if not _needs_reuse(repo_dir, repo_dir / "snapshots" / commit / path, digest or "-"):
+                continue
+            # The reserved room leaves out what a stopped download has, and that stays until the copy is whole.
+            have = resumable_bytes(repo_dir, digest)
+            if have and (spare is None or spare < have):
+                continue
+            result = rebuild_from_older_snapshot(
+                repo_dir,
+                commit,
+                path,
+                size,
+                digest,
+                hub_range_fetcher(repo_id, path, hf_token, revision = commit),
+                protected_blob_hashes = _protected_blob_hashes(),
+                tables = tables[size],
+                on_write = _heartbeat.add if _heartbeat is not None else None,
+            )
+            if result.placed:
+                print(
+                    f"Made {path} from the Engram table on this PC: fetched "
+                    f"{result.fetched_bytes / 1e3:.0f} KB instead of {size / 1e9:.2f} GB.",
+                    file = sys.stderr,
+                )
+    except Exception as exc:  # noqa: BLE001 - an optimisation only: snapshot_download fetches what is left
+        print(f"Engram table reuse skipped for {repo_id}: {exc}", file = sys.stderr)
+
+
+def _share_files_of_other_models(
+    repo_id: str, commit: str, expected_files: list, hf_token: str | None
+) -> None:
+    from huggingface_hub import get_hf_file_metadata, hf_hub_url
+    from hub.utils import download_heartbeat
+    from hub.utils.shared_files import link_files_of_other_models
+    from hub.utils.snapshot_reuse import hub_remote_digests
+
+    path = download_heartbeat.checked_path(os.getpid())
+    checked = download_heartbeat.HeartbeatWriter(path)
+
+    def on_read(n: int) -> None:
+        nonlocal checked
+        if not n:
+            # A copy is done: its bytes are on disk or get downloaded, so the count restarts.
+            download_heartbeat.remove(path)
+            checked = download_heartbeat.HeartbeatWriter(path)
+            return
+        checked.add(n)
+        if _heartbeat is not None:
+            # Reading a big file is no stall.
+            _heartbeat.add(n)
+
+    try:
+        linked = link_files_of_other_models(
+            repo_id,
+            commit,
+            expected_files,
+            ask = lambda repo, revision, paths: _metadata_read(
+                lambda token: hub_remote_digests("model", repo, token)(revision, paths), hf_token
+            ),
+            allowed = lambda name: _metadata_read(
+                get_hf_file_metadata, hf_token, hf_hub_url(repo_id, name, revision = commit)
+            ).etag,
+            protected = _protected_blob_hashes(),
+            speed = last_speed(),
+            on_read = on_read,
+        )
+    finally:
+        download_heartbeat.remove(path)
+    for name, other, size in linked:
+        print(
+            f"{name} ({size / 1e9:.2f} GB) is the same file as in {other}: it is on this PC once "
+            "and was not downloaded.",
+            file = sys.stderr,
+        )
+
+
 def _reuse_unchanged_files(
     repo_type: RepoType, repo_id: str, commit_hash, expected_files: list, hf_token: str | None
 ) -> list:
@@ -676,11 +821,15 @@ def _reuse_unchanged_files(
             file = sys.stderr,
         )
     _rebuild_header_only_ggufs(repo_type, repo_id, commit_hash, expected_files, hf_token)
+    if repo_type == "model":
+        _share_files_of_other_models(repo_id, commit_hash, expected_files, hf_token)
     # Already-placed files have no blob for the preflight to discount, so drop them here.
     present = paths_in_snapshot(
         repo_type, repo_id, commit_hash, [getattr(f, "path", None) for f in expected_files]
     )
-    return [f for f in expected_files if getattr(f, "path", None) not in present]
+    to_download = [f for f in expected_files if getattr(f, "path", None) not in present]
+    _start_clock(repo_type, repo_id, to_download)
+    return to_download
 
 
 def _dataset_info_with_retry(repo_id: str, hf_token: str | None):
@@ -762,13 +911,33 @@ def _verify_completed_download(
     sys.exit(1)
 
 
+def _link_stored_files(
+    repo_type: str, repo_id: str, files: list, commit: str | None, hf_token: str | None, root: Path
+) -> list[Path]:
+    from huggingface_hub import get_hf_file_metadata, hf_hub_url
+    from hub.utils.common_store import link_stored_files
+    return link_stored_files(
+        repo_type,
+        repo_id,
+        files,
+        root,
+        head = lambda name: _metadata_read(
+            get_hf_file_metadata,
+            hf_token,
+            hf_hub_url(repo_id, name, repo_type = repo_type, revision = commit),
+        ),
+        protected = _protected_blob_hashes(),
+    )
+
+
 def _preflight_disk_space(
     repo_type: str,
     repo_id: str,
     expected_files: list,
     commit_hash: str | None = None,
-) -> None:
-    """Fail-open: if size or free space cannot be determined, never block the download."""
+    hf_token: str | None = None,
+) -> int | None:
+    """Returns the room left over, if known. Fail-open: an unknown size or free space never blocks the download."""
     from hub.utils import download_reservations
     from hub.utils.hf_cache_state import hf_cache_root
     from utils.download_capacity import download_free_bytes
@@ -785,6 +954,9 @@ def _preflight_disk_space(
         root = hf_cache_root(create = True)
         if root is None:
             return
+        linked = _link_stored_files(
+            repo_type, repo_id, expected_files, commit_hash, hf_token, Path(root)
+        )
 
         def still_needed() -> int:
             sizes, unhashed_bytes, have = download_reservations.pending_bytes(
@@ -817,6 +989,9 @@ def _preflight_disk_space(
             if reserved
             else ""
         )
+        if linked:
+            from hub.utils.common_store import unlink_stored_files
+            unlink_stored_files(linked, Path(root))
         print(
             f"Not enough disk space to download {repo_id}: need about "
             f"{remaining / 1e9:.1f} GB free in {root}, but only "
@@ -825,6 +1000,21 @@ def _preflight_disk_space(
             file = sys.stderr,
         )
         sys.exit(1)
+    return free - reserved - remaining
+
+
+def _check_room_then_copy_tables(
+    repo_id: str, commit_hash, to_download: list, hf_token: str | None, online: bool
+) -> None:
+    """In this order: a copy must not take the room that other downloads have reserved."""
+    from hub.utils.snapshot_reuse import paths_in_snapshot
+
+    spare = _preflight_disk_space("model", repo_id, to_download, commit_hash, hf_token)
+    if not online or not to_download or not commit_hash:
+        return
+    _at_lowest_priority(_copy_cached_tables, repo_id, commit_hash, to_download, hf_token, spare)
+    present = paths_in_snapshot("model", repo_id, commit_hash, [f.path for f in to_download])
+    _start_clock("model", repo_id, [f for f in to_download if f.path not in present])
 
 
 def _snapshot_download_plan(info) -> tuple[list[str], list]:
@@ -1071,7 +1261,7 @@ def _download_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _check_room_then_copy_tables(repo_id, commit, to_download, hf_token, info is not None)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1225,6 +1415,7 @@ def _download_gguf_variant(
     from hub.utils.download_registry import prepare_cache_for_transport
     from hub.utils.hf_cache_state import has_active_incomplete_blobs
     from hub.utils import download_manifest
+    from hub.utils.snapshot_reuse import repo_cache_dir
 
     metadata_unavailable = False
     try:
@@ -1260,6 +1451,9 @@ def _download_gguf_variant(
             variant,
             expected_files,
             mode,
+            older_copies = download_manifest.older_copies_for_update(
+                repo_id, variant, commit, repo_cache_dir("model", repo_id)
+            ),
             **_model_manifest_attestation(commit),
         )
     else:
@@ -1295,6 +1489,7 @@ def _download_gguf_variant(
             variant,
             expected_files,
             mode,
+            older_copies = manifest.older_copies,
             **_model_manifest_attestation(commit),
         )
         main_blob_hashes = plan.main_hashes
@@ -1343,7 +1538,7 @@ def _download_gguf_variant(
         if metadata_unavailable
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _check_room_then_copy_tables(repo_id, commit, to_download, hf_token, not metadata_unavailable)
     from hub.utils.mlx_variants import is_precision_folder
 
     snapshot_path = _pinned_snapshot_download(
@@ -1365,6 +1560,36 @@ def _download_gguf_variant(
         snapshot_path,
         metadata_unavailable = metadata_unavailable,
     )
+
+
+_DECODER_CONFIG = "vae/config.json"
+
+
+def _decoder_config_first(snapshot_download, files: list[str]):
+    """Fetch the decoder config first so Studio can build its GPU kernels during the download."""
+    if _DECODER_CONFIG not in files:
+        return snapshot_download
+
+    def transfer(**kwargs):
+        def fetch() -> None:
+            from huggingface_hub import hf_hub_download
+            try:
+                hf_hub_download(
+                    kwargs["repo_id"],
+                    _DECODER_CONFIG,
+                    revision = kwargs["revision"],
+                    token = kwargs.get("token"),
+                )
+            except Exception:  # noqa: BLE001 - the download fetches it again and reports
+                pass
+
+        early = threading.Thread(target = fetch, name = "decoder-config-first", daemon = True)
+        early.start()
+        path = snapshot_download(**kwargs)
+        early.join(5)
+        return path
+
+    return transfer
 
 
 def _download_scoped_snapshot(
@@ -1449,7 +1674,7 @@ def _download_scoped_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _check_room_then_copy_tables(repo_id, commit, to_download, hf_token, info is not None)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1473,7 +1698,7 @@ def _download_scoped_snapshot(
         )
 
     _pinned_snapshot_download(
-        snapshot_download,
+        _decoder_config_first(snapshot_download, files),
         commit,
         expected_files = expected_files,
         verify = verify,
@@ -1529,7 +1754,7 @@ def _download_dataset(
             file = sys.stderr,
         )
     to_download = _reuse_unchanged_files("dataset", repo_id, commit_hash, expected_files, hf_token)
-    _preflight_disk_space("dataset", repo_id, to_download, commit_hash)
+    _preflight_disk_space("dataset", repo_id, to_download, commit_hash, hf_token)
     download_kwargs = {
         "repo_id": repo_id,
         "token": _hf_token_arg(hf_token),
@@ -1594,7 +1819,8 @@ def _progress_class(heartbeat: str | None) -> type | None:
     from huggingface_hub.utils import tqdm as hf_tqdm
     from hub.utils.download_heartbeat import HeartbeatWriter
 
-    writer = HeartbeatWriter(heartbeat)
+    global _heartbeat
+    writer = _heartbeat = HeartbeatWriter(heartbeat)
 
     class _Heartbeat(hf_tqdm):
         def update(self, n = 1):
@@ -1670,6 +1896,7 @@ def main() -> None:
             )
         else:
             _download_snapshot(args.repo_id, hf_token, args.transport, progress)
+        _keep_speed()
         sys.exit(0)
     except SystemExit:
         raise

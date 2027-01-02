@@ -286,16 +286,17 @@ and restart Studio to return to automatic provisioning.
 ## AMD ONNX (OGA) models on the NPU
 
 On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
-models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones:
-
-- `*-Hybrid` models (`amd/<name>-onnx-ryzenai-1.7-hybrid`) prefill the prompt on
-  the NPU and generate on the integrated Radeon GPU.
-- `*-NPU` models (`amd/<name>-onnx-ryzenai-npu`) run on the NPU alone.
+models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones. They are
+AMD's Ryzen AI 1.9 builds (`amd/<name>_rai_1.9.0_npu`) and run on the NPU alone.
+The `*-Hybrid` models of Ryzen AI 1.7, which generate on the integrated Radeon GPU,
+left Lemonade's catalog; a custom Lemonade archive that still has them lists them.
+Models downloaded for Ryzen AI 1.7 need a new download.
 
 They need Studio's private Lemonade server. Where Studio runs FastFlowLM directly
 (the default on supported hosts), set `UNSLOTH_NPU_LEMONADE=1` in the environment
 that starts Studio, or use a custom Lemonade archive as above. Lemonade downloads them
-from Hugging Face into its own cache under the Studio home. The first load of one
+from Hugging Face into `oga` under the Studio home: `ryzenai-server` opens no path of
+260 characters or more, and their file names are long. The first load of one
 installs Lemonade's pinned `ryzenai-server`. FastFlowLM's advanced settings
 don't apply to them, and Auto context leaves the context to Lemonade's default.
 Lemonade's `*-CPU` ONNX builds aren't listed, since GGUF already covers the CPU.

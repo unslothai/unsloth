@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -84,6 +85,24 @@ def test_terminal_launch_boundaries_use_the_runtime_gate():
     assert source.count("with _studio_runtime_launch_guard(") >= 5
     assert "runtime_gate_child_environment()" in source
     assert "runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()" in source
+
+
+def test_a_launch_can_end_its_gate_early_and_only_once(monkeypatch):
+    from unsloth_cli.commands import studio
+
+    ended = []
+
+    @contextlib.contextmanager
+    def _guard(*_a, **_kw):
+        yield True
+        ended.append(1)
+
+    monkeypatch.setattr(studio._studio_runtime_gate, "studio_runtime_launch_guard", _guard)
+    with studio._studio_runtime_launch_guard() as held:
+        assert held and not ended
+        studio._release_studio_runtime_launch_guard()
+        assert ended == [1]
+    assert ended == [1]
 
 
 def test_terminal_update_holds_the_gate_through_environment_mutation():

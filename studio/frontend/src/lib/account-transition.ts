@@ -80,6 +80,7 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_model_picker_intro_dismissed:",
   "unsloth_plus_menu_intro_dismissed:",
   "unsloth_side_panel_intro_dismissed:",
+  "unsloth_create_news_seen:",
   "unsloth_plus_menu_hint:",
 ] as const;
 export const ACCOUNT_SESSION_CHROME_KEYS = new Set([USER_STOPPED_KEY]);
@@ -268,6 +269,12 @@ export async function transitionBrowserAccount(
   if (changed) {
     // First: if it fails, this account's data must stay intact.
     await clearSiteData();
+    await Promise.all(
+      ACCOUNT_DATABASES.map((name) =>
+        deleteAccountDatabase(browser.indexedDB, name),
+      ),
+    );
+    // No await from here to the marker: another tab could store its drafts again.
     const keys = Array.from({ length: storage.length }, (_, index) =>
       storage.key(index),
     );
@@ -288,11 +295,6 @@ export async function transitionBrowserAccount(
     }
     purgeImportedFonts(storage);
     clearAccountSessionStorage(browser);
-    await Promise.all(
-      ACCOUNT_DATABASES.map((name) =>
-        deleteAccountDatabase(browser.indexedDB, name),
-      ),
-    );
   }
   // Fence before tokens so peers send nothing under new credentials.
   if (changed) storage.setItem(BROWSER_ACCOUNT_FENCE_KEY, marker);

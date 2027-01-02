@@ -7,6 +7,7 @@ import base64
 import hashlib
 import io
 import json
+import sys
 import threading
 
 import pytest
@@ -211,7 +212,7 @@ class _FakeSidecar:
             raise self.error
         return self.reply(payload) if callable(self.reply) else self.reply
 
-    def release_if_tight(self):
+    def release_if_tight(self, pixels = None):
         return False
 
 
@@ -269,6 +270,44 @@ def test_edit_sends_the_references_with_the_projector(monkeypatch):
     assert [p["type"] for p in parts] == ["image_url", "image_url", "text"]
     assert call["payload"]["messages"][0]["content"] == prompts.EDIT_SYSTEM_PROMPT
     assert call["payload"]["max_tokens"] == 8196
+
+
+def test_an_edit_is_enhanced_without_pytorch(monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    sidecar = _runnable(monkeypatch, _FakeSidecar(_echo))
+    out = pup.enhance_for_generation(
+        ["swap the hat"],
+        family_name = H3,
+        enhance_prompt = None,
+        reference_images = [_png_url((300, 200))],
+    )
+    assert out.status == "applied" and out.encoded("swap the hat") == "Caption for swap the hat"
+    photo = sidecar.calls[-1]["payload"]["messages"][1]["content"][0]["image_url"]["url"]
+    sent = Image.open(io.BytesIO(base64.b64decode(photo.partition(",")[2])))
+    assert sent.size == h3pe.reference_size(300, 200)[2] and sent.getpixel((9, 9)) == (10, 20, 30)
+
+
+@pytest.mark.parametrize(
+    "size", [(300, 200), (1024, 1024), (2048, 2048), (2500, 1700), (601, 2400)]
+)
+def test_the_photo_is_the_same_without_pytorch(monkeypatch, size):
+    import numpy as np
+    from PIL import Image
+
+    pytest.importorskip("torch")
+    noise = np.random.default_rng(3).integers(0, 256, (size[1], size[0], 3), dtype = np.uint8)
+    image = Image.fromarray(noise)
+
+    def _pixels():
+        return np.asarray(Image.open(io.BytesIO(h3pe.prepare_reference(image)))).astype(int)
+
+    full = _pixels()
+    monkeypatch.setitem(sys.modules, "torch", None)
+    light = _pixels()
+    # A mean that lands on a whole level can fall on either side of it.
+    assert full.shape == light.shape and abs(full - light).max() <= 1
 
 
 def test_a_repeated_edit_skips_the_resizes_and_the_generation(monkeypatch):

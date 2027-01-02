@@ -354,6 +354,7 @@ class NativeClefAgent:
         env = LlamaCppBackend._llama_server_env_for_binary(binary)
         LlamaCppBackend._clear_device_placement_env(env)
         if gpu:
+            LlamaCppBackend._leave_out_old_cuda_cards(env, binary)
             self.device = _pick_device(binary, env)
             keep_vulkan_kernels(env, binary)
             placement = ["-ngl", "-1", "--device", self.device]

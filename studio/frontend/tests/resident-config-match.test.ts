@@ -4,12 +4,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noteGpuCards } from "../src/features/chat/lib/gpu-placement.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 const USE_CHAT_MODEL_RUNTIME = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
 
 registerBundlerResolver();
-const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair } =
+const {
+  residentRuntimeMatchesConfig,
+  residentSpeculativeNeedsRepair,
+  takesOnlyNewReasoningBudget,
+} =
   await import("../src/features/chat/lib/resident-config-match.ts");
 
 const DEFAULT_ISH = {
@@ -176,9 +181,9 @@ const FIELDS: {
   },
   {
     name: "GPU memory mode",
-    config: { gpuMemoryMode: "manual" },
-    same: { gpu_memory_mode: "manual" },
-    differs: { gpu_memory_mode: "auto" },
+    config: { gpuMemoryMode: "manual", gpuLayers: 20 },
+    same: { gpu_memory_mode: "manual", gpu_layers: 20 },
+    differs: { gpu_memory_mode: "auto", gpu_layers: 20 },
   },
   {
     name: "GPU layers",
@@ -358,7 +363,7 @@ test("selectModel weighs the config and the lease before confirming a reload", (
   assert.ok(configCheck < confirmPrompt);
   // Native-lease picks must load: labels can be shared and only a load writes the lease.
   const guard = USE_CHAT_MODEL_RUNTIME.lastIndexOf(
-    "if (!forceReload && !nativePathToken) {",
+    "if (!nativePathToken || (forceReload && reopensNativeFile)) {",
     confirmPrompt,
   );
   assert.ok(
@@ -1114,7 +1119,7 @@ test("a diffusion resident is judged on its NGL, not on the placement fields", (
   assert.equal(
     matches(
       { ...DEFAULTS, gpu_memory_mode: "auto" },
-      { ...BLANK, gpuMemoryMode: "manual", gpuLayers: -1 },
+      { ...BLANK, gpuMemoryMode: "manual", gpuLayers: 12 },
     ),
     false,
   );
@@ -1259,18 +1264,106 @@ test("a preserved Vulkan CPU fallback is not a placement disagreement", () => {
   );
 });
 
-test("an unset GPU memory mode is the standing preference, not silence", () => {
+test("an unset GPU memory mode is Default, so layers set by hand are a reload", () => {
   assert.equal(
-    matches({ ...DEFAULTS, gpu_memory_mode: "manual" }, BLANK),
+    matches({ ...DEFAULTS, gpu_memory_mode: "manual", gpu_layers: 20 }, BLANK),
     false,
   );
+  assert.equal(matches({ ...DEFAULTS, gpu_memory_mode: "auto" }, BLANK), true);
+});
+
+test("on several GPUs, going between Default and Manual with Auto layers is a reload", () => {
+  const picked = { ...BLANK, selectedGpuIds: [0, 1] };
+  const manual = { ...picked, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  const running = { ...DEFAULTS, gpu_layers: -1, requested_gpu_ids: [0, 1] };
+  assert.equal(matches({ ...running, gpu_memory_mode: "manual" }, manual), true);
+  assert.equal(matches({ ...running, gpu_memory_mode: "auto" }, picked), true);
+  assert.equal(matches({ ...running, gpu_memory_mode: "auto" }, manual), false);
+  assert.equal(matches({ ...running, gpu_memory_mode: "manual" }, picked), false);
+});
+
+test("with the server's planning switched off, Default and Manual are different loads", (t) => {
+  const card = [{ shared_memory: false }];
+  t.after(() => noteGpuCards(card));
+  noteGpuCards(card, false);
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  const running = (mode: "auto" | "manual") => ({ ...DEFAULTS, gpu_layers: -1, gpu_memory_mode: mode });
+  assert.equal(matches(running("manual"), manual), true);
+  assert.equal(matches(running("manual"), BLANK), false);
+  assert.equal(matches(running("auto"), manual), false);
+});
+
+test("on one GPU, offload flags typed next to Manual with Auto layers are a reload", () => {
+  const typed = {
+    ...BLANK,
+    gpuMemoryMode: "manual" as const,
+    gpuLayers: -1,
+    llamaExtraArgs: ["--n-cpu-moe", "12"],
+  };
+  const running = { ...DEFAULTS, gpu_layers: -1, gpu_memory_mode: "auto" as const };
+  assert.equal(matches({ ...running, requested_llama_extra_args: [] }, typed), false);
   assert.equal(
-    matches({ ...DEFAULTS, gpu_memory_mode: "manual" }, BLANK, {
-      ...STANDING,
-      gpuMemoryMode: "manual",
-    }),
+    matches({ ...running, requested_llama_extra_args: ["--n-cpu-moe", "12"] }, typed),
     true,
   );
+});
+
+test("on one GPU, Manual with Auto layers is the Default load, whichever way the server reports it", () => {
+  const autoLayers = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  for (const mode of ["auto", "manual"] as const) {
+    const running = { ...DEFAULTS, gpu_memory_mode: mode, gpu_layers: -1 };
+    assert.equal(matches(running, autoLayers), true, mode);
+    assert.equal(matches(running, BLANK), true, mode);
+    assert.equal(matches(running, { ...autoLayers, gpuLayers: 20 }), false, mode);
+  }
+  assert.equal(
+    matches({ ...DEFAULTS, gpu_memory_mode: "manual", gpu_layers: 20 }, autoLayers),
+    false,
+  );
+});
+
+test("on one GPU, Manual with Auto layers drops the offload flags a model runs with, Default keeps them", () => {
+  const running = (args: string[]) => ({
+    ...DEFAULTS,
+    gpu_memory_mode: "auto" as const,
+    gpu_layers: -1,
+    requested_llama_extra_args: args,
+  });
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  assert.equal(matches(running(["-ngl", "0", "--threads", "3"]), manual), false);
+  assert.equal(matches(running(["--threads", "3"]), manual), true);
+  assert.equal(matches(running(["-ngl", "0"]), BLANK), true);
+  const typed = { ...manual, llamaExtraArgs: ["-ngl", "auto"] };
+  assert.equal(matches(running(["-ngl", "auto"]), typed), true);
+});
+
+test("the same Manual config opened again and again loads the model at most once, with any GPU count", (t) => {
+  const card = { shared_memory: false };
+  t.after(() => noteGpuCards([card]));
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  // What the server reports after such a load; "unknown": it could not count, so Manual stays.
+  const reported = { 0: "auto", 1: "auto", 2: "manual", unknown: "manual" } as const;
+  for (const [cards, mode] of Object.entries(reported)) {
+    noteGpuCards(Array(Number(cards) || 1).fill(card));
+    const picked = cards === "2" ? { ...manual, selectedGpuIds: [0, 1] } : manual;
+    for (const args of [[], ["--threads", "3"], ["-ngl", "0", "--threads", "3"]]) {
+      let running: Parameters<typeof matches>[0] = {
+        ...DEFAULTS,
+        gpu_memory_mode: "auto",
+        gpu_layers: -1,
+        requested_gpu_ids: picked === manual ? null : [0, 1],
+        requested_llama_extra_args: args,
+      };
+      const loads = [1, 2, 3].map(() => {
+        if (matches(running, picked)) return 0;
+        const kept = args.filter((arg) => arg !== "-ngl" && arg !== "0");
+        running = { ...running, gpu_memory_mode: mode, requested_llama_extra_args: kept };
+        return 1;
+      });
+      const first = cards === "2" || args.includes("-ngl") ? 1 : 0;
+      assert.deepEqual(loads, [first, 0, 0], `${cards} GPUs, ${args.join(" ")}`);
+    }
+  }
 });
 
 test("unset GPU layers and CPU MoE layers resolve to Auto and 0", () => {
@@ -1730,7 +1823,7 @@ test("a pick asks the status about its own model and keeps or replaces the other
   assert.equal(USE_CHAT_MODEL_RUNTIME.match(/await readPickStatus\(\)/g)?.length, 2);
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
-    /let keepsOthers =\s*keepModelsLoaded && !forceReload && \(paramsNow\.engine \?\? "auto"\) === "auto";[\s\S]*?const touchesOnlySelected =\s*forceReload && !isExternalModelId\(modelId\) && loadedNow\.length > 1;/,
+    /let keepsOthers =\s*keepModelsLoaded && !reloadsLoaded && \(paramsNow\.engine \?\? "auto"\) === "auto";[\s\S]*?const touchesOnlySelected =\s*reloadsLoaded && !isExternalModelId\(modelId\) && loadedNow\.length > 1;/,
   );
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
@@ -1782,7 +1875,7 @@ test("cancelling a load clears the selection unless kept models stay loaded and 
 test("reloading one of several stays in its own slot; a new pick with the setting off replaces as before", () => {
   // /load replaces the model in its own slot, so no unload is needed first.
   assert.doesNotMatch(USE_CHAT_MODEL_RUNTIME, /replacesOneOfSeveral/);
-  assert.match(USE_CHAT_MODEL_RUNTIME, /const touchesOnlySelected =\s*forceReload &&/);
+  assert.match(USE_CHAT_MODEL_RUNTIME, /const touchesOnlySelected =\s*reloadsLoaded &&/);
 });
 
 
@@ -1811,4 +1904,44 @@ test("a remembered split matches the resident without relying on another model's
     config,
     { ...STANDING, reconcileGpuIds: () => null },
   ), true);
+});
+
+const LIVE = { reasoning_budget_without_reload: true, requested_reasoning_budget: 64 };
+
+const takesBudget = (
+  status: Parameters<typeof residentRuntimeMatchesConfig>[0],
+  config: typeof BLANK,
+) => takesOnlyNewReasoningBudget(status, config, (s) => matches(s, config));
+
+test("a changed reasoning budget or message alone keeps the loaded model", () => {
+  for (const reasoningBudget of [32, 0, -1]) {
+    assert.equal(takesBudget(LIVE, { ...BLANK, reasoningBudget }), true, `${reasoningBudget}`);
+  }
+  const message = { ...BLANK, reasoningBudget: 64, reasoningBudgetMessage: "Answer now." };
+  assert.equal(takesBudget(LIVE, message), true);
+  assert.equal(takesBudget({ ...LIVE, is_gguf: false, is_mlx: true }, message), true);
+});
+
+test("a budget changed with anything else, or nothing changed, still reloads", () => {
+  const changed = { ...BLANK, reasoningBudget: 32 };
+  assert.equal(takesBudget(LIVE, { ...changed, nBatch: 512 } as never), false);
+  assert.equal(takesBudget(LIVE, { ...changed, customContextLength: 4096 } as never), false);
+  assert.equal(takesBudget(LIVE, { ...BLANK, reasoningBudget: 64 }), false);
+});
+
+test("an engine that cannot change its budget still reloads", () => {
+  const changed = { ...BLANK, reasoningBudget: 32 };
+  assert.equal(takesBudget({ requested_reasoning_budget: 64 }, changed), false);
+  assert.equal(takesBudget({ ...LIVE, reasoning_budget_without_reload: false }, changed), false);
+});
+
+test("a load that only changes the budget sends no unload and no forced reload", () => {
+  const src = USE_CHAT_MODEL_RUNTIME.replace(/\s+/g, " ");
+  assert.match(
+    src,
+    /const keepsModel = budgetOnly !== null && !stopDecision\.forceCancelActive; if \(keepsModel\) \{ keepsOthers = true; forceReload = false; \}/,
+  );
+  assert.match(src, /if \(currentCheckpoint && !keepsOthers\) \{[^}]*?if \([^)]*\) \{ await unloadModel/);
+  assert.match(src, /force_reload: forceReload,/);
+  assert.match(src, /stopDecision = keepsOthers \|\| budgetOnly === "running" \? \{ proceed: true/);
 });

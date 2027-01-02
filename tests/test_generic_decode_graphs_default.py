@@ -18,6 +18,7 @@ from unsloth.models import vision
 from transformers import AutoModelForCausalLM
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tests._card_errors import FULL_CARD, full_card_errors
 from test_generic_decode_graphs import LLAMA, _Host, _ids  # noqa: E402
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
@@ -115,7 +116,10 @@ def test_call_plan_follows_the_call(host, llama, monkeypatch):
     assert G.call_plan() is None
 
 
-def test_out_of_memory_redoes_the_call_eagerly_without_the_wrapper(host, llama, monkeypatch):
+@FULL_CARD
+def test_out_of_memory_redoes_the_call_eagerly_without_the_wrapper(
+    host, llama, monkeypatch, full_card
+):
     eager = _eager(llama, monkeypatch)
     calls = []
     real = GG.decode_step
@@ -123,7 +127,7 @@ def test_out_of_memory_redoes_the_call_eagerly_without_the_wrapper(host, llama, 
     def oom_once(*args, **kwargs):
         calls.append(1)
         if len(calls) == 2:
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory (test)")
+            raise full_card_errors()[full_card]
         return real(*args, **kwargs)
 
     monkeypatch.setattr(GG, "decode_step", oom_once)
@@ -136,6 +140,7 @@ def test_out_of_memory_redoes_the_call_eagerly_without_the_wrapper(host, llama, 
         return real_redo(model, **kwargs)
 
     monkeypatch.setattr(GG, "redo_eagerly", redo)
+    monkeypatch.setattr(GG, "_OOM_WARNED", False)
     redos = GG.EAGER_REDOS
     with pytest.warns(UserWarning, match = "out of GPU memory"):
         out = _gen(llama)

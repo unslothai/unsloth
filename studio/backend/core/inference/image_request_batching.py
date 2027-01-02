@@ -94,7 +94,7 @@ class _Member:
     check: Optional[Callable[[], None]] = None
     # Until True, the member counts as holding the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
-    # A queued job's Stop is not shared with its account's other requests.
+    # The Stop of a queued job, or of a run its page named, is not shared with its account's other requests.
     own_stop: bool = False
 
 
@@ -157,6 +157,8 @@ def _split(
         raise ValueError(f"a batch of {wanted} images returned {len(images)}")
     if len({member.owner for member in members}) > 1:
         result = {k: v for k, v in result.items() if k not in _PROMPT_DERIVED_FIELDS}
+        if "baked_loras_shared" in result:
+            result["baked_loras"] = result["baked_loras_shared"]
     parts = []
     start = 0
     call_size = sum(len(member.seeds) for member in members)

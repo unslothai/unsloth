@@ -7,11 +7,13 @@ import test from "node:test";
 import {
   annotationsContentText,
   annotationsOfFile,
+  copyableAnnotationsText,
   createAnnotationsFile,
   isAnnotationsContent,
   parseAnnotationsContent,
   publicUrl,
 } from "../src/features/chat/utils/document-annotations.ts";
+import { attachmentContentText, attachmentsPastedText } from "../src/features/chat/utils/pasted-text.ts";
 
 const annotations = {
   file: 'Copy of "NVIDIA" Asks.docx',
@@ -27,6 +29,27 @@ test("a sent message's annotations read back as they were made", () => {
   const parsed = parseAnnotationsContent(text);
   assert.equal(parsed?.file, "Copy of  NVIDIA  Asks.docx");
   assert.deepEqual(parsed?.items, annotations.items);
+});
+
+test("Copy pairs each selected passage with its comment, without prompt instructions", () => {
+  const text = annotationsContentText({
+    file: "", chat: true,
+    items: [
+      { quote: "line one\nline two", request: "Keep both" },
+      { quote: "", request: "Another comment" },
+      { quote: "Context", request: "" },
+    ],
+  });
+  const attachments = [
+    text,
+    "<attachment name=notes.txt>\nbody\n</attachment>",
+    attachmentContentText("log", "pasted", true, 6),
+  ].map((text) => ({ content: [{ type: "text", text }] }));
+  assert.equal(attachmentsPastedText(attachments), "pasted");
+  assert.equal(
+    attachmentsPastedText(attachments, copyableAnnotationsText),
+    "> line one\n> line two\nKeep both\n\nAnother comment\n\n> Context\n\npasted",
+  );
 });
 
 test("other attachments are not taken for annotations", () => {

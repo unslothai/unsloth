@@ -16,6 +16,8 @@ D = 32
 
 
 def _net(quantized: bool = False):
+    if quantized:
+        pytest.importorskip("torchao")  # the INT8 weights are its tensors
     torch.manual_seed(0)
     net = torch.nn.Module()
     net.transformer_blocks = torch.nn.ModuleList([torch.nn.Module()])
@@ -281,7 +283,8 @@ def _hub(
     ):
         asked.append(("header", f"{repo}/{name}", token))
         with safe_open(answer(repo), framework = "pt") as f:
-            return types.SimpleNamespace(tensors = dict.fromkeys(f.keys()))
+            info = {k: types.SimpleNamespace(shape = f.get_slice(k).get_shape()) for k in f.keys()}
+            return types.SimpleNamespace(tensors = info)
 
     def from_cache(
         repo,
@@ -519,6 +522,7 @@ def test_a_load_keeps_the_denoiser_it_planned_with_its_loras(tmp_path, monkeypat
     """The download already left the released shards out, so the load must not decide again."""
     pytest.importorskip("diffusers")
     from core.inference import video as video_mod
+    from core.inference.diffusion_device import _cpu_target
 
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
     attn, _ = _community(tmp_path)
@@ -532,6 +536,9 @@ def test_a_load_keeps_the_denoiser_it_planned_with_its_loras(tmp_path, monkeypat
         raise Reached
 
     backend = video_mod.VideoBackend()
+    # A Mac refuses this load before it reaches the denoiser.
+    cpu = _cpu_target(torch)
+    monkeypatch.setattr(video_mod, "resolve_diffusion_device_target", lambda **_k: cpu)
     monkeypatch.setattr(video_mod.VideoBackend, "_load_h3_modular_pipeline", modular)
     for path, quant in ((attn, None), (_modulation_file(tmp_path), "none")):
         _resolve_to(monkeypatch, path)

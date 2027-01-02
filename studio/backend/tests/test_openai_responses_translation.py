@@ -109,7 +109,9 @@ def test_a_pinned_function_with_an_invalid_name_adds_no_hosted_tools(monkeypatch
         enabled_tools = ["web_search", "code_execution", "image_generation"],
     )
     no_arguments = {"type": "object", "properties": {}, "additionalProperties": False}
-    assert body["tools"] == [{"type": "function", "name": "ping", "parameters": no_arguments}]
+    assert body["tools"] == [
+        {"type": "function", "name": "ping", "parameters": no_arguments, "strict": False}
+    ]
     assert body["tool_choice"] == {"type": "function", "name": 123}
 
 

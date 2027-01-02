@@ -28,6 +28,14 @@ from .utils import (
 )
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     import triton
     import triton.language as tl
     HAS_TRITON = True
@@ -491,6 +499,33 @@ def _expand_add(H, B, scales, Y, batch):
     )
 
 
+def _adds_onto(X, W, W_quant):
+    """bf16 with a dense or an NF4 base: the base product can be added onto the adapters, rounded once."""
+    device = X.device.type
+    if X.dtype != torch.bfloat16 or (
+        torch.is_autocast_enabled(device) and torch.get_autocast_dtype(device) != X.dtype
+    ):
+        return False
+    if W_quant is None:
+        plain = type(W) in (torch.Tensor, nn.Parameter) and W.layout == torch.strided
+        return plain and W.dtype == X.dtype
+    from .dequant_cache import _is_bnb_nf4
+
+    return W.dtype == torch.uint8 and _is_bnb_nf4(W_quant) and W_quant.dtype == X.dtype
+
+
+def _base_onto(Y, X, W, W_quant):
+    if W_quant is not None:
+        from . import dequant_cache
+        if dequant_cache.traced_route(W, W_quant):
+            dequant_cache.nf4_addmm_(Y, X, W, W_quant)
+            return
+        W = dequant_cache.dequantize(
+            W, W_quant, use_global_buffer = True, dtype = X.dtype, rows = X.shape[0]
+        )
+    Y.addmm_(X, W.t())
+
+
 class MultiLoRA_W(torch.autograd.Function):
     """Y = X @ W.T + per-token-adapter LoRA, fused forward and backward over sorted adapter segments."""
 
@@ -505,13 +540,19 @@ class MultiLoRA_W(torch.autograd.Function):
         dtype = X.dtype
         A_dtype, B_dtype = A.dtype, B.dtype
         A, B = A.to(dtype), B.to(dtype)
-        Y = matmul_lora(X, W, W_quant, None, None, None)
-        if Y.dtype != dtype:
-            Y = Y.to(dtype)
-        if not Y.is_contiguous():
-            Y = Y.contiguous()
         H = _shrink(X, A, batch)
-        _expand_add(H, B, scales, Y, batch)
+        if _adds_onto(X, W, W_quant):
+            # The adapters first: a base product already rounded to bf16 swallows small updates.
+            Y = X.new_zeros(X.shape[0], B.shape[1])
+            _expand_add(H, B, scales, Y, batch)
+            _base_onto(Y, X, W, W_quant)
+        else:
+            Y = matmul_lora(X, W, W_quant, None, None, None)
+            if Y.dtype != dtype:
+                Y = Y.to(dtype)
+            if not Y.is_contiguous():
+                Y = Y.contiguous()
+            _expand_add(H, B, scales, Y, batch)
         ctx.custom_saved_tensors = (W, W_quant)
         ctx.save_for_backward(X, H, A, B, scales, sorted_idx, seg_start)
         ctx.shape = shape
@@ -599,9 +640,14 @@ def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLo
             and not torch.is_inference_mode_enabled()
         ):
             Wd = Wd.clone()
-        Y = F.linear(X, Wd.to(X.dtype))
-        # Autocast: base matmul is low precision but the delta promotes to X.dtype.
-        Y = Y + multi_lora_delta(X, A, B, scales, batch).to(Y.dtype)
+        delta = multi_lora_delta(X, A, B, scales, batch)
+        if _adds_onto(X, W, W_quant):
+            flat = X.reshape(-1, X.shape[-1])
+            Y = torch.addmm(delta.reshape(flat.shape[0], -1), flat, Wd.t()).view_as(delta)
+        else:
+            Y = F.linear(X, Wd.to(X.dtype))
+            # Autocast: base matmul is low precision but the delta promotes to X.dtype.
+            Y = Y + delta.to(Y.dtype)
     if bias is not None:
         Y = Y + bias.to(Y.dtype)
     return Y
@@ -633,7 +679,6 @@ def _base_weight_and_quant(base_layer: nn.Module):
 
 
 def _refuse_int8_base(name: str, base: nn.Module) -> None:
-    """An 8-bit bitsandbytes weight would be read as a dense int8 matrix with its scales dropped."""
     W = getattr(base, "weight", None)
     if (
         any(cls.__name__ == "Linear8bitLt" for cls in type(base).__mro__)
@@ -643,6 +688,12 @@ def _refuse_int8_base(name: str, base: nn.Module) -> None:
         raise NotImplementedError(
             f"Multi-LoRA does not support 8-bit bitsandbytes base layers ({name!r} is "
             f"{type(base).__name__}). Load the base model in 4-bit or in 16-bit instead."
+        )
+    linear = getattr(base, "base_layer", base)
+    if getattr(linear.__dict__.get("_unsloth_fp8_lora"), "offloaded", False):
+        raise NotImplementedError(
+            f"Multi-LoRA cannot read {name!r}: an earlier LoRA run switched it to int8 / fp8 and moved its "
+            "weights to host RAM. Load the base model again first."
         )
 
 
@@ -733,6 +784,14 @@ class MultiLoraLinear(nn.Module):
         )
 
 
+def _keep_base_as_loaded(model: nn.Module) -> None:
+    """Drop a pending int8 / fp8 LoRA base: it would park the weights these layers read in host RAM."""
+    names = ("fp8_lora_recipe", "int8_lora_auto", "int8_lora_nf4", "int8_lora_ddp")
+    dropped = [m.__dict__.pop(f"_unsloth_{n}", None) for m in model.modules() for n in names]
+    if any(dropped):
+        print("Unsloth: adapters that train together keep the base model as it was loaded.")
+
+
 def inject_multi_lora(
     model: nn.Module,
     target_modules: str | Iterable[str],
@@ -755,6 +814,7 @@ def inject_multi_lora(
         raise ValueError(f"No linear layers named {targets} found.")
     for name, module in found:
         _refuse_int8_base(name, module)
+    _keep_base_as_loaded(model)
     _freeze_all_but_adapters(model)
     for name, module in found:
         parent_name, _, child = name.rpartition(".")
@@ -1050,7 +1110,7 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
             if moe_grouped_fp16.triton_grouped_available(device):
                 return True
         return bool(moe_utils._grouped_mm_supported_on(device))
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise  # no verdict: the caller probes again later
     except Exception:  # noqa: BLE001
         return False
@@ -1251,7 +1311,7 @@ class MultiLoraExperts(nn.Module):
             reason = self._grouped_unsupported(hidden_states, args) or self._grouped_parity(
                 hidden_states, args, groups
             )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             # No verdict; handled after the except so the failed probe's tensors are freed first.
             out_of_memory = True
         except Exception as error:  # noqa: BLE001 - anything unexpected keeps the per-adapter path
@@ -1395,15 +1455,33 @@ class MultiLoraExperts(nn.Module):
             )
 
         recompute = moe_utils._moe_recompute_enabled(src, dtype = dtype)
-        y = moe_utils._base_grouped_mm(
-            x, offs_expert, provider, recompute, plan if recompute else None
-        )
         if name in self.adapters:
             adapter = self.adapters[name]
             first, second, scales = adapter.grouped_stacks(self.reversed_io, dtype)
             h = moe_utils._grouped_mm_with_backward_fix(x, first, offs_pair).contiguous()
             delta = moe_utils._grouped_mm_with_backward_fix(h, second, offs_pair)
-            y.addcmul_(delta, scales[pair_slots].unsqueeze(-1))
+            scales = scales[pair_slots].unsqueeze(-1)
+            # A small LoRA is rounded away when it is added to the finished product.
+            join = getattr(moe_utils, "base_mm_from_lora", None)
+            y = None
+            if join is not None:
+                y = join(
+                    x,
+                    offs_expert,
+                    provider,
+                    recompute,
+                    plan,
+                    lambda: delta.mul_(scales),
+                    src,
+                    delta.shape[1],
+                )
+            if y is not None:
+                return y
+        y = moe_utils._base_grouped_mm(
+            x, offs_expert, provider, recompute, plan if recompute else None
+        )
+        if name in self.adapters:
+            y.addcmul_(delta, scales)
         return y
 
     def _grouped(
@@ -1535,7 +1613,7 @@ class MultiLoraExperts(nn.Module):
             out_of_memory = False
             try:
                 return self._grouped(hidden_states, *args, _token_adapters(batch))
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 # Handled after the except so the failed pass's tensors are freed first.
                 out_of_memory = True
             if out_of_memory:

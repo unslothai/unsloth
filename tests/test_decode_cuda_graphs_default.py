@@ -224,8 +224,8 @@ def _gen(
 @rl_default
 @pytest.mark.parametrize("vmm", ["0", "1"])
 def test_plain_generate_on_by_default_bitwise_and_released(runtime, vmm):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
@@ -282,7 +282,7 @@ def test_generate_scope_turns_graphs_on(runtime):
         assert G.enabled() is False
     runtime.delenv(ENV)
     assert G.enabled() is False
-    runtime.setattr(G, "_STUDIO_DEFAULT_OK", False)  # native Windows
+    runtime.setattr(G, "_STUDIO_DEFAULT_OK", False)
     with G.generate_scope():
         assert G.enabled() is False
 
@@ -339,8 +339,8 @@ def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path, keep):
 
 @rl_default
 def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     model, tok = _load()
     FastLanguageModel.for_inference(model)
     runtime.setenv(ENV, "0")
@@ -370,8 +370,8 @@ def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
 @rl_default
 @pytest.mark.parametrize("vmm", ["0", "1"])
 def test_training_forward_without_for_training_frees_generate_memory(runtime, vmm):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
@@ -403,8 +403,8 @@ def _gen_tokens(model, tok, prompts, new):
 
 @rl_default
 def test_short_calls_decode_eagerly_and_keep_the_kept_graph(runtime):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     model, tok = _load()
     FastLanguageModel.for_inference(model)
     one, two = PROMPTS[:1], PROMPTS

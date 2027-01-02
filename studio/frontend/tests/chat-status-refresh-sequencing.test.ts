@@ -52,7 +52,7 @@ test("the lora inventory settles from its own request, not from a sibling's", ()
   );
   assert.match(
     LORA_REQUEST,
-    /setLoras\(\s*lorasRes\.loras\s*\.filter\(\(lora\) => !lora\.is_decision\)\s*\.map\(toLoraSummary\),?\s*\)/,
+    /setLoras\(\s*lorasRes\.loras\s*\.filter\(\(lora\) => !lora\.is_decision && !lora\.is_embedding\)\s*\.map\(toLoraSummary\),?\s*\)/,
   );
   assert.match(LORA_REQUEST, /loraInventorySettled: true/);
   assert.match(LORA_REQUEST, /!loraSuperseded\(\)/);
@@ -153,7 +153,7 @@ test("a refresh reads the selected quant, not whichever copy of its repo was use
 });
 
 test("the refresh after a load adopts the quant it just loaded", () => {
-  assert.match(SOURCE, /await refresh\(\{ signal: abortCtrl\.signal, adopting: modelId \}\);/);
+  assert.match(SOURCE, /adopting: loadResponse\.native_load_id \?\? modelId/);
 });
 
 test("a refresh in flight does not undo a newer quant pick of the same repo", () => {

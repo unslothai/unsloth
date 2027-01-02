@@ -9,7 +9,7 @@ import {
   DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import {
-  formatBytes,
+  formatDownloadBytes,
   listCachedGguf,
   listCachedModels,
   isHuggingFaceOffline,
@@ -24,7 +24,8 @@ import {
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
-import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
+import { useMediaHost } from "@/hooks/use-host-class";
+import { measuredSystemInfo } from "@/hooks/use-system";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { cardForRow, gpuOnCard } from "@/lib/media-load-cards";
 import {
@@ -50,10 +51,12 @@ import {
   imageModelChoices,
   imageQuantRows,
   namesModel,
+  quantPartsKey,
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import { deviceImageModels, loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
+import { useImageQuantParts } from "./use-image-quant-sizes";
 import { useConnectedImageModels } from "@/features/images/connected-models-api";
 import { type ConnectedImageModel, connectedModelId, runNote } from "@/features/images/lib/connected-models";
 import { isAccountOwner } from "@/features/auth/account-session";
@@ -233,13 +236,22 @@ function ConnectedModelRow({
   );
 }
 
+function quantSizeTitle(quant: ImageQuantRow, partsBytes: number | undefined): string | undefined {
+  if (quant.sizeBytes <= 0) return undefined;
+  return partsBytes === undefined
+    ? "This file only. The text encoder and VAE it needs can add more."
+    : `${formatDownloadBytes(quant.sizeBytes)} model + ${formatDownloadBytes(partsBytes)} text encoder and VAE`;
+}
+
 function QuantRow({
   choice,
   quant,
+  partsBytes,
   onPick,
 }: {
   choice: ImageModelChoice;
   quant: ImageQuantRow;
+  partsBytes: number | undefined;
   onPick: (pick: CreateImagePick) => void;
 }) {
   return (
@@ -261,10 +273,10 @@ function QuantRow({
       ) : null}
       <span className="ml-auto flex shrink-0 items-center gap-2">
         <span
-          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
-          title={quant.sizeBytes > 0 ? "This file only. The text encoder and VAE it needs can add more." : undefined}
+          className="w-[calc(54px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
+          title={quantSizeTitle(quant, partsBytes)}
         >
-          {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes) : ""}
+          {quant.sizeBytes > 0 ? formatDownloadBytes(quant.sizeBytes + (partsBytes ?? 0)) : ""}
         </span>
         <span
           aria-hidden="true"
@@ -274,6 +286,8 @@ function QuantRow({
     </DropdownMenuItem>
   );
 }
+
+const NO_ROWS: ImageQuantRow[] = [];
 
 type QuantListing =
   | { status: "loading" }
@@ -328,10 +342,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const catalog = useImageCatalog();
   // Labels only, no sizes, so `open` stays false: it asks just where the cards run different formats.
   const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: catalog }).answer);
-  const host = useHostClass(card);
+  // The picker lives only while it is open.
+  const { hostClass: host, denseQuantSchemes, slowRows, mediaOffers } = useMediaHost(card, true);
+  // Nobody may have asked for this PC yet; the list keeps its order, its next opening knows it.
+  useEffect(() => void measuredSystemInfo(), []);
   const smallSharedGpu = isSmallSharedGpu(gpuOnCard(useGpuInfo(), card));
-  const denseQuantSchemes = useDenseQuantSchemes(card);
-  const slowRows = useSlowMediaRows(card);
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -352,7 +367,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const [deviceModels, setDeviceModels] = useState<Awaited<ReturnType<typeof deviceImageModels>>>([]);
   const choices = useMemo(() => {
     const offerable = new Set(
-      catalogToModelOptions(catalog, host, denseQuantSchemes).map(
+      catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, mediaOffers).map(
         (option) => option.id,
       ),
     );
@@ -361,12 +376,13 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       ...imageModelChoices(
         catalog,
         offerable,
-        (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows),
+        (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows, mediaOffers),
         host,
         smallSharedGpu,
+        mediaOffers,
       ),
     ];
-  }, [catalog, host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
+  }, [catalog, host, smallSharedGpu, denseQuantSchemes, slowRows, mediaOffers, deviceModels]);
   const isLoaded = (c: ImageModelChoice) => loaded !== null && (c.localLoaded ?? namesModel(c, loaded));
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(
@@ -485,6 +501,9 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     setExpanded(next);
   };
 
+  const openListing = expanded ? quants[expanded] : undefined;
+  const quantParts = useImageQuantParts(expanded, openListing?.status === "ready" ? openListing.rows : NO_ROWS);
+
   const rows = (list: ImageModelChoice[], onDeviceRows: boolean) =>
     list.map((choice) => {
       const open = expanded === choice.repoId;
@@ -525,6 +544,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
                 key={`${choice.repoId}:${quant.filename}`}
                 choice={choice}
                 quant={quant}
+                partsBytes={quantParts.get(quantPartsKey(quant))}
                 onPick={onPick}
               />
             ))

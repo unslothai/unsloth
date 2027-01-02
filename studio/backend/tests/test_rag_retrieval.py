@@ -3,6 +3,7 @@
 
 """Retrieval + tool tests: RRF fusion, min-score floor, scope, source-map."""
 
+import dataclasses
 import math
 import threading
 import time
@@ -154,7 +155,15 @@ def test_tool_missing_scope_message(rag_home):
 
 
 def test_tool_formats_chunks_and_sources(rag_conn, bow_embeddings, monkeypatch):
-    _add_doc(rag_conn, "kb_a", "d1", "paper.pdf", "h1", "body text here", page = 3)
+    text = "body text here"
+    # The printed page 3 is the file's fifth, and the chunk starts within it.
+    chunk = dataclasses.replace(
+        _chunk(text, page = 3), source_page_index = 4, page_char_start = 10, page_char_end = 24
+    )
+    store.create_document(
+        rag_conn, scope = "kb_a", filename = "paper.pdf", sha256 = "h1", document_id = "d1"
+    )
+    store.add_chunks(rag_conn, "kb_a", "d1", [chunk], [_embed(text)])
     monkeypatch.setattr(
         retrieval,
         "retrieve_hybrid",
@@ -170,6 +179,9 @@ def test_tool_formats_chunks_and_sources(rag_conn, bow_embeddings, monkeypatch):
             "documentId": "d1",
             "filename": "paper.pdf",
             "page": 3,
+            "sourcePage": 4,
+            "start": 10,
+            "end": 24,
             "text": "body text here",
             "score": 1.0,
         }

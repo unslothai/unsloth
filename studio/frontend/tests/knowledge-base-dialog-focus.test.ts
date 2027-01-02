@@ -160,6 +160,8 @@ function harness(
       "./search-language-notice": {},
       "./try-search": {},
       "./linked-folders-manager": {},
+      "./pick-source-folder": {},
+      "@/lib/api-base": { isTauri: false },
       "./source-drop-policy": { RAG_SOURCE_UPLOAD_ACCEPT: "" },
       "./source-folder-copy": { embeddedSummary: () => "" },
       "./use-rag-documents": {

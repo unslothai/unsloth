@@ -18,7 +18,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { modelDisplayName } from "../../model-picker/model-config/model-identity";
-import { npuDisplayNameNow } from "@/features/npu";
+import { useNpuDisplayName } from "@/features/npu";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   type ChatHistoryUpdatedDetail,
@@ -85,6 +85,25 @@ export function useChatCreatedModel(
   return read && read.threadId === threadId ? read.model : null;
 }
 
+const AFTER_LOAD_MS = 600;
+
+function useLoadsEnded(): number {
+  const [loadsEnded, setLoadsEnded] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = useChatRuntimeStore.subscribe((state, previous) => {
+      if (state.modelLoading || !previous.modelLoading) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => setLoadsEnded((count) => count + 1), AFTER_LOAD_MS);
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
+  }, []);
+  return loadsEnded;
+}
+
 type ChatModelNoticeProps = {
   active: boolean;
   threadId: string | undefined;
@@ -111,6 +130,7 @@ export function ChatModelNotice({
   onAutoSwitch,
 }: ChatModelNoticeProps) {
   const createdModel = useChatCreatedModel(threadId);
+  const npuName = useNpuDisplayName(active ? createdModel?.modelId : null);
   const resident =
     createdModel != null &&
     chatModelIsResident(createdModel, checkpoint, activeGgufVariant);
@@ -134,6 +154,7 @@ export function ChatModelNotice({
   }, [createdKey]);
   const autoSwitchRef = useRef<ChatModelAutoSwitch>({ settled: false });
   const [retryTick, setRetryTick] = useState(0);
+  const loadsEnded = useLoadsEnded();
   // A pending switch must not land after unmount.
   useEffect(
     () => () => {
@@ -149,6 +170,7 @@ export function ChatModelNotice({
       writePending: threadId ? persistChatModelSelection.isPending(threadId) : false,
       loadedTarget,
       modelLoading: useChatRuntimeStore.getState().modelLoading,
+      loadsEnded,
     });
     autoSwitchRef.current = state;
     if (switchTo) {
@@ -165,7 +187,7 @@ export function ChatModelNotice({
         });
       }
     }
-  }, [active, threadId, resident, loadedTarget, onAutoSwitch, retryTick]);
+  }, [active, threadId, resident, loadedTarget, onAutoSwitch, retryTick, loadsEnded]);
   if (!active) return null;
   if (!createdModel || resident) return null;
   const selectableId = chatModelSelectableId(
@@ -178,7 +200,7 @@ export function ChatModelNotice({
   const switchTarget = { ...createdModel, modelId: selectableId };
   const label =
     externalModelLabel(createdModel.modelId) ??
-    npuDisplayNameNow(createdModel.modelId) ??
+    npuName ??
     modelDisplayName(createdModel.modelId);
   return (
     <Popover key={threadId}>

@@ -5,6 +5,7 @@
 
 import os
 import sys
+from datetime import timedelta
 
 import pytest
 import torch
@@ -86,17 +87,37 @@ def test_every_unsloth_created_group_is_bound(recorded, monkeypatch):
     _nccl_env()
     import unsloth.parallel_env as parallel_env
 
+    monkeypatch.setenv("UNSLOTH_DDP_TIMEOUT", "2400")
+    made = {
+        "backend": "nccl",
+        "timeout": timedelta(seconds = 2400),
+        "device_id": torch.device("cuda", 1),
+    }
     layout = parallel_env.ParallelLayout(tp = 1, dp = 1, world = 2, fsdp2 = False, pp = 2)
     with pytest.raises(_Stop):
         layout.mesh()
-    assert recorded[-1][1] == {"backend": "nccl", "device_id": torch.device("cuda", 1)}
+    assert recorded[-1][1] == made
     ep_native = load_models_module("ep_native")
     monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
     monkeypatch.setattr(ep_native, "_ENV_MESH", [])
     with pytest.raises(_Stop):
         ep_native.ep_env_mesh()
-    assert recorded[-1][1] == {"backend": "nccl", "device_id": torch.device("cuda", 1)}
+    assert recorded[-1][1] == made
     fsdp2_native = load_models_module("fsdp2_native")
+    with pytest.raises(_Stop):
+        fsdp2_native._ensure_process_group(torch.device("cuda", 1))
+    assert recorded[-1][1] == made
+    fsdp2_load = load_models_module("fsdp2_load")
+    monkeypatch.setattr(fsdp2_native, "_local_cuda_index", lambda: 1)
+    with pytest.raises(_Stop):
+        fsdp2_load._default_load_mesh()
+    assert recorded[-1][1] == made
+    import unsloth.parallel_auto as parallel_auto
+
+    monkeypatch.setattr(parallel_auto, "_local_cuda_device", lambda torch: 1)
+    with pytest.raises(_Stop):
+        parallel_auto._gather({})
+    assert recorded[-1][1] == made
     with pytest.raises(_Stop):
         fsdp2_native._ensure_process_group(torch.device("cuda", 1), timeout = 9)
     assert recorded[-1][1] == {

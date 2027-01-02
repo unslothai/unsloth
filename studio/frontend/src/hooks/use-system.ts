@@ -4,6 +4,7 @@
 import { authFetch } from "@/features/auth";
 import { refreshDeviceTypeAfterSystemInfo } from "@/config/env";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { noteGpuCards } from "../features/chat/lib/gpu-placement";
 import { disposableTimeoutSignal } from "../features/hub/lib/abort-signals";
 import {
   isReadingStale,
@@ -43,10 +44,26 @@ export interface GpuDevice {
   is_displayed_gpu?: boolean | null;
 }
 
+export interface GpuDropout {
+  name: string;
+  pci_id: string;
+  /** Unix seconds. */
+  lost_at: number;
+  returned_at: number | null;
+}
+
 export interface SystemGpuInfo {
   available: boolean;
   backend?: string;
   vram_used_gb_aggregate?: number | null;
+  mismatch?: object | null;
+  physical_devices?: {
+    vendor?: string;
+    index?: number;
+    name?: string | null;
+    memory_total_gb?: number | null;
+  }[];
+  dropouts?: GpuDropout[];
   gguf_gpu_ids_supported?: boolean;
   backend_cuda_visible_devices?: string | null;
   parent_visible_gpu_ids?: number[];
@@ -65,9 +82,12 @@ export interface SystemInfoResponse {
   python_version: string;
   device_backend: "cuda" | "rocm" | "cpu" | "mlx" | "xpu";
   image_gguf_vulkan?: boolean;
+  native_media_gpu?: boolean;
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
+  /** Null until the PC has been measured; absent on older backends. */
+  media_offers?: unknown[] | null;
   media_gguf_max_gb?: Record<string, number>;
   media_cards?: Record<
     string,
@@ -75,6 +95,7 @@ export interface SystemInfoResponse {
       dense_quant_supported?: boolean;
       dense_quant_schemes?: string[];
       slow_media_rows?: Record<string, boolean>;
+      media_offers?: unknown[] | null;
     }
   >;
   nvfp4_diffusion?: boolean;
@@ -126,6 +147,7 @@ export interface SystemInfoResponse {
   } | null;
   gpu: SystemGpuInfo;
   inference_gpu?: SystemGpuInfo;
+  plans_manual_auto_layers?: boolean;
   npu_load_percent?: number | null;
   ml_packages: {
     torch?: string;
@@ -148,7 +170,7 @@ let vulkanRetryDeferred = false;
 // Hung requests must not hold systemFetchPromise.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
 
-const DEFAULT_SYSTEM: SystemInfoResponse = {
+export const DEFAULT_SYSTEM: SystemInfoResponse = {
   status: "pending",
   platform: "Unknown",
   python_version: "Unknown",
@@ -310,6 +332,7 @@ export async function fetchSystemInfo({
       const data = await res.json();
 
       cachedSystem = { ...(data as SystemInfoResponse), status: "ready" };
+      noteGpuCards(cachedSystem.inference_gpu?.devices, cachedSystem.plans_manual_auto_layers);
       refreshDeviceTypeAfterSystemInfo();
       systemSubscribers.forEach((subscriber) => subscriber(cachedSystem!));
       return cachedSystem;
@@ -343,10 +366,37 @@ export async function probeMediaCapabilities(
   }
 }
 
+/** The PC was measured, by this call when nobody asked before; null after `limitMs`. */
+export async function measuredSystemInfo(limitMs = 45_000): Promise<SystemInfoResponse | null> {
+  const known = () =>
+    cachedSystem && (cachedSystem.media_offers || cachedSystem.media_capabilities_pending !== true)
+      ? cachedSystem
+      : null;
+  if (known()) return known();
+  const limit = new AbortController();
+  const timer = window.setTimeout(() => limit.abort(), limitMs);
+  const ask = async () => {
+    // A server that has measured already says so at once; its probe can take many seconds.
+    await fetchSystemInfo();
+    if (!known()) await probeMediaCapabilities(limit.signal);
+  };
+  await Promise.race([
+    ask(),
+    new Promise<void>((done) => limit.signal.addEventListener("abort", () => done(), { once: true })),
+  ]);
+  window.clearTimeout(timer);
+  return known();
+}
+
+/** An answer somebody else asked for replaces an own one only when it says what that one did not know yet. */
+export function newerSystemInfo(previous: SystemInfoResponse, info: SystemInfoResponse): SystemInfoResponse {
+  const measured = previous.media_capabilities_pending === true && info.media_capabilities_pending !== true;
+  return previous.status === "ready" && !measured ? previous : info;
+}
+
 interface UseSystemInfoOptions {
   pollMs?: number;
   enabled?: boolean;
-  gpuFollowsPoll?: boolean;
   probeLoraPrecision?: boolean;
   revision?: number;
 }
@@ -354,7 +404,6 @@ interface UseSystemInfoOptions {
 export function useSystemInfo({
   pollMs,
   enabled = true,
-  gpuFollowsPoll = false,
   probeLoraPrecision = false,
   revision = 0,
 }: UseSystemInfoOptions = {}): SystemInfoResponse {
@@ -371,7 +420,7 @@ export function useSystemInfo({
 
     const unsubscribe = subscribeSystemInfo((info) => {
       if (cancelled) return;
-      setSystemInfo((previous) => (previous.status === "ready" ? previous : info));
+      setSystemInfo((previous) => newerSystemInfo(previous, info));
     });
 
     const update = (force: boolean, fresh = false) => {
@@ -379,7 +428,6 @@ export function useSystemInfo({
       void fetchSystemInfo({
         force,
         fresh,
-        gpuMaxAgeMs: gpuFollowsPoll ? pollMs : undefined,
         probeLoraPrecision,
       })
         .then((info) => {
@@ -422,7 +470,7 @@ export function useSystemInfo({
       if (timeoutId !== null) window.clearTimeout(timeoutId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [enabled, pollMs, gpuFollowsPoll, probeLoraPrecision, revision]);
+  }, [enabled, pollMs, probeLoraPrecision, revision]);
 
   const stale = enabled && isReadingStale(systemInfo.status, failedPolls, Boolean(pollMs));
   return useMemo(

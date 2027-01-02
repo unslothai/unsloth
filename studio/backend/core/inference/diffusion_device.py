@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import types
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from .media_plan import cuda_media_plan, media_plan_scope
 
 
 @dataclass(frozen = True)
@@ -627,14 +630,72 @@ def _faster_card(
         return chosen
 
 
+# The oldest capability our stable-diffusion.cpp CUDA build has code for: a GTX 900 / 10 is below it.
+_ENGINE_MIN_CAPABILITY = (7, 0)
+
+
+def cuda_ordinals_older_than_engine() -> set[int]:
+    """GTX 900 / 10 cards beside a newer NVIDIA card; empty when all cards are old, all are new, or it is unknown."""
+    try:
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        cards = torchless_cuda_cards()
+        if cards is not None:
+            visible = [card["index"] for card in cards]
+        elif hw.IS_ROCM or hw._cuda_instance_ids_active() or not hw._cuda_order_matches_smi():
+            return set()
+        else:
+            visible = hw.get_parent_visible_gpu_ids()
+        if len(visible) < 2:
+            return set()
+        caps = nvidia.get_compute_capabilities()
+        old = {
+            ordinal
+            for ordinal, index in enumerate(visible)
+            if index in caps and caps[index] < _ENGINE_MIN_CAPABILITY
+        }
+        newer = any(caps.get(index, (0, 0)) >= _ENGINE_MIN_CAPABILITY for index in visible)
+        return old if newer else set()
+    except Exception:  # noqa: BLE001 -- unknown cards: nothing is left out
+        return set()
+
+
+def refuse_card_older_than_engine(ordinal: Optional[int]) -> None:
+    """The native engine ends with a crash on such a card, so a pick by hand is answered here."""
+    if ordinal is None or ordinal not in cuda_ordinals_older_than_engine():
+        return
+    from utils.hardware import hardware as hw
+
+    cards = torchless_cuda_cards()
+    index = hw.get_parent_visible_gpu_ids()[ordinal] if cards is None else cards[ordinal]["index"]
+    raise ValueError(
+        f"GPU {index} is too old for the native image and video engine, which has no code for it. "
+        "Choose the newer NVIDIA card or let Unsloth pick the GPU."
+    )
+
+
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
+    missing = _ordinals_without_torch_kernels()
+    if len(ordinals) > 1:
+        missing = missing | cuda_ordinals_older_than_engine()
+    return _rank_by_free_vram([o for o in ordinals if o not in missing]) + sorted(
+        o for o in ordinals if o in missing
+    )
+
+
+def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
+    if len(ordinals) < 2:
+        return ordinals
     outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
         try:
             import torch
 
-            free, total = torch.cuda.mem_get_info(ordinal)
+            # For a load too, so that it takes the card its plan was made for.
+            with media_plan_scope():
+                free, total = planned_mem_get_info(torch.cuda.mem_get_info, ordinal)
             free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
@@ -645,6 +706,70 @@ def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
             return -(1 << 62)
 
     return sorted(ordinals, key = lambda ordinal: (-_free_vram(ordinal), ordinal))
+
+
+def _ordinals_without_torch_kernels() -> set[int]:
+    try:
+        from utils.hardware import hardware as hw
+        return hw.rocm_ordinals_without_torch_kernels() if hw.IS_ROCM else set()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _kernels_for_unlike_cards() -> bool:
+    # Windows only: a Linux RX 9000 build always has two packs.
+    if sys.platform != "win32":
+        return False
+    try:
+        import torch
+
+        from utils.hardware import hardware as hw
+
+        packs = hw._torch_kernel_pack_arches(torch) if hw.IS_ROCM else None
+        cards = {
+            hw._props_gfx_arch(torch.cuda.get_device_properties(o))
+            for o in range(int(torch.cuda.device_count()))
+        }
+        return len((packs or set()) & cards) > 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def rocm_card_with_torch_kernels() -> Optional[int]:
+    missing = _ordinals_without_torch_kernels()
+    # Among unlike cards the first may be the smallest.
+    if not _kernels_for_unlike_cards():
+        if not missing:
+            return None
+        if 0 not in missing:
+            return 0
+    try:
+        import torch
+
+        from .host_pinning import device_integrated_status
+
+        covered = [o for o in range(int(torch.cuda.device_count())) if o not in missing]
+        # An APU's free reading is the host pool, so it would outbid a discrete card.
+        discrete = [o for o in covered if device_integrated_status(o) is False]
+        ranked = _rank_by_free_vram(discrete or covered)
+        return ranked[0] if ranked else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def refuse_card_without_torch_kernels(ordinal: Optional[int]) -> None:
+    """The first op on such a card is a native crash that ends the server, so it cannot be caught later."""
+    missing = _ordinals_without_torch_kernels()
+    if not missing:
+        return
+    try:
+        import torch
+        index = int(torch.cuda.current_device()) if ordinal is None else int(ordinal)
+    except Exception:  # noqa: BLE001
+        return
+    if index in missing:
+        from utils.hardware.hardware import torch_kernels_refusal
+        raise ValueError(torch_kernels_refusal(index))
 
 
 def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
@@ -658,6 +783,10 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
         )
     except Exception as exc:  # noqa: BLE001 -- without the hardware layer the mask is unknowable
         raise ValueError(f"GPU selection is unavailable on this host: {exc}") from exc
+    if (cards := torchless_cuda_cards()) is not None:
+        from utils.hardware.hardware import resolve_torchless_cuda_gpu_ids
+        visible = [card["index"] for card in cards]
+        return [visible.index(i) for i in resolve_torchless_cuda_gpu_ids(wanted, visible)]
     allowed = resolve_requested_gpu_ids(wanted)
     visible = get_parent_visible_gpu_ids()
     ordinals = [visible.index(gpu_id) for gpu_id in allowed if gpu_id in visible]
@@ -667,6 +796,20 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
             f"(visible: {visible}). Clear the GPU selection to use the default device."
         )
     return sorted(dict.fromkeys(ordinals))
+
+
+def torchless_cuda_cards() -> Optional[list[dict]]:
+    """The NVIDIA cards a native engine can be pinned to without PyTorch, in nvidia-smi order; None with PyTorch."""
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        return None
+    from utils.hardware.hardware import _nvidia_inference_devices, torchless_cuda_gpu_ids
+
+    allowed = torchless_cuda_gpu_ids() or []
+    if not allowed:
+        return []
+    return [d for d in _nvidia_inference_devices(launcher_orders_pci = True) if d["index"] in allowed]
 
 
 def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:
@@ -701,19 +844,27 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
         from utils.hardware import hardware as hw
 
         if hw.IS_ROCM:
-            return None
-        visible = hw.get_parent_visible_gpu_ids()
+            return rocm_card_with_torch_kernels()
+        # Without PyTorch an ordinal is a row of nvidia-smi, whatever order CUDA counts in.
+        torchless = torchless_cuda_cards()
+        if torchless is None:
+            visible = hw.get_parent_visible_gpu_ids()
+        else:
+            visible = [card["index"] for card in torchless]
         if len(visible) < 2:
             return None
         if hw._cuda_instance_ids_active():
             # MIG instance ordinals are not nvidia-smi rows; keep card 0 explicit.
             return 0
-        if not hw._cuda_order_matches_smi():
+        if torchless is None and not hw._cuda_order_matches_smi():
             # Rows are not ordinals: keep card 0 unless cards are provably identical.
             return None if hw._cuda_cards_identical() is True else 0
         if hw._integrated_cuda_rows(visible)[0]:
             return None
-        result = hw._smi_visible_utilization(hw._get_parent_visible_gpu_spec())
+        spec = hw._get_parent_visible_gpu_spec()
+        if torchless is not None:
+            spec = {**spec, "numeric_ids": visible}
+        result = hw._smi_visible_utilization(spec)
         devices = (result or {}).get("devices", [])
         from utils.hardware import nvidia
 
@@ -733,6 +884,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
     except Exception:  # noqa: BLE001 -- unreadable setting: the default ranking
         budgeted = False
     outgoing = _outgoing_vram_bytes()
+    left_out = {visible[ordinal] for ordinal in cuda_ordinals_older_than_engine()}
     free_by_ordinal: dict[int, float] = {}
     free, totals_by_index, room, links = {}, {}, {}, {}
     for device in devices:
@@ -741,7 +893,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
             device.get("vram_total_gb"),
             device.get("vram_used_gb"),
         )
-        if index not in visible or total is None or used is None:
+        if index not in visible or index in left_out or total is None or used is None:
             continue
         free_bytes = max(float(total) - float(used), 0.0) * 1024**3
         free_bytes = min(free_bytes + outgoing.get(index, 0), float(total) * 1024**3)
@@ -866,12 +1018,17 @@ def smi_util_pct(ordinal: int) -> Optional[float]:
     return None
 
 
+def _torch_absent() -> bool:
+    from core.inference.torch_free import torch_absent
+    return torch_absent()
+
+
 def auto_cuda_ranking_possible_cached() -> Optional[bool]:
     """For the event loop: None means nvidia-smi may run, so ask a worker thread."""
     try:
         from utils.hardware import hardware as hw
 
-        if hw.DEVICE is None:
+        if hw.DEVICE is None or _torch_absent():
             return None
         # get_device() waits on _DETECT_LOCK during detection.
         if hw.IS_ROCM or hw.DEVICE != hw.DeviceType.CUDA:
@@ -909,6 +1066,9 @@ def auto_cuda_ranking_possible() -> bool:
 
         # Resolve first: a cold get_device() sets IS_ROCM.
         device = hw.get_device()
+        if _torch_absent():
+            from core.inference.video_sd_cpp import host_device
+            return host_device() == "cuda" and len(torchless_cuda_cards() or ()) >= 2
         if hw.IS_ROCM or device != hw.DeviceType.CUDA:
             return False
         return len(hw.get_parent_visible_gpu_ids()) >= 2
@@ -921,10 +1081,68 @@ def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
     if planned is not _UNPLANNED:
         return planned
     if not auto_cuda_ranking_possible():
-        return None
-    if resolve_diffusion_device_target().device != "cuda":
+        return rocm_card_with_torch_kernels()
+    if resolve_diffusion_device_target().device != "cuda" and not _torch_absent():
         return None
     return resolve_auto_cuda_ordinal(**rule)
+
+
+def preview_memory(ordinal: int) -> tuple[Optional[int], int]:
+    import torch
+    from utils.hardware.hardware import _context_free_cuda_memory_info
+    from utils.hardware.nvidia import nvml_free_bytes
+
+    props = torch.cuda.get_device_properties(ordinal)
+    total = int(props.total_memory)
+    # By UUID, so no visibility mask or card order can name another card.
+    free = nvml_free_bytes(getattr(props, "uuid", None), total)
+    if free is None:
+        free = _context_free_cuda_memory_info(ordinal, total)
+    return free, total
+
+
+def planned_mem_get_info(
+    live: Callable[..., tuple[int, int]], device: Any = None
+) -> tuple[int, int]:
+    """``live(device)``; a plan asks the driver's telemetry first, and ``live`` only if that has no answer."""
+    if cuda_media_plan():
+        import torch
+
+        ordinal = device
+        if device is not None and not isinstance(device, int):
+            ordinal = torch.device(device).index
+        try:
+            free, total = preview_memory(
+                torch.cuda.current_device() if ordinal is None else ordinal
+            )
+        except Exception:  # noqa: BLE001 -- no answer either: read the card live
+            free = None
+        if free is not None:
+            return free, total
+    return live() if device is None else live(device)
+
+
+def _select_lazily(ordinal: int) -> None:
+    import torch
+    torch.cuda._maybe_exchange_device(ordinal)
+    if torch.cuda.current_device() != ordinal:
+        # The thread is on this card, but PyTorch still remembers another one to change to: this only drops that.
+        # torch.cuda.set_device would open the card (since 2.8 it always calls cudaSetDevice).
+        accelerator = getattr(torch, "accelerator", None)
+        (accelerator.set_device_index if accelerator else torch.cuda.set_device)(ordinal)
+
+
+@contextmanager
+def _lazy_cuda_device(ordinal: int):
+    """``torch.cuda.device`` without the CUDA context that one opens on the card."""
+    import torch
+
+    before = torch.cuda.current_device()
+    _select_lazily(ordinal)
+    try:
+        yield
+    finally:
+        _select_lazily(before)
 
 
 @contextmanager
@@ -935,7 +1153,7 @@ def diffusion_device_scope(ordinal: Optional[int]):
     # Only entry may fail: body exceptions must propagate untouched.
     try:
         import torch
-        scope = torch.cuda.device(ordinal)
+        scope = _lazy_cuda_device(ordinal) if cuda_media_plan() else torch.cuda.device(ordinal)
         scope.__enter__()
     except Exception:  # noqa: BLE001 -- an unreadable index still runs the probe, unpinned
         yield

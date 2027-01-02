@@ -31,16 +31,36 @@ class Indexer(nn.Module):
         return (self.q_proj(x) @ self.k_proj(x).transpose(-1, -2)).topk(2, dim = -1).indices
 
 
+class Router(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(4, 16))
+        self.e_score_correction_bias = nn.Parameter(torch.zeros(4))
+        self.expert_bias = nn.Parameter(torch.zeros(4))
+
+    def forward(self, x):
+        scores = torch.sigmoid(x @ self.weight.T)
+        index = (scores + self.e_score_correction_bias + self.expert_bias).topk(2, dim = -1).indices
+        return x * scores.gather(-1, index).sum(-1, keepdim = True)
+
+
 class Attention(GradientCheckpointingLayer):
     def __init__(self):
         super().__init__()
         self.q_proj = nn.Linear(16, 16, bias = False)
         self.k_proj = nn.Linear(16, 16, bias = False)
         self.v_proj = nn.Linear(16, 16, bias = False)
+        self.k_norm = nn.LayerNorm(16)
         self.indexer = Indexer()
+        self.is_kv_shared_layer = self.reuses_kv = False
+        self.gate = None
 
     def forward(self, x):
-        scores = self.q_proj(x) @ self.k_proj(x).transpose(-1, -2)
+        if self.gate is not None:
+            x = self.gate(x)
+        if self.reuses_kv:
+            return self.q_proj(x)
+        scores = self.q_proj(x) @ self.k_norm(self.k_proj(x)).transpose(-1, -2)
         mask = torch.full_like(scores, -10.0).scatter(-1, self.indexer(x), 0.0)
         return torch.softmax(scores + mask, -1) @ self.v_proj(x)
 
@@ -81,7 +101,18 @@ def main(mode, out_dir):
     torch.manual_seed(0)
     config = LlamaConfig(vocab_size = 64, hidden_size = 16, num_hidden_layers = 2, num_attention_heads = 1)
     model = SparseForCausalLM(config)
-    if mode == "lora":
+    unused = (".indexer.",)
+    if mode.startswith("router_bias"):
+        for layer in model.layers:
+            layer.gate = Router()
+        unused += (".e_score_correction_bias", ".expert_bias")
+    if mode.startswith("shared_kv"):
+        model.layers[1].is_kv_shared_layer = True
+        # Without a cache, older transformers versions run the layer's own weights after all.
+        model.layers[1].reuses_kv = "own" not in mode
+        if model.layers[1].reuses_kv:
+            unused += ("layers.1.k_proj.", "layers.1.v_proj.", "layers.1.k_norm.")
+    if mode.endswith("lora"):
         import peft.tuners.lora.torchao as peft_torchao
         from peft import LoraConfig, get_peft_model
 
@@ -91,12 +122,12 @@ def main(mode, out_dir):
     selectors = {
         n: p.detach().clone()
         for n, p in model.named_parameters()
-        if ".indexer." in n and p.requires_grad
+        if any(u in n for u in unused) and p.requires_grad
     }
     learning = {
         n: p.detach().clone()
         for n, p in model.named_parameters()
-        if ".indexer." not in n and p.requires_grad
+        if not any(u in n for u in unused) and p.requires_grad
     }
     assert selectors and learning
     g = torch.Generator().manual_seed(1)
@@ -124,7 +155,7 @@ def main(mode, out_dir):
     trainer.train()
     assert trainer.model_wrapped.find_unused_parameters is False
     now = dict(model.named_parameters())
-    assert all(torch.equal(now[n], p) for n, p in selectors.items()), "an indexer weight moved"
+    assert all(torch.equal(now[n], p) for n, p in selectors.items()), "an unused weight moved"
     assert any(not torch.equal(now[n], p) for n, p in learning.items()), "nothing trained"
     total = torch.stack([p.detach().double().sum() for p in now.values()])
     ranks = [torch.zeros_like(total) for _ in range(dist.get_world_size())]

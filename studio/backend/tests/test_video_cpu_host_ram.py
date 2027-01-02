@@ -79,6 +79,8 @@ def _target(
 
 @pytest.fixture
 def host(monkeypatch):
+    # The simulated free RAM must not borrow clean file pages from the test runner's cgroup.
+    monkeypatch.setattr("utils.host_memory.credited_cgroup_headroom_mib", lambda: None)
     for name in (
         "UNSLOTH_DIFFUSION_SMALL_HOST",
         "UNSLOTH_DIFFUSION_HOST_RAM_CHECK",
@@ -135,7 +137,9 @@ def _refusal(fam, kind, **kw):
         _load(fam, kind, **kw)
     msg = str(err.value)
     assert msg.startswith("Not enough system RAM to load ")
-    assert "no GPU PyTorch can use" in msg and "UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0" in msg
+    native = fam.name == "minimax-h3" and kind == "gguf"
+    cause = "renders on the processor here" if native else "no GPU PyTorch can use"
+    assert cause in msg and "UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0" in msg
     return msg
 
 

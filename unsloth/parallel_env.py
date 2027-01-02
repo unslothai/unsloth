@@ -786,6 +786,9 @@ class ParallelLayout:
                 f"Unsloth: {self.env_vars} read WORLD_SIZE={self.world}, but the process group has "
                 f"{dist.get_world_size()} ranks."
             )
+        from .nccl_env import share_default_group_timeout
+
+        share_default_group_timeout()
         device = accelerator or "cpu"
         dims = self.dims or [("tp", self.tp)]
         mesh = init_device_mesh(

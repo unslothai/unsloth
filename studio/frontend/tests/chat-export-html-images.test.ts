@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
@@ -108,6 +109,8 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     replyModel,
     orderByParentChain,
     characterChatTranscript,
+    numberedSourceMarks,
+    withoutSourceMarks,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
     contentBlocksToMarkdownBlocks,
@@ -162,4 +165,16 @@ test("the PDF header names the chat's model only when no reply names its own", a
   assert.equal((await exportedBodies()).pdfModel, undefined);
   const unlabelled = TURNS.map(({ metadata: _metadata, ...turn }) => turn);
   assert.equal((await exportedBodies(unlabelled)).pdfModel, "Qwen3-0.6B");
+});
+
+test("HTML and PDF exports number source marks and keep them in code", async () => {
+  const text = "Use `values[source:3]`. Rent 【source:2】.";
+  const { html, pdf } = await exportedBodies([
+    ...TURNS,
+    { ...TURNS.at(-1), role: "assistant", content: [{ type: "text", text }] },
+  ] as typeof TURNS);
+  for (const document of [html, pdf]) {
+    assert.ok(document.includes("values[source:3]"));
+    assert.ok(document.includes("Rent [2]."));
+  }
 });

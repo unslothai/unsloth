@@ -316,12 +316,20 @@ def prepare(config: Any, state: Any, device: Any) -> None:
         device = torch.device("cuda", torch.cuda.current_device())
 
     def work() -> None:
-        try:
-            with on_card(device):
-                state.checked = check(config, device)
-        except Exception as exc:  # noqa: BLE001 - no working Triton: the stored dtype
-            state.checked = False
-            state.check_error = repr(exc)[:300]
+        for last in (False, True):
+            try:
+                with on_card(device):
+                    state.checked = check(config, device)
+                state.check_error = None
+                return
+            except Exception as exc:  # noqa: BLE001
+                state.checked = False
+                state.check_error = repr(exc)[:300]
+                # A race in Triton's circular imports, not the card: try once more.
+                if last or not (
+                    isinstance(exc, ImportError) or type(exc).__name__ == "_DeadlockError"
+                ):
+                    return
 
     state.worker = threading.Thread(target = work, daemon = True, name = "unsloth-te-kernels")
     state.worker.start()

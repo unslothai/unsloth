@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import queue as _queue
+import re
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 from .media_decode_phase import denoise_phase
 
 logger = get_logger(__name__)
@@ -35,6 +37,11 @@ LTX25_STAGE1_SIGMAS: tuple[float, ...] = (
     0.421875,
 )
 LTX25_STAGE2_SIGMAS: tuple[float, ...] = (0.85, 0.725, 0.421875)
+# Lightricks' ti2vid_two_stages.py: the full DiT draws at half size, then its distilled LoRA refines unguided.
+LTX25_DEV_STAGE2_SIGMAS: tuple[float, ...] = (0.909375, 0.725, 0.421875)
+DEV_TWO_STAGE_ENV = "UNSLOTH_LTX25_DEV_TWO_STAGE"
+LTX25_DISTILLED_LORA = "Lightricks/LTX-2.5:loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors"
+_DISTILLED_LORA = re.compile(r"(?<![a-z0-9])distill(?:ed)?[-_ ]?lora")
 LTX25_IMAGE_CRF = 18
 LTX25_STAGE1_IMAGE_STRENGTH = 0.7
 LTX25_STAGE2_IMAGE_STRENGTH = 1.0
@@ -100,6 +107,7 @@ LTX25_TE_HOSTED_BASE = "Lightricks/LTX-2.5-Diffusers"
 LTX25_LATENT_UPSAMPLER_GB = 1.0
 
 LTX25_SINGLE_FILE_REPO = "Lightricks/LTX-2.5"
+LTX25_SINGLE_DIT = "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
 LTX25_SINGLE_TEXT_ENCODER = "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
 LTX25_SINGLE_VIDEO_VAE = "vae/ltx-2.5-video-vae-conv-bf16.safetensors"
 LTX25_SINGLE_AUDIO_VAE = "vae/ltx-2.5-audio-vae-bf16.safetensors"
@@ -201,6 +209,61 @@ LTX25_SCHEDULER_CONFIG: dict[str, Any] = {
 
 def two_stage_enabled() -> bool:
     return (os.environ.get(TWO_STAGE_ENV) or "").strip().lower() not in _OFF
+
+
+def dev_refine_lora(loras: Any) -> bool:
+    if not two_stage_enabled() or (os.environ.get(DEV_TWO_STAGE_ENV) or "").strip().lower() in _OFF:
+        return False
+    loras = [tuple(entry) for entry in loras or ()]
+    if len(loras) != 1:
+        return False
+    if len(loras[0]) == 2:
+        return bool(_DISTILLED_LORA.search(str(loras[0][0]).lower()))
+    path = str(loras[0][1])
+    if not _DISTILLED_LORA.search(Path(path).name.lower()):
+        return False
+    from .diffusion_lora import lora_file_keys
+
+    # A style LoRA made for the distilled model can carry its name, but leaves the output layer alone.
+    return any(re.search(r"(?:^|\.)proj_out\.lora_", key) for key in lora_file_keys(path))
+
+
+def dev_two_pass(pipe: Any) -> bool:
+    from .video_lora import LORAS_ATTR, SIDE_BRANCH_SOURCE_ATTR
+    return bool(
+        getattr(pipe, "_unsloth_ltx25_dev", False)
+        and getattr(pipe, "_unsloth_ltx25_upsampler", None) is not None
+        and getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None) is not None
+        and len(getattr(pipe, LORAS_ATTR, ()) or ()) == 1
+    )
+
+
+# The page offers the 8.9 GB LoRA from this much RAM (a 64 GB PC): one clip with a 4.0 GB LoRA took 41 GiB.
+SUGGEST_MIN_RAM_MIB = 60 * 1024
+
+
+def _ram_for_suggestion() -> bool:
+    from utils.host_memory import host_ram_capacity_mib
+    return (host_ram_capacity_mib() or 0) >= SUGGEST_MIN_RAM_MIB
+
+
+def suggested_lora(state: Any) -> Optional[str]:
+    from .diffusion_layer_split_plan import is_layer_split
+    from .video_lora import held_loras, load_refusal
+
+    pipe, fam = getattr(state, "pipe", None), getattr(state, "family", None)
+    if (
+        getattr(state, "kind", None) != "gguf"
+        or not getattr(pipe, "_unsloth_ltx25_dev", False)
+        or not dev_refine_lora([(LTX25_DISTILLED_LORA, 1.0)])
+        or load_refusal(fam, "gguf", None) is not None
+        or held_loras(pipe)
+        or getattr(getattr(pipe, "transformer", None), "_unsloth_cfg_router", None) is not None
+        or is_layer_split(pipe)
+        or not _ram_for_suggestion()
+    ):
+        return None
+    return LTX25_DISTILLED_LORA
 
 
 def ancestral_enabled() -> bool:
@@ -395,22 +458,29 @@ def load_ltx25_transformer(
     state = load_single_file_checkpoint(str(checkpoint_path))
     dit_state = _ltx23_pre_convert({k: v for k, v in state.items() if ltx23_is_dit_key(k)})
     del state
+    row = dit_state.get("keyframes_abs_pos_embedding")
+    if is_gguf and row is not None and row.ndim == 1:
+        # Some GGUF writers drop the leading 1 of this [1, width] row, and diffusers compares the shapes.
+        dit_state["keyframes_abs_pos_embedding"] = row.unsqueeze(0)
     if any(k.endswith((".weight_scale", ".input_scale")) for k in dit_state):
         raise ValueError(
             "This LTX-2.5 checkpoint stores scaled fp8 weights, which this loader does not dequantize. Use the bf16 "
             "file, the int8-convrot file or a GGUF quant instead."
         )
+    from .diffusion_families import pinned_revision_kwargs
+    from .diffusion_offline_source import offline_config_source
+
+    config = _transformer_config_source(base_repo)
+    pinned = pinned_revision_kwargs(config)
     kwargs: dict[str, Any] = {
-        "config": _transformer_config_source(base_repo),
+        "config": offline_config_source(config, local_files_only = local_files_only, **pinned),
         "subfolder": "transformer",
         "torch_dtype": torch_dtype,
         "token": hf_token,
         "cache_dir": cache_dir,
         "local_files_only": local_files_only,
+        **pinned,
     }
-    from .diffusion_families import pinned_revision_kwargs
-
-    kwargs.update(pinned_revision_kwargs(kwargs["config"]))
     if is_gguf:
         kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(compute_dtype = torch_dtype)
     elif device is not None:
@@ -439,13 +509,13 @@ def load_ltx25_comfy_transformer(
 ) -> Any:
     from diffusers import LTX2VideoTransformer3DModel
 
-    from .diffusion_comfy_quant import load_comfy_quant_transformer
+    from .diffusion_comfy_quant import load_comfy_quant_transformer, scan_part
     from .video_ltx2 import _ltx23_pre_convert, ltx23_is_dit_key
 
     return load_comfy_quant_transformer(
         LTX2VideoTransformer3DModel,
         str(checkpoint_path),
-        scan,
+        scan_part(scan, ltx23_is_dit_key),
         {
             "torch_dtype": torch_dtype,
             "config": _transformer_config_source(base_repo),
@@ -648,8 +718,8 @@ def _read_tensors(path: str, keep: Callable[[str], bool]) -> dict[str, Any]:
         install_exact_dequant()
         install_gguf_mmap()
         return {k: v for k, v in load_single_file_checkpoint(str(path)).items() if keep(k)}
-    from safetensors import safe_open
-    with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(path)) as handle:
         return {key: handle.get_tensor(key) for key in handle.keys() if keep(key)}
 
 
@@ -661,6 +731,7 @@ def assemble_ltx25_single_file_pipeline(
     torch_dtype: Any,
     hf_token: Optional[str],
     local_files_only: bool = False,
+    comfy_scan: Any = None,
 ) -> Any:
     """Text encoder and tokenizer stay None (worker-owned); attach_to_pipeline loads the upsampler."""
     from .ltx2_import_compat import ensure_ltx2_pipelines_importable
@@ -679,20 +750,23 @@ def assemble_ltx25_single_file_pipeline(
     )
     from diffusers.pipelines.ltx2.connectors import LTX2TextConnectors
 
-    connector_state = {
-        _checkpoint_group(key)[1]: value
-        for key, value in _read_tensors(
-            str(checkpoint_path), lambda key: _checkpoint_group(key)[0] == "connectors"
-        ).items()
-    }
+    def _is_connector(key: str) -> bool:
+        return _checkpoint_group(key)[0] == "connectors"
+
+    connector_state = _read_tensors(str(checkpoint_path), _is_connector)
+    if comfy_scan is not None:
+        from .diffusion_comfy_quant import widen_component
+        widen_component(
+            connector_state, checkpoint_path, comfy_scan, _is_connector, torch_dtype, logger
+        )
+    connector_state = {_checkpoint_group(key)[1]: value for key, value in connector_state.items()}
     if not connector_state:
         raise ValueError(f"'{Path(str(checkpoint_path)).name}' carries no LTX-2.5 text connectors.")
     if any(
         name.endswith((".weight_scale", ".input_scale", ".comfy_quant")) for name in connector_state
     ):
         raise ValueError(
-            "This LTX-2.5 file stores its text connectors quantized, which the single-file assembly does not "
-            "dequantize. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the bf16 DiT or a GGUF "
+            "This LTX-2.5 file stores its text connectors quantized in a way Unsloth cannot read. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the bf16 DiT or a GGUF "
             "quant."
         )
     encoder_path = ltx25_companion_path(base, LTX25_SINGLE_TEXT_ENCODER, hf_token, local_files_only)
@@ -837,6 +911,16 @@ def connectors_off_the_card(pipe: Any, device: Any):
         yield
     finally:
         vars(pipe)["connectors"] = connectors
+    # diffusers 0.44 moves the prompt to where it believes the connectors run: the hook names the card, not the
+    # device of their resting weights. It moves nothing itself.
+    pipeline = sys.modules.get(type(pipe).__module__)
+    if hasattr(pipeline, "get_module_execution_device") and not hasattr(connectors, "_hf_hook"):
+        from accelerate.hooks import ModelHook, add_hook_to_module
+
+        hook = ModelHook()
+        hook.execution_device = device
+        add_hook_to_module(connectors, hook)
+
     layers = 0
     for module in connectors.modules():
         if any(t is not None for t in (*module._parameters.values(), *module._buffers.values())):
@@ -1246,7 +1330,12 @@ def _parkable_components(pipe: Any, device: Any) -> list:
     return out
 
 
-def _park_host_copy(module: Any, tensors: list, pipe: Any) -> Optional[list]:
+def _park_host_copy(
+    module: Any,
+    tensors: list,
+    pipe: Any,
+    name: str = "a companion",
+) -> Optional[list]:
     """Pinned where the host-RAM reserve allows, else pageable; None if it cannot fit."""
     import torch
 
@@ -1275,6 +1364,14 @@ def _park_host_copy(module: Any, tensors: list, pipe: Any) -> Optional[list]:
         available = min(int(available), int(commit))
     reserve = max(_PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * _PIN_RESERVE_FRACTION))
     if (int(available) << 20) - need < reserve:
+        logger.info(
+            "video.ltx25_te: %s (%d MiB) stays on the card for the prompt encode: a copy in RAM must leave %d MiB "
+            "free, and %d MiB are free now",
+            name,
+            need >> 20,
+            reserve >> 20,
+            int(available),
+        )
         return None
     slab = registered_pinned_empty(need)
     views = []
@@ -1388,7 +1485,7 @@ def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable
             if left <= 0:
                 break
             tensors = _module_tensors(module)
-            hosts = _park_host_copy(module, tensors, pipe)
+            hosts = _park_host_copy(module, tensors, pipe, name)
             if hosts is None:
                 continue
             for (_table, _key, tensor), host in zip(tensors, hosts):
@@ -1778,6 +1875,8 @@ class Ltx25TextEncoderClient:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
                 if msg.get("type") in ("embeds", "own_card_lost") and msg.get("id") == seq:
+                    if msg.get("embed_host_mib") and msg.get("stream_fit_need_mib"):
+                        self.info["stream_fit_need_mib"] = int(msg["stream_fit_need_mib"])
                     self._inflight = None
                     return msg
         except TextEncoderWorkerError:
@@ -1818,6 +1917,8 @@ class Ltx25TextEncoderClient:
         if getattr(self, "_ready_error", None) is not None:
             # The worker sends its load error once.
             raise self._ready_error
+        if self.config.get("wait_for_server") and self._cmd is not None:
+            self._cmd.put({"type": "load"})
         try:
             msg = self._get(cancel, "loading the Gemma 4 encoder")
         except TextEncoderWorkerError as exc:
@@ -2357,6 +2458,64 @@ def stop_early_pins(client: Any) -> None:
         stop_background_pins(pipe)
 
 
+# Measured on a Radeon 8060S: a load promises this much beside its weights (HIP, kernels, compile processes).
+_SERVER_LOAD_EXTRA_MIB = 10 * 1024
+
+
+def server_weights_mib(plan: Any) -> Optional[int]:
+    """The plan's weights without the text encoder, which its own process loads."""
+    encoder_mib = encoder_weights_mib(plan)
+    try:
+        rest = int(plan.estimates["model_dense_mib"]) - encoder_mib
+        return rest if rest > 0 else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def encoder_weights_mib(plan: Any) -> Optional[int]:
+    """The plan's encoder size: full size, unless a ready-made INT8 file is read instead."""
+    try:
+        return int(plan.estimates["text_encoder_dense_mib"])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def encoder_counts_on_the_server(client: Any, device: str) -> bool:
+    if "server_takes_mib" not in (getattr(client, "config", None) or {}):
+        return False
+    from .diffusion_fast_load import _windows_rocm_igpu_ring
+    return _windows_rocm_igpu_ring(device)
+
+
+def _windows_memory_beside_worker(
+    weights_mib: Optional[int], encoder_mib: Optional[int], device: str
+) -> dict:
+    if sys.platform != "win32" or not weights_mib:
+        return {}
+    try:
+        from utils.hardware import rocm_windows_apu_own_free_bytes
+
+        from .windows_free_pages import _RESERVE_MIB, _memory_status_mib
+
+        free_mib = _memory_status_mib()[1]
+        own = rocm_windows_apu_own_free_bytes(device)
+    except Exception:  # noqa: BLE001 - no reading: the encoder process keeps the plain copy
+        return {}
+    if own is None or not encoder_mib or int(weights_mib) + encoder_mib > own >> 20:
+        return {
+            "windows_free_mib": free_mib,
+            "server_takes_mib": 2 * int(weights_mib) + _SERVER_LOAD_EXTRA_MIB,
+        }
+    server_mib = int(weights_mib) + _SERVER_LOAD_EXTRA_MIB
+    left = free_mib - server_mib - encoder_mib - _WORKER_START_MIB
+    return {
+        "windows_free_mib": free_mib,
+        "server_takes_mib": server_mib,
+        "read_only_views": True,
+        "wait_for_server": left < _RESERVE_MIB,
+    }
+
+
 def start_text_encoder(
     *,
     repo: str,
@@ -2372,6 +2531,8 @@ def start_text_encoder(
     base_repo: Optional[str] = None,
     bind_device: bool = False,
     hosted_only: bool = False,
+    server_weights_mib: Optional[int] = None,
+    encoder_weights_mib: Optional[int] = None,
 ) -> Ltx25TextEncoderClient:
     venv_dir = ensure_text_encoder_sidecar()
     te_prequant = None
@@ -2414,6 +2575,12 @@ def start_text_encoder(
     share = user_budget_reserve_share()
     if share > 0:
         client.config["vram_reserve_share"] = share
+    if resident:
+        client.config.update(
+            _windows_memory_beside_worker(server_weights_mib, encoder_weights_mib, device)
+        )
+        if client.config.get("wait_for_server"):
+            logger.info("video.ltx25_te: the encoder loads after the video model (little RAM)")
     if bind_device:
         # by UUID: a spawned child may enumerate cards in another order
         client.config.update(bind_device = True, device_uuid = _cuda_device_uuid(device))
@@ -2443,22 +2610,30 @@ def attach_to_pipeline(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    refine: bool = False,
 ) -> None:
     """The latent upsampler is held beside the pipe so the memory plan skips it."""
     install_remote_encode_prompt(pipe, client)
     pipe._unsloth_ltx25_dev = bool(dev)
     pipe._unsloth_ltx25_sampler = prepare_scheduler(pipe, dev = dev)
-    pipe._unsloth_ltx25_upsampler = (
-        load_latent_upsampler(
+    pipe._unsloth_ltx25_upsampler = None
+    if dev and not refine or not two_stage_enabled():
+        return
+    try:
+        pipe._unsloth_ltx25_upsampler = load_latent_upsampler(
             base_repo,
             torch_dtype = torch_dtype,
             hf_token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-        if not dev and two_stage_enabled()
-        else None
-    )
+    except Exception as exc:  # noqa: BLE001
+        raise_if_load_stopped()
+        if not dev:
+            raise
+        logger.warning(
+            "video.ltx25: no latent upscaler, so the full model draws in one pass: %s", exc
+        )
 
 
 def make_ancestral_scheduler(base_scheduler: Any) -> Any:
@@ -2600,10 +2775,55 @@ def _guidance_off(call_params: Any) -> dict[str, float]:
     return {k: v for k, v in keys.items() if k in call_params}
 
 
-def stage_steps(steps: int, *, dev: bool) -> tuple[int, int]:
+def stage_steps(
+    steps: int,
+    *,
+    dev: bool,
+    refine: bool = False,
+) -> tuple[int, int]:
+    if refine:
+        return int(steps), len(LTX25_DEV_STAGE2_SIGMAS)
     if dev or not two_stage_enabled():
         return int(steps), 0
     return int(steps), len(LTX25_STAGE2_SIGMAS)
+
+
+@contextlib.contextmanager
+def _lora_off(pipe: Any):
+    from .diffusion_cuda_graph import reset_all
+    from .video_lora import skip_side_branch_
+
+    def switch(off: bool) -> None:
+        if skip_side_branch_(pipe.transformer, off = off):
+            reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
+
+    try:
+        switch(True)
+        yield
+    finally:
+        switch(False)
+
+
+@contextlib.contextmanager
+def _guided_encode(runner: Any, guided: bool):
+    if not guided:
+        yield
+        return
+    encode = runner.encode_prompt
+
+    def encode_prompt(
+        *args: Any,
+        do_classifier_free_guidance: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        out = encode(*args, do_classifier_free_guidance = True, **kwargs)
+        return out if do_classifier_free_guidance else (*out[:2], None, None)
+
+    runner.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        runner.encode_prompt = encode
 
 
 def render(
@@ -3150,30 +3370,31 @@ def _render(
         ):
             return runner(**params)
 
-    if dev:
+    def _dev_pass(dev_width: int, dev_height: int, **output: Any) -> Any:
         from .video_ltx2 import ltx2_dev_guidance_kwargs
 
         call = ltx2_dev_guidance_kwargs(call_params, base.get("guidance_scale"))
-        call.update(base, width = width, height = height, num_inference_steps = steps)
-        call.update(_conditions(1.0))
+        call.update(base, width = dev_width, height = dev_height, num_inference_steps = steps)
+        call.update(_conditions(1.0), **output)
         cb = _callback(0)
         if cb is not None:
             call["callback_on_step_end"] = cb
-        _keep(width, height, frames)
+        _keep(dev_width, dev_height, frames)
         from .video_ltx25_fused_guidance import dev_guidance
         from .video_ltx25_stg_prefix import stg_prefix_reuse
 
-        with (
-            dev_guidance(
-                runner,
-                call,
-                logger,
-                decision = fused_decision if isinstance(fused_decision, dict) else None,
-                separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
-            ),
-            reuse_connector_outputs(runner, pipe, again = False),
+        with dev_guidance(
+            runner,
+            call,
+            logger,
+            decision = fused_decision if isinstance(fused_decision, dict) else None,
+            separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
         ):
             return _call(call)
+
+    if dev and not dev_two_pass(pipe):
+        with reuse_connector_outputs(runner, pipe, again = False):
+            return _dev_pass(width, height)
 
     distilled_sigmas = steps == len(LTX25_STAGE1_SIGMAS)
     guidance_off = _guidance_off(call_params)
@@ -3200,26 +3421,32 @@ def _render(
 
     with encode_once(runner), reuse_connector_outputs(runner, pipe):
         half_w, half_h = width // 2, height // 2
-        stage1 = dict(
-            base,
-            width = half_w,
-            height = half_h,
-            output_type = "latent",
-            return_dict = False,
-            **guidance_off,
-        )
-        if distilled_sigmas:
-            stage1["sigmas"] = list(LTX25_STAGE1_SIGMAS)
-        else:
-            stage1["num_inference_steps"] = steps
-        stage1.update(_conditions(LTX25_STAGE1_IMAGE_STRENGTH))
-        cb = _callback(0)
-        if cb is not None:
-            stage1["callback_on_step_end"] = cb
-        _keep(half_w, half_h, frames)
         companions = (getattr(pipe, "connectors", None), upsampler)
-        with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
-            video_latents, audio_latents = _call(stage1)
+        if dev:
+            with _lora_off(pipe), hold_denoiser_between_calls(pipe, runner, companions):
+                video_latents, audio_latents = _dev_pass(
+                    half_w, half_h, output_type = "latent", return_dict = False
+                )
+        else:
+            stage1 = dict(
+                base,
+                width = half_w,
+                height = half_h,
+                output_type = "latent",
+                return_dict = False,
+                **guidance_off,
+            )
+            if distilled_sigmas:
+                stage1["sigmas"] = list(LTX25_STAGE1_SIGMAS)
+            else:
+                stage1["num_inference_steps"] = steps
+            stage1.update(_conditions(LTX25_STAGE1_IMAGE_STRENGTH))
+            cb = _callback(0)
+            if cb is not None:
+                stage1["callback_on_step_end"] = cb
+            _keep(half_w, half_h, frames)
+            with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
+                video_latents, audio_latents = _call(stage1)
         _check_stop()
 
         with torch.inference_mode() if torch.is_inference_mode_enabled() else torch.no_grad():
@@ -3261,20 +3488,24 @@ def _render(
                     upsampler.to(home)
         _check_stop()
 
+        stage2_sigmas = LTX25_DEV_STAGE2_SIGMAS if dev else LTX25_STAGE2_SIGMAS
         stage2 = dict(
             base,
             width = half_w * 2,
             height = half_h * 2,
             latents = upsampled,
             audio_latents = audio_latents,
-            sigmas = list(LTX25_STAGE2_SIGMAS),
-            noise_scale = LTX25_STAGE2_SIGMAS[0],
+            sigmas = list(stage2_sigmas),
+            noise_scale = stage2_sigmas[0],
             **guidance_off,
         )
+        guided = dev and float(base.get("guidance_scale") or 0) > 1
+        if dev:
+            stage2["guidance_scale"] = 1.0
         stage2.update(_conditions(LTX25_STAGE2_IMAGE_STRENGTH))
         cb = _callback(steps)
         if cb is not None:
             stage2["callback_on_step_end"] = cb
         _keep(half_w * 2, half_h * 2, frames)
-        with ltx23_verbatim_sigmas(pipe):
+        with ltx23_verbatim_sigmas(pipe), _guided_encode(runner, guided):
             return _call(stage2)

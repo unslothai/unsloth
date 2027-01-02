@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loggers import get_logger
+from utils.account_context import current_account_id
 
 from .diffusion_load_stop import raise_if_load_stopped
 
@@ -24,6 +25,7 @@ logger = get_logger(__name__)
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
+ACCOUNTS_ATTR = "_unsloth_lora_accounts"
 
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
@@ -371,8 +373,10 @@ def load_refusal(
     if fam is None:
         return None
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
-    from . import video_gguf_lora
+    from . import video_gguf_lora, video_sd_cpp
 
+    if kind != "pipeline" and video_sd_cpp.torch_absent():
+        return video_sd_cpp.torch_required_for(f"A LoRA on {label}")
     if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
         return (
@@ -509,6 +513,132 @@ def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
+# Wan's models share their layer names, so only the width of a layer tells them apart.
+_WAN_WIDTHS = {
+    "wan2.2-ti2v-5b": 3072,
+    "wan2.1-t2v-1.3b": 1536,
+    "wan2.1-t2v-14b": 5120,
+    "wan2.2-t2v-a14b": 5120,
+}
+_WAN_MADE_FOR = {1536: "Wan 2.1 1.3B", 3072: "Wan 2.2 5B", 5120: "Wan 2.1 or 2.2 14B"}
+_WAN_FULL_WIDTH_INPUT = re.compile(
+    r"blocks\.\d+\.(?:attn[12]\.to_(?:[qkv]|out\.0)|ffn\.net\.0\.proj)$"
+)
+_WAN_START_PICTURE = re.compile(r"blocks\.\d+\.attn2\.add_[kv]_proj$")
+
+
+def _other_wan_size(name: str, shapes: Any, family: Optional[str]) -> Optional[str]:
+    width = _WAN_WIDTHS.get(family or "")
+    if width is None:
+        return None
+    made_for = None
+    for key, shape in shapes.items():
+        if not key.endswith(_A_SUFFIXES) or len(shape) != 2:
+            continue
+        module = _diffusers_module_name(next(iter(_adapted_modules([key]))))
+        if _WAN_START_PICTURE.match(module):
+            made_for = "Wan 2.1 image to video"
+            break
+        if _WAN_FULL_WIDTH_INPUT.match(module) and shape[1] != width:
+            made_for = _WAN_MADE_FOR.get(shape[1])
+            break
+    if made_for is None:
+        return None
+    here = _WAN_MADE_FOR[width]
+    return f"'{name}' was made for {made_for}, not for {here}. Pick a LoRA made for {here}."
+
+
+LTX_19B, LTX_22B = "LTX-2 (19B)", "LTX-2.3 or 2.5 (22B)"
+_LTX_VIDEO = "LTX-Video, the model before LTX-2"
+_LTX_19B_REPOS = frozenset({"lightricks/ltx-2", "unsloth/ltx-2-fp8", "unsloth/ltx-2-gguf"})
+# Layers where LTX-2 and 2.3 / 2.5 differ; their blocks are the same.
+_LTX_MARKS = tuple(
+    (re.compile(layer), suffixes, models)
+    for layer, suffixes, models in (
+        (r".+\.to_gate_logits", _A_SUFFIXES, LTX_22B),
+        (r"(?:audio_)?prompt_adaln\..+", _A_SUFFIXES, LTX_22B),
+        (r"connectors\.(?:video|audio)_text_proj_in", _A_SUFFIXES, LTX_22B),
+        (r"connectors\.text_proj_in", _A_SUFFIXES, LTX_19B),
+        (
+            r"connectors\.\w+\.transformer_blocks\.\d+\.(?:attn1\.to_(?:[qkv]|out\.0)|ff\.net\.0\.proj)",
+            _A_SUFFIXES,
+            {3840: LTX_19B, 4096: LTX_22B, 2048: LTX_22B},
+        ),
+        (r"time_embed\.linear", _B_SUFFIXES, {24576: LTX_19B, 36864: LTX_22B}),
+        (r"audio_time_embed\.linear", _B_SUFFIXES, {12288: LTX_19B, 18432: LTX_22B}),
+        (r"audio_caption_projection\.linear_1", _A_SUFFIXES, LTX_19B),
+        (r"caption_projection\.linear_1", _A_SUFFIXES, {3840: LTX_19B, 4096: _LTX_VIDEO}),
+        (r"transformer_blocks\.\d+\.attn1\.to_[qkv]", _A_SUFFIXES, {2048: _LTX_VIDEO}),
+    )
+)
+
+
+def ltx_size(
+    fam: Any,
+    repo_id: Optional[str],
+    gguf_filename: Optional[str] = None,
+    display_repo_id: Optional[str] = None,
+) -> Optional[str]:
+    """Only our own repos' names count as LTX-2 (19B): many LTX-2.3 files are named after LTX-2."""
+    from .video_families import LTX2_FAMILY, LTX25_FAMILY, ltx_pick_version
+
+    family = getattr(fam, "name", None)
+    if family == LTX25_FAMILY:
+        return LTX_22B
+    if family == LTX2_FAMILY:
+        from .diffusion_content import local_pick_file
+        local = local_pick_file(repo_id, gguf_filename)
+        if local and local.lower().endswith(".gguf"):
+            from .video_ltx2 import ltx_table_rows
+            size = {6: LTX_19B, 9: LTX_22B}.get(ltx_table_rows(local))
+            if size:
+                return size
+    found = ltx_pick_version(repo_id, gguf_filename, display_repo_id)
+    if family != LTX2_FAMILY or found is None:
+        return None
+    if found[0] == "2.3":
+        return LTX_22B
+    return LTX_19B if str(repo_id).lower() in _LTX_19B_REPOS else None
+
+
+def _other_ltx_size(
+    name: str, shapes: Any, family: Optional[str], here: Optional[str]
+) -> Optional[str]:
+    if not ltx2_lora_keys_enabled(family):
+        return None
+    found = set()
+    for key, shape in shapes.items():
+        if len(shape) != 2 or not key.endswith(_A_SUFFIXES + _B_SUFFIXES):
+            continue
+        module = _diffusers_module_name(ltx2_module_name(next(iter(_adapted_modules([key])))))
+        for layer, suffixes, models in _LTX_MARKS:
+            if key.endswith(suffixes) and layer.fullmatch(module):
+                size = shape[1 if suffixes is _A_SUFFIXES else 0]
+                found.add(models if isinstance(models, str) else models.get(size))
+    other = {LTX_19B: LTX_22B, LTX_22B: LTX_19B}.get(here)
+    made_for = next((model for model in (_LTX_VIDEO, other) if model and model in found), None)
+    if made_for is None:
+        return None
+    here = here or "LTX-2"
+    return f"'{name}' was made for {made_for}, not for {here}. Pick a LoRA made for {here}."
+
+
+def _other_size(name: str, shapes: Any, family: Optional[str], ltx: Optional[str]) -> Optional[str]:
+    return _other_wan_size(name, shapes, family) or _other_ltx_size(name, shapes, family, ltx)
+
+
+def _other_size_of_file(
+    name: str, path: str, family: Optional[str], ltx: Optional[str]
+) -> Optional[str]:
+    from .diffusion_lora import lora_file_shapes
+    if family not in _WAN_WIDTHS and family not in _LTX2_FAMILIES:
+        return None
+    try:
+        return _other_size(name, lora_file_shapes(str(path)), family, ltx)
+    except (OSError, ValueError):  # the load names what is wrong with the file
+        return None
+
+
 def _not_h3_module(keys: Iterable[str]) -> Optional[str]:
     for name in _adapted_modules(keys):
         module = h3_kohya_module(name) or name
@@ -529,19 +659,18 @@ def _hub_lora_keys(
     family: Optional[str],
     hf_token: Optional[str],
     task: Optional[str] = None,
-) -> tuple[list[tuple[str, list[str]]], Optional[Exception]]:
-    """``(file name, its keys)`` from the Hub headers of the files the load will fetch, and what cut the reading short."""
-    from .diffusion_lora import lora_file_keys, lora_sources
+) -> tuple[list[tuple[str, dict[str, list[int]]]], Optional[Exception]]:
+    from .diffusion_lora import lora_file_shapes, lora_sources
 
     slots = _HUB_PLAN_READERS
-    read: list[tuple[str, list[str]]] = []
+    read: list[tuple[str, dict[str, list[int]]]] = []
     ended: list[Optional[Exception]] = []
 
     def read_all() -> None:
         try:
             for source in lora_sources(loras, family = family, hf_token = hf_token, task = task):
                 name = Path(source if isinstance(source, str) else source[1]).name
-                read.append((name, lora_file_keys(source, hf_token)))
+                read.append((name, lora_file_shapes(source, hf_token)))
             ended.append(None)
         except Exception as exc:  # noqa: BLE001 - handed to the caller
             ended.append(exc)
@@ -587,8 +716,9 @@ def refuse_unusable_loras(
     loras: Any,
     hf_token: Optional[str],
     task: Optional[str] = None,
+    ltx: Optional[str] = None,
 ) -> tuple:
-    """Before the model is fetched. Returns the headers read; one the Hub did not give is left to the load."""
+    """Runs before the model is fetched; a Hub error that is not a refusal is left to the load."""
     from .diffusion_lora import lora_refusal
     from .video_gguf_lora import WAN_FAMILIES
 
@@ -611,6 +741,7 @@ def refuse_unusable_loras(
                 f"Pick a LoRA made for {label}."
             )
         refusal = _kind_refusal(name, _unbakeable_keys(keys), keys, family)
+        refusal = refusal or _other_size(name, keys, family, ltx)
         if refusal:
             raise ValueError(refusal)
     refusal = None if error is None else lora_refusal(error)
@@ -659,6 +790,7 @@ def planned_side_branch_quant(
     cancel_event: Optional[threading.Event] = None,
     task: Optional[str] = None,
     headers: Optional[tuple] = None,
+    on_unread: Any = None,
 ) -> Optional[str]:
     """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers, unless given."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
@@ -703,6 +835,8 @@ def planned_side_branch_quant(
         refusal = None if hub_error is None else lora_refusal(hub_error)
         if refusal is not None:
             raise refusal from hub_error
+        if on_unread is not None:
+            on_unread()
         return "none" if _precision_unset(transformer_quant) else transformer_quant
     return side_branch_transformer_quant(fam, transformer_quant, resolved)
 
@@ -718,6 +852,8 @@ def check_families(specs: Iterable[tuple[str, float]], family: Optional[str]) ->
     catalog = diffusion_lora._catalog_by_id()
     for lora_id, _weight in specs:
         entry = catalog.get(lora_id)
+        if entry is None and "/" not in lora_id:
+            entry = diffusion_lora.unlisted_local_lora(lora_id)
         if entry is None:
             if "/" not in lora_id:
                 raise diffusion_lora.LoraSelectionError(
@@ -745,10 +881,12 @@ def resolve(
     local_files_only: bool = False,
     expert_pair: bool = False,
     task: Optional[str] = None,
+    ltx: Optional[str] = None,
 ) -> tuple[tuple[str, str, float, Optional[str]], ...]:
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
     from core.inference.lora_repo_files import made_for_another
+    from core.inference.peft_names import adapter_names
 
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
@@ -764,15 +902,9 @@ def resolve(
             f"GGUF LoRA adapters cannot be baked into a video model ({', '.join(bad)}); use a .safetensors adapter."
         )
     out: list[tuple[str, str, float]] = []
-    seen: set[str] = set()
-    for r in resolved:
+    for name, r in zip(adapter_names(r.alias for r in resolved), resolved):
         if bool(r.path_2) != expert_pair:
             raise diffusion_lora.LoraSelectionError(_pair_mismatch(r.id, expert_pair))
-        name, n = r.alias, 1
-        while name in seen:
-            n += 1
-            name = f"{r.alias}_{n}"
-        seen.add(name)
         for path in filter(None, (r.path, r.path_2)):
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
             if family == "minimax-h3" and Path(path).name == "adapter.safetensors":
@@ -781,6 +913,7 @@ def resolve(
             refusal = kind and _kind_refusal(
                 r.id, kind, diffusion_lora.lora_file_keys(path), family
             )
+            refusal = refusal or _other_size_of_file(r.id, path, family, ltx)
             if refusal:
                 raise diffusion_lora.LoraSelectionError(refusal)
         if _names_no_file(r.id):
@@ -1282,6 +1415,19 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
     return torch.cat([b.float() * float(scale) for _a, b, scale in terms], dim = 1)
 
 
+def _layer_factors(module: Any, deltas: dict, family: Optional[str], component: str) -> Iterable:
+    import torch
+
+    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
+
+    table = h3_curve_table(module) if family == _H3_FAMILY else None
+    folded = {m for m in deltas if table is not None and _H3_CURVE_FOLDED.match(m)}
+    basis = h3_time_basis(table, component) if folded else None
+    for m, terms in deltas.items():
+        a = torch.cat([t[0].float() for t in terms], dim = 0)
+        yield m, fold_modulation_lora(a, basis) if m in folded else a, _stacked_b(terms)
+
+
 def _side_branch_factors(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -1290,22 +1436,8 @@ def _side_branch_factors(
     family: Optional[str],
     component: str,
 ) -> dict:
-    import torch
-
-    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
-
-    factors = {
-        m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
-        for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
-    }
-    table = h3_curve_table(module) if family == _H3_FAMILY else None
-    folded = [m for m in factors if table is not None and _H3_CURVE_FOLDED.match(m)]
-    if folded:
-        basis = h3_time_basis(table, component)
-        for m in folded:
-            a, b = factors[m]
-            factors[m] = (fold_modulation_lora(a, basis), b)
-    return factors
+    deltas = _side_branch_deltas(module, files, label = label, family = family)
+    return {m: (a, b) for m, a, b in _layer_factors(module, deltas, family, component)}
 
 
 def attach_side_branch_(
@@ -1463,15 +1595,16 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
-    if not (strength_in_place(pipe) and lora_off_in_place(pipe)):
+    # One read of each: the status asks while a load puts another LoRA in place.
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
+    if source is None or not (strength_in_place(pipe) and lora_off_in_place(pipe)):
         return []
     held = getattr(pipe, SWITCHABLE_ATTR, None)
-    if held is None:
-        marks = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
-        pinned = h3_curve_replaced_target(m[1] for m in marks) is not None
-        held = [] if pinned else [m[0] for m in marks]
+    if held is None or held[0] is not source:
+        pinned = h3_curve_replaced_target(m[1] for m in source[1]) is not None
+        held = (source, [] if pinned else [m[0] for m in source[1]])
         setattr(pipe, SWITCHABLE_ATTR, held)
-    return list(held)
+    return list(held[1])
 
 
 def names_side_branch(pipe: Any, loras: Any) -> bool:
@@ -1569,6 +1702,34 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
+    me = current_account_id()
+    # Added to the earlier ones: a change in place leaves another account's LoRA in the model, switched off.
+    brought = {i: me for (i, _w) in normalize_specs(specs)}
+    setattr(pipe, ACCOUNTS_ATTR, {**getattr(pipe, ACCOUNTS_ATTR, {}), **brought})
+
+
+def visible_loras(pipe: Any) -> dict[str, Any]:
+    from .diffusion_lora import HIDDEN_LORA, hidden_loras
+
+    specs, files = baked_lora_specs(pipe), baked_lora_files(pipe)
+    names, switchable = baked_lora_names(pipe), switchable_loras(pipe)
+    baked = [i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
+    brought = getattr(pipe, ACCOUNTS_ATTR, {})
+    held = [*baked, *switchable, *(spec["id"] for spec in specs)]
+    ids = hidden_loras((i, brought.get(i)) for i in held)
+    if ids:
+        shown = [name for i, name in zip(baked, names) if i not in ids]
+        # Last, so the others still line up with the specs the page selects for the next load.
+        names = shown + [HIDDEN_LORA] * (len(names) - len(shown))
+        specs = [spec for spec in specs if spec["id"] not in ids]
+        files = {i: file for i, file in files.items() if i not in ids}
+        switchable = [i for i in switchable if i not in ids]
+    return {
+        "baked_loras": names,
+        "baked_lora_specs": specs,
+        "baked_lora_files": files,
+        "switchable_loras": switchable,
+    }
 
 
 def baked_lora_names(pipe: Any) -> list[str]:

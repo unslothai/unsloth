@@ -31,6 +31,7 @@ export type BackupList = {
     finished_at: string;
     ok: boolean;
     error: string | null;
+    warning?: string | null;
     previous_data: string | null;
   } | null;
 };

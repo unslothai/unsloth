@@ -138,6 +138,19 @@ def test_a_higher_driver_reading_stands(apu):
     assert U.decode_free_bytes(CUDA) == 40000 * MIB + CACHED
 
 
+def test_a_decode_stays_in_memory_the_firmware_set_aside(apu, monkeypatch):
+    gib = 1024 * MIB
+    monkeypatch.setattr(host_memory, "system_total_mib", lambda: 63 * 1024)
+    records = {LUID: {"dedicated_memory_bytes": 64 * gib}}
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda **kw: records)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (0, 96 * gib))
+    apu.pdh.values = {"Dedicated Usage": 60 * gib, "Shared Usage": 0}
+    apu.ram_mib = apu.commit_mib = 50 * 1024
+    assert hw.rocm_windows_apu_own_memory(CUDA) == (4 * gib, 64 * gib)
+    assert hw.rocm_windows_apu_free_bytes(CUDA) > 16 * gib
+    assert U.decode_free_bytes(CUDA) == 4 * gib + CACHED
+
+
 def test_only_decodes_ask_the_counters(apu):
     """The encoder's cache release (#25156) must still see a full card."""
     from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB, _encode_room_mib

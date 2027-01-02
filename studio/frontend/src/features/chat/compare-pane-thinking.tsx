@@ -20,17 +20,19 @@ const ON = "on";
 
 export function ComparePaneThinking({
   pane,
+  pairId,
   modelId,
   align,
   className,
 }: {
   pane: ComparePaneKey;
+  pairId: string;
   modelId: string;
   align: "start" | "end";
   className?: string;
 }): ReactElement | null {
   const t = useT();
-  const reasoning = useComposerReasoning({ key: pane, id: modelId });
+  const reasoning = useComposerReasoning({ key: pane, pairId, id: modelId });
   if (!modelId || reasoning.disabled || !reasoning.supportsReasoning) {
     return null;
   }

@@ -172,6 +172,11 @@ export function BackupSection(): ReactElement | null {
                 folder: restored.previous_data ?? "",
               })
             : restored.error}
+          {restored.warning ? (
+            <span role="alert" className="mt-1 block break-words text-destructive">
+              {restored.warning}
+            </span>
+          ) : null}
         </p>
       ) : null}
       <SettingsRow

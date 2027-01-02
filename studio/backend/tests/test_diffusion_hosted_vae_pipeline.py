@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from core.inference.diffusion import DiffusionBackend
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (
     _FakePipeline,
     _FakeTransformer,
@@ -94,7 +95,7 @@ def test_gguf_assembly_uses_cached_vae_unless_supplied(
         return {"vae": "cached"}
 
     monkeypatch.setattr(dmod, "hosted_vae_pipe_kwargs", inject)
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     base = "Qwen/Qwen-Image-2.1"
     backend.load_pipeline(
         str(tmp_path),

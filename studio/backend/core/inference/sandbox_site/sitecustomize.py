@@ -74,6 +74,66 @@ if os.environ.get("_UNSLOTH_SANDBOX_BLOCK_METADATA") == "1" and not getattr(
     sys._unsloth_metadata_hook = True
 
 
+_EGRESS_ONLY = os.environ.get("_UNSLOTH_EGRESS_ONLY", "")
+_EGRESS_EVENTS = frozenset(
+    (
+        "socket.connect",
+        "socket.sendto",
+        "socket.sendmsg",
+        "socket.getaddrinfo",
+        "socket.gethostbyname",
+    )
+)
+
+
+def _local_host(host):
+    import ipaddress
+
+    if not isinstance(host, str):
+        return host is None
+    host = host.split("%", 1)[0].rstrip(".").lower()
+    if host in ("", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _egress_only_hook(event, args):
+    """Where no OS sandbox holds this call, the only way out is the checkpoint named in _UNSLOTH_EGRESS_ONLY."""
+    if event not in _EGRESS_EVENTS:
+        return
+    if event in ("socket.getaddrinfo", "socket.gethostbyname"):
+        # A lookup of an outside name is traffic too; the checkpoint resolves names itself.
+        host = args[0] if args else None
+        host = host.decode("ascii", "replace") if isinstance(host, bytes) else host
+    else:
+        address = args[1] if len(args) > 1 else None
+        if not (isinstance(address, tuple) and address):
+            return
+        if (
+            _local_host(address[0])
+            and f"127.0.0.1:{address[1] if len(address) > 1 else ''}" == _EGRESS_ONLY
+        ):
+            return
+        host = f"{address[0]}:{address[1]}" if len(address) > 1 else address[0]
+        raise PermissionError(
+            f"Blocked: this call reaches the network only through the proxy at {_EGRESS_ONLY} "
+            f"(see HTTPS_PROXY), not {host} directly"
+        )
+    if not _local_host(host):
+        raise PermissionError(
+            f"Blocked: this call reaches the network only through the proxy at {_EGRESS_ONLY} "
+            f"(see HTTPS_PROXY), not {host} directly"
+        )
+
+
+if _EGRESS_ONLY and not getattr(sys, "_unsloth_egress_hook", False):
+    sys.addaudithook(_egress_only_hook)
+    sys._unsloth_egress_hook = True
+
+
 _PREFIXES = ("/mnt/data", "/mnt/outputs", "/home/sandbox", "/workspace")
 _CONDITIONAL_PREFIXES = ("/tmp/outputs",)
 _notified = False
@@ -646,14 +706,18 @@ class _StdlibLoader:
         return getattr(self._loader, name)
 
 
-class _PyplotFinder:
+class _AfterImportFinder:
+    def __init__(self, name, patch):
+        self._name = name
+        self._patch = patch
+
     def find_spec(
         self,
         name,
         path = None,
         target = None,
     ):
-        if name != "matplotlib.pyplot":
+        if name != self._name:
             return None
         spec = _PathFinder.find_spec(name, path, target)
         loader = getattr(spec, "loader", None)
@@ -664,7 +728,7 @@ class _PyplotFinder:
         def exec_module(module):
             run(module)
             try:
-                _save_shown_charts(module)
+                self._patch(module)
             except Exception:  # noqa: BLE001 - a broken shim must never break user code
                 pass
 
@@ -784,7 +848,17 @@ def _save_shown_charts(plt):
 
 
 if os.environ.get("MPLBACKEND", "").lower() == "agg":
-    sys.meta_path.insert(0, _PyplotFinder())
+    sys.meta_path.insert(0, _AfterImportFinder("matplotlib.pyplot", _save_shown_charts))
+
+
+def _show_all_columns(config_init):
+    options = config_init.cf
+    if options.get_option("display.max_columns") == 0 and "pytest" not in sys.modules:
+        options.set_option("display.width", 160, "display.max_columns", 50)
+
+
+# Not pandas itself: that misses the chat's own packages and overwrites the code's options on a reload.
+sys.meta_path.insert(0, _AfterImportFinder("pandas.core.config_init", _show_all_columns))
 
 
 _lazy = [n for n in ("json", "pathlib") if n not in sys.modules]

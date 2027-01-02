@@ -23,10 +23,10 @@ test("folder rows select too, and open their own bulk menu", async () => {
   const source = APP_SIDEBAR;
   assert.match(
     source,
-    /handleProjectSelectionClick\(\n\s*event,\n\s*project\.id,\n\s*order\.selectionIds \?\? order\.orderedIds,\n\s*\)/,
+    /handleProjectSelectionClick\(\n\s*event,\n\s*project\.id,\n\s*rowList\.current\.selectionIds \?\? rowList\.current\.orderedIds,\n\s*\)/,
   );
   assert.match(source, /selectProjectForContextMenu\(project\.id\)/);
-  assert.match(source, /<RowContextMenu menu=\{\(\) => renderProjectContextMenu\(project\)\}>/);
+  assert.match(source, /<RowContextMenu menu=\{\(\) => <RowMenu>\{\(menus\) => menus\.renderProjectContextMenu\(project\)\}<\/RowMenu>\}>/);
   assert.match(source, /selectedProjectIds\.has\(project\.id\)/);
 });
 
@@ -92,20 +92,16 @@ test("the bulk archive failure reads a translated string", async () => {
   assert.match(archive[1], /translate\("settings\.data\.failedToArchiveChats"\)/);
 });
 
-test("one failed archive does not abandon the rest of the batch", async () => {
-  // The selection is cleared up front, so the loop must catch per item.
+test("one failed archive or delete does not abandon the rest of the batch", async () => {
   const source = APP_SIDEBAR;
   assert.match(source, /async function archiveSelected\(\) \{\s*const items = selectedChatItems;\s*clearSelection\(\);\s*await archiveChatItems\(items\);/);
   const archive = /async function archiveChatItems\(([\s\S]*?)\n  \}/.exec(source);
   assert.ok(archive, "no archiveChatItems");
   const body = archive[1];
-  const loopAt = body.indexOf("for (const item of items)");
-  const tryAt = body.indexOf("try {");
-  assert.ok(loopAt >= 0, "no batch loop");
-  assert.ok(tryAt > loopAt, "archiveChatItems catches around the loop, not in it");
-  assert.match(body, /archived \+= 1/);
-  assert.match(body, /if \(archived > 0\) showArchivedChatsToast\(\)/);
-  assert.match(body, /if \(archived < items\.length\)/);
+  assert.match(body, /const \{ done, error \} = await eachChat\(\s*items,/);
+  assert.match(body, /if \(done\.length > 0\) showArchivedChatsToast\(\)/);
+  assert.match(body, /if \(error\) \{/);
+  assert.match(source, /async function deleteChatsWithCleanup\([\s\S]*?await eachChat\(\s*items,/);
 });
 
 test("deleting folders in bulk cleans up like deleting one", async () => {
@@ -255,9 +251,9 @@ test("both menu families portal their submenus out of the parent", () => {
 
 test("a row's menus are built when they open, not with every row drawn", () => {
   // Eager building was costly when scrolling.
-  assert.match(APP_SIDEBAR, /<RowContextMenu key=\{item\.id\} menu=\{\(\) => renderChatContextMenu\(item\)\}>/);
+  assert.match(APP_SIDEBAR, /<RowContextMenu menu=\{\(\) => <RowMenu>\{\(menus\) => menus\.renderChatContextMenu\(item\)\}<\/RowMenu>\}>/);
   for (const items of ["renderChatRowMenuItems(item", "renderProjectRowMenuItems(project"]) {
-    assert.ok(APP_SIDEBAR.includes(`{() => ${items}, DROPDOWN_ROW_MENU)}`), items);
+    assert.ok(APP_SIDEBAR.includes(`{() => <RowMenu>{(menus) => menus.${items}, DROPDOWN_ROW_MENU)}</RowMenu>}`), items);
   }
 });
 

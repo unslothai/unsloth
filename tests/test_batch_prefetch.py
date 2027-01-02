@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextvars
 import importlib.util
 import inspect
 import pathlib
@@ -103,6 +104,8 @@ def make(tmp_path, monkeypatch):
     import transformers.trainer as module
 
     monkeypatch.setattr(module, "skip_first_batches", module.skip_first_batches)
+    # Asked on Windows only, and it imports from unsloth, which this copy of the module is not part of.
+    monkeypatch.setattr(prefetch, "_steps_stay_on_the_card", lambda trainer: False)
 
     class Prefetching(Trainer):
         evaluation_loop = inspect.unwrap(Trainer.evaluation_loop)
@@ -205,6 +208,26 @@ def test_same_batches_losses_and_weights(make, accumulation, data, limit):
     assert base.data_collator.threads == {True}
     assert head.data_collator.threads == {True, False}
     assert not alive()
+
+
+def test_the_thread_keeps_the_callers_context(make):
+    account = contextvars.ContextVar("account", default = "owner")
+
+    class Asking(Collator):
+        accounts = []
+
+        def __call__(self, rows):
+            self.accounts.append(account.get())
+            return super().__call__(rows)
+
+    trainer = make("1", collator = Asking())
+    token = account.set("member")
+    try:
+        train(trainer)
+    finally:
+        account.reset(token)
+    assert trainer.data_collator.threads == {True, False}
+    assert set(trainer.data_collator.accounts) == {"member"}
 
 
 def test_items_in_batch_are_counted_the_same(make):

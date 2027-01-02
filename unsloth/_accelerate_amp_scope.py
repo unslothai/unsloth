@@ -3,6 +3,7 @@
 
 """Scope accelerate's autocast forward wrapper to Trainer.train/evaluate/predict, so the live model matches its checkpoint."""
 
+import contextlib
 import functools
 import os
 import types
@@ -15,6 +16,7 @@ __all__ = [
 
 _STASH = "_unsloth_accelerate_amp_forward"
 _DEPTH = "_unsloth_accelerate_amp_depth"
+_STATE = "_unsloth_state_when_built"
 
 
 def _disabled():
@@ -71,19 +73,69 @@ def restore_accelerate_amp_forward(model):
     return True
 
 
+def _noting_state(method):
+    if getattr(method, "_unsloth_amp_scope", False):
+        return method
+
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        out = method(self, *args, **kwargs)
+        accelerator = getattr(self, "accelerator", None)
+        if accelerator is not None:
+            setattr(accelerator, _STATE, dict(accelerator.state.__dict__))
+        return out
+
+    run._unsloth_amp_scope = True
+    return run
+
+
+@contextlib.contextmanager
+def _own_precision(trainer):
+    """Accelerate keeps one precision per process: with a later trainer's, gradients are clipped before unscaling."""
+    own = getattr(getattr(trainer, "accelerator", None), _STATE, None) or {}
+    mine = own.get("_mixed_precision")
+    if mine is None or own.get("distributed_type") == "DEEPSPEED":
+        yield
+        return
+    from accelerate.state import AcceleratorState
+
+    shared = AcceleratorState._shared_state
+    theirs = shared.get("_mixed_precision")
+    if theirs == mine:
+        yield
+        return
+    if theirs is None:  # a config made after this trainer empties the state
+        shared.update(own)
+    shared["_mixed_precision"] = mine
+    env = os.environ.get("ACCELERATE_MIXED_PRECISION")
+    os.environ["ACCELERATE_MIXED_PRECISION"] = mine
+    try:
+        yield
+    finally:
+        if theirs is not None and shared.get("_mixed_precision") == mine:
+            shared["_mixed_precision"] = theirs
+        if env is None:
+            os.environ.pop("ACCELERATE_MIXED_PRECISION", None)
+        else:
+            os.environ["ACCELERATE_MIXED_PRECISION"] = env
+
+
 def _scoped(method):
     if getattr(method, "_unsloth_amp_scope", False):
         return method
 
     @functools.wraps(method)
     def run(self, *args, **kwargs):
+        with _own_precision(self):
+            return forward_scoped(self, *args, **kwargs)
+
+    def forward_scoped(self, *args, **kwargs):
         if _disabled():
             return method(self, *args, **kwargs)
         depth = self.__dict__.get(_DEPTH, 0)
         if depth == 0:
-            model = getattr(self, "model", None)
-            if model is not None:
-                restore_accelerate_amp_forward(model)
+            # model_init may replace it in train(); do not hold the old model until the last step.
+            restore_accelerate_amp_forward(getattr(self, "model", None))
         self.__dict__[_DEPTH] = depth + 1
         try:
             return method(self, *args, **kwargs)
@@ -108,4 +160,7 @@ def install_accelerate_amp_scope(trainer_class = None):
         method = getattr(trainer_class, name, None)
         if method is not None:
             setattr(trainer_class, name, _scoped(method))
+    build = getattr(trainer_class, "create_accelerator_and_postprocess", None)
+    if build is not None:
+        trainer_class.create_accelerator_and_postprocess = _noting_state(build)
     return trainer_class

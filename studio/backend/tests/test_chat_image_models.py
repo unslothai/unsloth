@@ -261,3 +261,208 @@ def test_status_names_the_swap_model_only_where_chat_can_use_it(
     status = status if isinstance(status, dict) else status.model_dump()
     assert status["chat_swap_available"] is can_swap
     assert status["chat_swap_model"] == expected
+
+
+def test_the_edit_list_names_models_that_change_pictures(library, monkeypatch):
+    import core.inference.diffusion as diffusion
+
+    library("drawer", "sdxl-only.safetensors")
+    library("editor", "flux1-merge-Q4_K_M.gguf")
+    real = diffusion._family_workflows
+    monkeypatch.setattr(
+        diffusion,
+        "_family_workflows",
+        lambda family: ["edit"] if family.name.startswith("flux") else real(family),
+    )
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
+    assert listed(chat_models.EDITS) == ["flux1-merge-Q4_K_M.gguf"]
+    assert listed(chat_models.DRAWS) == ["sdxl-only.safetensors"]
+
+
+def test_a_model_whose_denoiser_lies_in_its_fp8_repo_is_listed(library, monkeypatch):
+    from core.inference import diffusion_prequant
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+    repo = "unsloth/Z-Image-Turbo"
+    folder = library("base", "transformer/config.json", repo_id = repo)
+    pipeline = {
+        "_class_name": "ZImagePipeline",
+        "transformer": ["diffusers", "ZImageTransformer2DModel"],
+    }
+    (folder / "model_index.json").write_text(json.dumps(pipeline))
+    assert _files() == []
+    monkeypatch.setattr(diffusion_prequant, "cached_prequant_stands_in", lambda name: name == repo)
+    index.invalidate_index()
+    assert _files() == [(repo, "")]
+
+
+def _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer):
+    from core.inference import diffusion_prequant
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    folder = library(store, "transformer/config.json", repo_id = store)
+    index_file = {"_class_name": pipeline, "transformer": ["diffusers", transformer]}
+    (folder / "model_index.json").write_text(json.dumps(index_file))
+    whole = [True]
+    monkeypatch.setattr(
+        diffusion_prequant,
+        "cached_prequant_stands_in",
+        lambda name: whole[0] and name in (store, model),
+    )
+    return whole
+
+
+QWEN_TURBO = (
+    "Qwen/Qwen-Image-2.1-Turbo",
+    "unsloth/Qwen-Image-2.1-Turbo-FP8",
+    "QwenImage21Pipeline",
+    "QwenImage21Transformer2DModel",
+)
+MOSS = ("MOSSImagePipeline", "MOSSImageTransformer")
+
+
+@pytest.mark.parametrize(
+    "model, store, pipeline, transformer, edits",
+    [
+        (*QWEN_TURBO, True),
+        ("OpenMOSS-Team/MOSS-Image-SFT", "unsloth/MOSS-Image-SFT-FP8", *MOSS, False),
+        ("OpenMOSS-Team/MOSS-Image-Base", "unsloth/MOSS-Image-Base-FP8", *MOSS, False),
+    ],
+)
+def test_a_model_of_which_only_the_fp8_repo_is_on_disk_is_in_every_list(
+    library, monkeypatch, model, store, pipeline, transformer, edits
+):
+    from core.inference import peer_image_models
+    from routes.inference import chat_image_model_list
+
+    whole = _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer)
+    for edit_list in {False, edits}:
+        rows = asyncio.run(chat_image_model_list("u", False, edits = edit_list)).models
+        assert [(m.repo_id, m.model_path, m.model_kind) for m in rows] == [
+            (model, model, "pipeline")
+        ]
+    peers = peer_image_models._listed()
+    assert [pick.model_path for _label, pick in peers.values()] == [model]
+    for name in (model, store):
+        assert swap.resolve_swap_pick(name).model_path == model
+
+    with monkeypatch.context() as no_mirror:
+        no_mirror.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+        assert not chat_models.chat_image_models()
+    whole[0] = False
+    assert not chat_models.chat_image_models()
+
+
+def test_a_model_with_files_of_its_own_and_an_fp8_repo_is_one_row(library, monkeypatch):
+    model, store, pipeline, transformer = QWEN_TURBO
+    _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer)
+    folder = library(
+        "full",
+        "transformer/config.json",
+        "transformer/diffusion_pytorch_model.safetensors",
+        repo_id = model,
+    )
+    index_file = {"_class_name": pipeline, "transformer": ["diffusers", transformer]}
+    (folder / "model_index.json").write_text(json.dumps(index_file))
+    (row,) = chat_models.chat_image_models(chat_models.EDITS)
+    assert (row.repo_id, row.pick.model_path) == (model, str(folder))
+
+
+def test_a_folder_of_ones_own_never_becomes_a_repo_id(library, monkeypatch):
+    from core.inference import diffusion_prequant
+
+    folder = library("Z-Image-Turbo", "transformer/config.json")
+    pipeline = {"_class_name": "ZImagePipeline", "transformer": ["diffusers", "X"]}
+    (folder / "model_index.json").write_text(json.dumps(pipeline))
+    monkeypatch.setattr(diffusion_prequant, "cached_prequant_stands_in", lambda name: True)
+    monkeypatch.setattr(chat_models, "_loads_for_chat", lambda pick, workflows: True)
+    index.invalidate_index()
+    assert "Z-Image-Turbo" not in [path for path, _ in _files()]
+
+
+def test_a_failed_engine_probe_hides_no_model(library, monkeypatch):
+    from core.inference import media_locality
+
+    def broken(*args, **kwargs):
+        raise OSError("probe failed")
+
+    folder = library("quants", "flux1-merge-Q4_K_M.gguf")
+    monkeypatch.setattr(media_locality, "predicted_engine", broken)
+    assert _files() == [(str(folder), "flux1-merge-Q4_K_M.gguf")]
+
+
+def test_a_checkpoint_only_pytorch_runs_is_not_listed_without_it(library, monkeypatch):
+    from core.inference import diffusion_engine_router, torch_free
+
+    library("fp8", "flux1-dev-fp8.safetensors")
+    gguf = library("quants", "flux1-merge-Q4_K_M.gguf")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", raising = False)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    cpu = SimpleNamespace(backend = "cpu", device = "cpu")
+    monkeypatch.setattr(diffusion_engine_router, "resolve_diffusion_device_target", lambda: cpu)
+    assert _files() == [(str(gguf), "flux1-merge-Q4_K_M.gguf")]
+
+
+KLEIN_2 = "flux-2-klein-4b-Q4_K_M.gguf"
+KLEIN_3 = "flux-3-image-klein-Q4_K_M.gguf"
+
+
+@pytest.mark.parametrize(
+    "engine, installed, gguf_native_only, listed",
+    [
+        ("sd_cpp", True, False, {KLEIN_3}),
+        ("sd_cpp", False, False, {KLEIN_2, KLEIN_3}),
+        ("sd_cpp", False, True, {KLEIN_3}),
+        ("diffusers", True, True, {KLEIN_2, KLEIN_3}),
+        ("mlx", True, False, {KLEIN_2, KLEIN_3}),
+    ],
+)
+def test_the_edit_list_goes_by_the_engine_that_opens_the_file(
+    library, monkeypatch, engine, installed, gguf_native_only, listed
+):
+    from core.inference import diffusion_engine_router as router, media_locality, torch_free
+
+    library("klein", KLEIN_2, KLEIN_3)
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(router, "native_binary_installed", lambda **_: installed)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: gguf_native_only)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
+    files = lambda workflows: {
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    }
+    assert files(chat_models.EDITS) == listed
+    everything = {KLEIN_2, KLEIN_3}
+    assert files(chat_models.DRAWS) == everything
+    assert files(chat_models.DRAWS | chat_models.EDITS) == everything
+
+
+def test_the_edit_list_says_how_many_pictures_each_model_takes(library, monkeypatch):
+    from core.inference import media_locality
+
+    most = {
+        "flux1-kontext-dev-Q4_K_M.gguf": 1,
+        "qwen-image-edit-Q4_K_M.gguf": 1,
+        "qwen-image-edit-2511-Q4_K_M.gguf": 3,
+        KLEIN_2: 4,
+        KLEIN_3: 10,
+    }
+    library("editors", *most)
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: "diffusers")
+    counts = lambda workflows: {
+        m.pick.gguf_filename: m.max_condition_images
+        for m in chat_models.chat_image_models(workflows)
+    }
+    assert counts(chat_models.EDITS) == most
+    assert set(counts(chat_models.DRAWS).values()) == {None}
+
+
+def test_the_edit_list_leaves_out_models_that_split_a_picture_into_layers(library):
+    library("layers", "Qwen-Image-Layered-Q4_K_M.gguf")
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
+    assert listed(chat_models.EDITS) == []
+    assert listed(chat_models.DRAWS | chat_models.EDITS) == ["Qwen-Image-Layered-Q4_K_M.gguf"]

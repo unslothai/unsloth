@@ -21,6 +21,7 @@ _SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
 _NAMES = {
     "_lora_gguf_per_expert_adapter",
     "_gguf_lora_mapped_experts",
+    "_stack_gpt_oss_linear_lora",
     "_lora_gguf_split_kv_b_adapter",
     "_GGUF_LORA_PER_EXPERT_LEAVES",
     "_GGUF_LORA_STACKED_EXPERT_NAMES",
@@ -201,7 +202,10 @@ def _glm5_next_model():
         intermediate_size = 96,
         moe_intermediate_size = I,
         num_hidden_layers = LAYERS,
-        layer_types = ["linear_attention", "indexed_attention"],
+        layer_types = [
+            "linear_attention",
+            "full_attention",
+        ],  # the config maps it to its own indexed type
         mlp_layer_types = ["sparse"] * LAYERS,
         indexer_types = ["full"] * LAYERS,
         num_attention_heads = 2,
@@ -537,6 +541,48 @@ def test_gpt_oss_expert_lora_is_written_as_stacked_ggml_pairs(tmp_path, ffn, sta
     kept = {k: v for k, v in saved.items() if ".experts." not in k}
     assert rest.keys() == kept.keys()
     assert all(torch.equal(rest[k], kept[k]) for k in kept)
+
+
+@pytest.mark.parametrize("rslora", [False, True])
+def test_gpt_oss_bnb_4bit_expert_linears_are_stacked(tmp_path, monkeypatch, rslora):
+    from types import SimpleNamespace
+
+    layer = "base_model.model.model.layers.0"
+    model = SimpleNamespace(
+        peft_config = {"default": None},
+        config = SimpleNamespace(model_type = "gpt_oss", num_local_experts = 4),
+        named_modules = lambda: (),
+    )
+    # Only experts 1 and 3 are trained, expert 3 at another rank.
+    ranks = {1: 4, 3: 2}
+    config = dict(r = 4, lora_alpha = 8, use_rslora = rslora)
+    config["rank_pattern"] = {r"experts\.(gate_up|down)_projs\.3": 2}
+    (tmp_path / "adapter_config.json").write_text(json.dumps(config))
+    weights = {}
+    for e, r in ranks.items():
+        for proj, width, rows in (("gate_up", 8, 12), ("down", 6, 8)):
+            name = f"{layer}.mlp.experts.{proj}_projs.{e}"
+            weights[name + ".lora_A.weight"] = torch.randn(r, width)
+            weights[name + ".lora_B.weight"] = torch.randn(rows, r)
+    save_file(weights, tmp_path / "adapter_model.safetensors")
+    convert = _converter_input(monkeypatch)
+    convert.__globals__.update(_loaded())
+    out = convert(model, None, str(tmp_path), str(tmp_path / "scratch"))
+    got = load_file(pathlib.Path(out) / "adapter_model.safetensors")
+    assert len(got) == 6
+    # The Linear's output alternates gate (w1) and up (w3).
+    for leaf, proj, rows in (
+        ("w1", "gate_up", slice(0, None, 2)),
+        ("w3", "gate_up", slice(1, None, 2)),
+        ("w2", "down", slice(None)),
+    ):
+        stack = f"{layer}.block_sparse_moe.experts.{leaf}"
+        delta = _llama_cpp_delta(got[stack + ".lora_A.weight"], got[stack + ".lora_B.weight"], 8)
+        assert delta.shape[0] == 4 and not delta[[0, 2]].any()
+        for e, r in ranks.items():
+            name = f"{layer}.mlp.experts.{proj}_projs.{e}"
+            want = weights[name + ".lora_B.weight"][rows] @ weights[name + ".lora_A.weight"]
+            torch.testing.assert_close(delta[e], want * (8 / (r**0.5 if rslora else r)))
 
 
 def test_gpt_oss_expert_names_map_to_the_expert_tensors():

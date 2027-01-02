@@ -9,6 +9,8 @@ import re
 import shutil
 from typing import Any, Iterable, Iterator, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 _NETWORK_NAMES = frozenset(
     {
         "ConnectionError",
@@ -171,6 +173,7 @@ def _spec_source(spec: Any, name: str, kwargs: dict) -> str:
 def _recording_load(name: str, spec: Any, load: Any, failures: dict[str, BaseException]) -> Any:
     def _load(**kwargs: Any) -> Any:
         try:
+            raise_if_load_stopped()
             return load(**kwargs)
         except Exception as exc:
             if (
@@ -211,6 +214,7 @@ def load_components_strict(
             patched.append(spec)
     try:
         pipe.load_components(**kwargs)
+        raise_if_load_stopped()  # diffusers logs a stopped component like a failed one
     finally:
         for spec in patched:
             try:

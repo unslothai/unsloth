@@ -141,7 +141,10 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth
 @pytest.mark.parametrize("own", [[], ["<|my_tool|>", "<|endoftext|>"]])
 def test_cpu_load_of_a_llama_3_gguf_keeps_the_size_of_its_vocabulary(tmp_path, own):
     # transformers adds GPT-2's "<|endoftext|>" after Llama 3's last token, which stopped merged GGUF export.
-    pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    from unsloth.models import gguf_packed as gp
+
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("the GGUF pre-tokenizer overrides need a newer transformers")
     pytest.importorskip("tokenizers")
     pytest.importorskip("gguf")
     from transformers.convert_slow_tokenizer import bytes_to_unicode

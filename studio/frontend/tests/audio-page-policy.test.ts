@@ -11,6 +11,7 @@ import {
   MINIMAX_MUSIC_MAX_SECONDS,
   audioEjectAvailable,
   audioGenerationPresentation,
+  audioEjectId,
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
@@ -18,16 +19,13 @@ import {
   describeAudioSlot,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
-  fetchGalleryWindow,
   isGgufTtsTarget,
   isTtsAudioType,
   macTtsPickAction,
-  mergeGalleryPage,
   minimaxMusicFramesForSeconds,
   nativeAudioInstructionsKind,
   persistedClipForGeneration,
   reconcileSttSelection,
-  resolveSttLoadedModel,
   resolveSttResidency,
   selectAutoGgufVariant,
   settledDeleteMarkers,
@@ -50,15 +48,12 @@ import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 const audioPageSource = readAudioWorkspaceSource();
 const audioSourceCard = readSrc("features/audio/hooks/use-audio-source.ts");
-const audioSourceInput = readSrc("features/audio/components/audio-source-input.tsx");
+const audioSourceInput = readSrc("features/audio/simple/source-box.tsx");
 const chatApiSource = readSrc("features/chat/api/chat-api.ts");
 
-test("mode transitions cancel generation but wait for non-cancellable work", () => {
+test("a clip goes on being made while other tools are opened; other work holds the page", () => {
   assert.equal(canTransitionAudioMode(null), true);
-  assert.equal(canTransitionAudioMode("generating", "generating"), true);
-  assert.equal(canTransitionAudioMode("generating", "preparing"), false);
-  assert.equal(canTransitionAudioMode("generating", "stopping"), false);
-  assert.equal(canTransitionAudioMode("generating", "finishing"), false);
+  assert.equal(canTransitionAudioMode("generating"), true);
   assert.equal(canTransitionAudioMode("loading"), false);
   assert.equal(canTransitionAudioMode("unloading"), false);
   assert.equal(canTransitionAudioMode("transcribing"), false);
@@ -68,22 +63,18 @@ test("audio generation phases expose truthful indeterminate presentation", () =>
   assert.equal(audioGenerationPresentation(null), null);
   assert.deepEqual(audioGenerationPresentation("preparing"), {
     status: "Preparing audio…",
-    actionLabel: "Preparing…",
     canStop: false,
   });
   assert.deepEqual(audioGenerationPresentation("generating"), {
     status: "Generating audio…",
-    actionLabel: "Stop",
     canStop: true,
   });
   assert.deepEqual(audioGenerationPresentation("stopping"), {
     status: "Stopping audio…",
-    actionLabel: "Stopping…",
     canStop: false,
   });
   assert.deepEqual(audioGenerationPresentation("finishing"), {
     status: "Finishing audio…",
-    actionLabel: "Finishing…",
     canStop: false,
   });
 
@@ -95,10 +86,7 @@ test("audio generation phases expose truthful indeterminate presentation", () =>
   ] as const) {
     const presentation = audioGenerationPresentation(phase);
     assert.ok(presentation);
-    assert.doesNotMatch(
-      `${presentation.status} ${presentation.actionLabel}`,
-      /%|percent|eta|remaining/i,
-    );
+    assert.doesNotMatch(presentation.status, /%|percent|eta|remaining/i);
   }
 });
 
@@ -165,9 +153,9 @@ test("Audio sends model-specific duration and instruction payloads", () => {
   assert.match(audioPageSource, /max=\{musicRange\.max\}/);
   assert.match(
     audioPageSource,
-    /instructionsKind !== null && instructions[\s\S]*audio_instructions: instructions/,
+    /const asked = musicGeneration \? instructions : \(toolRequest\.patch\.instructions \?\? ""\);[\s\S]*audio_instructions: asked/,
   );
-  assert.match(audioPageSource, /\? "Scene description"/);
+  assert.match(audioPageSource, /\? "Scene"/);
 });
 
 test("Mac rejects safetensors-only TTS and redirects sibling families", () => {
@@ -320,7 +308,7 @@ test("STT residency reads the selected engine instead of Transformers-only legac
     mtmd: { loaded_model: "qwen3-asr-0.6b", loading: false },
   };
   assert.equal(
-    resolveSttLoadedModel(qwenStatus, "mtmd", false),
+    resolveSttResidency(qwenStatus, "mtmd", false)?.model,
     "qwen3-asr-0.6b",
   );
 
@@ -329,7 +317,7 @@ test("STT residency reads the selected engine instead of Transformers-only legac
     mtmd: { loaded_model: null, loading: false },
     gguf: { loaded_model: "small", loading: false },
   };
-  assert.equal(resolveSttLoadedModel(whisperStatus, null, false), "small");
+  assert.equal(resolveSttResidency(whisperStatus, null, false)?.model, "small");
   assert.deepEqual(resolveSttResidency(whisperStatus, "gguf", false), {
     model: "small",
     engine: "gguf",
@@ -343,8 +331,8 @@ test("a pending engine selection is not replaced by an older resident sidecar", 
     transformers: { loaded_model: "small", loading: false },
     mtmd: { loaded_model: null, loading: false },
   };
-  assert.equal(resolveSttLoadedModel(status, "mtmd", true), null);
-  assert.equal(resolveSttLoadedModel(status, "mtmd", false), "small");
+  assert.equal(resolveSttResidency(status, "mtmd", true), null);
+  assert.equal(resolveSttResidency(status, "mtmd", false)?.model, "small");
 });
 
 test("MediaRecorder setup failures release the acquired microphone stream", () => {
@@ -357,7 +345,11 @@ test("MediaRecorder setup failures release the acquired microphone stream", () =
 test("leaving Audio clears an unresolved microphone permission wait", () => {
   assert.match(
     audioSourceCard,
-    /\(\) => \(\) => \{\s*abortAll\(\);\s*for \(const track of streamRef\.current\?\.getTracks\(\) \?\? \[\]\) track\.stop\(\);/,
+    /\} else abortAll\(\);\s*for \(const track of streamRef\.current\?\.getTracks\(\) \?\? \[\]\) track\.stop\(\);/,
+  );
+  assert.match(
+    audioSourceCard,
+    /if \(keep\) \{\s*acquisition\.current \+= 1;[\s\S]{0,120}?if \(recorderRef\.current\) return recorderRef\.current\.stop\(\);/,
   );
 });
 
@@ -370,43 +362,14 @@ test("routed picks wait in the URL until Audio is idle", () => {
 });
 
 test("picking a file cannot overlap a recording on the same card", () => {
-  assert.match(audioSourceInput, /disabled=\{disabled \|\| recording\}/);
-});
-
-test("gallery refresh preserves fallback selection and pagination identity", () => {
   assert.match(
-    audioPageSource,
-    /const generation = \+\+galleryRefreshGeneration\.current;[\s\S]*listAudioGallery\(\s*0,[\s\S]*if \(generation !== galleryRefreshGeneration\.current\) return/,
+    audioSourceInput,
+    /status\.phase === "recording" \? \(\s*<Recording[\s\S]*?\) : status\.phase === "uploading"/,
   );
   assert.match(
-    audioPageSource,
-    /!fallbackClipRef\.current[\s\S]*merged\.length > 0/,
+    audioSourceInput,
+    /disabled: !active \|\| status\.phase === "recording"/,
   );
-  assert.match(
-    audioPageSource,
-    /listAudioGallery\([\s\S]*galleryCache\.nextCursor[\s\S]*galleryCache\.nextCursor = audioGalleryCursor\(page\)[\s\S]*new Set\(galleryCache\.clips\.map[\s\S]*filter\(\(clip\) => !known\.has\(clip\.id\)\)/,
-  );
-});
-
-test("a refresh that overlaps a pin or move is dropped and rerun after it", () => {
-  assert.match(
-    audioPageSource,
-    /const writeEpoch = orderWrites\.current\.epoch;[\s\S]*listAudioGallery\(\s*0,[\s\S]*orderWrites\.current\.inFlight > 0 \|\| orderWrites\.current\.epoch !== writeEpoch[\s\S]*orderWrites\.current\.deferred = true;\s*return page\.audio;/,
-  );
-  assert.match(
-    audioPageSource,
-    /writes\.inFlight === 0 && writes\.deferred\) \{\s*writes\.deferred = false;\s*void refreshGallery\(/,
-  );
-  assert.match(
-    audioPageSource,
-    /setAudioClipFlags\(id, \{ pinned \}\)\);\s*\/\/[^\n]*\n\s*if \(!pinned && galleryCache\.hasMore\) orderWrites\.current\.deferred = true;/,
-  );
-  for (const call of ["setAudioClipFlags(id, { pinned })", "moveAudioClip(id, afterId)"]) {
-    const at = audioPageSource.indexOf(call);
-    const before = audioPageSource.lastIndexOf("beginOrderWrite();", at);
-    const after = audioPageSource.indexOf("endOrderWrite();", at);
-    assert.ok(before > 0 && at - before < 400 && after > at, call);
-  }
 });
 
 test("older STT status requests cannot overwrite newer residency", () => {
@@ -439,88 +402,6 @@ test("leaving Audio cancels an owned TTS load without touching a pre-request pro
   );
 });
 
-test("history-only downloads save the fetched blob without caching a URL", () => {
-  assert.match(
-    audioPageSource,
-    /handleDownloadClipById[\s\S]*saveAudio\(\s*clipFileName\(clip\),\s*null,\s*\(\) => fetchClipBlob\(clip\.url\),/,
-  );
-  assert.doesNotMatch(
-    audioPageSource,
-    /handleDownloadClipById[\s\S]{0,500}galleryCache\.srcById\.set/,
-  );
-});
-
-test("a gallery refresh keeps the loaded scrollback instead of collapsing it", () => {
-  const page = [{ id: "e" }, { id: "d" }, { id: "c" }];
-  const cached = [
-    { id: "d" },
-    { id: "c" },
-    { id: "b" },
-    { id: "a" },
-  ];
-
-  assert.deepEqual(mergeGalleryPage(page, cached), {
-    clips: [{ id: "e" }, { id: "d" }, { id: "c" }, { id: "b" }, { id: "a" }],
-    stitched: true,
-  });
-});
-
-test("a clip this client deleted leaves the merged gallery", () => {
-  const merged = mergeGalleryPage(
-    [{ id: "c" }, { id: "a" }],
-    [{ id: "b" }, { id: "a" }],
-    "b",
-  );
-  assert.deepEqual(merged.clips, [{ id: "c" }, { id: "a" }]);
-});
-
-test("the selection only moves when its clip left the merged gallery", () => {
-  assert.match(
-    audioPageSource,
-    /const \{ clips: merged, stitched \} =[\s\S]*mergeGalleryPage\([\s\S]*!merged\.some\(\(c\) => c\.id === galleryCache\.selectedId\)/,
-  );
-  assert.doesNotMatch(
-    audioPageSource,
-    /galleryCache\.clips = page\.audio/,
-  );
-});
-
-test("a superseded refresh still reports the clips its own fetch saw", () => {
-  assert.match(
-    audioPageSource,
-    /if \(generation !== galleryRefreshGeneration\.current\) return page\.audio;/,
-  );
-  assert.match(
-    audioPageSource,
-    /const refreshed = await refreshGallery\(\);[\s\S]*persistedClipForGeneration\(\s*generated\.clip_id,\s*refreshed,/,
-  );
-});
-
-test("keeping the scrollback keeps the deeper pagination cursor", () => {
-  assert.match(
-    audioPageSource,
-    /if \(!stitched\) \{[\s\S]*galleryCache\.hasMore = page\.has_more;[\s\S]*galleryCache\.nextCursor =/,
-  );
-  assert.match(audioPageSource, /setHasMore\(galleryCache\.hasMore\);/);
-});
-
-test("a cache with nothing in common with the page is dropped, not stitched", () => {
-  const merged = mergeGalleryPage(
-    [{ id: "z" }, { id: "y" }],
-    [{ id: "c" }, { id: "b" }],
-  );
-  assert.deepEqual(merged, { clips: [{ id: "z" }, { id: "y" }], stitched: false });
-});
-
-test("a refresh resets when an external archive moves the page boundary", () => {
-  const cached = Array.from({ length: 50 }, (_, i) => ({ id: `c${i}` }));
-  const page = [...cached.slice(0, 5), ...cached.slice(6), { id: "c50" }];
-  assert.deepEqual(mergeGalleryPage(page, cached, undefined, true), {
-    clips: page,
-    stitched: false,
-  });
-});
-
 test("Record is offered only where the browser can capture audio", () => {
   // Safari has no MediaRecorder, and an http LAN origin has no navigator.mediaDevices.
   assert.match(
@@ -529,15 +410,14 @@ test("Record is offered only where the browser can capture audio", () => {
   );
   assert.match(
     audioSourceInput,
-    /\.\.\.\(recordingSupported\(\) \? \[\{ value: "record", label: "Record" \}\] : \[\]\)/,
+    /recordingSupported\(\) && \(\s*<button\s*key="mic"/,
   );
-  assert.match(audioPageSource, /<AudioSourceInput/);
+  assert.match(audioPageSource, /<SourceBox/);
 });
 
 test("a Transcribe recording is stopped at the 30 minute limit the inputs route accepts", () => {
   // 30 minutes of 16 kHz PCM is ~58 MB, under the backend cap's 200 MB floor.
   assert.match(audioPageSource, /const RECORDING_MAX_SECONDS = 30 \* 60;/);
-  assert.match(audioPageSource, /maxRecordSeconds=\{RECORDING_MAX_SECONDS\}/);
   assert.match(
     audioSourceCard,
     /window\.setTimeout\(\(\) => \{\s*if \(recorder\.state !== "inactive"\) recorder\.stop\(\);\s*\}, maxRecordSeconds \* 1000\);/,
@@ -553,34 +433,8 @@ test("the trained-model list applies the native-aware macOS policy", () => {
 });
 
 test("the transcript download revokes its URL only after the click is consumed", () => {
-  assert.match(readSrc("features/audio/transcript-download.ts"), /await downloadFile\(\s*text,/);
+  assert.match(readSrc("features/audio/transcript-download.ts"), /await downloadFile\(\s*content,/);
   assert.match(readSrc("lib/native-files.ts"), /anchor\.click\(\);[\s\S]*?window\.setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 0\);/);
-});
-
-test("a complete first page drops cached rows the server no longer holds", () => {
-  const merged = mergeGalleryPage(
-    [{ id: "c" }, { id: "b" }],
-    [{ id: "c" }, { id: "b" }, { id: "a" }],
-    undefined,
-    false,
-  );
-  assert.deepEqual(merged, { clips: [{ id: "c" }, { id: "b" }], stitched: false });
-
-  const stitched = mergeGalleryPage(
-    [{ id: "c" }, { id: "b" }],
-    [{ id: "c" }, { id: "b" }, { id: "a" }],
-    undefined,
-    true,
-  );
-  assert.deepEqual(stitched.clips, [{ id: "c" }, { id: "b" }, { id: "a" }]);
-  assert.equal(stitched.stitched, true);
-});
-
-test("the refresh passes the page's completeness into the merge", () => {
-  assert.match(
-    audioPageSource,
-    /mergeGalleryPage\(\s*page\.audio,\s*galleryCache\.clips,\s*removedId,\s*page\.has_more,/,
-  );
 });
 
 test("generating waits for the transcribe release the mode switch started", () => {
@@ -607,7 +461,6 @@ test("a gguf selection served by Transformers still reads as resident", () => {
     model: "small",
     engine: "gguf",
   });
-  assert.equal(resolveSttLoadedModel(status, "gguf", true), "small");
 
   const live = {
     transformers: { loaded_model: "small", available: true },
@@ -628,117 +481,6 @@ test("generation is claimed before the transcribe release is awaited", () => {
   assert.match(
     audioPageSource,
     /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*release\(\);\s*setMode\("transcribe"\);/,
-  );
-});
-
-test("a restore refreshes the loaded window, not just the first page", () => {
-  const shelf = Array.from({ length: 120 }, (_, i) => ({ id: `c${i}` }));
-  const loaded = shelf.slice(0, 100);
-  const restored = { id: "restored" };
-  const afterRestore = [...shelf.slice(0, 70), restored, ...shelf.slice(70)];
-
-  const firstPageOnly = mergeGalleryPage(afterRestore.slice(0, 50), loaded, undefined, true);
-  assert.equal(
-    firstPageOnly.clips.some((clip) => clip.id === "restored"),
-    false,
-  );
-
-  const wholeWindow = mergeGalleryPage(
-    afterRestore.slice(0, loaded.length),
-    loaded,
-    undefined,
-    true,
-  );
-  assert.equal(
-    wholeWindow.clips.some((clip) => clip.id === "restored"),
-    true,
-  );
-  assert.deepEqual(wholeWindow.clips, [...afterRestore.slice(0, 100), shelf[99]]);
-});
-
-test("the gallery-changed subscription asks for the window that is loaded", () => {
-  assert.match(
-    audioPageSource,
-    /subscribeGalleryChanged\("audio", \(\) => \{\s*void refreshGallery\(undefined, galleryCache\.clips\.length\);/,
-  );
-  assert.match(
-    audioPageSource,
-    /const wanted = Math\.max\(PAGE_SIZE, windowSize\);[\s\S]*?fetchGalleryWindow\([\s\S]*?wanted,\s*MAX_PAGE_SIZE,/,
-  );
-});
-
-test("reactivating audio asks for the window that is loaded", () => {
-  assert.match(
-    audioPageSource,
-    /if \(initialReadySent\.current\) \{\s*void refreshStatus\(\);\s*void refreshSttStatus\(\);\s*void refreshGallery\(undefined, galleryCache\.clips\.length\);\s*return;\s*\}/,
-  );
-});
-
-test("returning to a visible audio tab refreshes the loaded window", () => {
-  assert.match(
-    audioPageSource,
-    /const refreshWhenVisible = \(\) => \{\s*if \(document\.hidden\) return;\s*void refreshGallery\(undefined, galleryCache\.clips\.length\);\s*\};\s*window\.addEventListener\("focus", refreshWhenVisible\);\s*document\.addEventListener\("visibilitychange", refreshWhenVisible\);/,
-  );
-  assert.match(
-    audioPageSource,
-    /window\.removeEventListener\("focus", refreshWhenVisible\);\s*document\.removeEventListener\("visibilitychange", refreshWhenVisible\);/,
-  );
-});
-
-type WindowClip = { id: string };
-type WindowPage = { audio: WindowClip[]; has_more: boolean; next: number | null };
-function windowShelf(size: number) {
-  const shelf = Array.from({ length: size }, (_, n) => ({ id: `c${n}` }));
-  const calls: { limit: number; cursor: number | null }[] = [];
-  const fetchPage = async (limit: number, cursor: number | null): Promise<WindowPage> => {
-    calls.push({ limit, cursor });
-    const from = cursor ?? 0;
-    const audio = shelf.slice(from, from + limit);
-    const end = from + audio.length;
-    return { audio, has_more: end < shelf.length, next: end < shelf.length ? end : null };
-  };
-  return { shelf, calls, fetchPage };
-}
-
-test("a window past the route cap is fetched in capped pages, not cut to the first one", async () => {
-  const { shelf, calls, fetchPage } = windowShelf(303);
-  const page = await fetchGalleryWindow(fetchPage, (p) => p.next, 250, 200);
-  assert.deepEqual(calls, [{ limit: 200, cursor: null }, { limit: 50, cursor: 200 }]);
-  assert.deepEqual(page.audio.map((c) => c.id), shelf.slice(0, 250).map((c) => c.id));
-  assert.equal(page.has_more, true);
-  assert.equal(page.next, 250);
-});
-
-test("a window fetch stops when the server runs out or the refresh is superseded", async () => {
-  const short = windowShelf(230);
-  const page = await fetchGalleryWindow(short.fetchPage, (p) => p.next, 400, 200);
-  assert.equal(page.audio.length, 230);
-  assert.equal(page.has_more, false);
-  assert.equal(short.calls.length, 2);
-
-  const one = windowShelf(30);
-  const small = await fetchGalleryWindow(one.fetchPage, (p) => p.next, 50, 200);
-  assert.equal(small.audio.length, 30);
-  assert.equal(one.calls.length, 1);
-
-  const big = windowShelf(600);
-  const stopped = await fetchGalleryWindow(big.fetchPage, (p) => p.next, 500, 200, () => true);
-  assert.equal(big.calls.length, 1);
-  assert.equal(stopped.audio.length, 200);
-});
-
-test("the gallery refresh fetches its whole window before merging", () => {
-  assert.match(
-    audioPageSource,
-    /const page = await fetchGalleryWindow\([\s\S]*?\);[\s\S]*?const \{ clips: merged, stitched \} = mergeGalleryPage\(\s*page\.audio,/,
-  );
-  assert.doesNotMatch(audioPageSource, /wanted > asked/);
-});
-
-test("a capped restore refresh invalidates a page fetched from the older cursor", () => {
-  assert.match(
-    audioPageSource,
-    /const cursor = galleryCache\.nextCursor;\s*try\s*{\s*const page = await listAudioGallery\(\s*0,\s*PAGE_SIZE,\s*cursor,?\s*\);\s*if \(\s*refreshGeneration !== galleryRefreshGeneration\.current \|\|\s*cursor !== galleryCache\.nextCursor\s*\)\s*return;/,
   );
 });
 
@@ -796,22 +538,6 @@ test("selecting CPU never ejects a resident MiniMax, which cannot load on CPU", 
   assert.ok(guard > -1, "no MiniMax guard on the placement control");
   assert.ok(guard < eject, "the guard must return before the eject");
   assert.match(handler.slice(guard, eject), /return;/);
-});
-
-test("history scrolling loads until the page gains a row, not one gallery page", () => {
-  assert.match(audioPageSource, /loadMore: loadMoreVisible,/);
-  assert.match(
-    audioPageSource,
-    /const loadMoreVisible = useCallback\(async \(\) => \{[\s\S]*?await loadGalleryUntil\(\{\s*has: \(\) => countVisible\(\) > before,/,
-  );
-});
-
-test("paging for a visible row skips hidden edit originals, like the list does", () => {
-  const gallery = readSrc("features/audio/hooks/use-audio-gallery.tsx");
-  assert.match(
-    gallery,
-    /const countVisible = \(\) =>\s*galleryCache\.clips\.filter\(\s*\(clip\) => clipWorkflow\(clip\) === workflow && clip\.role !== "source",\s*\)\.length;/,
-  );
 });
 
 test("trained speech checkpoints are offered only on Speak and Music", () => {
@@ -1008,15 +734,6 @@ test("deleting one audio.cpp folder forgets it while its package keeps other fol
   assert.deepEqual(replay.remembered, { clone: qwen });
 });
 
-test("pages a loaded model cannot run point at the page it does run, not always Speak", () => {
-  assert.doesNotMatch(audioPageSource, /label: "open Speak"/);
-  assert.match(
-    audioPageSource,
-    /const loadedModelHome = workflowForLoadedModel\(\{\s*current: "speak",\s*audioWorkflows: status\?\.audio_workflows,/,
-  );
-  assert.equal(audioPageSource.match(/openLoadedModelHome,/g)?.length, 3);
-});
-
 test("a remembered Hub repo the inventory no longer lists is not offered, but kept", () => {
   const settled = { settled: true, error: false, available: new Set(["hexgrad/kokoro-82m"]) };
   assert.equal(rememberedModelUnavailable("hexgrad/Kokoro-82M", settled), false);
@@ -1063,7 +780,6 @@ test("deleting the audio.cpp package forgets the folders remembered from it", ()
     /\[\.\.\.deleted\.keys\(\)\]\.some\(\(repoId\) =>\s*deleteCoversRememberedModel\(repoId, id\),?\s*\)/,
   );
 });
-
 
 test("Eject is offered only for a resident Transcribe model, and never while loading or unloading", () => {
   const idle = { busy: null, hasValue: true, showLastPageModel: false } as const;
@@ -1510,4 +1226,93 @@ test("Speak routes to the selected chat decoder even when the primary also speak
   assert.equal(switchedBack.status, primary);
   const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
   assert.equal(gone.slotModel, null);
+});
+
+test("picking another variant of an audio.cpp folder replaces the resident variant", () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const single = { ...kokoroSlot, active_model: moss, model_identifier: moss, audio_type: "audiocpp_sep", gguf_variant: "sr-48k/F16" };
+  assert.equal(audioModelToReplace(single, moss, "se-48k/F32"), moss);
+  assert.equal(audioModelToReplace(single, moss, "sr-48k/F16"), null);
+  assert.equal(audioModelToReplace(single, moss, "F16"), null);
+  assert.equal(audioModelToReplace({ ...single, gguf_variant: "F16" }, moss, "SR-48K/f16"), null);
+  assert.equal(audioModelToReplace(single, moss, "ss-16k/F16"), moss);
+  assert.equal(audioModelToReplace({ ...single, gguf_variant: "BF16" }, moss, "F16"), moss);
+  const twin = { ...single, model_identifier: `${moss}:sr-48k/F16` };
+  assert.equal(audioModelToReplace(twin, moss, "se-48k/F32"), `${moss}:sr-48k/F16`);
+  assert.equal(audioModelToReplace(twin, moss, "sr-48k/F16"), null);
+  assert.equal(audioModelToReplace({ ...single, audio_type: "snac", gguf_variant: "Q4_K_M" }, moss, "Q8_0"), null);
+});
+
+test("the loaded file wins over an ambiguous variant suffix on switch and rollback", () => {
+  const id = "audio-cpp/audio.cpp-gguf/VoxCPM2-GGUF";
+  const file = "VoxCPM2-GGUF/vox-orig.gguf";
+  const other = "VoxCPM2-GGUF/finetune/vox-orig.gguf";
+  const status = { ...kokoroSlot, active_model: id, model_identifier: id, audio_type: "audiocpp_tts", gguf_variant: "orig", audio_gguf_file: file };
+  assert.equal(audioModelToReplace(status, id, "finetune/orig", other), id);
+  assert.equal(audioModelToReplace(status, id, "orig", file), null);
+  const last = { ...restoreDefaults, model_path: id, gguf_variant: other, load_in_4bit: false, is_lora: false };
+  assert.equal(audioRestoreRequest(status, id, last, restoreDefaults, "finetune/orig").gguf_variant, file);
+  assert.equal(audioRestoreRequest(status, id, null, restoreDefaults).gguf_variant, file);
+});
+
+test("the Audio page stays on the model just loaded when others are kept", async () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const slot = (variant: string) => ({ ...kokoroSlot, active_model: moss, model_identifier: `${moss}:${variant}`, audio_type: "audiocpp_sep", gguf_variant: variant });
+  const kokoro = kokoroSlot.active_model as string;
+  const slots: Record<string, typeof kokoroSlot> = {
+    [kokoro]: kokoroSlot,
+    [`${moss}:se-48k/F32`]: slot("se-48k/F32"),
+    [`${moss}:ss-16k/F16`]: slot("ss-16k/F16"),
+  };
+  const chat = { ...chatPrimary, serving: [chatPrimary.active_model as string, kokoro, moss, moss], serving_checkpoints: [chatPrimary.active_model as string, ...Object.keys(slots)] };
+  const probe = async (id: string) => slots[id] ?? chat;
+  for (const id of Object.keys(slots))
+    assert.equal((await describeAudioSlot(chat, probe, id)).slotModel, id);
+  assert.equal((await describeAudioSlot(chat, probe, "gone/model")).slotModel, kokoro);
+
+  const twin = { ...slot("sr-48k/F16"), serving: [moss, moss], serving_checkpoints: [`${moss}:sr-48k/F16`, `${moss}:se-48k/F32`] };
+  const raced = await describeAudioSlot(twin, async () => ({ ...twin, model_identifier: moss }), `${moss}:se-48k/F32`);
+  assert.equal(raced.slotModel, null);
+
+  const path = "/models/tts/orpheus.gguf";
+  slots[path] = { ...kokoroSlot, active_model: "orpheus", model_identifier: path, gguf_variant: "Q8_0" };
+  const local = { ...chat, serving: [...(chat.serving ?? []), "orpheus"], serving_checkpoints: [...(chat.serving_checkpoints ?? []), path] };
+  assert.equal((await describeAudioSlot(local, probe, `${path}:Q8_0`)).slotModel, path);
+
+  const main = { ...slot("ss-16k/F16"), model_identifier: moss, serving: [moss, kokoro], serving_checkpoints: [moss, kokoro] };
+  assert.equal((await describeAudioSlot(main, probe, `${moss}:ss-16k/F16`)).slotModel, null);
+  assert.equal((await describeAudioSlot(main, async () => kokoroSlot, kokoro)).slotModel, kokoro);
+});
+
+test("Eject names the audio.cpp variant shown, and any other model as before", () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const twin = { ...kokoroSlot, active_model: moss, model_identifier: `${moss}:sr-48k/F16`, audio_type: "audiocpp_sep" };
+  assert.equal(audioEjectId(twin), `${moss}:sr-48k/F16`);
+  const local = { ...twin, active_model: "Orpheus", model_identifier: "/models/Orpheus:Q4_K_M", audio_type: "snac" };
+  assert.equal(audioEjectId(local), "Orpheus");
+});
+
+test("audio.cpp rollback restores the resident variant with a bare model_path", () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const resident = { ...kokoroSlot, active_model: moss, model_identifier: `${moss}:se-48k/F32`, audio_type: "audiocpp_sep", gguf_variant: "se-48k/F32" };
+  const otherLoad = { model_path: moss, hf_token: "hf_x", max_seq_length: 2048, load_in_4bit: false, is_lora: false, gguf_variant: "mossformer2-sr-48k-f16.gguf" };
+  const req = audioRestoreRequest(resident, `${moss}:se-48k/F32`, otherLoad, restoreDefaults, "sr-48k/F16");
+  assert.equal(req.model_path, moss);
+  assert.equal(req.gguf_variant, "se-48k/F32");
+  const sameLoad = { ...otherLoad, gguf_variant: "mossformer2-se-48k-f32.gguf" };
+  const reused = audioRestoreRequest(resident, `${moss}:se-48k/F32`, sameLoad, restoreDefaults, "se-48k/F32");
+  assert.equal(reused.model_path, moss);
+  assert.equal(reused.gguf_variant, "mossformer2-se-48k-f32.gguf");
+  assert.equal(reused.max_seq_length, 2048);
+
+  const standalone = { ...kokoroSlot, active_model: "Zyphra/ZONOS3-Mini", model_identifier: "Zyphra/ZONOS3-Mini:Q8_0", audio_type: "audiocpp_tts", gguf_variant: "Q8_0" };
+  const restored = audioRestoreRequest(standalone, "Zyphra/ZONOS3-Mini:Q8_0", null, restoreDefaults);
+  assert.equal(restored.model_path, "Zyphra/ZONOS3-Mini");
+  assert.equal(restored.gguf_variant, "Q8_0");
+  const local = { ...standalone, active_model: "Orpheus", model_identifier: "/m/orpheus:Q4_K_M", audio_type: "snac", gguf_variant: "Q4_K_M" };
+  const kept = audioRestoreRequest(local, "/m/orpheus:Q4_K_M", { ...otherLoad, model_path: "/m/orpheus", gguf_variant: "Q8_0" }, restoreDefaults, "Q8_0");
+  assert.deepEqual([kept.model_path, kept.gguf_variant], ["/m/orpheus:Q4_K_M", "Q4_K_M"]);
+  const hub = { ...local, active_model: "org/Orpheus", model_identifier: "org/Orpheus" };
+  const last = { ...otherLoad, model_path: "org/Orpheus", gguf_variant: "Q8_0" };
+  assert.equal(audioRestoreRequest(hub, "org/Orpheus", last, restoreDefaults, "Q8_0").gguf_variant, "Q8_0");
 });

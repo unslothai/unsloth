@@ -23,6 +23,8 @@ from core.training.low_precision import (
 )
 from utils.hardware import hardware, nvidia
 
+from ._stub_unsloth import stubbed_unsloth
+
 CUDA = hardware.DeviceType.CUDA
 
 
@@ -69,7 +71,8 @@ def card(monkeypatch):
     ],
 )
 def test_the_finished_lora_has_a_note_of_its_base_format(tmp_path, precision, note):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     _adapter(tmp_path)
     trainer = SimpleNamespace(
@@ -256,7 +259,10 @@ def test_the_memory_check_counts_the_format(monkeypatch, precision, base, most):
     + [("nvfp4", dict(_DENSE, quantization_config = {"quant_method": "x"}), True)],
 )
 def test_the_offload_check_counts_the_format(monkeypatch, precision, base, offloads):
-    from core.inference import diffusion_memory, inference
+    from core.inference import diffusion_memory
+
+    with stubbed_unsloth():
+        from core.inference import inference
 
     gb = 1024**3
     cuda = SimpleNamespace(is_available = lambda: True, device_count = lambda: 1)

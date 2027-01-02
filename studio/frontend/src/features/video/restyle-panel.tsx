@@ -3,13 +3,16 @@
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
+import { readLastPrompt } from "@/lib/last-prompt";
 import { getHfToken, hfApiToken } from "@/features/hub";
 import {
   cancelVideoRestyle,
@@ -75,7 +78,8 @@ export interface RestyleRecipe {
 export function VideoRestylePanel({ active, restore }: { active: boolean; restore: RestyleRecipe | null }) {
   const [video, setVideo] = useState<File | null>(null);
   const [frames, setFrames] = useState<File[]>([]);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => readLastPrompt("video:restyle"));
+  useKeptPrompts("video:", useMemo(() => ({ restyle: prompt }), [prompt]));
   const [seed, setSeed] = useState("");
   const [progress, setProgress] = useState<VideoRestyleProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +103,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   const loadedFor = useRef<string | null>(null);
   // Newest job named by progress; a clip chosen after it marks that job's result discarded.
   const lastJob = useRef<string | null>(null);
+  const failedBefore = useRef<string | null | undefined>(undefined);
   const previewFor = useRef(0);
   // Bumped whenever the shown clips are cleared, so an older download cannot repopulate them.
   const clipsFor = useRef(0);
@@ -119,7 +124,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
       const next = await fetchVideoRestyleProgress();
       if (next.id) lastJob.current = next.id;
       setProgress(next);
-      if (next.phase === "error") {
+      if (next.phase === "error" && next.id !== failedBefore.current) {
         setError(next.error ?? "Restyle failed.");
       }
       if (ticket !== clipsFor.current) {
@@ -259,6 +264,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
     setSubmitting(true);
     setOutcomeStale(false);
     setError(null);
+    failedBefore.current = lastJob.current ?? undefined;
     setPreviewError(null);
     clipsFor.current += 1;
     setInputClip(null);
@@ -305,7 +311,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto @[50rem]:flex-row @[50rem]:overflow-hidden">
-      <div className="flex w-full shrink-0 flex-col gap-4 border-b border-border/60 px-10 pt-9 pb-6 max-sm:px-5 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-y-auto @[50rem]:border-r @[50rem]:border-b-0">
+      <div className="flex w-full shrink-0 flex-col gap-4 border-b border-border/60 px-10 pt-9 pb-6 max-sm:px-5 @[50rem]:w-[min(var(--media-rail-width,calc(336px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-y-auto @[50rem]:border-r @[50rem]:border-b-0">
         <div className="grid gap-1.5">
           <h2 className="font-heading text-xl font-medium leading-none text-foreground">
             Restyle a video
@@ -465,7 +471,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
         {running ? (
           <Button
             variant="outline"
-            className="h-11 text-ui-14"
+            className={MEDIA_STOP_BUTTON}
             disabled={cancelling}
             onClick={() => {
               setCancelling(true);
@@ -477,13 +483,13 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
                 .catch(() => setCancelling(false));
             }}
           >
-            <Spinner className="mr-2 size-4" />
+            <Spinner className="size-4" />
             {cancelling ? "Stopping..." : "Cancel"}
           </Button>
         ) : (
           <Button
             variant="primary"
-            className="h-11 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+            className={MEDIA_GO_BUTTON}
             disabled={!source || !prompt.trim() || submitting || previewing || unavailable}
             onClick={() => void submit()}
           >
@@ -539,7 +545,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
                     loop={true}
                     playsInline={true}
                     controls={true}
-                    className="w-full rounded-lg bg-black"
+                    className="w-full bg-black"
                   />
                   <figcaption className="text-xs text-muted-foreground">{clip.label}</figcaption>
                 </figure>

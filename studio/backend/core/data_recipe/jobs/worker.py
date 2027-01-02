@@ -102,10 +102,13 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
 
     from utils.security.dataset_media import install as guard_dataset_media
     from utils.security.fsspec_reference import install as guard_fsspec_references
+    from utils.security.parquet_brotli import install as guard_brotli_parquet
+    from core.data_recipe import token_meter
 
     install_public_egress_guard()
     guard_dataset_media()
     guard_fsspec_references()
+    guard_brotli_parquet()
     os.environ["PYTHONWARNINGS"] = "ignore"
 
     import warnings
@@ -148,6 +151,8 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
         )
 
         from data_designer.config.run_config import RunConfig
+
+        token_meter.install()
 
         builder = build_config_builder(recipe)
         designer = create_data_designer(recipe, artifact_path = str(_ARTIFACT_ROOT))
@@ -195,6 +200,7 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
                     "dataset": dataset,
                     "processor_artifacts": processor_artifacts,
                     "artifact_path": None,
+                    "error": token_meter.refusal(),
                     "execution_type": execution_type,
                 }
             )
@@ -212,6 +218,7 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
                     "ts": time.time(),
                     "analysis": analysis,
                     "artifact_path": artifact_path,
+                    "error": token_meter.refusal(),
                     "execution_type": execution_type,
                 }
             )
@@ -220,7 +227,8 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
             {
                 "type": EVENT_JOB_ERROR,
                 "ts": time.time(),
-                "error": refused_library_message(exc, "Data Recipes")
+                "error": token_meter.refusal()
+                or refused_library_message(exc, "Data Recipes")
                 or _sanitize_log_message(str(exc)),
                 "stack": _sanitize_log_message(traceback.format_exc(limit = 20)),
             }
