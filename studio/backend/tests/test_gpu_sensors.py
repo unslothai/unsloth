@@ -64,6 +64,39 @@ def test_a_vulkan_amd_card_gets_its_own_sensors(linux):
 
 
 @posix_only
+def test_linux_card_reads_pcie_link_gen_and_width_from_sysfs(linux):
+    _card(
+        linux,
+        "0000:0c:00.0",
+        "amdgpu",
+        {
+            "gpu_busy_percent": 14,
+            "current_link_width": 16,
+            "max_link_speed": "16.0 GT/s PCIe",
+            "current_link_speed": "2.5 GT/s PCIe",
+        },
+        [("amdgpu", {"temp1_input": 38000})],
+    )
+    reading = gpu_sensors.linux_card("0000:0c:00.0")
+    assert (reading["pcie_link_gen"], reading["pcie_link_width"]) == (4, 16)
+    assert isinstance(reading["pcie_link_gen"], int)
+    assert isinstance(reading["pcie_link_width"], int)
+
+    _card(
+        linux,
+        "0000:0d:00.0",
+        "xe",
+        {
+            "current_link_width": 8,
+            "max_link_speed": "Unknown",
+            "current_link_speed": "32.0 GT/s PCIe",
+        },
+        [],
+    )
+    assert gpu_sensors.linux_card("0000:0d:00.0") == {"pcie_link_gen": 5, "pcie_link_width": 8}
+
+
+@posix_only
 def test_intel_reads_the_package_sensor_and_derives_watts_from_energy(linux, monkeypatch):
     clock = {"now": 100.0}
     monkeypatch.setattr(gpu_sensors.time, "monotonic", lambda: clock["now"])
@@ -94,11 +127,22 @@ def test_a_vulkan_nvidia_card_is_matched_to_smi_by_bus(linux, monkeypatch):
     monkeypatch.setattr(
         nvidia,
         "get_visible_gpu_utilization",
-        lambda ids: {"devices": [{"index": i, "gpu_utilization_pct": 50.0 + i} for i in ids]},
+        lambda ids: {
+            "devices": [
+                {
+                    "index": i,
+                    "gpu_utilization_pct": 50.0 + i,
+                    "pcie_link_gen": 4,
+                    "pcie_link_width": 16,
+                }
+                for i in ids
+            ]
+        },
     )
     info = {"devices": [_vulkan("NVIDIA GeForce RTX 4090", "0000:41:00.0")]}
     gpu_sensors.fill_vulkan_devices(info)
     assert info["devices"][0]["gpu_utilization_pct"] == 51.0
+    assert (info["devices"][0]["pcie_link_gen"], info["devices"][0]["pcie_link_width"]) == (4, 16)
 
 
 def _windows_adapters(monkeypatch, amd):

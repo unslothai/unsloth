@@ -28,6 +28,7 @@ import type { GpuDropout, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import {
   type MonitorGpu,
+  monitorGpuHeader,
   monitorGpus,
   npuCard,
   shortCardName,
@@ -929,10 +930,7 @@ function GpuCard({
   const showsLoad = load != null;
   const showsVram = !showsLoad && vramTotalGb !== null && vramUsed != null;
   const level = temperature != null ? temperatureLevel(temperature) : "ok";
-  const link =
-    device.pcie_link_gen && device.pcie_link_width
-      ? `PCIe ${device.pcie_link_gen}.0 x${device.pcie_link_width}`
-      : null;
+  const { badge, titleHint } = monitorGpuHeader(gpu);
   const value = showsLoad
     ? Math.round(load).toString()
     : (vramUsed?.toFixed(1) ?? "–");
@@ -946,12 +944,11 @@ function GpuCard({
       testId="monitor-gpu"
       icon={GpuIcon}
       title={gpu.name}
-      titleHint={[device.name, link].filter(Boolean).join(" · ")}
-      badge={gpu.label ?? (gpu.ggufOnly ? "GGUF" : (link ?? undefined))}
+      titleHint={titleHint}
+      badge={badge}
       value={value}
       unit={unit}
       caption={[
-        gpu.ggufOnly ? "GGUF models only" : null,
         temperature != null ? (
           <span key="temp" className={USAGE_TEXT[level]}>
             {formatTemperature(temperature, temperatureUnit)}
