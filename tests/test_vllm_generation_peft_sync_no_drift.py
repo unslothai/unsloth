@@ -261,6 +261,45 @@ def test_real_trl_vllm_generation_sync_weights_keeps_base_exact():
     generation.enable_sleep_mode = False
     generation.accelerator = fake.accelerator
     generation._dist = fake._dist
+    generation.is_fsdp_enabled = False  # TRL 0.28 - 1.0
     generation.llm = fake.llm
     generation.engine = fake.engine
     _assert_no_drift_and_exact(generation, model)
+    assert generation._unsloth_vllm_out_of_place_syncs == 8
+
+
+@pytest.mark.parametrize("main_process", [True, False])
+def test_real_trl_server_sync_before_iter_named_params(main_process):
+    """TRL 0.28 - 1.10 to a vLLM server: only the main process has a client."""
+    vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
+    from unsloth.models.rl_replacements import vllm_generation_init_patch
+
+    vllm_generation_init_patch()
+    cls = vllm_generation.VLLMGeneration
+    if hasattr(cls, "_iter_named_params"):
+        pytest.skip("this TRL has _iter_named_params")
+    model = _tiny_lora()
+    base = _base_weights(model)
+    sent, resets = {}, []
+    generation = cls.__new__(cls)
+    generation.model = model
+    generation.mode = "server"
+    generation.enable_sleep_mode = False
+    generation.is_fsdp_enabled = False
+    generation.accelerator = types.SimpleNamespace(
+        state = types.SimpleNamespace(deepspeed_plugin = None, fsdp_plugin = None),
+        is_main_process = main_process,
+    )
+    generation._dist = types.SimpleNamespace(is_fsdp = False, gather_params = lambda p: nullcontext())
+    if main_process:
+        generation.vllm_client = types.SimpleNamespace(
+            update_named_param = lambda name, tensor: sent.update({name: tensor.clone()}),
+            reset_prefix_cache = lambda: resets.append(1),
+        )
+    generation.sync_weights()
+    for name, param in model.named_parameters():
+        assert name not in base or torch.equal(param, base[name]), name
+    want = _reference(model) if main_process else {}
+    assert sorted(sent) == sorted(want) and bool(resets) == main_process
+    for name, tensor in want.items():
+        assert torch.equal(sent[name], tensor), name

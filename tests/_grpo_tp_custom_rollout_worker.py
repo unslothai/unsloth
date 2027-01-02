@@ -19,6 +19,8 @@ import torch.distributed as dist  # noqa: E402
 from datasets import Dataset  # noqa: E402
 from tokenizers import Tokenizer, models, pre_tokenizers  # noqa: E402
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM, TrainerCallback  # noqa: E402
+from packaging.version import Version  # noqa: E402
+import trl  # noqa: E402
 from trl import GRPOConfig, GRPOTrainer  # noqa: E402
 
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
@@ -124,6 +126,9 @@ class Watch(TrainerCallback):
         grads.append(flat(True).tolist())
 
 
+# One process on a CPU runs TRL's own loss, and before 1.10 its default one divides by the tokens of every
+# steps_per_generation batch.
+loss = {} if Version(trl.__version__) >= Version("1.10.0") else {"loss_type": "grpo"}
 config = GRPOConfig(
     output_dir = os.path.join(out, "out"),
     use_cpu = True,
@@ -147,6 +152,7 @@ config = GRPOConfig(
     logging_steps = 1,
     seed = 321,
     disable_tqdm = True,
+    **loss,
 )
 trainer = GRPOTrainer(
     model = model,

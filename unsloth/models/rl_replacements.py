@@ -6922,9 +6922,11 @@ def _unsloth_vllm_iter_runtime(
 def _unsloth_vllm_sync_peft_merged(trainer):
     """TRL's PEFT sync (merged weights under the base-layer names), without mutating the model."""
     model = trainer.model
-    # TRL 0.18 has no vllm_mode: its in-process engine is the colocated one.
-    mode = getattr(trainer, "vllm_mode", None) or (
-        "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
+    # TRL 0.18 has no vllm_mode: its in-process engine is the colocated one. VLLMGeneration calls it `mode`.
+    mode = (
+        getattr(trainer, "vllm_mode", None)
+        or getattr(trainer, "mode", None)
+        or ("server" if getattr(trainer, "vllm_client", None) is not None else "colocate")
     )
     is_main = getattr(trainer.accelerator, "is_main_process", True)
     # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
@@ -7017,6 +7019,17 @@ def _unsloth_vllm_generation_merges_out_of_place(generation):
     )
     generation._unsloth_vllm_out_of_place = (key, ok)
     return ok
+
+
+def _unsloth_vllm_generation_sync_merged(generation):
+    """TRL 0.28 - 1.10 has no `_iter_named_params` to patch: True when Unsloth sent the merged weights instead."""
+    if not _unsloth_vllm_generation_merges_out_of_place(generation):
+        return False
+    _unsloth_vllm_sync_peft_merged(generation)
+    generation._unsloth_vllm_out_of_place_syncs = (
+        getattr(generation, "_unsloth_vllm_out_of_place_syncs", 0) + 1
+    )
+    return True
 
 
 def _unsloth_vllm_trl_dequantizes(original):
@@ -11516,6 +11529,18 @@ def vllm_generation_init_patch():
         )
         if n_loops:
             vllm_generation._unsloth_vllm_sync_colocate = _unsloth_vllm_sync_colocate
+        if not hasattr(vllm_generation.VLLMGeneration, "_iter_named_params"):
+            patched_src, n_merges = re.subn(
+                r"^([ \t]*)if is_peft_model\(model\):\n",
+                r"\1if _unsloth_vllm_generation_sync_merged(self):\n\1    pass\n\1elif is_peft_model(model):\n",
+                patched_src,
+                count = 1,
+                flags = re.MULTILINE,
+            )
+            if n_merges:
+                vllm_generation._unsloth_vllm_generation_sync_merged = (
+                    _unsloth_vllm_generation_sync_merged
+                )
         return patched_src
 
     # generate is deliberately not source-patched: its anchors drifted, which silently dropped the LoRA.
