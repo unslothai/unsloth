@@ -6,6 +6,7 @@
 import json
 import re
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -398,6 +399,137 @@ def test_whole_document_context_keeps_legacy_chunks_without_offsets(rag_conn):
 
 def _convo(text = "summarize the whole document"):
     return [{"role": "user", "content": text}]
+
+
+def _passage(chunk_id, start, text, **changes):
+    return {
+        "documentId": "roster",
+        "filename": "roster.docx",
+        "chunkId": chunk_id,
+        "sourcePage": 0,
+        "start": start,
+        "end": start + len(text),
+        "text": text,
+        **changes,
+    }
+
+
+def _rank_passages(monkeypatch, hits):
+    def search(**kwargs):
+        sources = [dict(hit) for hit in hits]
+        return tool.render_sources(sources), sources
+
+    monkeypatch.setattr(tool, "search_for_autoinject", search)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_autoinject_overlap_keeps_full_citations_in_rank_order(rag_conn, monkeypatch, reverse):
+    hits = [
+        _passage("a", 0, "Mae\nTheo"),
+        _passage("other", 0, "Joe\nTheo", documentId = "other"),
+        _passage("page", 4, "Theo\nSue", sourcePage = 1),
+        _passage("b", 4, "Theo\n    Lee"),
+    ]
+    if reverse:
+        hits.reverse()
+    _rank_passages(monkeypatch, hits)
+    chat = [{"role": "tool", "content": '<chunk id="5" source="old">\nx\n</chunk>'}, *_convo()]
+    result = inf_tools.build_rag_autoinject(chat, {"kb_id": "K1"})
+    text = _injected_text(result)
+    assert re.findall(r'<chunk id="(\d+)"', text) == ["6", "7", "8", "9"]
+    assert text.endswith(CITE_REMINDER.format(example = 6))
+    assert re.findall(r">\n(.*?)\n</chunk>", text, re.S) == [
+        "    Lee" if hit["chunkId"] == "b" else hit["text"] for hit in hits
+    ]
+    end = next(e for e in result["events"] if e["type"] == "tool_end")
+    sources = json.loads(end["result"].split(inf_tools.RAG_SOURCES_SENTINEL)[1])
+    assert sources == [dict(hit, citationId = i) for i, hit in enumerate(hits, 6)]
+
+
+def test_autoinject_overlap_across_three_passages_keeps_real_repeats(rag_conn, monkeypatch):
+    hits = [
+        _passage("c", 9, "Lee\nMae\n</chunk>"),
+        _passage("a", 0, "Mae\nTheo"),
+        _passage("b", 4, "Theo\nLee"),
+    ]
+    _rank_passages(monkeypatch, hits)
+    text = _injected_text(inf_tools.build_rag_autoinject(_convo(), {"kb_id": "K1"}))
+    assert re.findall(r">\n(.*?)\n</chunk>", text, re.S) == ["Mae\n‹/chunk>", "Mae\nTheo", "Lee"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"documentId": None},
+        {"sourcePage": None},
+        {"start": None},
+        {"end": 99},
+        {"text": "Name: Theo\nLee"},
+        {"text": "Alex\nLee"},
+        {"text": "Theo Lee"},
+        {"start": 5, "end": 12, "text": "heo\nLee"},
+        {"start": 9, "end": 17},
+    ],
+)
+def test_autoinject_overlap_requires_matching_whole_lines(rag_conn, monkeypatch, change):
+    hits = [_passage("a", 0, "Mae\nTheo"), {**_passage("b", 4, "Theo\nLee"), **change}]
+    _rank_passages(monkeypatch, hits)
+    result = inf_tools.build_rag_autoinject(_convo(), {"kb_id": "K1"})
+    assert _injected_text(result) == tool.render_sources(hits)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_autoinject_overlap_only_after_budget_cuts(rag_conn, monkeypatch, reverse):
+    _add_doc(
+        rag_conn, store.thread_scope("t1"), "roster", "roster.docx", "h1", ["x"], tokens = [50_000]
+    )
+    hits = [_passage("a", 0, "Mae\nTheo"), _passage("b", 4, "Theo\nLee")]
+    if reverse:
+        hits.reverse()
+    _rank_passages(monkeypatch, hits)
+    monkeypatch.setattr(inf_tools, "_whole_doc_budget", lambda *_: 1)
+    monkeypatch.setattr(inf_tools, "_text_token_cost", lambda text, _: text.count("<chunk "))
+    result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "autoinject": False})
+    assert _injected_text(result) == tool.render_sources(hits[:1])
+
+
+@pytest.mark.parametrize("filename, mark", [("parts.csv", ","), ("parts.xlsx", " | ")])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_autoinject_sends_shared_table_rows_once(rag_conn, monkeypatch, filename, mark, reverse):
+    rows = [
+        mark.join([f"part{i}", f"A{i % 9}", str(i * 3), "" if i % 4 else "ok"]) for i in range(90)
+    ]
+    rows[70] = rows[2]
+    page = "\n".join([mark.join(["Part", "Bin", "Pieces", "State"]), *rows])
+    page = page if mark == "," else f"Sheet: Store\n{page}"
+    chunks = chunking.chunk_pages(
+        parsers.parse_text(page), max_tokens = 120, overlap = 30, count = lambda t: len(t) // 4
+    )
+    scope = store.kb_scope("K1")
+    store.create_document(rag_conn, scope = scope, filename = filename, sha256 = "h1", document_id = "d1")
+    store.add_chunks(rag_conn, scope, "d1", chunks, [list(_VEC) for _ in chunks])
+    ids = [row["id"] for row in rag_conn.execute("SELECT id FROM chunks ORDER BY chunk_index")]
+    hits = [SimpleNamespace(chunk_id = i, score = 1.0) for i in (reversed(ids) if reverse else ids)]
+    named = tool.with_column_names(rag_conn, tool.store_rows(rag_conn, hits), "Pieces of part25?")
+    found = tool._format(named, hits)
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **_: found)
+    result = inf_tools.build_rag_autoinject(_convo("Pieces of part25?"), {"kb_id": "K1"})
+    text = _injected_text(result)
+    assert len(ids) > 2 and text.count("Part: part25; Bin: A7; Pieces: 75") == 1
+    shown = re.findall(r"^(?:Part: )?(part\d+)\b", text, re.M)
+    assert sorted(shown) == sorted(row.split(mark)[0] for row in rows)
+    end = next(e for e in result["events"] if e["type"] == "tool_end")
+    sources = json.loads(end["result"].split(inf_tools.RAG_SOURCES_SENTINEL)[1])
+    assert [s["text"] for s in sources] == [named[hit.chunk_id]["text"] for hit in hits]
+
+
+def test_autoinject_overlap_of_project_passages_beside_a_whole_file(rag_conn, monkeypatch):
+    _add_doc(rag_conn, store.thread_scope("t1"), "d1", "note.txt", "h1", ["short note"])
+    _rank_passages(monkeypatch, [_passage("a", 0, "Mae\nTheo"), _passage("b", 4, "Theo\nLee")])
+    result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "project_id": "P1"})
+    text = _injected_text(result)
+    assert result["whole_document"]
+    assert re.findall(r">\n(.*?)\n</chunk>", text, re.S) == ["short note", "Mae\nTheo", "Lee"]
 
 
 def test_build_rag_autoinject_uses_whole_doc(rag_conn):
@@ -1666,3 +1798,40 @@ def test_an_excerpt_keeps_the_cited_numbers_and_one_copy_of_a_repeated_page(rag_
     assert excerpt == (
         '<chunk id="3" source="a.pdf">\nsame\n</chunk>\n\n<chunk id="8" source="a.pdf">\nshared\nlast\n</chunk>'
     )
+
+
+@pytest.mark.parametrize("end, long", [("  ", False), ("", True)])
+def test_a_shortened_word_file_keeps_every_passage_found(
+    rag_conn, monkeypatch, tmp_path, end, long
+):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    for i in range(60):
+        document.add_paragraph(f"Person {i} works in the office in Porto.{end}")
+    path = tmp_path / "roster.docx"
+    document.save(str(path))
+    chunks = chunking.chunk_pages(
+        parsers.parse(str(path)), max_tokens = 60, overlap = 15, count = lambda t: len(t) // 4
+    )
+    scope = store.thread_scope("t1")
+    store.create_document(
+        rag_conn, scope = scope, filename = "roster.docx", sha256 = "h1", document_id = "d1"
+    )
+    store.add_chunks(rag_conn, scope, "d1", chunks, [list(_VEC) for _ in chunks])
+    store.set_document_status(rag_conn, "d1", "completed", num_chunks = len(chunks))
+    sent, _ = tool.whole_document_context(scope_thread_id = "t1", max_tokens = 10**6)
+    ids = [row["id"] for row in rag_conn.execute("SELECT id FROM chunks ORDER BY chunk_index")]
+    hits = [SimpleNamespace(chunk_id = ids[i], score = 1.0) for i in (4, 3)]
+    _, found = tool._format(tool.store_rows(rag_conn, hits), hits)
+    _rank_passages(monkeypatch, found)
+    monkeypatch.setattr(tool, "whole_document_context", lambda **_: None)
+    if long:
+        # Only the best passage fits at first, so the one before it was never sent.
+        monkeypatch.setattr(inf_tools, "_whole_doc_budget", lambda *_: 1)
+        monkeypatch.setattr(inf_tools, "_text_token_cost", lambda text, _: text.count("<chunk "))
+        scope = {"thread_id": "t1", "autoinject": False}
+        sent = _injected_text(inf_tools.build_rag_autoinject(_convo(), scope))
+        found = found[:1]
+    excerpt = inf_tools.document_excerpt(sent, _convo(), {"thread_id": "t1"})
+    for source in found:
+        assert source["text"] in excerpt

@@ -17798,9 +17798,12 @@ def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | 
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
+    from core.rag.tool import render_sources
+
     chunks = _document_chunks(document)
     kept: dict[int, str] = {}
-    for head, passage in _document_chunks(found["messages"][1]["content"]):
+    # In full: the passage that holds a shared line may be missing from this document.
+    for head, passage in _document_chunks(render_sources(found["sources"])):
         place = head.partition(" source=")[2]
         same = [
             i
@@ -18211,6 +18214,7 @@ def _build_rag_autoinject(
         from core.rag.document_query import picked_kb_ids, searched_threads
         from core.rag.tool import (
             document_opening,
+            render_autoinject_passages,
             render_sources,
             search_for_autoinject,
             whole_document_context,
@@ -18524,6 +18528,8 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    # Only surviving hits can supply a shared line after coverage and budget cuts.
+    text = render_autoinject_passages(text, sources)
     from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
 
     # A file sent again keeps its numbers, which earlier replies cite.
@@ -18539,6 +18545,7 @@ def _build_rag_autoinject(
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
+    built["sources"] = sources
     built["whole_document"] = whole_document
     built["earlier_copies"] = copies if whole_document else []
     built["long"] = long_document
