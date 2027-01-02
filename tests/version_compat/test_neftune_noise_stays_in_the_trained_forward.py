@@ -73,7 +73,6 @@ def _train(
 
     import peft
     import torch
-    import unsloth.models._block_compile  # noqa: F401  GRPO's second packing check runs only with it
     from datasets import Dataset
 
     trainer_cls, config_cls = _classes(name)
@@ -148,7 +147,12 @@ _ROLLOUT = dict(num_generations = 2, max_completion_length = 4, beta = 0.1)
         ("SDFT", dict(max_completion_length = 4, teacher_model_kind = "ema"), {"teacher"}),
     ],
 )
-def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path):
+def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path, monkeypatch):
+    import unsloth.models._block_compile  # noqa: F401
+    import unsloth.models._load_env as load_env
+
+    # With these two GRPO makes both packing checks, whatever the files before this one left behind.
+    monkeypatch.setattr(load_env, "load_disables_compile", lambda model: False)
     trainer, seen = _train(name, tmp_path, **options)
     assert seen == {("default", True, True)} | {(adapters, False, False) for adapters in scored}
     if name == "RLOO":
