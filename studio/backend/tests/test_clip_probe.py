@@ -21,6 +21,7 @@ if WIN and lock:
         if not q or not k.VirtualLock(ctypes.c_void_p(q), ctypes.c_size_t(256 << 20)): break
         got += 256
     print("LOCKED", got, "of", lock, "set", a, "err", ctypes.get_last_error(), flush = True)
+if WIN and mode in ("crash", "abort", "ended", "closed", "crash at once"): HELD = [bytearray(b"\\1" * (256 << 20)) for _ in range(28)]
 L = socket.socket(); L.bind(("127.0.0.1", port)); L.listen(8)
 def serve(c):
     c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -38,6 +39,13 @@ def serve(c):
         data = body if media else memoryview(b"{}")
         c.send(b"HTTP/1.1 200 OK\r\nContent-Type: video/x-msvideo\r\nContent-Length: %d\r\n\r\n" % len(data))
         at, t0 = 0, time.monotonic()
+        if media and mode in ("crash", "abort", "ended", "closed", "crash at once"):
+            if mode != "crash at once": c.send(data[:8 << 20])
+            if mode == "closed":
+                c.shutdown(socket.SHUT_RDWR); c.close(); return
+            if mode.startswith("crash"): ctypes.string_at(1)
+            if mode == "abort": import os; os.abort()
+            if mode == "ended": k = ctypes.WinDLL("kernel32"); k.GetCurrentProcess.restype = ctypes.c_void_p; k.TerminateProcess(ctypes.c_void_p(k.GetCurrentProcess()), 1)
         while at < len(data):
             t = time.monotonic()
             try: at += c.send(data[at:at + (1 << 20)] if mode == "piece" else data[at:])
@@ -110,6 +118,9 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
             b = srv._fetch_video({"result": {"media_url": "/sdcpp/v1/jobs/j1/media", "media_size": mb << 20}})
             out = f"OK {len(b) >> 20} MB"
         except Exception as exc:  # noqa: BLE001
+            alive_then, t_end = p.poll() is None, time.monotonic()
+            while p.poll() is None and time.monotonic() - t_end < 20: time.sleep(.02)
+            lines.append(f"ALIVE WHEN IT FAILED {alive_then}, exit {p.poll()} after {time.monotonic() - t_end:.2f} s")
             out = f"FAILED {type(exc.__cause__).__name__}: {str(exc)[:150]}"
         killer.cancel(); ROWS.append(f"{sys.platform} | {name} | {mb} MB | engine {mode} | {time.monotonic() - t:.2f} s | {out} | alive {p.poll() is None} | {[l for l in lines if 'READY' not in l and 'SEN' not in l]}")
         time.sleep(.3); ROWS[-1] += f" {[l for l in lines if 'SEN' in l]}"
@@ -120,10 +131,7 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
 
 
 FREE = avail_mb()
-CASES = [("nothing else", 180, "old")]
-if WIN:
-    CASES += [(f"RAM asked for: free {extra:+d}", 180, mode, 0, 0, FREE + extra) for extra in (300, 1500, 3000) for mode in ("old", "piece")]
-    CASES += [(f"RAM locked, {left} left", 400, mode, 0, max(256, FREE - 420 - left)) for left in (700, 300, 100) for mode in ("old", "piece")]
+CASES = [(f"held 7 GB, run {n}", 180, mode) for mode in ("closed", "crash", "crash at once", "abort", "ended") for n in (1, 2)] if WIN else [("closed", 180, "closed")]
 
 
 @pytest.mark.parametrize("case", CASES, ids = [f"{c[0]}-{c[2]}".replace(" ", "_") for c in CASES])
