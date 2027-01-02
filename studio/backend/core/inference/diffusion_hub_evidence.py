@@ -264,7 +264,10 @@ def _has_block_scaled_fp8(header: dict) -> bool:
         if name.endswith(".weight") and entry["dtype"].startswith("F8_"):
             layer = name[: -len(".weight")]
             scale = header.get(layer + ".weight_scale") or header.get(layer + ".scale_weight")
-            if scale and math.prod(scale["shape"]) not in (1, entry["shape"][0]):
+            if scale and (
+                scale["dtype"] in ("U8", "F8_E8M0")
+                or math.prod(scale["shape"]) not in (1, entry["shape"][0])
+            ):
                 return True
     return False
 
