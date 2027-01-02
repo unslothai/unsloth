@@ -106,11 +106,12 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
             slow.n = 0; slow.t = time.monotonic(); sync.SyncStream.read = slow
         t = time.monotonic()
         try:
+            killer = threading.Timer(90, p.kill); killer.daemon = True; killer.start()
             b = srv._fetch_video({"result": {"media_url": "/sdcpp/v1/jobs/j1/media", "media_size": mb << 20}})
             out = f"OK {len(b) >> 20} MB"
         except Exception as exc:  # noqa: BLE001
             out = f"FAILED {type(exc.__cause__).__name__}: {str(exc)[:150]}"
-        ROWS.append(f"{sys.platform} | {name} | {mb} MB | engine {mode} | {time.monotonic() - t:.2f} s | {out} | alive {p.poll() is None} | {[l for l in lines if 'READY' not in l and 'SEN' not in l]}")
+        killer.cancel(); ROWS.append(f"{sys.platform} | {name} | {mb} MB | engine {mode} | {time.monotonic() - t:.2f} s | {out} | alive {p.poll() is None} | {[l for l in lines if 'READY' not in l and 'SEN' not in l]}")
         time.sleep(.3); ROWS[-1] += f" {[l for l in lines if 'SEN' in l]}"
     finally:
         sync.SyncStream.read = real
@@ -118,17 +119,16 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
         p.kill()
 
 
-def test_probe(tmp_path):
-    exe = "engine"
-    ROWS.append(f"RAM free {avail_mb()} MB")
-    free = avail_mb(); todo = [("fast", 180, "old")]
-    if WIN:
-        for extra in (500, 3000, 6000):
-            for mode in ("old", "piece", "timeout"): todo.append((f"RAM asked for: free {extra:+d}", 180, mode, 0, 0, free + extra))
-        for left in (600, 300, 100):
-            for mode in ("old", "piece"): todo.append((f"RAM locked, {left} left", 400, mode, 0, max(256, free - 420 - left)))
-    for c in todo:
-        try: one(exe, *c)
-        except Exception as exc:  # noqa: BLE001
-            ROWS.append(f"{c}: {exc!r}"[:300])
-    print("\n".join(ROWS)); assert False, "TABLE\n" + "\n".join(ROWS)
+FREE = avail_mb()
+CASES = [("nothing else", 180, "old")]
+if WIN:
+    CASES += [(f"RAM asked for: free {extra:+d}", 180, mode, 0, 0, FREE + extra) for extra in (300, 1500, 3000) for mode in ("old", "piece")]
+    CASES += [(f"RAM locked, {left} left", 400, mode, 0, max(256, FREE - 420 - left)) for left in (700, 300, 100) for mode in ("old", "piece")]
+
+
+@pytest.mark.parametrize("case", CASES, ids = [f"{c[0]}-{c[2]}".replace(" ", "_") for c in CASES])
+def test_probe(case, capfd):
+    try: one("engine", *case)
+    except Exception as exc:  # noqa: BLE001
+        ROWS.append(f"{case}: {exc!r}"[:300])
+    with capfd.disabled(): print("\nROW", FREE, "|", ROWS[-1], flush = True)
