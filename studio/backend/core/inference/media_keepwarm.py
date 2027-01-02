@@ -29,6 +29,8 @@ class _Tracker:
         self.seen: Any = None
         self.was_busy = False
         self.completed: Any = None
+        # Work ran since the pool was last emptied.
+        self.pool_used = False
 
     def note_pending(self) -> None:
         with self._lock:
@@ -42,6 +44,7 @@ class _Tracker:
         with self._lock:
             self._pending = max(0, self._pending - 1)
             self._inflight += 1
+            self.pool_used = True
 
     def note_end(self, *, counted: bool = True) -> None:
         with self._lock:
@@ -136,6 +139,8 @@ _TRACKED_PATHS = {
     "/api/inference/video/load": VIDEO,
     "/api/inference/images/generations": DIFFUSION,
     "/v1/images/generations": DIFFUSION,
+    "/api/inference/images/edits": DIFFUSION,
+    "/v1/images/edits": DIFFUSION,
     "/api/inference/videos": VIDEO,
     "/v1/videos": VIDEO,
 }
@@ -316,13 +321,76 @@ def _user_pinned(
     return get_auto_unload_api_only() and loaded_by_user_action(owner, resident, variant, partition)
 
 
+POOL_QUIET_S = 60.0
+
+
+def _empty_idle_mps_pool(emptied: bool = False) -> bool:
+    """PyTorch keeps what the largest picture needed. On a Mac that is memory of every program.
+
+    ``emptied``: the low-memory step has just emptied the pool."""
+    torch = sys.modules.get("torch")
+    trackers = list(_TRACKERS.values())
+    if sys.platform != "darwin" or torch is None or not any(t.pool_used for t in trackers):
+        return False
+    from core.inference import diffusion_gc_settle
+
+    segment = sys.modules.get("core.inference.diffusion_segment")
+    segmenter = getattr(segment, "_segmenter", None)
+    # The mask finder shares the pool: emptying waits for the GPU, which can abort a copy running beside it.
+    locks = [t.gate for t in trackers] + ([segmenter._run_lock] if segmenter is not None else [])
+    held: list = []
+
+    def _take(wanted: list) -> bool:
+        for lock in wanted:
+            if not lock.acquire(blocking = False):
+                return False
+            held.append(lock)
+        return True
+
+    try:
+        if not _take(locks):
+            return False
+        if diffusion_gc_settle._busy():
+            # A clip renders after its request has ended.
+            for tracker in trackers:
+                tracker.note_activity()
+            return False
+        if not all(t.is_idle(POOL_QUIET_S) for t in trackers):
+            return False
+        # After _busy(), which reads these locks. A cache write copies under them long after the request.
+        if not _take(diffusion_gc_settle.render_locks()):
+            return False
+        for tracker in trackers:
+            tracker.pool_used = False
+        if emptied or not torch.backends.mps.is_available():
+            return False
+        from core.inference.diffusion_vae_oom import _empty_cache
+
+        before, began = torch.mps.driver_allocated_memory(), time.perf_counter()
+        _empty_cache(torch.device("mps"))
+        logger.info(
+            "Idle: gave back %.1f GiB that PyTorch kept (%.0f ms)",
+            (before - torch.mps.driver_allocated_memory()) / 1024**3,
+            (time.perf_counter() - began) * 1000,
+        )
+        return True
+    finally:
+        for lock in held:
+            lock.release()
+
+
 async def idle_unload_step() -> None:
+    freed = 0
     dense = sys.modules.get("core.inference.diffusion_gguf_dense_cache")
     if dense is not None:
         try:
-            await asyncio.to_thread(dense.release_if_tight, "free memory is low")
+            freed = await asyncio.to_thread(dense.release_if_tight, "free memory is low")
         except Exception as exc:  # noqa: BLE001
             logger.debug("video dense weight release failed: %s", exc)
+    try:
+        await asyncio.to_thread(_empty_idle_mps_pool, bool(freed))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("idle MPS pool release failed: %s", exc)
     ttl = await asyncio.to_thread(_effective_ttl)
     if ttl <= 0:
         return

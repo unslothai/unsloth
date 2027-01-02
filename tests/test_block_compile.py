@@ -2695,6 +2695,7 @@ def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
 
 
 def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
+    pytest.importorskip("triton")
     M = _load()
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -3699,7 +3700,7 @@ def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
     # Trainer gc.freeze()s the heap before routing, and gc.get_referrers skips frozen objects.
     import gc
 
-    if gc.get_freeze_count():
+    if gc.get_freeze_count() > 2048:
         pytest.skip("the heap is already frozen")
     M = _load()
     chunk = types.ModuleType("fake_frozen.fla.ops.gated_delta_rule.chunk")
@@ -3711,7 +3712,7 @@ def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
     gc.freeze()
     try:
         assert M._route_fla_kernel() >= 1
-        assert gc.get_freeze_count() > 0
+        assert gc.get_freeze_count() > 2048
     finally:
         gc.unfreeze()
     assert getattr(modeling.torch_chunk_gated_delta_rule, "_unsloth_block_adapter", False)

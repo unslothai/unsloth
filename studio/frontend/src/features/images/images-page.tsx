@@ -260,6 +260,7 @@ import {
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
@@ -267,9 +268,11 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   PICTURE_TOOLS,
   offeredWorkflows,
+  blockedToolHint,
   missingToolNotice,
   toolForModel,
   toolForPicture,
+  workflowTabsFor,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
@@ -435,6 +438,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
+import { planRefusal, refusalTitle } from "@/lib/plan-refusal";
 import { failureMessage, isFilesNotHereRefusal, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
@@ -619,7 +623,7 @@ import {
 } from "./lib/memory-refusal";
 import { type WaitingForm, submittedForm, withModelDefaults } from "./lib/submitted-form";
 import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
-import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
+import { type HeldRecipe, loraPresetRecipe, pickRecipe, recipeForLoras } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { controlnetFitNote } from "./lib/controlnet-note";
 import { controlnetFromRecipe } from "./lib/controlnet-record";
@@ -996,10 +1000,7 @@ async function downloadImage(
       }
     }
     const filename = exportFilename(image, outputFormat);
-    const savedFileName = await downloadFile(output, filename, output.type || "image/png");
-    if (savedFileName !== undefined) {
-      toast.success("Image saved", { description: savedFileName });
-    }
+    await downloadFile(output, filename, output.type || "image/png");
   } catch (error) {
     if (isDownloadCancelled(error)) {
       return;
@@ -1895,6 +1896,7 @@ type PickRevert = {
   releaseRecipeClaim?: () => void;
   appliedSteps?: number;
   appliedGuidance?: number;
+  held?: HeldRecipe | null;
   canvas?: {
     width: number;
     height: number;
@@ -2006,12 +2008,17 @@ export function ImagesPage({
   const trainBlocked = useTrainBlocked("images");
   const needsPyTorch = useTrainNeedsPyTorch("images");
   const trainUnchecked = useTrainUnchecked("images");
-  const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
+  const [drawnPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
     ) as Record<WorkflowId, string>,
   );
-  const usedPrompts = useRef(prompts);
+  const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
+    Object.fromEntries(
+      WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:draft:${id}`, drawnPrompts[id])]),
+    ) as Record<WorkflowId, string>,
+  );
+  const usedPrompts = useRef(drawnPrompts);
   const latestPrompts = useRef(prompts);
   latestPrompts.current = prompts;
   const setPromptFor = useCallback((id: WorkflowId, next: SetStateAction<string>) => {
@@ -2061,6 +2068,21 @@ export function ImagesPage({
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
   const quantRevert = useRef<PickRevert | null>(null);
+  const [loras, setLoras] = useState<LoraSpecInput[]>([]);
+  const lorasRef = useRef(loras);
+  const sortedLorasRef = useRef<DiffusionLoraInfo[]>([]);
+  const heldLoraRecipe = useRef<HeldRecipe | null>(null);
+  const followLoras = useCallback(() => {
+    const held = heldLoraRecipe.current;
+    if (!held) return;
+    const shown = recipeForLoras(held, lorasRef.current, sortedLorasRef.current);
+    heldLoraRecipe.current = { ...held, shown };
+    setSteps((cur) => (cur === held.shown.steps ? shown.steps : cur));
+    setGuidance((cur) => (cur === held.shown.guidance ? shown.guidance : cur));
+    const pick = quantRevert.current;
+    if (pick?.appliedSteps === held.shown.steps) pick.appliedSteps = shown.steps;
+    if (pick?.appliedGuidance === held.shown.guidance) pick.appliedGuidance = shown.guidance;
+  }, []);
   const [sizeChange, setSizeChange] = useState<SizeChange | null>(null);
   const [fittedLimits, setFittedLimits] = useState<string | null>(null);
   const formSize = useRef({ width, height, aspect, portrait, change: sizeChange });
@@ -2072,6 +2094,9 @@ export function ImagesPage({
   }, [width, height, aspect, portrait, sizeChange]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
+  // The size chosen on the last visit: the stored recipe does not say who set its size.
+  const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_image_hand_size", "");
+  const handSize = useRef(storedHandSize);
   const chooseSize = useCallback(() => {
     if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
@@ -2107,6 +2132,8 @@ export function ImagesPage({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      heldLoraRecipe.current = r.held ?? null;
+      followLoras();
       if (r.canvas) {
         pageSize.current = r.canvas.page;
         sizeChosen.current = r.canvas.chosen;
@@ -2121,7 +2148,7 @@ export function ImagesPage({
     dismissModelSettings("image");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
-  }, [returnToCloud]);
+  }, [followLoras, returnToCloud]);
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
@@ -2195,7 +2222,6 @@ export function ImagesPage({
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
   const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
-  const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
   // undefined while no LoRA catalog is current (loading, failed, no model).
   const [loraCatalogFamily, setLoraCatalogFamily] = useState<string | null | undefined>(undefined);
@@ -2205,20 +2231,22 @@ export function ImagesPage({
   );
   // Trimmed like the request payload, whose duplicate-id check this mirrors.
   const takenLoraIds = useMemo(() => new Set(loras.map((l) => l.id.trim())), [loras]);
-  const lorasRef = useRef(loras);
-  const sortedLorasRef = useRef(sortedLoras);
   useEffect(() => {
     lorasRef.current = loras;
-    sortedLorasRef.current = sortedLoras;
+    // A model without LoRAs empties the list; a selected LoRA still needs its steps on the way back.
+    if (sortedLoras.length > 0) sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
+  useEffect(() => followLoras(), [followLoras, loras]);
   const typedLoraId = useRef("");
   const applyLoraRecipe = (spec: { id: string }) => {
     const recipe = loraPresetRecipe([spec], sortedLoras);
     if (!recipe) return;
+    const held = heldLoraRecipe.current;
+    const now = { steps, guidance };
+    heldLoraRecipe.current = { shown: recipe, model: held ? withModelDefaults(now, held.shown, held.model) : now };
     setSteps(recipe.steps);
     setGuidance(recipe.guidance);
   };
-  const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
   // Stays mounted once visited, so the training form survives.
@@ -2381,6 +2409,10 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const otherEngineTools = useMemo(
+    () => workflowTabsFor((!external && status?.workflows_on_other_engine) || []),
+    [external, status?.workflows_on_other_engine],
+  );
   const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
@@ -2661,19 +2693,20 @@ export function ImagesPage({
     setPortrait(matched.portrait);
   }, []);
   const ownSize = ownCanvas({ width, height, aspect, portrait }, sizeChange);
-  const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
+  const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number; sizeChosen?: boolean } | null>(null);
   const pickExternal = useCallback(
     (id: string | null, models = connectedImageModels) => {
       const defaults = findConnectedModel(models, id)?.remote?.defaults;
-      const { apply, kept } = recipeForPick({
+      const { apply, kept } = recipeForPick<NonNullable<typeof localRecipe.current>>({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
         kept: localRecipe.current,
-        now: { steps, guidance, width: ownSize.width, height: ownSize.height },
+        now: { steps, guidance, width: ownSize.width, height: ownSize.height, sizeChosen: sizeChosen.current },
         local: localDefaultRecipe,
       });
       localRecipe.current = kept;
       if (apply) {
+        sizeChosen.current = apply.sizeChosen ?? false;
         applyRecipe(apply);
         setSizeChange(null);
       }
@@ -2726,15 +2759,22 @@ export function ImagesPage({
       description: "Run on is back to this computer.",
     });
   }, [active, busy, pickExternal, pickGone]);
-  const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
+  const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams, named?: boolean) => {
     restoredRecipe.current = null;
+    heldLoraRecipe.current = null;
     setNegativeChoice(negativeFromStored(params));
     if (params.negativePrompt) setNegativeOpen(true);
-    setPageSize(
-      sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
-        ? { ...DEFAULT_RESOLUTION, fromLoad: false }
-        : null,
-    );
+    const chosen = named ?? handSize.current === `${params.width}x${params.height}`;
+    if (named) chooseSize();
+    else {
+      setPageSize(
+        !chosen && sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
+          ? { ...DEFAULT_RESOLUTION, fromLoad: false }
+          : null,
+      );
+      sizeChosen.current = chosen;
+    }
+    if (named === false) storeHandSize("");
     setWidth(params.width);
     setHeight(params.height);
     setFittedLimits(null);
@@ -2746,7 +2786,7 @@ export function ImagesPage({
     setBatchSize(params.batchSize);
     setCount(params.runs);
     return params;
-  }, [setPageSize]);
+  }, [chooseSize, setPageSize, storeHandSize]);
   // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
   const planningPick = pickInFlight && busy !== "loading";
   const deferRecipeSave = useCallback(
@@ -2767,8 +2807,13 @@ export function ImagesPage({
   );
   // Reopening in Create keeps the size from before Reference raised it.
   const keptParams = useMemo(
-    () => ({ ...imagePresetParams, width: ownSize.width, height: ownSize.height }),
-    [imagePresetParams, ownSize.width, ownSize.height],
+    () => {
+      const kept = { ...imagePresetParams, width: ownSize.width, height: ownSize.height };
+      const held = heldLoraRecipe.current;
+      return held && loras.length > 0 ? withModelDefaults(kept, held.shown, held.model) : kept;
+    },
+    // A pick changes the held recipe, not always the fields.
+    [imagePresetParams, loras, ownSize.width, ownSize.height, pendingModelDefaults],
   );
   const imagePresets = useMediaGenerationPresets({
     deferRecipeSave,
@@ -2779,6 +2824,10 @@ export function ImagesPage({
     applyParams: applyImagePresetParams,
     normalizeParams: normalizeImagePresetParams,
   });
+  useEffect(() => {
+    if (!imagePresets.hydrated || deferRecipeSave()) return;
+    storeHandSize(sizeChosen.current ? `${ownSize.width}x${ownSize.height}` : "");
+  }, [deferRecipeSave, imagePresets.hydrated, ownSize.height, ownSize.width, sizeChange, storeHandSize]);
   const claimImageRecipe = imagePresets.claimRecipe;
   const formSettings = useRef(UNTOUCHED_SETTINGS);
   useLayoutEffect(() => {
@@ -2802,6 +2851,7 @@ export function ImagesPage({
       const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimImageRecipe();
+        revert.held = heldLoraRecipe.current;
         revert.commitRecipeClaim = claim.commit;
         revert.releaseRecipeClaim = claim.release;
       }
@@ -2831,9 +2881,8 @@ export function ImagesPage({
       if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
         pageSize.current = { ...formSize.current, fromLoad: true };
       }
-      const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
-      heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
+      heldLoraRecipe.current = { shown: applied, model: recommended };
       setSteps(applied.steps);
       setGuidance(applied.guidance);
       // Only settings saved for this model replace a size chosen by hand.
@@ -2852,8 +2901,13 @@ export function ImagesPage({
           page: pageSize.current,
           chosen: sizeChosen.current,
         };
-        if (saved?.width && saved.height) chooseSize();
-        else setPageSize({ ...nativeSize, fromLoad: false });
+        if (saved?.width && saved.height) {
+          // Its load keeps this size, but the next model does not inherit it.
+          chooseSize();
+          sizeChosen.current = false;
+          pageSize.current = { ...nativeSize, fromLoad: false };
+          pickAwaitsSize.current = false;
+        } else setPageSize({ ...nativeSize, fromLoad: false });
         if (revert) revert.canvas = { ...beforeSize, applied: nativeSize };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
@@ -2944,15 +2998,7 @@ export function ImagesPage({
     }
     const fam = status?.family ?? null;
     const prev = prevLoraFamilyRef.current;
-    const held = heldLoraRecipe.current;
-    heldLoraRecipe.current = null;
-    if (prev != null && prev !== fam) {
-      setLoras([]);
-      if (held) {
-        setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
-        setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
-      }
-    }
+    if (prev != null && prev !== fam) setLoras([]);
     prevLoraFamilyRef.current = fam;
     const deploy = pendingDeploy.current;
     if (deploy) {
@@ -3479,6 +3525,7 @@ export function ImagesPage({
       setSupported(localTabs);
     }
     restoredRecipe.current = null;
+    heldLoraRecipe.current = null;
     // Newer than a pick still loading, whose defaults and rollback must not land on it.
     if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     const viaConnection = isCloudRun(image);
@@ -3559,6 +3606,7 @@ export function ImagesPage({
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
     usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
+    saveLastPrompt(`images:${reopened}`, enhanceRestore.prompt);
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     dropArriving();
     sourceLanding.current = Promise.resolve();
@@ -4131,14 +4179,18 @@ export function ImagesPage({
         );
         pickDefaults.current = null;
         if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
-        if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          if (heldLoraRecipe.current) heldLoraRecipe.current.model = loadedRecipe;
-          else {
-            setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
-            setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
-            const waiting = pendingRecalledGeneration.current?.form;
-            if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, picked, loadedRecipe);
-          }
+        const held = heldLoraRecipe.current;
+        const lastFamily = prevLoraFamilyRef.current;
+        const keepsLoras =
+          loaded.supports_lora && (lastFamily == null || lastFamily === loaded.family);
+        if (held && !pickRecipeSuperseded.current?.()) {
+          const model = loadedRecipe ? withModelDefaults(held.model, picked, loadedRecipe) : held.model;
+          const own = recipeForLoras({ shown: held.shown, model }, keepsLoras ? lorasRef.current : [], sortedLorasRef.current);
+          heldLoraRecipe.current = { shown: own, model, off: !loaded.supports_lora };
+          setSteps((cur) => (cur === held.shown.steps ? own.steps : cur));
+          setGuidance((cur) => (cur === held.shown.guidance ? own.guidance : cur));
+          const waiting = pendingRecalledGeneration.current?.form;
+          if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, held.shown, own);
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -4456,7 +4508,7 @@ export function ImagesPage({
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) {
         const { width, height } = loadStartSize ?? localDefaultRecipe;
-        if (!sameSize(formSize.current, { width, height })) {
+        if (sizeChosen.current || !sameSize(formSize.current, { width, height })) {
           pageSize.current = null;
           sizeChosen.current = true;
         } else setPageSize({ width, height, fromLoad: loadStartSize !== null && !ownStartSize });
@@ -4467,6 +4519,7 @@ export function ImagesPage({
         return;
       }
     }
+    heldLoraRecipe.current = null;
     setPendingModelDefaults(null);
     if (sizeChosen.current && !ownStartSize) {
       setSteps(localDefaultRecipe.steps);
@@ -4890,7 +4943,7 @@ export function ImagesPage({
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
       if (tool && !isWorkflowEnabled(tool, supported)) {
-        toast.info("The loaded model cannot do this. Pick another model.");
+        toast.info(blockedToolHint(tool, otherEngineTools));
         return false;
       }
       const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
@@ -4934,7 +4987,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
+    [supported, otherEngineTools, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
@@ -5444,7 +5497,11 @@ export function ImagesPage({
           return true;
         }
         if (downloadOnly) {
-          toast.error("Could not plan the download", {
+          const refusal = planRefusal(error);
+          const title = isPrecisionRefusal(failureMessage(error))
+            ? PRECISION_REFUSAL_TITLE
+            : refusal ? refusalTitle(refusal, opts.filename !== undefined) : "Could not plan the download";
+          toast.error(title, {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
           dropRefusedLoras(error);
@@ -6545,8 +6602,15 @@ export function ImagesPage({
       recipe.width && recipe.height
         ? { width: recipe.width, height: recipe.height }
         : { width: DEFAULT_RESOLUTION.width, height: DEFAULT_RESOLUTION.height };
+    const show = (next: Omit<Recipe, "source"> & { width: number; height: number }) => {
+      if (!sameSize(next, tierNow)) {
+        sizeChosen.current = false;
+        pageSize.current = { width: next.width, height: next.height, fromLoad: false };
+      }
+      applyRecipe(next);
+    };
     if (recipe.source === "saved") {
-      applyRecipe({ ...recipe, ...size });
+      show({ ...recipe, ...size });
       return;
     }
     const next = tierSettings(
@@ -6554,7 +6618,7 @@ export function ImagesPage({
       tierNow,
       sizeLimits,
     );
-    applyRecipe(next);
+    show(next);
   };
   const draftCapable = !external && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const canDraft = draftCapable && workflow === "create";
@@ -7216,7 +7280,15 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const toolProblem = missingToolNotice(workflow, supported);
+  const toolOnOtherEngine = otherEngineTools.includes(workflow);
+  const toolProblem = missingToolNotice(workflow, supported, toolOnOtherEngine);
+  const engineSetting = useRef<HTMLDivElement>(null);
+  const openEngineSetting = () => {
+    const view = useCreateView.getState();
+    view.setPanelOpen(true);
+    view.setAdvancedOpen(true);
+    requestAnimationFrame(() => engineSetting.current?.scrollIntoView({ block: "center" }));
+  };
   const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -7657,22 +7729,24 @@ export function ImagesPage({
       badge={<ResolvedBadge status={status} controlKey="family_override" />}
     />
       {!external && engineSelectVisible(status) && (
-        <PanelSelect
-          label="Engine"
-          hint={
-            status?.gguf_diffusers_allowed === false
-              ? needsPyTorch
-                ? ENGINE_HINT_NO_PYTORCH
-                : ENGINE_HINT_CPU_ONLY
-              : status?.engine_forced
-                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
-                : ENGINE_HINT
-          }
-          badge={<ResolvedBadge status={status} controlKey="engine" />}
-          value={hostEngineChoice(engineChoice, status) ?? "auto"}
-          onChange={(v) => setEngineChoice(v as EngineChoice)}
-          options={engineOptionsFor(status)}
-        />
+        <div ref={engineSetting} className="min-w-0">
+          <PanelSelect
+            label="Engine"
+            hint={
+              status?.gguf_diffusers_allowed === false
+                ? needsPyTorch
+                  ? ENGINE_HINT_NO_PYTORCH
+                  : ENGINE_HINT_CPU_ONLY
+                : status?.engine_forced
+                  ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
+                  : ENGINE_HINT
+            }
+            badge={<ResolvedBadge status={status} controlKey="engine" />}
+            value={hostEngineChoice(engineChoice, status) ?? "auto"}
+            onChange={(v) => setEngineChoice(v as EngineChoice)}
+            options={engineOptionsFor(status)}
+          />
+        </div>
       )}
       <PanelSelect
         label="When you pick a model"
@@ -7939,7 +8013,8 @@ export function ImagesPage({
     label,
     icon,
     hint,
-    blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
+    blocked: isWorkflowEnabled(id, supported) ? undefined : blockedToolHint(id, otherEngineTools),
+    fix: otherEngineTools.includes(id) ? { label: "Open settings", onClick: openEngineSetting } : undefined,
   })),
   ];
   const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
@@ -8224,6 +8299,7 @@ export function ImagesPage({
     prompt,
     setPrompt: (next) => setPromptFor(workflow, next),
   });
+  useKeptPrompts("images:draft:", prompts, ideas.writing);
   const latestIdeas = useRef(ideas);
   latestIdeas.current = ideas;
   const describe = (picture: string) => void ideas.write({ picture });
@@ -9088,7 +9164,7 @@ export function ImagesPage({
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice === toolProblem ? (
-                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={toolOnOtherEngine ? openEngineSetting : () => setSelectorOpen(true)}>
                           {toolProblem}
                         </button>
                       ) : (

@@ -13,6 +13,8 @@ from unsloth.models import rl  # noqa: E402
 
 def test_cpu_dispatch_keeps_trl_output_count(monkeypatch):
     kernel = getattr(trl_utils, "_ChunkedLogProbFunction", None)
+    if kernel is None:
+        pytest.skip("TRL without the fused LM head kernel")
     for _ in range(4):  # Unwrap to TRL's own kernel.
         inner = kernel.__dict__.get("function") if not isinstance(kernel, type) else None
         inner = inner or (getattr(kernel, "_kernel", None) if isinstance(kernel, type) else None)

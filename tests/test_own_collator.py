@@ -117,6 +117,41 @@ def test_masked_rows_are_never_trained_on_all_tokens():
         used([{"input_ids": [1, 2], "labels": [-100, 2]}])
 
 
+class _KeepsLabels(_Padder):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        import torch
+        names = [name for name in ("input_ids", "labels") if name in features[0]]
+        return {name: torch.tensor([list(row[name]) for row in features]) for name in names}
+
+
+@pytest.mark.parametrize(
+    "completion_only_loss, columns, wanted",
+    [
+        (None, ["prompt", "completion"], [-100, 6, -100]),
+        (True, ["input_ids"], [-100, 6, -100]),
+        (None, ["input_ids"], [5, 6, -100]),
+        (False, ["prompt", "completion"], [5, 6, -100]),
+    ],
+)
+def test_the_users_collator_gets_labels_for_masked_rows(completion_only_loss, columns, wanted):
+    import pickle
+
+    args = types.SimpleNamespace(completion_only_loss = completion_only_loss)
+    tokenizer = types.SimpleNamespace(pad_token_id = 0)
+    used = _stand_ins().labels_if_missing(_KeepsLabels(tokenizer), args, columns)
+    row = {"input_ids": [5, 6, 7], "completion_mask": [0, 1, 1], "assistant_masks": [1, 1, 0]}
+    for collator in (used, pickle.loads(pickle.dumps(used))):
+        assert collator([row])["labels"].tolist() == [wanted]
+        assert "labels" not in row
+        assert collator([{**row, "labels": [-100, -100, 7]}])["labels"].tolist() == [
+            [-100, -100, 7]
+        ]
+
+
 class _Processor:
     image_processor = "images"
 

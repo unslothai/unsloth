@@ -79,6 +79,13 @@ def test_tool_image_branch_keeps_messages():
     assert f(trainer, [], ["msgs"], ["cmsgs"], [7], [[7]], [["tool_img"]]) == (["msgs"], ["cmsgs"])
 
 
+def test_tools_with_pictures_only_in_the_prompt_keep_messages():
+    f = _run("prompts_text = ['p']\n")
+    trainer = _Self()
+    trainer.tools = [len]
+    assert f(trainer, [], ["msgs"], ["cmsgs"], [7], [[7]], [["img"]]) == (["msgs"], ["cmsgs"])
+
+
 def test_text_only_keeps_messages():
     f = _run("prompts_text = ['p']\n")
     assert f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], None) == (["msgs"], ["cmsgs"])
@@ -87,23 +94,24 @@ def test_text_only_keeps_messages():
 def _real_trainer(reward_funcs):
     """TRL's `_calculate_rewards` with our edit, on a trainer that has only what it reads."""
     import contextlib
-    import inspect
     import types
 
     import torch
     from trl.trainer import grpo_trainer as trl_grpo
     from unsloth.models import rl_replacements
 
-    method = inspect.unwrap(trl_grpo.GRPOTrainer._calculate_rewards)
-    source = textwrap.dedent(inspect.getsource(method))
-    if (
-        "_unsloth_reward_completions" not in source
-    ):  # importing unsloth may have patched the trainer
-        source = rl_replacements.grpo_trainer_trl_rewards_read_messages(
-            "_calculate_rewards", source
-        )
+    # Read TRL's own file: an earlier test may have put our generated trainer in its place.
+    with open(trl_grpo.__file__, encoding = "utf-8") as fh:
+        text = fh.read()
+    trainer_class = next(
+        n for n in ast.parse(text).body if getattr(n, "name", None) == "GRPOTrainer"
+    )
+    method = next(n for n in trainer_class.body if getattr(n, "name", None) == "_calculate_rewards")
+    first = min(n.lineno for n in (method, *method.decorator_list))
+    source = textwrap.dedent("\n".join(text.split("\n")[first - 1 : method.end_lineno]))
+    source = rl_replacements.grpo_trainer_trl_rewards_read_messages("_calculate_rewards", source)
     ns = {
-        **method.__globals__,
+        **vars(trl_grpo),
         "torch": torch,
         "_unsloth_reward_completions": rl_replacements._unsloth_reward_completions,
         "gather": lambda x: x,
@@ -171,6 +179,16 @@ def test_trl_rewards_read_messages_and_user_rewards_read_text(think_format_rewar
         assert scores[:, rewards.index(text_reward)].tolist() == [2.0, 3.0]
         assert seen == [["cc", "ccc"]]
     assert trainer._unsloth_reward_messages is None
+
+
+def test_a_partial_reads_what_its_function_reads(think_format_reward):
+    from functools import partial
+
+    seen = []
+    trainer = _real_trainer([think_format_reward, _recorder(seen)])
+    trainer.reward_funcs = [partial(partial(f)) for f in trainer.reward_funcs]
+    assert _score(trainer).tolist() == [[1.0, 2.0], [0.0, 3.0]]
+    assert seen == [["cc", "ccc"]]
 
 
 def test_similar_module_name_reads_text(think_format_reward):
@@ -303,7 +321,10 @@ def test_reward_model_joins_plain_strings(think_format_reward):
     assert tokenizer.texts == ["qa", "qb"] and tokenizer.messages == []
 
 
-def test_reward_model_in_a_real_run():
+@pytest.mark.parametrize(
+    "worker", ["_grpo_picture_judge_worker.py", "_grpo_picture_tools_worker.py"]
+)
+def test_rewards_in_a_real_run(worker):
     import re
     import subprocess
     import sys
@@ -323,8 +344,9 @@ def test_reward_model_in_a_real_run():
         "addopts=",
     ]
     done = subprocess.run(
-        command + [os.path.join(REPO_ROOT, "tests", "_grpo_picture_judge_worker.py")],
+        command + [os.path.join(REPO_ROOT, "tests", worker)],
         cwd = REPO_ROOT,
+        env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"},
         capture_output = True,
         text = True,
         timeout = 900,

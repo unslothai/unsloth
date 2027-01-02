@@ -199,6 +199,8 @@ def _dense_reference_kernel(groups):
 
 @pytest.fixture
 def exact_ops(monkeypatch):
+    if hasattr(_model(torch.float32).model.layers[0].linear_attn, "causal_conv1d_fn"):
+        pytest.skip("this transformers binds its kernels on the instance, so rows are not shared")
     monkeypatch.setattr(
         qwen3_5_modeling, "torch_chunk_gated_delta_rule", recurrent_gated_delta_rule
     )

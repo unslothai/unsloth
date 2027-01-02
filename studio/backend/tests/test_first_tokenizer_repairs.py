@@ -101,7 +101,8 @@ def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypat
     assert _preview_text(monkeypatch, source, row) == _TEXT
 
 
-def test_a_mac_repairs_the_template_without_trl(monkeypatch):
+@pytest.mark.parametrize("named", ["tokenizer", "processor"])
+def test_a_mac_repairs_the_template_without_trl(monkeypatch, named):
     from types import SimpleNamespace
 
     from utils.datasets import chat_templates
@@ -109,11 +110,10 @@ def test_a_mac_repairs_the_template_without_trl(monkeypatch):
     monkeypatch.setattr(chat_templates, "_is_mlx_runtime", lambda: True)
     monkeypatch.setitem(sys.modules, "unsloth.tokenizer_utils", None)
     inner = SimpleNamespace(chat_template = _QWEN3_INSTRUCT)
-    tokenizer = SimpleNamespace(
-        chat_template = _QWEN3_INSTRUCT,
-        name_or_path = "/hub/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/1",
-        tokenizer = inner,
-    )
+    tokenizer = SimpleNamespace(chat_template = _QWEN3_INSTRUCT, tokenizer = inner)
+    # A processor has no name of its own.
+    owner = inner if named == "processor" else tokenizer
+    owner.name_or_path = "/hub/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/1"
 
     assert chat_templates.with_loader_repairs(tokenizer) is tokenizer
     assert "loop.last" not in tokenizer.chat_template
@@ -129,3 +129,38 @@ def test_the_preview_on_a_mac_without_torch_uses_the_repaired_template(tmp_path,
     source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
 
     assert _preview_text(monkeypatch, source, _CHAT) == _TEXT
+
+
+@pytest.mark.parametrize("mac", [False, True])
+def test_a_lora_on_the_tokenizer_of_its_base_is_rendered_as_it_learned(tmp_path, monkeypatch, mac):
+    from types import SimpleNamespace
+
+    from utils.datasets import chat_templates
+
+    if not mac:
+        pytest.importorskip("unsloth_zoo")
+        pytest.importorskip("unsloth.tokenizer_utils")
+    monkeypatch.setattr(chat_templates, "_is_mlx_runtime", lambda: mac)
+    learned = "{%- if (clear_thinking is defined and not clear_thinking) %}x{%- endif %}"
+    (tmp_path / "adapter_config.json").write_text("{}")
+    for loaded, kept in ((str(tmp_path), True), ("unsloth/GLM-5.3-Flash", False)):
+        tokenizer = SimpleNamespace(chat_template = learned, name_or_path = "unsloth/GLM-5.3-Flash")
+        chat_templates.with_loader_repairs(tokenizer, loaded)
+        assert (tokenizer.chat_template == learned) == kept
+
+
+def test_the_trainer_tells_the_repairs_what_it_loads(tmp_path, monkeypatch):
+    pytest.importorskip("unsloth_zoo")
+    pytest.importorskip("unsloth.tokenizer_utils")
+    import core.training.trainer as trainer_mod
+
+    if not hasattr(trainer_mod.UnslothTrainer, "pre_detect_and_load_tokenizer"):
+        pytest.skip("A Mac loads the tokenizer with the model")
+    source, seen = _saved_tokenizer(tmp_path / "my-lora"), []
+    monkeypatch.setattr(trainer_mod, "detect_audio_type_checked", lambda *a, **kw: (None, True))
+    monkeypatch.setattr(trainer_mod, "is_vision_model", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        trainer_mod, "with_loader_repairs", lambda tok, loaded = None: seen.append(loaded) or tok
+    )
+    trainer_mod.UnslothTrainer().pre_detect_and_load_tokenizer(source)
+    assert seen == [source]

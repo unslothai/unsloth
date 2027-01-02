@@ -59,6 +59,7 @@ mod preflight;
 mod process;
 mod process_identity;
 mod renderer_recovery;
+mod saved_files;
 mod shell_path;
 mod spellcheck_language;
 mod staged_update;
@@ -2612,6 +2613,7 @@ fn main() {
         .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
+        .manage(saved_files::SavedFiles::default())
         .manage(browser_webview::new_browser_views())
         .manage(browser_webview::new_browser_capture_rules())
         .manage(browser_downloads::new_browser_downloads())
@@ -2717,6 +2719,8 @@ fn main() {
             native_file_dialogs::pick_native_download_directory,
             native_file_dialogs::save_native_file_in_directory,
             native_file_dialogs::release_native_download_directory,
+            saved_files::saved_file_reveal,
+            saved_files::saved_file_open,
             native_file_dialogs::download_logs_to_downloads,
             native_file_dialogs::pick_native_chat_import,
             native_file_dialogs::read_native_chat_import_chunk,
@@ -2732,6 +2736,7 @@ fn main() {
             native_intents::register_native_dataset_path,
             native_intents::read_native_attachment_file,
             native_intents::pick_native_model,
+            native_intents::pick_native_dataset,
             native_intents::pick_hugging_face_cache_dir,
             native_intents::pick_native_model_folder,
             native_intents::pick_native_working_folder,
