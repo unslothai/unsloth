@@ -132,6 +132,8 @@ struct ActionItem {
     submenu: tauri::menu::Submenu<tauri::Wry>,
     /// muda cannot report the accelerator back.
     accelerator: Option<String>,
+    /// In the main window.
+    enabled: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -228,6 +230,7 @@ fn append_rows(
                     item,
                     submenu: submenu.clone(),
                     accelerator: (!accelerator.is_empty()).then(|| accelerator.to_string()),
+                    enabled: false,
                 });
             }
             Row::Separator => submenu.append(&PredefinedMenuItem::separator(app)?)?,
@@ -241,6 +244,32 @@ fn append_rows(
     Ok(())
 }
 
+/// These need shell commands, which chat windows cannot call.
+#[cfg(target_os = "macos")]
+fn main_only(action: &str) -> bool {
+    action.contains("settings") || ["check-for-updates", "log-out", "open-folder"].contains(&action)
+}
+
+/// Chat windows cannot report their actions, so all they could take are on while one is in front.
+#[cfg(target_os = "macos")]
+fn show_enabled(app: &tauri::AppHandle, actions: &[ActionItem]) {
+    let in_chat = crate::chat_windows::focused(app).is_some();
+    for entry in actions {
+        let _ = entry
+            .item
+            .set_enabled(entry.enabled || (in_chat && !main_only(entry.action)));
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn focus_changed(app: &tauri::AppHandle) {
+    if let Some(actions) = app.try_state::<AppMenuActions>() {
+        if let Ok(actions) = actions.0.lock() {
+            show_enabled(app, &actions);
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
     use tauri::Emitter;
@@ -248,6 +277,9 @@ pub fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
     let Some(action) = id.strip_prefix(ID_PREFIX) else {
         return;
     };
+    if let Some(window) = crate::chat_windows::focused(app).filter(|_| !main_only(action)) {
+        return crate::chat_windows::send(window.as_ref(), APP_MENU_ACTION_EVENT, &action);
+    }
     crate::show_main_window(app);
     if let Err(error) = app.emit_to("main", APP_MENU_ACTION_EVENT, action) {
         log::warn!("Could not send menu action {action}: {error}");
@@ -274,10 +306,9 @@ pub fn set_app_menu_actions(
                     }
                 }
             }
-            let _ = entry
-                .item
-                .set_enabled(enabled.iter().any(|name| name == entry.action));
+            entry.enabled = enabled.iter().any(|name| name == entry.action);
         }
+        show_enabled(&app, &actions);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, enabled, accelerators);

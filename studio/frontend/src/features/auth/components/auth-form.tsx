@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, inDesktopApp, isTauri } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/account-transition";
 import { sessionAccount, useLoginMode } from "../account-session";
@@ -108,7 +108,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
       // Server first: localStorage flags can be stale (e.g. tokens from a previous install).
       try {
         const result = await fetchAuthStatus();
-        const requiresChange = result.login_mode === "multi" || isTauri
+        const requiresChange = result.login_mode === "multi" || inDesktopApp
           ? hasAuthToken() && mustChangePassword()
           : result.requires_password_change;
         if (!canceled) {

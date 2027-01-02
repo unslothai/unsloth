@@ -1171,6 +1171,12 @@ export const ru = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "Параметры чата",
+    openIn: "Открыть в",
+    splitView: "Разделённый вид",
+    newWindow: "Новое окно",
+    finder: "Finder",
+    explorer: "Проводник",
+    files: "Файлы",
     copy: "Копировать",
     addScheduledTask: "Добавить запланированную задачу",
     compact: "Сжать беседу",

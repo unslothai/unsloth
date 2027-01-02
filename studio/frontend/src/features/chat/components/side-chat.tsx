@@ -5,6 +5,7 @@ import { Thread } from "@/components/assistant-ui/thread";
 import { ComposerModelPickerContext, useSideChatModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
+import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { chatKeyOfThread, currentEntry, onChatAdopted, reopenedFrom } from "@/features/browser/store";
 import {
   DropdownMenu,
@@ -15,7 +16,7 @@ import {
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useLocale, useT } from "@/i18n";
 import { timeAgo } from "../lib/time-ago";
-import { useAui, useAuiState } from "@assistant-ui/react";
+import { type ThreadRuntime, useAui, useAuiState } from "@assistant-ui/react";
 import {
   Clock01Icon,
   MessageCirclePlusIcon,
@@ -27,17 +28,21 @@ import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { repoWhileRunning, repoWithDates, sameRepo, sideChatHistory } from "../lib/side-chat";
+import { repoCopy, repoWhileRunning, repoWithDates, sameRepo, sideChatHistory } from "../lib/side-chat";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
 import { useSelectionQuotes } from "../quotes/selection-quotes-store";
 import {
   SideChatOriginContext,
+  endSplitView,
   followMainThread,
+  openSideBeside,
   setMainChat,
   takeSideChatQuotes,
+  threadOfChat,
   useSideChatInbox,
+  useSplitView,
 } from "../side-chat-return";
 import { forgetChatPermissions, shareLevelWithSideChat, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
@@ -56,6 +61,7 @@ import {
   restoreSideChatTab,
   saveSideChat,
   sideChatTitle,
+  tabSideChatCopy,
   tabSideChatTemporary,
   useSideChatHistory,
 } from "../stores/side-chat-history";
@@ -88,7 +94,45 @@ export function MainThreadBridge() {
   useEffect(() => {
     if (shown) followMainThread(chat, itemId, threadId ?? null);
   }, [shown, chat, itemId, threadId]);
+  const splitting = useSplitView((state) => state.chat);
+  const loaded = useAuiState(({ thread }) => !thread.isLoading && thread.messages.length > 0);
+  useEffect(() => {
+    if (!shown || !loaded || !splitting || !threadId) return;
+    if (threadOfChatKey(splitting) !== threadId || threadOfChat(chat) !== threadId) return;
+    endSplitView();
+    copyBeside(chat, aui.thread().export(), aui.thread().getState().isRunning);
+  }, [aui, shown, loaded, splitting, chat, threadId]);
   return null;
+}
+
+const sideChatSwitches = new Map<string, (session: SideChatSession) => boolean>();
+
+function copyBeside(chat: string, main: ReturnType<ThreadRuntime["export"]>, running: boolean): void {
+  const browser = useBrowserStore.getState();
+  openSideBeside();
+  const active = () => useBrowserStore.getState().activeTabId as string;
+  const before = tabSideChatCopy(active());
+  const head = (before?.repo as typeof main | undefined)?.headId;
+  if (before?.copyOf && before.copyOf === main.headId && head?.startsWith(`${before.id}-`)) return;
+  const id = newSideChatId();
+  const repo = repoCopy(main, id);
+  const session: SideChatSession = {
+    id,
+    chat,
+    title: threadTitle(repo.messages.map(({ message }) => message)),
+    updatedAt: Date.now(),
+    repo,
+    copyOf: running ? "" : (main.headId ?? ""),
+    ...(useChatRuntimeStore.getState().incognito ? { temporary: true } : {}),
+  };
+  saveSideChat(session);
+  const show = sideChatSwitches.get(active());
+  if (show?.(session)) return;
+  if (show) {
+    browser.duplicateTab(active());
+    browser.renameTab(active(), "");
+  }
+  bindSideChatTab(active(), id);
 }
 
 const useSideChatRunningStore = create<{
@@ -266,8 +310,16 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       if (tabTitle() !== before) save();
     });
     const leave = () => save(true);
+    sideChatSwitches.set(tabId, (session) => {
+      if (aui.thread().getState().isRunning) return false;
+      switchSideChat(tabId, aui.threadListItem().getState().remoteId, session, () =>
+        aui.thread().import(repoWithDates(session.repo)),
+      );
+      return true;
+    });
     window.addEventListener("pagehide", leave);
     return () => {
+      sideChatSwitches.delete(tabId);
       stop();
       stopTemporary();
       stopSharing();
@@ -534,17 +586,15 @@ function SideChatInstance({ tabId, chat, projectId, active, onPickerOpen }: { ta
   const slot = useSideChatSlots((state) => state.slots[tabId]);
   const chatRef = useRef(chat);
   chatRef.current = chat;
-  const readContext = useCallback(
-    () =>
-      useBrowserStore.getState().chat === chatRef.current
-        ? sideChatHistory(mainThreadMessages())
-        : [],
-    [],
-  );
+  // A copy holds these already: the model would read them twice.
   const readMessages = useCallback(
-    () => (useBrowserStore.getState().chat === chatRef.current ? mainThreadMessages() : []),
-    [],
+    () =>
+      useBrowserStore.getState().chat === chatRef.current && !tabSideChatCopy(tabId)
+        ? mainThreadMessages()
+        : [],
+    [tabId],
   );
+  const readContext = useCallback(() => sideChatHistory(readMessages()), [readMessages]);
   const origin = useCallback(() => chatRef.current, []);
   const side = useMemo(
     () => ({ context: readContext, messages: readMessages, chat: origin }),

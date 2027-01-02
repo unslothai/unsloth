@@ -1170,6 +1170,12 @@ export const hi = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "चैट विकल्प",
+    openIn: "इसमें खोलें",
+    splitView: "स्प्लिट व्यू",
+    newWindow: "नई विंडो",
+    finder: "Finder",
+    explorer: "फ़ाइल एक्सप्लोरर",
+    files: "फ़ाइलें",
     copy: "कॉपी करें",
     addScheduledTask: "शेड्यूल किया गया कार्य जोड़ें",
     compact: "बातचीत कॉम्पैक्ट करें",

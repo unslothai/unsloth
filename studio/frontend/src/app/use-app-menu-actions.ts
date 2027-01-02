@@ -4,7 +4,7 @@
 import { shouldUseCustomWindowTitlebar } from "@/components/tauri/window-titlebar";
 import { useKeyboardShortcutsStore } from "@/features/settings/stores/keyboard-shortcuts-store";
 import { isMacPlatform } from "@/features/settings/lib/keyboard-shortcuts";
-import { isTauri } from "@/lib/api-base";
+import { isChatWindow, isTauri } from "@/lib/api-base";
 import { useEffect, useMemo } from "react";
 import { type AppMenuAction, menuAccelerators, menuShortcutLabels } from "./app-menu-chords";
 import { runAppMenuAction, setAppMenuHandlers, useAppMenuState } from "./app-menu-state";
@@ -12,7 +12,8 @@ import { runAppMenuAction, setAppMenuHandlers, useAppMenuState } from "./app-men
 export type { AppMenuAction } from "./app-menu-chords";
 
 const hasNativeMenus = isTauri && isMacPlatform();
-export const hasAppMenus = hasNativeMenus || shouldUseCustomWindowTitlebar();
+export const hasAppMenus =
+  hasNativeMenus || shouldUseCustomWindowTitlebar() || (isChatWindow && isMacPlatform());
 
 // Serialized, so the unmount disable never lands before the sync it follows.
 let syncQueue: Promise<unknown> = Promise.resolve();
@@ -61,6 +62,14 @@ export function useAppMenuActions(
       if (hasNativeMenus) sync([]);
       else useAppMenuState.setState({ enabled: [] });
     };
+  }, []);
+
+  // How a focused chat window gets its actions from the macOS menu bar.
+  useEffect(() => {
+    if (!isChatWindow) return;
+    const run = (event: Event) => void runAppMenuAction((event as CustomEvent<AppMenuAction>).detail);
+    window.addEventListener("app-menu-action", run);
+    return () => window.removeEventListener("app-menu-action", run);
   }, []);
 
   useEffect(() => {

@@ -62,6 +62,10 @@ pub(crate) fn announce<R: Runtime>(app: &AppHandle<R>, path: &Path, count: usize
     }
 }
 
+pub(crate) fn announce_in(webview: &tauri::Webview, path: &Path) {
+    crate::chat_windows::send(webview, SAVED_EVENT, &describe(String::new(), path, 1));
+}
+
 #[tauri::command]
 pub fn saved_file_reveal(
     webview: tauri::Webview,

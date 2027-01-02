@@ -1266,6 +1266,12 @@ export const id = {
   },
   chatMenu: {
     more: "Opsi chat",
+    openIn: "Buka di",
+    splitView: "Tampilan terpisah",
+    newWindow: "Jendela baru",
+    finder: "Finder",
+    explorer: "File Explorer",
+    files: "File",
     copy: "Salin",
     addScheduledTask: "Tambahkan tugas terjadwal",
     compact: "Padatkan percakapan",

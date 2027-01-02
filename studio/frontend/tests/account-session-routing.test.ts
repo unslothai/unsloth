@@ -57,7 +57,7 @@ for (const [desktop, loginMode, change, expected] of [
     const session = loadWithStubs<typeof Session>(
       new URL("../src/features/auth/session.ts", import.meta.url),
       {
-        "@/lib/api-base": { isTauri: desktop },
+        "@/lib/api-base": { isTauri: desktop, inDesktopApp: desktop },
         "@/lib/account-transition": {
           installAccountTransitionListener: () => {
             listening++;
@@ -104,7 +104,7 @@ for (const [desktop, loginMode, token, change, expected] of [
     const session = loadWithStubs<typeof Session>(
       new URL("../src/features/auth/session.ts", import.meta.url),
       {
-        "@/lib/api-base": { isTauri: desktop },
+        "@/lib/api-base": { isTauri: desktop, inDesktopApp: desktop },
         "@/lib/account-transition": { installAccountTransitionListener: () => {} },
         "./login-client": { getLoginMode: () => loginMode },
         "./session-events": {},

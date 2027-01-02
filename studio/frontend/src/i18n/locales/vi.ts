@@ -1266,6 +1266,12 @@ export const vi = {
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",
+    openIn: "Mở trong",
+    splitView: "Chế độ xem chia đôi",
+    newWindow: "Cửa sổ mới",
+    finder: "Finder",
+    explorer: "File Explorer",
+    files: "Tệp",
     copy: "Sao chép",
     addScheduledTask: "Thêm tác vụ đã lên lịch",
     compact: "Thu gọn cuộc trò chuyện",

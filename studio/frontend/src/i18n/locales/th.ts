@@ -1219,6 +1219,12 @@ export const th = {
   },
   chatMenu: {
     more: "ตัวเลือกแชท",
+    openIn: "เปิดใน",
+    splitView: "มุมมองแบบแยก",
+    newWindow: "หน้าต่างใหม่",
+    finder: "Finder",
+    explorer: "File Explorer",
+    files: "ไฟล์",
     copy: "คัดลอก",
     addScheduledTask: "เพิ่มงานตามกำหนดเวลา",
     compact: "ย่อการสนทนา",

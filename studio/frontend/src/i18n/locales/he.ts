@@ -1206,6 +1206,12 @@ export const he = {
   },
   chatMenu: {
     more: "אפשרויות צ'אט",
+    openIn: "פתיחה ב",
+    splitView: "תצוגה מפוצלת",
+    newWindow: "חלון חדש",
+    finder: "Finder",
+    explorer: "סייר הקבצים",
+    files: "קבצים",
     copy: "העתקה",
     addScheduledTask: "הוספת משימה מתוזמנת",
     compact: "כווץ שיחה",

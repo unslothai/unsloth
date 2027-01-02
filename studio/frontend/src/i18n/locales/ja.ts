@@ -1170,6 +1170,12 @@ export const ja = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "チャットのオプション",
+    openIn: "次で開く",
+    splitView: "分割表示",
+    newWindow: "新しいウィンドウ",
+    finder: "Finder",
+    explorer: "エクスプローラー",
+    files: "ファイル",
     copy: "コピー",
     addScheduledTask: "スケジュールタスクを追加",
     compact: "会話を圧縮",

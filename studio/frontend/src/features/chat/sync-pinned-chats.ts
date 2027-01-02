@@ -3,7 +3,7 @@
 
 import { toast } from "sonner";
 import { AUTH_SESSION_MARK_KEY, hasAuthToken } from "@/features/auth";
-import { getApiBase, isTauri } from "@/lib/api-base";
+import { getApiBase, inDesktopApp } from "@/lib/api-base";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { createChatPinsApi } from "./api/chat-pins-api";
 import {
@@ -24,7 +24,7 @@ import { onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
 
 function scope(): string {
   // Desktop's backend port varies per launch.
-  const server = isTauri
+  const server = inDesktopApp
     ? window.location.origin
     : getApiBase() || window.location.origin;
   let mark = localStorage.getItem(AUTH_SESSION_MARK_KEY);

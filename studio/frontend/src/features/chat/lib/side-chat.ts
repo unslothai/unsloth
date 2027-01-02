@@ -286,6 +286,19 @@ export function repoWhileRunning<T>(given: T, partial = false): T {
   } as T;
 }
 
+export function repoCopy<T>(given: T, id: string): T {
+  const repo = repoWhileRunning(given, true) as Repo;
+  const ids = new Map(repo.messages.map(({ message }, index) => [message.id, `${id}-${index}`]));
+  const renamed = (old: string | null | undefined) => (old ? (ids.get(old) ?? null) : null);
+  return {
+    headId: renamed(repo.headId),
+    messages: repo.messages.map(({ parentId, message }) => ({
+      parentId: renamed(parentId),
+      message: { ...message, id: renamed(message.id as string) },
+    })),
+  } as T;
+}
+
 /** The thread replaces a changed message, never edits it, so the same objects mean nothing to save. */
 export function sameRepo(repo: unknown, before: unknown): boolean {
   const now = repo as Repo;

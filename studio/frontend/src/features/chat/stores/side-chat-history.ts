@@ -21,6 +21,8 @@ export type SideChatSession = {
   repo?: unknown;
   fileSessions?: string[];
   temporary?: boolean;
+  /** The last main chat message this was copied up to, or "" if that was still being written. */
+  copyOf?: string;
 };
 
 type State = {
@@ -490,7 +492,11 @@ export function tabSideChatTemporary(tabId: string): boolean {
 export function saveSideChat(given: SideChatSession): void {
   useSideChatHistory.setState((state) => {
     const before = state.sessions.find((entry) => entry.id === given.id);
-    const session = before?.temporary ? { ...given, temporary: true } : given;
+    const session = {
+      ...(before?.copyOf === undefined ? {} : { copyOf: before.copyOf }),
+      ...given,
+      ...(before?.temporary ? { temporary: true } : {}),
+    };
     const others = state.sessions.filter((entry) => entry.id !== session.id);
     const sessions = [session, ...others];
     const perChat = new Map<string, number>();
@@ -521,6 +527,11 @@ export function clearSideChatMessages(tabId: string, clear: () => void): void {
     throw error;
   }
   deleteSideChat(id);
+}
+
+export function tabSideChatCopy(tabId: string): SideChatSession | undefined {
+  const { open, sessions } = useSideChatHistory.getState();
+  return sessions.find(({ id, copyOf }) => id === open[tabId] && copyOf !== undefined);
 }
 
 const lastShown = new Map<string, string>();

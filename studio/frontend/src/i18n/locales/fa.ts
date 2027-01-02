@@ -1262,6 +1262,12 @@ export const fa = {
   },
   chatMenu: {
     more: "گزینه‌های گفتگو",
+    openIn: "باز کردن در",
+    splitView: "نمای دوبخشی",
+    newWindow: "پنجرهٔ جدید",
+    finder: "Finder",
+    explorer: "کاوشگر فایل",
+    files: "فایل‌ها",
     copy: "کپی",
     addScheduledTask: "افزودن کار زمان‌بندی‌شده",
     compact: "فشرده‌سازی گفتگو",

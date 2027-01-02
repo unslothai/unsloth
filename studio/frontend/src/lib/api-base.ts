@@ -11,9 +11,19 @@ function detectTauri(): boolean {
   )
 }
 
-const isTauri = detectTauri()
+/** A desktop window with no shell commands to call (chat_windows.rs). */
+function detectChatWindow(): boolean {
+  if (typeof window === 'undefined') return false
+  const shell = (window as { __TAURI_INTERNALS__?: { metadata?: { currentWebview?: { label?: string } } } })
+    .__TAURI_INTERNALS__
+  return /^chat-\d+$/.test(shell?.metadata?.currentWebview?.label ?? '')
+}
 
-if (isTauri) {
+const inDesktopApp = detectTauri()
+const isChatWindow = detectChatWindow()
+const isTauri = inDesktopApp && !isChatWindow
+
+if (inDesktopApp) {
   apiBase = 'http://127.0.0.1:0'
 }
 
@@ -25,8 +35,26 @@ export function resetApiBase() {
   apiBase = initialApiBase
 }
 
+const PORT_KEY = 'unsloth_desktop_port'
+
 export function setApiBase(port: number) {
   apiBase = `http://127.0.0.1:${port}`
+  if (!isTauri) return
+  try {
+    localStorage.setItem(PORT_KEY, String(port))
+  } catch {
+  }
+}
+
+if (isChatWindow) {
+  const follow = () => {
+    const port = Number(localStorage.getItem(PORT_KEY))
+    if (port > 0) setApiBase(port)
+  }
+  follow()
+  window.addEventListener('storage', ({ key }) => {
+    if (key === PORT_KEY) follow()
+  })
 }
 
 export function getApiBase(): string {
@@ -116,4 +144,4 @@ export function isBackendRouteUrl(url: string): boolean {
   }
 }
 
-export { isTauri }
+export { inDesktopApp, isChatWindow, isTauri }

@@ -5268,6 +5268,12 @@ export const it = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "Opzioni chat",
+    openIn: "Apri in",
+    splitView: "Vista divisa",
+    newWindow: "Nuova finestra",
+    finder: "Finder",
+    explorer: "Esplora file",
+    files: "File",
     copy: "Copia",
     addScheduledTask: "Aggiungi attività pianificata",
     compact: "Compatta conversazione",

@@ -42,6 +42,8 @@ import {
 } from "@/features/chat/utils/open-folder-as-project";
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-store";
+import { isChatWindow } from "@/lib/api-base";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
@@ -607,8 +609,11 @@ function RootLayout() {
 
   const settingsDialogOpen = useSettingsDialogStore((s) => s.open);
   const usageDialogOpen = useUsageDialogStore((s) => s.open);
+  const windowTitle = useActiveChatMenuStore((s) =>
+    isChatWindow && isChatRoute ? s.menu?.item.title : undefined,
+  );
   const documentTitle =
-    settingsDialogOpen && !isAuthFlowRoute ? t("settings.title") : matchedTitle;
+    settingsDialogOpen && !isAuthFlowRoute ? t("settings.title") : windowTitle || matchedTitle;
 
   useLayoutEffect(() => {
     document.title = documentTitle

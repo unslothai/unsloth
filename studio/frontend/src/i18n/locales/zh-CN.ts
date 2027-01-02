@@ -1169,6 +1169,12 @@ export const zhCN = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "聊天选项",
+    openIn: "打开方式",
+    splitView: "拆分视图",
+    newWindow: "新窗口",
+    finder: "访达",
+    explorer: "文件资源管理器",
+    files: "文件",
     copy: "复制",
     addScheduledTask: "添加定时任务",
     compact: "压缩对话",

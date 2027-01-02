@@ -51,6 +51,31 @@ export function sendToMainChat(origin: string, text: string): boolean {
 
 export const useSideChatInbox = create<{ byTab: Record<string, string[]> }>(() => ({ byTab: {} }));
 
+export const useSplitView = create<{ chat: string | null }>(() => ({ chat: null }));
+
+let giveUp: ReturnType<typeof setTimeout> | undefined;
+
+export function endSplitView(): void {
+  clearTimeout(giveUp);
+  useSplitView.setState({ chat: null });
+}
+
+export function openSideBeside(): void {
+  const browser = useBrowserStore.getState();
+  browser.openSurface({ surface: "side" });
+  browser.setFullView(false);
+  browser.setFloating(false);
+}
+
+export function openSplitView(chat: string): void {
+  endSplitView();
+  useSplitView.setState({ chat });
+  giveUp = setTimeout(() => {
+    endSplitView();
+    if (useBrowserStore.getState().chat === chat) openSideBeside();
+  }, 10_000);
+}
+
 export function askInSideChat(text: string): void {
   useBrowserStore.getState().openSurface({ surface: "side" });
   // A chat can have several side chats, and each reads its own tab.

@@ -1273,6 +1273,12 @@ export const es419 = {
   },
   chatMenu: {
     more: "Opciones del chat",
+    openIn: "Abrir en",
+    splitView: "Vista dividida",
+    newWindow: "Nueva ventana",
+    finder: "Finder",
+    explorer: "Explorador de archivos",
+    files: "Archivos",
     copy: "Copiar",
     addScheduledTask: "Agregar tarea programada",
     compact: "Compactar conversación",

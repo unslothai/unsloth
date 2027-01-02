@@ -1169,6 +1169,12 @@ export const ko = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "채팅 옵션",
+    openIn: "다음에서 열기",
+    splitView: "분할 보기",
+    newWindow: "새 창",
+    finder: "Finder",
+    explorer: "파일 탐색기",
+    files: "파일",
     copy: "복사",
     addScheduledTask: "예약 작업 추가",
     compact: "대화 압축",
