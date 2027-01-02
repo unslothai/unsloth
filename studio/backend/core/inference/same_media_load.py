@@ -75,6 +75,18 @@ def _model_files(request: Any, family: Any) -> dict[str, Optional[tuple]]:
         from core.inference.diffusion_families import canonical_base, mirror_repo
         official = canonical_base(request.model_path)
         names = [official, mirror_repo(official), *names]
+    elif family is None:
+        root = Path(request.model_path).expanduser()
+        folder, picked = (
+            (root.parent, root.name) if root.is_file() else (root, request.gguf_filename)
+        )
+        if picked and folder.is_dir():
+            from .diffusion_families import IDEOGRAM4_FAMILY_NAME, detect_family_for_pick
+            image = detect_family_for_pick(
+                str(folder), picked, getattr(request, "family_override", None)
+            )
+            if getattr(image, "name", None) == IDEOGRAM4_FAMILY_NAME:
+                family = image
     more = () if family is None else (family,)
     found: dict[str, Optional[tuple]] = {}
     for name in filter(None, names):
@@ -122,6 +134,15 @@ def _video_companions(family: Any, picked: str) -> tuple[str, ...]:
 def _companion_paths(
     reference: str, filename: Optional[str], family: Any, picked: str
 ) -> list[Path]:
+    if getattr(family, "name", None) == "ideogram-4":
+        from .diffusion_families import resolve_local_gguf_child
+        from .diffusion_ideogram4 import unconditional_path_for
+
+        root = Path(reference).expanduser()
+        folder = root if root.is_dir() else root.parent
+        second = unconditional_path_for(resolve_local_gguf_child(folder, picked), root_dir = folder)
+        return [Path(second)] if second else []
+
     from .video_release_files import companion_folder, local_partner
 
     if getattr(family, "is_moe", False):
