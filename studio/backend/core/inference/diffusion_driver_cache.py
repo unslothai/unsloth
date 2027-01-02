@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -24,6 +25,14 @@ def _cache_root() -> str:
     return (os.environ.get("CUDA_CACHE_PATH") or "").strip()
 
 
+def _driver_cuda() -> int:
+    """13040 = CUDA 13.4. PyTorch itself has no question for it any more."""
+    from .diffusion_probe_cache import _driver_identity
+
+    found = re.match(r"cuda(\d+)", _driver_identity(False) or "")
+    return int(found.group(1)) if found else 0
+
+
 def needed(index: int) -> bool:
     if (os.environ.get(ENV) or "").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -33,10 +42,7 @@ def needed(index: int) -> bool:
 
     if is_rocm_torch(torch) or not torch.cuda.is_available() or torch.version.cuda != "13.0":
         return False
-    return (
-        int(torch._C._cuda_getDriverVersion()) >= _MIN_DRIVER_CUDA
-        and torch.cuda.get_device_capability(index)[0] == 12
-    )
+    return _driver_cuda() >= _MIN_DRIVER_CUDA and torch.cuda.get_device_capability(index)[0] == 12
 
 
 def _marker(index: int) -> Optional[str]:
@@ -65,7 +71,9 @@ def build_beside_download(
     try:
         if not prebuild.enabled() or not needed(index):
             return None
-    except Exception:  # noqa: BLE001 - a prebuild, never a failed load
+    except Exception as exc:  # noqa: BLE001 - a prebuild, never a failed load
+        if logger is not None:
+            logger.info("diffusion.driver_cache: skipped (%r)", exc)
         return None
     stop = threading.Event()
 

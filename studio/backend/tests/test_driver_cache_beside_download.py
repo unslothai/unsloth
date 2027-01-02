@@ -41,8 +41,7 @@ def card(monkeypatch, tmp_path):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (12, 0))
     monkeypatch.setattr(torch.version, "cuda", "13.0")
-    monkeypatch.setattr(torch._C, "_cuda_getDriverVersion", lambda: 13040, raising = False)
-    driver = ["615.71.09"]
+    driver = ["cuda13040:nvrm615.71.09"]
     monkeypatch.setattr(diffusion_probe_cache, "_driver_identity", lambda rocm: driver[0])
     jobs, child, started = [], _Child(), threading.Event()
 
@@ -90,7 +89,7 @@ def test_a_finished_build_is_not_repeated_until_the_driver_changes(card):
     cache.build_beside_download(0, lambda: True)
     _settled()
     assert card.jobs == []
-    card.driver[0] = "620.85.02"
+    card.driver[0] = "cuda13050:nvrm620.85.02"
     cache.build_beside_download(0, lambda: True)
     assert card.started.wait(10)
 
@@ -114,7 +113,7 @@ def test_the_child_leaves_the_card(card, ends):
 )
 def test_other_cards_drivers_and_builds_need_nothing(card, monkeypatch, change):
     if change == "older driver":
-        monkeypatch.setattr(torch._C, "_cuda_getDriverVersion", lambda: 13020, raising = False)
+        card.driver[0] = "cuda13020:nvrm595.112.07"
     elif change == "older card":
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
     elif change == "another build":
