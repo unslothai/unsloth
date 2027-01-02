@@ -218,7 +218,7 @@ test("a chat row forks from its own menu", async () => {
   );
   assert.match(
     APP_SIDEBAR,
-    /t\("shell\.selection\.markUnread"\)\}\n\s*<\/span>\n\s*<\/P\.Item>\n\s*\{\/\*[^]*?\*\/\}\n\s*<P\.Separator \/>\n\s*<P\.Sub>[^]*?\{t\("chatMenu\.openIn"\)\}/,
+    /t\("shell\.selection\.markUnread"\)\}\n\s*<\/span>\n\s*<\/P\.Item>\n\s*\{\/\*[^]*?\*\/\}\n\s*<P\.Separator \/>\n\s*\{\/\* Projects and sections in one place[^]*?\{renderSleepSubmenu\(P, \[item\]\)\}\n\s*<P\.Sub>[^]*?\{t\("chatMenu\.openIn"\)\}/,
   );
   assert.match(
     APP_SIDEBAR,

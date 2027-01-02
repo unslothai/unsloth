@@ -5650,29 +5650,8 @@ export function AppSidebar() {
                   : t("shell.selection.markUnread")}
               </span>
             </P.Item>
-            {/* Above: edits the row. Below: opens, copies or moves the chat. */}
+            {/* Above: edits the row. Below: moves, opens or copies the chat. */}
             <P.Separator />
-            <P.Sub>
-              <P.SubTrigger>
-                <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.75} className="size-icon" />
-                <span>{t("chatMenu.openIn")}</span>
-              </P.SubTrigger>
-              <P.SubContent
-                {...sidebarSubmenuOffsets}
-                className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-48"
-              >
-                <LazyImportBoundary fallback={null}>
-                  <Suspense fallback={null}>
-                    <OpenInItems
-                      item={item}
-                      show={() => openChatItem(item)}
-                      separator={<P.Separator />}
-                      Item={P.Item as ComponentProps<typeof OpenInItems>["Item"]}
-                    />
-                  </Suspense>
-                </LazyImportBoundary>
-              </P.SubContent>
-            </P.Sub>
             {/* Projects and sections in one place: both are where the chat is kept. */}
             <P.Sub>
               <P.SubTrigger>
@@ -5729,6 +5708,27 @@ export function AppSidebar() {
               </P.SubContent>
             </P.Sub>
             {renderSleepSubmenu(P, [item])}
+            <P.Sub>
+              <P.SubTrigger>
+                <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.75} className="size-icon" />
+                <span>{t("chatMenu.openIn")}</span>
+              </P.SubTrigger>
+              <P.SubContent
+                {...sidebarSubmenuOffsets}
+                className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-48"
+              >
+                <LazyImportBoundary fallback={null}>
+                  <Suspense fallback={null}>
+                    <OpenInItems
+                      item={item}
+                      show={() => openChatItem(item)}
+                      separator={<P.Separator />}
+                      Item={P.Item as ComponentProps<typeof OpenInItems>["Item"]}
+                    />
+                  </Suspense>
+                </LazyImportBoundary>
+              </P.SubContent>
+            </P.Sub>
             <P.Item
               disabled={!canForkChatRow(item) || isGenerating || forkInFlight}
               title="Copy this chat into a new one, from its last message"
