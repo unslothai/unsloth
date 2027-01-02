@@ -41,6 +41,7 @@ import {
 import {
   type GraphEdge,
   type GraphRow,
+  ageStep,
   commitGraph,
   shortDate,
 } from "../lib/commit-graph";
@@ -211,6 +212,8 @@ const CommitRow = memo(function CommitRow({
   graph: GraphRow | undefined;
   lanes: number;
   github: string | null;
+  /** Only draws the row again once its date reads differently. */
+  age: number;
   onPick: (commit: GitCommit) => void;
   onUndo?: (commit: GitCommit) => void;
 }) {
@@ -509,6 +512,7 @@ export function GitHistory({
               graph={searched ? undefined : rows[index]}
               lanes={Math.min(lanes, MAX_LANES)}
               github={log.github}
+              age={ageStep(commit.date * 1000)}
               onPick={onPick}
               onUndo={
                 state?.last?.undoable &&

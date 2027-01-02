@@ -147,6 +147,7 @@ test("a change with no lines to show is still listed", () => {
   const [file] = stillChanged(withNetChanges(files, [{ path: "a.bin", status: "modified", added: 0, removed: 0, diff: null, truncated: false }]));
   assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["a.bin", null, 0]);
 });
+
 test("files whose comparison did not change stay the same objects, so their rows are not drawn again", () => {
   const files = () => editsByFile(found, "project-p1");
   const messages = [{ id: "u1", role: "user", content: [] }, { id: "a1", role: "assistant", content: [call(edit("a.py", "a", "b")), call(edit("b.py", "a", "b"))] }];
