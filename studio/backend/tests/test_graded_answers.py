@@ -362,18 +362,26 @@ def test_a_stream_is_only_looked_at_when_it_has_a_grade():
 def test_each_file_of_a_run_finds_its_own_reference(load):
     rows, plain = _attempts(), [{"question": "What is 2 + 2?", "answer": "4"}] * 2
     unkeyed = [{k: v for k, v in row.items() if k != "ground_truth"} for row in rows[:4]]
-    renamed = _attempts(key = "expected_answer")[1:3]
+    renamed = _attempts(key = "expected_answer")
     keys = [row["ground_truth"] for row in rows]
     for train, evals, want in (
         (rows, plain, (keys, ["4", "4"])),
         (plain, rows, (["4", "4"], keys)),
-        (rows, unkeyed, (keys, ["It is 1."])),
-        (rows, renamed, (keys, ["1", "1"])),
+        (rows, unkeyed, (keys, [row["answer"] for row in unkeyed])),
+        (rows, renamed, (keys, keys)),
         (rows, [{**row, "ground_truth": None} for row in plain], (keys, ["4", "4"])),
         (rows, [{**row, "ground_truth": "5"} for row in plain], (keys, ["5", "5"])),
     ):
         data, held, _ = load(train, evals, kind = "jsonl", grpo = GRPO)
         assert (list(data["answer"]), list(held["answer"])) == want
+
+
+@pytest.mark.parametrize("grpo", [GRPO, None], ids = ["grpo", "sft"])
+def test_the_training_file_does_not_decide_what_the_evaluation_file_grades(load, grpo):
+    replies = [{**_RIGHT, "response": str(i), "is_correct": i == 2} for i in range(8)]
+    _, held, warnings = load(_attempts(), replies, grpo = grpo)
+    assert list(held["answer"]) == ["2"] * 8
+    assert not any("evaluation" in text for text in warnings)
 
 
 @pytest.mark.parametrize("options", [{}, {"dataset_streaming": True}], ids = ["file", "stream"])
