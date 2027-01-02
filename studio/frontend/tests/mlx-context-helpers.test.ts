@@ -204,9 +204,10 @@ test("only MLX keeps its request as a pin after a load", () => {
 });
 
 test("a preset records a window only where replaying it needs one", () => {
-  assert.equal(capturedContextLength({ isGguf: true, controlPin: null, loadedContextLength: 32768 }), 32768);
-  assert.equal(capturedContextLength({ isGguf: false, controlPin: null, loadedContextLength: 32768 }), null);
-  assert.equal(capturedContextLength({ isGguf: false, controlPin: 8192, loadedContextLength: 32768 }), 8192);
+  // Auto stays Auto: its number fits one model and the memory free that day.
+  assert.equal(capturedContextLength({ fixedLayers: false, controlPin: null, loadedContextLength: 32768 }), null);
+  assert.equal(capturedContextLength({ fixedLayers: false, controlPin: 8192, loadedContextLength: 32768 }), 8192);
+  assert.equal(capturedContextLength({ fixedLayers: true, controlPin: null, loadedContextLength: 32768 }), 32768);
 });
 
 test("the reported window outranks the request it answered", () => {
