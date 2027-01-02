@@ -185,7 +185,7 @@ def _set_used_memory(device: dict[str, Any], used_bytes: Optional[int]) -> None:
     total = device.get("memory_total_gb") or device.get("vram_total_gb")
     if not total:
         return
-    # The picker's fit reads the free figure: keep the one it had, which /api/system would take from the new use.
+    # Keep the free figure the picker's fit reads: don't re-derive it from the new use.
     if device.get("vram_free_gb") is None and device.get("vram_used_gb") is not None:
         device["vram_free_gb"] = round(total - device["vram_used_gb"], 2)
     if used_bytes is None:
