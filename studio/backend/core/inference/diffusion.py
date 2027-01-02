@@ -602,6 +602,7 @@ from .diffusion_precision import (
     te_bf16_auto_fits,
     te_quant_is_auto,
     te_quant_needs_resident_weights,
+    fp8_te_on_request,
     te_quant_supported,
     te_quant_unsupported_reason,
     torchao_quantize_importable,
@@ -8379,7 +8380,9 @@ class DiffusionBackend:
                     )
                 )
         # Before the card check, so a missing encoder file is reported before a card reason.
-        refusal = te_family_refusal(fam, te_mode, model_kind = model_kind, base = base_repo)
+        refusal = te_family_refusal(
+            fam, te_mode, model_kind = model_kind, base = base_repo, target = target
+        )
         if refusal is not None:
             raise RuntimeError(
                 precision_refusal_message(
@@ -8411,7 +8414,11 @@ class DiffusionBackend:
                 "torchao is not importable on this install, and these encoder modes are torchao "
                 "quantisations"
             )
-        elif te_effective is not None and not te_quant_supported(target, te_effective):
+        elif (
+            te_effective is not None
+            and not te_quant_supported(target, te_effective)
+            and not fp8_te_on_request(target, te_mode)
+        ):
             te_reason = te_quant_unsupported_reason(te_effective)
             if normalize_te_quant(te_mode) == "int8":
                 from .diffusion_te_prequant import explicit_int8_unavailable_reason
