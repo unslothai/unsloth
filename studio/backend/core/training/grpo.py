@@ -2010,23 +2010,28 @@ def find_choices(dataset, answer_col: str, prompt_columns: tuple[str, ...]):
             yield options, kind
 
 
+def _shows_inline(prompt: str, label: str, text: str) -> bool:
+    """ "What color? A. red B. blue" on one line; Chinese and Japanese put no space around "A、红"."""
+    label = rf"{_re.escape(label)}[.):\]、．。：）]+"
+    text = _re.sub(rf"(?i)^[(\[（]?{label}(?!\d)\s*", "", text)
+    word = "[A-Za-z0-9_]"
+    end = rf"(?!(?<={word}){word})"
+    return bool(_re.search(rf"(?i)(?<!{word}){label}\s*{_re.escape(text)}{end}", prompt))
+
+
 def show_named_choice(prompt: str, row, columns, kind: Optional[str], answer: str) -> str:
     """Adds the options when the answer is only the letter or number of one; without a kind, a letter counts."""
     options = _options_cell(row, columns)
     labels, texts = _choices(options)
-    name = _normalize_text(extract_answer(answer), False)
+    name = _normalize_text(extract_answer(answer), False).strip("()")
     kind = kind or ("own" if labels else "letter")
     names = _option_names(kind, labels, texts) or ()
-    if kind == "text" or name.strip("()") not in (label.casefold() for label in names):
+    if kind == "text" or name not in (label.casefold() for label in names):
         return prompt
     # Options "A", "B", ... stand in the picture.
-    if name.isalpha() and name in (_normalize_text(text, False) for text in texts):
+    if name.isalpha() and name in (_normalize_text(text, False).strip("()") for text in texts):
         return prompt
-    # "What color? A. red B. blue" on one line.
-    if all(
-        _re.search(rf"(?<!\w){_re.escape(label)}[.):]\s*{_re.escape(text)}(?!\w)", prompt)
-        for label, text in zip(names, texts)
-    ):
+    if all(_shows_inline(prompt, label, text) for label, text in zip(names, texts)):
         return prompt
     return _with_choices(prompt, options, kind)
 
@@ -2112,7 +2117,11 @@ def build_prompt_dataset(
         and (pair == _ALPACA_PROMPT or isinstance((first_row or {}).get(prompt_col), str))
     ):
         prompt_columns = pair if pair == _ALPACA_PROMPT else (prompt_col,)
-        found = (c for c in find_choices(dataset, answer_col, prompt_columns) if c[1])
+        found = (
+            (names, kind)
+            for names, kind in find_choices(dataset, answer_col, prompt_columns)
+            if kind and (names == options or names[0] in _CHOICE_COLUMNS)
+        )
         names, kind = next(found, ((), None))
         if names:
             if names == options:

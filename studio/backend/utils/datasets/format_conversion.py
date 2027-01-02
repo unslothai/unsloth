@@ -905,6 +905,11 @@ def _shows_choices(dataset, question_column, text_column, as_label):
     """(question, row, answer) -> question, with the row's options when the answer is only the name of one."""
     from core.training.grpo import find_choices, show_named_choice
 
+    features = getattr(dataset, "features", None) or {}
+    # Reading the answers must not open the pictures of picture options.
+    dataset = dataset.select_columns(
+        [name for name in dataset.column_names if "Image(" not in repr(features.get(name))]
+    )
     # A label's names are in the answer text, not in the numbers of its column.
     found = [
         (columns, None if as_label else kind)
@@ -1030,7 +1035,10 @@ def convert_to_vlm_format(
             if not isinstance(current_instruction, str) or not current_instruction.strip():
                 current_instruction = empty_question_instruction(instruction_column, text_column)
             else:
-                current_instruction = show_choices(current_instruction, sample, text_data)
+                shown = show_choices(current_instruction, sample, text_data)
+                # Options that are only "<image>" must not ask for more pictures than the row has.
+                if shown.count("<image>") in (current_instruction.count("<image>"), len(images)):
+                    current_instruction = shown
                 if (
                     instruction_column == "question"
                     and sample.get("question_type") == "multi_choice"
@@ -1694,7 +1702,7 @@ def convert_video_to_vlm_format(
         else "Describe this video."
     )
     show_choices = None
-    if question_column and hasattr(dataset, "select_columns"):
+    if question_column and getattr(dataset, "column_names", None):
         show_choices = _shows_choices(dataset, question_column, text_column, as_label)
     converted = []
     for row in dataset:
