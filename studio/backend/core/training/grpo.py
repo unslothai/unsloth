@@ -1818,8 +1818,9 @@ def _changes_answers(dataset, column: str, asked: str, answers: list[str]) -> bo
     for batch in dataset.select_columns(list({column, asked, *answers})).iter(100):
         given = zip(*(batch[name] for name in answers))
         for text, question, answer in zip(batch[column], batch[asked], given):
-            texts = questions.setdefault(str(question).strip(), {})
-            texts.setdefault(str(text or "").strip(), []).append(str(answer))
+            # Hashes, since 10,000 long answers would fill the memory.
+            texts = questions.setdefault(hash(str(question).strip()), {})
+            texts.setdefault(str(text or "").strip(), []).append(hash(str(answer)))
             seen += 1
         if seen >= 10_000:
             break
@@ -1827,26 +1828,29 @@ def _changes_answers(dataset, column: str, asked: str, answers: list[str]) -> bo
     for texts in questions.values():
         found = [set(given) for given in texts.values()]
         kinds, each = len(set().union(*found)), sum(map(len, found))
-        # Either no answer comes back beside another text, or every text has just one.
-        if len(found) > 1 and kinds > 1 and each in (kinds, len(found)):
+        # Every text has just one answer, or a few that never come back beside another text. Many say
+        # nothing: after "Summarize" each row has its own, whatever its topic.
+        if len(found) > 1 and kinds > 1 and (each == len(found) or each == kinds <= 10):
             changed += sum(map(len, texts.values()))
     return 2 * changed > seen
 
 
-def _holds_texts(dataset, column: str, asked: str, answers: list[str]) -> bool:
-    """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
-    topics, rows, seen = set(), 0, 0
+def _holds_texts(dataset, column: str) -> Optional[bool]:
+    """Whether a column is for reading, not for topics such as "family" that come back (False) or ids and
+    links (None)."""
+    topics, rows, ids, seen = set(), 0, 0, 0
     streams = not hasattr(dataset, "__len__")
     for batch in dataset.select_columns([column]).iter(100):
         # Blank rows can lead a file; only a stream pays to read past them.
         seen += len(batch[column]) if streams else sum(map(bool, batch[column]))
         for cell in batch[column]:
             if cell is not None and not isinstance(cell, str):
-                return False
+                return None
             cell = (cell or "").strip()
             words = cell.split()
             if len(words) < 2 and cell.isascii() and not cell.endswith((".", "!", "?")):
                 if not cell.isalpha():
+                    ids += bool(cell)
                     continue
             elif (
                 len(words) > 3 or len(cell) > 40 or _re.search(r"[.!?:;,\u3002\uff01\uff1f]", cell)
@@ -1858,7 +1862,7 @@ def _holds_texts(dataset, column: str, asked: str, answers: list[str]) -> bool:
             break
     if 2 * len(topics) > rows:
         return True
-    return bool(topics and answers) and _changes_answers(dataset, column, asked, answers)
+    return False if rows > ids else None
 
 
 def reading_column(
@@ -1873,15 +1877,21 @@ def reading_column(
     context = by_name.get("context")
     if context is not None and context in used:
         return None
-    if context is not None and _holds_texts(dataset, context, asked, answers):
-        return context
     names = {name for name in by_name if by_name[name] not in used and name != "context"}
     found = [by_name[name] for name in ("passage", "article") if name in names]
     if not any(c in by_name for c in _OPTION_CONTEXTS if c not in ("context", "paragraph")):
         found = [by_name[name] for name in ("paragraph", "document") if name in names][:1]
-    if len(found) == 1 and _holds_texts(dataset, found[0], asked, answers):
-        return found[0]
-    return None
+    topics = []
+    for name in ([] if context is None else [context]) + (found if len(found) == 1 else []):
+        holds = _holds_texts(dataset, name)
+        if holds:
+            return name
+        if holds is False:
+            topics.append(name)
+    # A real text, also one of two, explains the answers better than a topic.
+    if not answers or len(found) > 1:
+        return None
+    return next((c for c in topics if _changes_answers(dataset, c, asked, answers)), None)
 
 
 class _ChoicePrompt(tuple):
