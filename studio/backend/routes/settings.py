@@ -1295,6 +1295,7 @@ class ModelOverridePayload(BaseModel):
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
     engine_mtp: Optional[Literal["auto", "on", "off"]] = None
     engine_parallel_requests: Optional[int] = Field(default = None, ge = 1, le = 64)
+    engine_vram_reserve_mib: Optional[int] = Field(default = None, ge = 0, le = 131072)
     # None leaves the stored flags alone; [] clears them.
     llama_extra_args: Optional[list[str]] = None
     # The setter drops falsy values, so reject 0 rather than silently discard it.
@@ -3519,6 +3520,7 @@ def update_openai_auto_switch_override(
                         "engine_gpu_memory_utilization",
                         "engine_mtp",
                         "engine_parallel_requests",
+                        "engine_vram_reserve_mib",
                     )
                 },
                 # Omitted keeps what the row a load reads holds, which may be an alias retired below.

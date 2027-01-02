@@ -72,6 +72,19 @@ export function loadPathForEngine(
     : loadPath;
 }
 
+/** Longest context for a model Strata extends past its trained 256K. It adds YaRN there by itself, for Flash-Next only. */
+export function strataExtendedContext(
+  engine: unknown,
+  modelId: string,
+  nativeContext: number | null,
+): number | null {
+  return engine === "strata" &&
+    nativeContext === 262144 &&
+    /qwen3\.8-flash-next/i.test(modelId)
+    ? 524288
+    : null;
+}
+
 export function engineForModel(
   engine: unknown,
   isGguf: boolean,

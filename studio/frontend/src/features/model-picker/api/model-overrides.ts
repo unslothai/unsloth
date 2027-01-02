@@ -33,6 +33,7 @@ export interface ApiModelOverride {
   engine_gpu_memory_utilization?: number | null;
   engine_mtp?: "auto" | "on" | "off";
   engine_parallel_requests?: number | null;
+  engine_vram_reserve_mib?: number | null;
   llama_extra_args?: string[];
   max_seq_length?: number;
   custom_context_length?: number;
@@ -331,6 +332,8 @@ export function fromApiOverride(
     engineMtp: override.engine_mtp ?? local.engineMtp ?? "auto",
     engineParallelRequests:
       override.engine_parallel_requests ?? local.engineParallelRequests ?? null,
+    engineVramReserveMib:
+      override.engine_vram_reserve_mib ?? local.engineVramReserveMib ?? null,
     customContextLength: serverStatesPin
       ? (override.custom_context_length ?? null)
       : local.customContextLength,
@@ -399,6 +402,7 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     engine_gpu_memory_utilization: config.engineGpuMemoryUtilization ?? null,
     engine_mtp: config.engineMtp ?? "auto",
     engine_parallel_requests: config.engineParallelRequests ?? null,
+    engine_vram_reserve_mib: config.engineVramReserveMib ?? null,
     mlx_ple_offload: config.mlxPleOffload ?? null,
     mlx_expert_offload: config.mlxExpertOffload ?? null,
     engram_precision: config.engramPrecision ?? null,

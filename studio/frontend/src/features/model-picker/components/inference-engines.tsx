@@ -63,6 +63,8 @@ const PRECISION_LABELS = [
 // Ceilings below Studio's measured budget; it never raises the engine past what is free.
 const GPU_MEMORY_LIMITS = [0.95, 0.9, 0.8, 0.7, 0.5, 0.3] as const;
 const STRATA_PARALLEL_CHOICES = [1, 2, 4, 8, 16, 32, 64] as const;
+// A saved value off this list (set over the API) still shows as its own choice.
+const STRATA_VRAM_RESERVE_CHOICES_MIB = [1024, 2048, 3072, 4096, 6144, 8192] as const;
 
 export function EngineInstall({
   engine,
@@ -458,6 +460,8 @@ export function InferenceEnginePicker({
   onMtpChange,
   parallelRequests = null,
   onParallelRequestsChange,
+  vramReserveMib = null,
+  onVramReserveMibChange,
 }: {
   expanded: boolean;
   value: InferenceEngine;
@@ -484,6 +488,8 @@ export function InferenceEnginePicker({
   onMtpChange?: (mtp: "auto" | "on" | "off") => void;
   parallelRequests?: number | null;
   onParallelRequestsChange?: (count: number | null) => void;
+  vramReserveMib?: number | null;
+  onVramReserveMibChange?: (mib: number | null) => void;
 }) {
   const { engines: allEngines, error } = useEngines();
   const engines = enginesForModel(allEngines, { isGguf });
@@ -885,6 +891,46 @@ export function InferenceEnginePicker({
                 </div>
                 <p className="text-ui-12 text-muted-foreground">
                   {t("managedEngines.strataParallelHelp")}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.strataVramReserve")}</span>
+                  <Select
+                    value={vramReserveMib == null ? "auto" : String(vramReserveMib)}
+                    onValueChange={(value) =>
+                      onVramReserveMibChange?.(value === "auto" ? null : Number(value))
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-44"
+                      aria-label={t("managedEngines.strataVramReserve")}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("managedEngines.strataAuto")}
+                      </SelectItem>
+                      {[
+                        ...new Set([
+                          ...STRATA_VRAM_RESERVE_CHOICES_MIB,
+                          ...(vramReserveMib == null ? [] : [vramReserveMib]),
+                        ]),
+                      ]
+                        .sort((a, b) => a - b)
+                        .map((mib) => (
+                          <SelectItem key={mib} value={String(mib)}>
+                            {t("managedEngines.strataVramReserveSize", {
+                              gb: Number((mib / 1024).toFixed(1)),
+                            })}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.strataVramReserveHelp")}
                 </p>
               </div>
             </>

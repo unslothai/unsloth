@@ -483,6 +483,7 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     // Compared ahead of the table for Strata.
     "engineMtp",
     "engineParallelRequests",
+    "engineVramReserveMib",
     // Compared ahead of the table with requested load_in_4bit.
     "loadIn4bit",
     // Only read as the reconciler's namespace; /status has no field to compare.

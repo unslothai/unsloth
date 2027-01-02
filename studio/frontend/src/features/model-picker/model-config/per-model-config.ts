@@ -35,6 +35,8 @@ export interface PerModelConfig {
   engineGpuMemoryUtilization?: number | null;
   engineMtp?: "auto" | "on" | "off";
   engineParallelRequests?: number | null;
+  /** Strata only: GPU memory (MiB) it keeps free for other programs; null keeps Strata's default. */
+  engineVramReserveMib?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only; 4-bit unless false. */
   loadIn4bit?: boolean;
@@ -89,6 +91,7 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   engineGpuMemoryUtilization: null,
   engineMtp: "auto",
   engineParallelRequests: null,
+  engineVramReserveMib: null,
   loadIn4bit: true,
   customContextLength: null,
   maxSeqLength: null,
@@ -132,6 +135,12 @@ export function normalizeEngineSeed(value: unknown): number | null {
 
 export function normalizeEngineParallelRequests(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 64
+    ? value
+    : null;
+}
+
+export function normalizeEngineVramReserveMib(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 131072
     ? value
     : null;
 }
@@ -497,8 +506,9 @@ export const PER_MODEL_CONFIG_STORAGE_KEY = "unsloth_model_configs";
 const STORAGE_KEY = PER_MODEL_CONFIG_STORAGE_KEY;
 const LEGACY_STORAGE_KEY = "unsloth_load_settings";
 const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
-// Bump for new fields, or older clients drop them; skip v8 (#12725).
-const STORAGE_SCHEMA_VERSION = 18;
+// Bump for new fields, or older clients drop them; skip v8 (#12725). v19: the Strata VRAM reserve.
+const STORAGE_SCHEMA_VERSION = 19;
+const PRE_STRATA_RESERVE_SCHEMA_VERSION = 18;
 const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
@@ -1171,6 +1181,8 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
         : "auto",
     engineParallelRequests:
       engine === "strata" ? normalizeEngineParallelRequests(partial.engineParallelRequests) : null,
+    engineVramReserveMib:
+      engine === "strata" ? normalizeEngineVramReserveMib(partial.engineVramReserveMib) : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&
@@ -1271,8 +1283,11 @@ function normalize(raw: unknown): PerModelConfig {
 function storedSchemaVersion(normalized: PerModelConfig): number {
   const mode = normalized.speculativeType;
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
-  if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
+  if (normalized.engineVramReserveMib != null) {
     return STORAGE_SCHEMA_VERSION;
+  }
+  if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
+    return PRE_STRATA_RESERVE_SCHEMA_VERSION;
   }
   if (normalized.mlxPreserveDtype) {
     return PRE_KV_F16_PIN_SCHEMA_VERSION;
@@ -1483,6 +1498,7 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
     config.engineGpuMemoryUtilization == null &&
     (config.engineMtp ?? "auto") === "auto" &&
     config.engineParallelRequests == null &&
+    config.engineVramReserveMib == null &&
     config.loadIn4bit !== false &&
     config.customContextLength == null &&
     config.maxSeqLength == null &&

@@ -13,6 +13,7 @@ export interface InferenceParams {
   engineGpuMemoryUtilization?: number | null;
   engineMtp?: "auto" | "on" | "off";
   engineParallelRequests?: number | null;
+  engineVramReserveMib?: number | null;
   engine?: InferenceEngineId;
   loadIn4bit?: boolean;
   temperature: number;
@@ -68,6 +69,7 @@ export type PersistedInferenceParams = Partial<
     | "engineGpuMemoryUtilization"
     | "engineMtp"
     | "engineParallelRequests"
+    | "engineVramReserveMib"
     | "loadIn4bit"
   >
 >;
