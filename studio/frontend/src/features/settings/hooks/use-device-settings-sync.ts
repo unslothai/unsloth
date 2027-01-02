@@ -61,6 +61,8 @@ import {
 } from "../lib/client-prefs-pending";
 
 const PUSH_DEBOUNCE_MS = 800;
+const LOAD_RETRY_INITIAL_MS = 1000;
+const LOAD_RETRY_MAX_MS = 30_000;
 
 type Prefs = Record<string, unknown>;
 
@@ -334,6 +336,8 @@ export function startClientPreferencesSync(): () => void {
   let applying = false;
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let loadTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadRetryDelay = LOAD_RETRY_INITIAL_MS;
   const initialPending = readPending();
   const touched = { ...initialPending };
   let promptEdited = !!touched.globalSystemPrompt && !touched.promptMigration;
@@ -423,7 +427,19 @@ export function startClientPreferencesSync(): () => void {
     if (loaded && !switched()) void refreshGlobalPrompt().catch(() => undefined);
   };
   window.addEventListener("focus", refresh);
-  void loadClientPreferences()
+  // Going on without a read would push edits over account values this window never applied.
+  const load = (): Promise<ClientPreferences> =>
+    loadClientPreferences().catch(
+      () =>
+        new Promise<ClientPreferences>((resolve) => {
+          if (cancelled || switched()) return;
+          loadTimer = setTimeout(() => {
+            if (!switched()) resolve(load());
+          }, loadRetryDelay);
+          loadRetryDelay = Math.min(loadRetryDelay * 2, LOAD_RETRY_MAX_MS);
+        }),
+    );
+  void load()
     .then((remote) => {
       if (cancelled || switched()) return;
       loaded = true;
@@ -518,6 +534,7 @@ export function startClientPreferencesSync(): () => void {
     cancelled = true;
     window.removeEventListener("focus", refresh);
     clearTimeout(timer);
+    clearTimeout(loadTimer);
     for (const stop of stops) stop();
   };
 }
