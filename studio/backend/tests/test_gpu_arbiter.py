@@ -363,6 +363,7 @@ def pinned_chat(cores, monkeypatch, tmp_path):
     llama._healthy = llama._gpu_offload_active = True
     llama._child_gpu_physical_ids = (2,)
     llama._process_env = (proc, {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "2"})
+    monkeypatch.setattr(llama, "_loaded_ggml_backends", lambda process: {"cuda"})
     llama._confirm_gpu_ids(proc)
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: llama)
     monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)

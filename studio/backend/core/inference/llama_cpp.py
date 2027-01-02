@@ -32470,6 +32470,18 @@ class LlamaCppBackend:
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
 
+    @staticmethod
+    def _loaded_ggml_backends(process) -> set[str]:
+        # ggml can also load plugins from the working directory or a build-time path.
+        import psutil
+        return {
+            match.group(1)
+            for mapping in psutil.Process(process.pid).memory_maps()
+            if (
+                match := re.match(r"(?:lib)?ggml-([a-z0-9_]+)[.-]", Path(mapping.path).name.lower())
+            )
+        }
+
     def _confirm_gpu_ids(self, process) -> None:
         """Only a mask applied to this child can narrow an unknown CHAT claim."""
         self._confirmed_gpu_mask = None
@@ -32509,10 +32521,12 @@ class LlamaCppBackend:
             with binary.open("rb") as f:
                 if not f.read(4).startswith((b"\x7fELF", b"MZ")):
                     return
-            backends = binary_gpu_backends(binary)
+            if binary_gpu_backends(binary) != {"cuda"}:
+                return
+            loaded = self._loaded_ggml_backends(process)
         except Exception:  # noqa: BLE001 -- optional placement evidence must not fail a load
             return
-        if backends == {"cuda"}:
+        if "cuda" in loaded and loaded <= {"base", "cpu", "blas", "cuda", "rpc"}:
             self._confirmed_gpu_mask = (process, frozenset(ids))
 
     def confirmed_gpu_ids(self) -> Optional[frozenset[int]]:

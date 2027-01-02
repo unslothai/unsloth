@@ -406,6 +406,7 @@ def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch
     (tmp_path / "libggml-cuda.so").touch()
     backend._find_llama_server_binary = lambda include_denied = False: str(binary)
     backend.probe_server_capabilities = lambda *a, **kw: {}
+    backend._loaded_ggml_backends = lambda process: {"cuda"}
     backend._classify_gpu_offload = lambda *a: True
     _launch(backend, gguf, gpu_ids = [0])
     assert backend.confirmed_gpu_ids() == {0}
@@ -427,6 +428,24 @@ def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch
     assert backend.confirmed_gpu_ids() is None
 
 
+@pytest.fixture
+def cuda_child(tmp_path, monkeypatch):
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"\x7fELF")
+    mapped = ["libggml-cuda.so", "libggml-cpu-zen4.so", "libggml-rpc.so"]
+    proc = types.SimpleNamespace(args = [str(binary)], pid = 2**31 - 1, poll = lambda: None)
+    proc.memory_maps = lambda: [
+        types.SimpleNamespace(path = str(tmp_path / "other" / name)) for name in mapped
+    ]
+    backend = LlamaCppBackend()
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(Process = lambda pid: proc))
+    monkeypatch.setattr(backend, "_process", proc)
+    backend._healthy = backend._gpu_offload_active = True
+    backend._child_gpu_physical_ids = (0,)
+    backend._process_env = (proc, {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0"})
+    return backend, mapped
+
+
 @pytest.mark.parametrize(
     "changes, backends",
     [
@@ -442,51 +461,48 @@ def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch
         ({}, {"cpu"}),
     ],
 )
-def test_unconfirmed_child_mask_cannot_narrow_residency(tmp_path, changes, backends):
-    backend = LlamaCppBackend()
-    proc = types.SimpleNamespace(poll = lambda: None)
-    backend._process = proc
-    backend._healthy = backend._gpu_offload_active = True
-    backend._child_gpu_physical_ids = (0,)
-    env = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0"}
-    binary = tmp_path / "llama-server"
-    binary.write_bytes(b"\x7fELF")
-    proc.args = [str(binary)]
+def test_unconfirmed_child_mask_cannot_narrow_residency(tmp_path, cuda_child, changes, backends):
+    backend, _ = cuda_child
     for name in backends:
         (tmp_path / f"libggml-{name}.so").touch()
-    try:
-        backend._process_env = (proc, {**env, **changes})
-        backend._confirm_gpu_ids(proc)
-        assert backend.confirmed_gpu_ids() is None
-    finally:
-        backend._process = None
+    backend._process_env[1].update(changes)
+    backend._confirm_gpu_ids(backend._process)
+    assert backend.confirmed_gpu_ids() is None
 
 
 @pytest.mark.parametrize("args", [[], ["--rpc", "localhost:50052"], ["--rpc=localhost:50052"]])
-def test_only_installer_wrappers_without_rpc_preserve_the_mask(tmp_path, args):
-    binary = tmp_path / "server"
-    binary.write_bytes(b"\x7fELF")
+def test_only_installer_wrappers_without_rpc_preserve_the_mask(tmp_path, cuda_child, args):
+    backend, _ = cuda_child
     (tmp_path / "libggml-cuda.so").touch()
     (tmp_path / "libggml-rpc.so").touch()
-    wrapper = tmp_path / "llama-server"
+    wrapper = tmp_path / "wrapper"
     wrapper.write_bytes(b'#!/bin/sh\nexec "$(dirname "$0")/entry" "$@"\n')
     entry = tmp_path / "entry"
-    command = b'exec "$(dirname "$0")/server" "$@"\n'
+    command = b'exec "$(dirname "$0")/llama-server" "$@"\n'
     entry.write_bytes(b"#!/bin/sh\n" + command)
-    proc = types.SimpleNamespace(args = [str(wrapper), *args], poll = lambda: None)
-    backend = LlamaCppBackend()
-    backend._process = proc
-    backend._process_env = (proc, {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0"})
-    backend._healthy = backend._gpu_offload_active = True
-    backend._child_gpu_physical_ids = (0,)
-    try:
-        backend._confirm_gpu_ids(proc)
-        assert backend.confirmed_gpu_ids() == (None if args else {0})
-        entry.write_bytes(b"#!/bin/sh\nexport CUDA_VISIBLE_DEVICES=1\n" + command)
-        backend._confirm_gpu_ids(proc)
-        assert backend.confirmed_gpu_ids() is None
-    finally:
-        backend._process = None
+    proc = backend._process
+    proc.args = [str(wrapper), *args]
+    backend._confirm_gpu_ids(proc)
+    assert backend.confirmed_gpu_ids() == (None if args else {0})
+    entry.write_bytes(b"#!/bin/sh\nexport CUDA_VISIBLE_DEVICES=1\n" + command)
+    backend._confirm_gpu_ids(proc)
+    assert backend.confirmed_gpu_ids() is None
+
+
+@pytest.mark.parametrize(
+    "plugin", ["libggml-vulkan.so", "libggml-opencl-fast.so.1", "ggml-vulkan.dll"]
+)
+def test_cuda_mask_requires_only_cuda_in_the_running_server(tmp_path, cuda_child, plugin):
+    backend, mapped = cuda_child
+    (tmp_path / "libggml-cuda.so").touch()
+    backend._confirm_gpu_ids(backend._process)
+    assert backend.confirmed_gpu_ids() == {0}
+    mapped.append(plugin)
+    backend._confirm_gpu_ids(backend._process)
+    assert backend.confirmed_gpu_ids() is None
+    mapped.clear()
+    backend._confirm_gpu_ids(backend._process)
+    assert backend.confirmed_gpu_ids() is None
 
 
 def test_backend_detection_accepts_versioned_vulkan_soname(tmp_path):
