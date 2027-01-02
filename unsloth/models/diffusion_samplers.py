@@ -336,14 +336,15 @@ def _sdar_sample(base, tokenizer, input_ids, attention_mask, *, steps, block_len
         )
     from .diffusion_infer_block import _CACHED_BLOCK_KWARGS, cached_block_sample
 
-    return cached_block_sample(
-        base,
-        input_ids,
-        family = "sdar",
-        steps = int(steps or block_length),
-        block_length = block_length,
-        **{k: v for k, v in kwargs.items() if k in _CACHED_BLOCK_KWARGS},
-    )
+    options = {k: v for k, v in kwargs.items() if k in _CACHED_BLOCK_KWARGS}
+    options.update(family = "sdar", steps = int(steps or block_length), block_length = block_length)
+    graphs = kwargs.get("sdar_npu_graphs")
+    if graphs is not None and input_ids.device.type == "npu":
+        from .diffusion_sdar_npu import SDARNPUGraphs
+        if type(graphs) is SDARNPUGraphs:
+            with graphs.request(base, input_ids, block_length, options["max_new_tokens"]) as runner:
+                return cached_block_sample(base, input_ids, sdar_runner = runner, **options)
+    return cached_block_sample(base, input_ids, **options)
 
 
 @_register("llada2")
@@ -633,8 +634,18 @@ def generate_text(
     compile = "auto",
     **kwargs,
 ):
-    """Returns the completion text; raises DiffusionGenerationCancelled when stop_callback() returns True."""
+    """Returns the completion text; raises DiffusionGenerationCancelled when stop_callback() returns True.
+
+    For frozen SDAR-1.7B on Ascend, pass an explicit ``sdar_npu_graphs`` session from
+    ``diffusion_sdar_npu.SDARNPUGraphs``. Callbacks and compile=False keep eager execution."""
     name = diffusion_profile_name(model)
+    if "sdar_npu_graphs" in kwargs and (
+        name != "sdar"
+        or compile not in (True, "auto", "graphs")
+        or stop_callback is not None
+        or on_frame is not None
+    ):
+        kwargs.pop("sdar_npu_graphs")
     sampler = _SAMPLERS.get(name)
     if sampler is None:
         raise ValueError(
