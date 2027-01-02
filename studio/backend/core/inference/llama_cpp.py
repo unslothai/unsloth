@@ -72958,6 +72958,17 @@ class LlamaCppBackend:
                             **dict.fromkeys(self._COMMIT_CARD_TERMS, 0),
                             "model_size": max(1, _card),
                             "lazy_read_bytes": 0,
+                            # A lookup table that this launch reads from its file takes no commit. Settings made by
+                            # hand keep the launch that they had.
+                            "host_only_bytes": max(
+                                0,
+                                _fit_load_mode_kwargs["host_only_bytes"]
+                                - (
+                                    _moe_table_bytes
+                                    if _moe_cache_lazy_table and not self._qwen4_by_hand
+                                    else 0
+                                ),
+                            ),
                         },
                         expert_extra_bytes = _moe_expert_bytes,
                         moe_cache = True,
