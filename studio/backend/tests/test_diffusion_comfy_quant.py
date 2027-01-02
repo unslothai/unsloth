@@ -2141,7 +2141,6 @@ def _partly_fp8_file(
     *,
     scale = 1.0,
 ) -> tuple:
-    """The old scaled_fp8 form with a scale on every layer, though the converter kept some in 16 or 32 bits."""
     _path, _dense, tensors = _fp8_file(tmp_path)
     kept = ("blocks.0.out", "blocks.1.qkv", "blocks.1.adaLN_modulation.0")
     torch.manual_seed(2)

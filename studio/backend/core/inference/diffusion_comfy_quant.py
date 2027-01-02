@@ -101,7 +101,6 @@ class ComfyQuantScan:
     unmarked_scaled_fp8: bool = False
     # fp8 weights without scales, read as scale 1.0 (only with plain_fp8 = True).
     plain_fp8: bool = False
-    # Marked as fp8 but stored in 16 or 32 bits with a scale of 1: they load as they are, without the scale.
     unquantized: list = field(default_factory = list)
     problems: list = field(default_factory = list)
 
@@ -230,7 +229,6 @@ _UNQUANTIZED_DTYPES = ("BF16", "F16", "F32", "F64")
 
 
 def _stored_unquantized(path: str, name: str, header: dict, base: int) -> bool:
-    """A layer, or a bare parameter such as a pad token, that the fp8 mark names but the converter left as it was."""
     entry = header.get(name + ".weight") or header.get(name) or {}
     if entry.get("dtype") not in _UNQUANTIZED_DTYPES:
         return False
@@ -242,7 +240,7 @@ def _stored_unquantized(path: str, name: str, header: dict, base: int) -> bool:
             return False
         try:
             values = _floats(_read_small_tensor(path, scale, base), scale.get("dtype"))
-        except Exception:  # noqa: BLE001 -- a malformed entry proves no scale
+        except Exception:  # noqa: BLE001
             return False
         if not values or any(value != 1.0 for value in values):
             return False
@@ -250,7 +248,6 @@ def _stored_unquantized(path: str, name: str, header: dict, base: int) -> bool:
 
 
 def _formatless_int8(raw: Any, weight: Optional[dict]) -> Any:
-    """ConvRot int8 files of an add-on state convrot but no format; their rows decode as int8_tensorwise."""
     if (
         isinstance(raw, dict)
         and raw.get("format") is None

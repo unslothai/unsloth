@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8, ConvRot INT8 and FP8 Anima files were refused after their download; they load as the file's own weights."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ from core.inference.diffusion_convrot import build_convrot_hadamard  # noqa: E40
 
 GROUP = 64
 DIM = 64
-# diffusers name -> the published file's name
 _NAMES = (
     ("time_embed.t_embedder", "t_embedder.1"),
     ("time_embed.norm", "t_embedding_norm"),
@@ -95,7 +92,6 @@ def _quantized(
     *,
     marked: bool = True,
 ) -> tuple[dict, dict]:
-    """The file as people publish it, and the same weights rounded the same way but stored whole."""
     file, whole = {}, {}
     for key, value in state.items():
         value = value.float()

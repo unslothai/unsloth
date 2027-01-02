@@ -63,7 +63,6 @@ def is_anima_family(fam: Any) -> bool:
 
 
 def split_anima_checkpoint(checkpoint: dict) -> tuple[dict, dict]:
-    """``(transformer, text_conditioner)`` state dicts; quantized layers must be widened first (codes would load as weights)."""
     from diffusers.loaders.single_file_utils import (
         convert_cosmos_transformer_checkpoint_to_diffusers,
     )
@@ -93,7 +92,6 @@ def split_anima_checkpoint(checkpoint: dict) -> tuple[dict, dict]:
 
 
 def _widened_state(state: dict, path: str, dtype: Any) -> dict:
-    """No runtime here takes Anima's int8 / fp8 layers, and the model is small: they widen to ``dtype`` once."""
     from .diffusion_comfy_quant import (
         comfy_quant_error,
         drop_quant_marks,
