@@ -27392,6 +27392,22 @@ _MAX_SNAPSHOT_HASH_BYTES = 64 * 1024 * 1024
 _SNAPSHOT_SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 # Where tools keep caches below HOME, which is the chat's folder.
 _HOME_CACHES = frozenset({"Library/Caches", "pip/cache", "npm-cache", "go/pkg/mod", "go/pkg/sumdb"})
+# What browsers and other apps keep below HOME. In full access LOCALAPPDATA is the chat's folder itself.
+_HOME_APP_DATA = frozenset(
+    {
+        "AppData/Local",
+        "AppData/LocalLow",
+        "AppData/Roaming",
+        "Library/Application Support",
+        "Library/HTTPStorages",
+        "Library/Preferences",
+        "Library/Saved Application State",
+        "Library/WebKit",
+        "ms-playwright",
+    }
+)
+# Chrome, Edge and their kin write the first two into a profile, Firefox the last.
+_BROWSER_PROFILE_FILES = frozenset({"Local State", "Last Version", "compatibility.ini"})
 _VENV_DIRS = frozenset({"bin", "etc", "include", "lib", "lib64", "scripts", "share"})
 
 
@@ -27403,6 +27419,20 @@ def _deeper_walk_skips_dir(parent: str, name: str, beside: "list[str]") -> bool:
     if name.lower() in _VENV_DIRS and "pyvenv.cfg" in beside:
         return True
     return name == "site-packages" or parent + name in _HOME_CACHES
+
+
+def _is_app_data(folder: str, names: "list[str]") -> bool:
+    """folder is relative to the chat's folder; a browser the model starts fills it with hundreds of files."""
+    return bool(folder) and (
+        "/".join(_user_path_parts(folder.split("/"))) in _HOME_APP_DATA
+        or not _BROWSER_PROFILE_FILES.isdisjoint(names)
+    )
+
+
+def _is_app_file(folder: str, name: str) -> bool:
+    """What they leave beside a profile: Chrome's scratch files, Edge's log, Selenium's list of drivers."""
+    scratch = name.endswith(".tmp") and posixpath.basename(folder) == _SANDBOX_TEMP_DIRNAME
+    return scratch or name in ("cv_debug.log", "se-metadata.json")
 
 
 def _is_compiled(name: str) -> bool:
@@ -27472,6 +27502,9 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
             dirs[:] = []
             continue
         folder = base[len(workdir) :].strip(os.sep)
+        if _is_app_data(folder.replace(os.sep, "/"), names):
+            dirs[:] = []
+            continue
         depth = len(_user_path_parts(folder.split(os.sep) if folder else []))
         prefix = folder.replace(os.sep, "/") + "/" if folder else ""
         kept = [
@@ -27507,7 +27540,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
         for name in names if here else ():
             if base == workdir and name in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(name):
+            if not _servable_segment(name) or _is_app_file(prefix[:-1], name):
                 continue
             path = joined + name
             try:

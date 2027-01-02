@@ -74,6 +74,7 @@ def test_its_files_go_into_the_copy_as_they_are(source):
 def test_a_model_without_a_tokenizer_still_says_so(source):
     import transformers
 
+    pytest.importorskip("google.protobuf")
     with contextlib.suppress(OSError, ValueError, KeyError):
         transformers.AutoTokenizer.from_pretrained(str(source))
         pytest.skip("this transformers makes an empty tokenizer for such a model")

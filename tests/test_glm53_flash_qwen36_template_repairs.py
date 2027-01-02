@@ -187,6 +187,45 @@ def test_a_mac_lora_is_recognised_by_its_base(tmp_path):
         assert _render(glm.chat_template, picture) == _render(_template("glm right"), picture)
 
 
+def test_a_lora_on_the_tokenizer_of_its_base_keeps_how_it_learned():
+    from types import SimpleNamespace
+
+    from unsloth._chat_template_repairs import repair_mlx_tokenizer
+
+    wrong, right = _template("glm wrong"), _template("glm right")
+    for name in (GLM, "someone/GLM-5.3-Flash-lora"):
+        for lora in ("LoRALinear", "DoRALinear", None):
+            modules = [("q_proj", type(lora or "Linear", (), {})())]
+            mac = SimpleNamespace(chat_template = wrong, name_or_path = GLM)
+            repair_mlx_tokenizer(SimpleNamespace(named_modules = lambda: modules), mac, name)
+            assert _render(mac.chat_template, THINKS) == _render(wrong if lora else right, THINKS)
+
+    tokenizer_utils = pytest.importorskip("unsloth.tokenizer_utils", exc_type = ImportError)
+    for lora in (True, False):
+        for name in (GLM, "someone/GLM-5.3-Flash-lora"):
+            tokenizer = SimpleNamespace(chat_template = wrong, name_or_path = name)
+            with tokenizer_utils._loads_a_lora(lora):
+                tokenizer_utils._repair_chat_template(tokenizer)
+            assert _render(tokenizer.chat_template, THINKS) == _render(
+                wrong if lora else right, THINKS
+            )
+
+
+def test_the_mark_of_a_lora_ends_with_its_load():
+    from concurrent.futures import ThreadPoolExecutor
+
+    tokenizer_utils = pytest.importorskip("unsloth.tokenizer_utils", exc_type = ImportError)
+    mark = tokenizer_utils._LOADS_A_LORA
+    with ThreadPoolExecutor(1) as other_load:
+        with pytest.raises(OSError), tokenizer_utils._loads_a_lora(True):
+            assert mark.get() and not other_load.submit(mark.get).result()
+            with tokenizer_utils._loads_a_lora(False):
+                assert not mark.get()
+            assert mark.get()
+            raise OSError
+    assert not mark.get()
+
+
 class _Wrapper:
     """mlx-lm's TokenizerWrapper: reads and writes go to the tokenizer inside."""
 

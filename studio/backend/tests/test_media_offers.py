@@ -506,7 +506,9 @@ def ltx_without_bf16(card, monkeypatch):
         )
         try:
             video.assert_video_precision_available(
-                family, model_kind = "pipeline", checkpoint_repo = model
+                family,
+                model_kind = "single_file" if model == LTX_ONE_FILE else "pipeline",
+                checkpoint_repo = model,
             )
         except RuntimeError as exc:
             assert "Not enough system RAM" in str(exc)

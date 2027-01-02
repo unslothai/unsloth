@@ -38,6 +38,7 @@ _SFT = {
         ("llama", "qlora"),
         ("llama", "packed"),
         ("gemma3_text", "lora"),
+        ("gemma3_text", "qlora"),
         ("gemma3_text", "full"),
     ],
 )
@@ -165,12 +166,11 @@ def test_cp_x_pp_resumes_a_checkpoint(trainer, tmp_path):
 
 def test_cp_x_pp_refuses_what_cp_refuses(tmp_path):
     pytest.importorskip("trl")
-    pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
-    checkpoint("gemma3_text", path, hidden_size = 128, head_dim = 32)
+    checkpoint("gemma3_text", path, attention_dropout = 0.1)
     for layout, world in (("cp=2", 2), ("pp=2,cp=2", 4)):
-        with pytest.raises(AssertionError, match = "does not support sliding_attention layers"):
-            train(str(tmp_path), f"refused{world}", path, layout, world, trainer = "sft", four = True)
+        with pytest.raises(AssertionError, match = "does not support attention dropout"):
+            train(str(tmp_path), f"refused{world}", path, layout, world, trainer = "sft")
 
 
 @pytest.mark.parametrize(

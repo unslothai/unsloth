@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 import types
 
 import pytest
@@ -227,8 +228,8 @@ def test_before_the_load_other_programs_count_too(pc, monkeypatch):
 @pytest.mark.parametrize(
     "build, others, smaller",
     [
-        ("int8", 4_000, "or pick the GGUF build Q4_K_M and set Speed to Off."),
-        ("int8", 6_000, None),
+        ("int8", 4_000, "or pick the GGUF build Q4_K_M."),
+        ("int8", 6_000, "or pick the GGUF build Q4_K_M."),
         (None, 1_000, "or set Precision to INT8."),
         (None, 3_000, None),
     ],
@@ -236,9 +237,14 @@ def test_before_the_load_other_programs_count_too(pc, monkeypatch):
 def test_a_smaller_build_is_named_only_where_it_was_seen_to_draw(
     pc, monkeypatch, build, others, smaller
 ):
+    from core.inference import mac_native_route as route
+
     pc(16_000, pagefile = 9_000, others = others)
+    monkeypatch.setattr(route, "windows_engine_allowed", lambda: True)
     said = _load_time(monkeypatch, build)
     assert said.endswith(smaller or "Virtual memory).")
+    monkeypatch.setattr(route, "windows_engine_allowed", lambda: False)
+    assert not _load_time(monkeypatch, build).endswith("or pick the GGUF build Q4_K_M.")
 
 
 def test_memory_of_a_model_that_just_left_is_not_taken_for_other_programs(pc, monkeypatch):
@@ -308,3 +314,126 @@ def test_the_load_asks_again_before_it_reads_the_weights(fake_runtime, monkeypat
     with pytest.raises(RuntimeError, match = "too little"):
         loads._load(backend, _pipeline_prequant_planned = "int8")
     assert asked == [("z-image", "pipeline", "int8", True)] and spy.seeds == []
+
+
+KLEIN_GGUF = ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q4_K_M.gguf")
+ZIMAGE_GGUF = ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q4_K_M.gguf")
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    from core.inference import diffusion_engine_router as router
+    from core.inference import mac_native_route as route
+
+    for name in (
+        "UNSLOTH_DIFFUSION_ENGINE",
+        "UNSLOTH_DIFFUSION_SD_CPP",
+        "UNSLOTH_DIFFUSION_SD_CPP_DEVICE",
+        route.WINDOWS_NATIVE_WHEN_SHORT_ENV,
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(router, "native_binary_installed", lambda **_: True)
+
+    def ask(
+        pick = KLEIN_GGUF,
+        card_mib = 12_282,
+        memory = "discrete_vram",
+        engine = None,
+        **options,
+    ):
+        fam = _fake_card(monkeypatch, pick[0], 12_282)
+        target = DiffusionBackend()._target_for_ordinal(fam, None)
+        for module in (router, route):
+            monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda **_: target)
+        cards = card_mib if isinstance(card_mib, dict) else {None: card_mib}
+        monkeypatch.setattr(
+            dm,
+            "_cuda_memory_reading",
+            lambda _backend, ordinal = None: (1_000, cards[ordinal], memory, None),
+        )
+        outgrows = route.gguf_outgrows_torch(fam, *pick, model_kind = "gguf", **options)
+        return router.predict_engine(
+            fam,
+            model_kind = "gguf",
+            gguf_filename = pick[1],
+            engine = engine,
+            outgrows_torch = outgrows,
+        )
+
+    return ask
+
+
+@pytest.mark.parametrize("card_mib", [8_188, 12_282, 16_376])
+@pytest.mark.parametrize("pick, draws", [(KLEIN_GGUF, 27_500), (ZIMAGE_GGUF, 29_900)])
+def test_a_gguf_without_room_to_spare_in_pytorch_takes_the_other_engine(
+    pc, engine, pick, card_mib, draws
+):
+    for limit, takes in (
+        (8_899, "diffusers"),
+        (8_900, "sd_cpp"),
+        (draws - 1, "sd_cpp"),
+        (draws, "diffusers"),
+    ):
+        pc(limit, others = 0)
+        assert engine(pick, card_mib) == takes, limit
+
+
+def test_what_other_programs_hold_counts(pc, engine):
+    pc(30_000, others = 2_500)
+    assert engine() == "diffusers"
+    pc(30_000, others = 2_600)
+    assert engine() == "sd_cpp"
+
+
+def test_a_page_file_that_can_grow_keeps_pytorch(pc, engine):
+    pc(15_900, pagefile = 1_024, growth = 32_000)
+    assert engine() == "diffusers"
+
+
+def test_what_was_not_measured_keeps_pytorch(pc, engine, monkeypatch):
+    pc(18_000)
+    assert engine() == "sd_cpp"
+    assert engine((KLEIN_GGUF[0], "flux-2-klein-4b-Q8_0.gguf")) == "diffusers"
+    assert engine(card_mib = 24_564) == "diffusers"
+    assert engine(memory = "unified") == "diffusers"
+    assert engine(memory_picked = True) == "diffusers"
+    assert engine(engine = "diffusers") == "diffusers"
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_WINDOWS_NATIVE_WHEN_SHORT", "0")
+    assert engine() == "diffusers"
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_WINDOWS_NATIVE_WHEN_SHORT")
+    pc(18_000, platform = "linux")
+    assert engine() == "diffusers"
+
+
+def test_without_the_engine_pytorch_still_gets_the_load(pc, engine, monkeypatch):
+    from core.inference import diffusion_engine_router as router
+
+    pc(20_000)
+    monkeypatch.setattr(router, "native_binary_installed", lambda **_: False)
+    monkeypatch.setattr(router, "_install_allowed", lambda: False)
+    assert engine() == "diffusers"
+
+
+def test_the_picked_card_decides(pc, engine):
+    pc(20_000)
+    cards = {0: 32_607, 1: 12_282}
+    assert engine(card_mib = cards, gpu_ordinal = 1) == "sd_cpp"
+    assert engine(card_mib = cards, gpu_ordinal = 0) == "diffusers"
+
+
+def test_a_page_file_that_was_not_read_counts_with_its_present_size(pc, engine):
+    pc(20_000, unread = True)
+    assert engine() == "sd_cpp"
+    pc(40_000, unread = True)
+    assert engine() == "diffusers"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads the memory of a real Windows")
+def test_windows_itself_says_what_is_free(engine, host, monkeypatch):  # noqa: F811
+    monkeypatch.delenv(dm.WINDOWS_COMMIT_BLOCKS_ENV, raising = False)
+    limit = dm._windows_commit_room_for_blocks_mib() + diffusion_windows_room._own_mib()
+    for draws, takes in ((limit + 16_384, "sd_cpp"), (limit // 2, "diffusers")):
+        borders = {"flux.2-klein-4b": draws}
+        monkeypatch.setattr(diffusion_windows_room, "_PYTORCH_DRAWS_MIB", borders)
+        monkeypatch.setattr(diffusion_windows_room, "_ENGINE_DRAWS_MIB", 1_000)
+        assert engine() == takes

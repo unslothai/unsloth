@@ -36,6 +36,7 @@ def disk(monkeypatch, tmp_path):
 def host(monkeypatch, disk):
     monkeypatch.delenv(families.SD_CPP_TEXT_ENCODER_QUANT_ENV, raising = False)
     monkeypatch.setattr(diffusion_memory, "small_windows_radeon_pc", lambda: False)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     diffusion_compat._reset_inner_dim_cache()
 
     def use(gib, mac = True):
@@ -91,14 +92,40 @@ def test_a_small_mac_loads_the_8_bit_encoder_of_klein_9b(host, monkeypatch, pick
     assert _loaded_encoder(monkeypatch, pick) == encoder
 
 
-@pytest.mark.parametrize("pick", [KLEIN_4B, KLEIN_9B, Z_IMAGE])
-def test_other_computers_keep_the_16_bit_encoder(host, monkeypatch, pick):
+@pytest.mark.parametrize(
+    ("pick", "gib", "encoder"),
+    [
+        (KLEIN_9B, 12, Q8),
+        (KLEIN_9B, 15.5, Q8),
+        (KLEIN_9B, 16, Q8),
+        (KLEIN_9B, 24, BF16),
+        (KLEIN_9B, 32, BF16),
+        (KLEIN_9B, 64, BF16),
+        (KLEIN_4B, 16, "Qwen3-4B-BF16.gguf"),
+        (Z_IMAGE, 16, "Qwen3-4B-BF16.gguf"),
+        (KLEIN_3, 16, "Qwen3-VL-4B-Instruct-Q8_0.gguf"),
+    ],
+)
+def test_a_pc_with_16_gb_loads_the_8_bit_encoder_of_klein_9b(host, monkeypatch, pick, gib, encoder):
+    host(gib, mac = False)
+    assert _loaded_encoder(monkeypatch, pick) == encoder
+
+
+def test_a_container_held_to_16_gb_counts_as_such_a_pc(host, monkeypatch):
+    host(64, mac = False)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: 16 * 1024)
+    assert _loaded_encoder(monkeypatch, KLEIN_9B) == Q8
+
+
+def test_a_small_windows_radeon_pc_keeps_its_4_bit_encoder(host, monkeypatch):
     host(16, mac = False)
-    assert _loaded_encoder(monkeypatch, pick).endswith("-BF16.gguf")
+    monkeypatch.setattr(diffusion_memory, "small_windows_radeon_pc", lambda: True)
+    assert _loaded_encoder(monkeypatch, KLEIN_9B) == "Qwen3-8B-Q4_K_M.gguf"
 
 
-def test_the_picked_precision_wins(host, monkeypatch):
-    host(16)
+@pytest.mark.parametrize("mac", [True, False])
+def test_the_picked_precision_wins(host, monkeypatch, mac):
+    host(16, mac = mac)
     monkeypatch.setenv(families.SD_CPP_TEXT_ENCODER_QUANT_ENV, "bf16")
     assert _loaded_encoder(monkeypatch, KLEIN_9B) == "Qwen3-8B-BF16.gguf"
 
@@ -115,13 +142,14 @@ def _half_a_file(disk, name):
         pass
 
 
+@pytest.mark.parametrize("mac", [True, False])
 @pytest.mark.parametrize(
     ("there", "encoder"), [((), Q8), ((BF16,), BF16), ((Q8,), Q8), ((BF16, Q8), Q8)]
 )
-def test_a_small_mac_keeps_the_16_bit_encoder_it_already_has(
-    host, disk, monkeypatch, there, encoder
+def test_a_small_computer_keeps_the_16_bit_encoder_it_already_has(
+    host, disk, monkeypatch, there, encoder, mac
 ):
-    host(16)
+    host(16, mac = mac)
     for name in there:
         _cache_file(disk, ENCODER_9B, name)
     assert _loaded_encoder(monkeypatch, KLEIN_9B) == encoder
@@ -151,7 +179,7 @@ def test_the_picked_precision_wins_over_the_file_on_the_disk(host, disk, monkeyp
     assert _loaded_encoder(monkeypatch, KLEIN_9B) == Q8
 
 
-@pytest.mark.parametrize(("gib", "mac"), [(36, True), (16, False)])
+@pytest.mark.parametrize(("gib", "mac"), [(36, True), (24, False)])
 def test_the_8_bit_file_on_the_disk_changes_nothing_elsewhere(host, disk, monkeypatch, gib, mac):
     host(gib, mac = mac)
     _cache_file(disk, ENCODER_9B, Q8)
