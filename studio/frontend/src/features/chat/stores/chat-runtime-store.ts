@@ -499,6 +499,7 @@ export type LoadedPlacement = {
   hostWeightsMib: number | null;
   diskTableMib?: number | null;
   expertCacheMib: number | null;
+  layersOverridden?: boolean;
 };
 // x = uncached kilotokens, y = server seconds; sums: n, x, x², x³, x⁴, y, xy, x²y.
 export type LivePrefillFit = { first: number; done: number; sums: readonly number[] };
@@ -3645,6 +3646,8 @@ type ChatRuntimeStore = {
   loadedParallelSlots: number | null;
   loadedEffectiveNBatch: number | null;
   loadedEffectiveNUbatch: number | null;
+  loadedEffectiveSpeculativeType: string | null;
+  loadedEffectiveSpecDraftNMax: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
   modelRequiresTrustRemoteCode: boolean;

@@ -269,6 +269,8 @@ export function loadedContextFields(resp: {
   parallel_slots?: number | null;
   effective_n_batch?: number | null;
   effective_n_ubatch?: number | null;
+  effective_speculative_type?: string | null;
+  effective_spec_draft_n_max?: number | null;
   mlx_context_budget?: number | null;
 } | null): {
   loadedContextLength: number | null;
@@ -281,6 +283,8 @@ export function loadedContextFields(resp: {
   loadedParallelSlots: number | null;
   loadedEffectiveNBatch: number | null;
   loadedEffectiveNUbatch: number | null;
+  loadedEffectiveSpeculativeType: string | null;
+  loadedEffectiveSpecDraftNMax: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
 } {
@@ -296,6 +300,8 @@ export function loadedContextFields(resp: {
       loadedParallelSlots: null,
       loadedEffectiveNBatch: null,
       loadedEffectiveNUbatch: null,
+      loadedEffectiveSpeculativeType: null,
+      loadedEffectiveSpecDraftNMax: null,
       loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
@@ -320,6 +326,8 @@ export function loadedContextFields(resp: {
       loadedParallelSlots: null,
       loadedEffectiveNBatch: null,
       loadedEffectiveNUbatch: null,
+      loadedEffectiveSpeculativeType: null,
+      loadedEffectiveSpecDraftNMax: null,
       loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
@@ -338,6 +346,8 @@ export function loadedContextFields(resp: {
     loadedParallelSlots: resp.parallel_slots ?? null,
     loadedEffectiveNBatch: isGguf ? (resp.effective_n_batch ?? null) : null,
     loadedEffectiveNUbatch: isGguf ? (resp.effective_n_ubatch ?? null) : null,
+    loadedEffectiveSpeculativeType: isGguf ? (resp.effective_speculative_type ?? null) : null,
+    loadedEffectiveSpecDraftNMax: isGguf ? (resp.effective_spec_draft_n_max ?? null) : null,
     loadedNpuContextFit: resp.is_npu ? (resp.npu_context_fit ?? null) : null,
     loadedContextBudget: isGguf ? null : (resp.mlx_context_budget ?? null),
   };

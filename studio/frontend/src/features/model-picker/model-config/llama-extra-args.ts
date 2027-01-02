@@ -502,6 +502,18 @@ export function extraArgFlags(tokens: readonly string[]): string[] {
   return [...seen];
 }
 
+/** Which speculative settings custom arguments decide, so Auto is not credited with them. */
+export function speculationSetByExtraArgs(tokens: readonly string[] | null | undefined): {
+  mode: boolean;
+  draftTokens: boolean;
+} {
+  const flags = extraArgFlags(tokens ?? []);
+  return {
+    mode: flags.includes("--spec-type") || flags.includes("--spec-default"),
+    draftTokens: flags.includes("--spec-draft-n-max") || flags.includes("--draft-max"),
+  };
+}
+
 import type { LlamaFlagCatalog } from "../api/llama-flags";
 import type { PerModelConfig } from "./per-model-config";
 import { currentEnglishMessages } from "../../../i18n/english.ts";

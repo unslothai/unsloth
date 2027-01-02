@@ -179,6 +179,7 @@ export function loadedPlacementFrom(response: {
   expert_cache_mib?: number | null;
   gpu_memory_mode?: string | null;
   n_cpu_moe?: number | null;
+  offload_overridden?: boolean | null;
 }): LoadedPlacement | null {
   if (response.is_gguf === false) return null;
   const manualExperts =
@@ -192,6 +193,7 @@ export function loadedPlacementFrom(response: {
     hostWeightsMib: count(response.host_weights_mib),
     diskTableMib: count(response.disk_table_mib) || null,
     expertCacheMib: count(response.expert_cache_mib) || null,
+    ...(response.offload_overridden ? { layersOverridden: true } : {}),
   };
   return placement.total === null &&
     placement.gpuWeightsMib === null &&
@@ -200,12 +202,20 @@ export function loadedPlacementFrom(response: {
     : placement;
 }
 
+export function layersInUse(p: LoadedPlacement | null): { gpu: number; total: number } | null {
+  if (!p || p.offloaded === null || p.total === null || p.total <= 0) return null;
+  // A GPU build whose backend failed to start still logs "offloaded N/N"; its buffers are all host ones.
+  const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
+  return { gpu: noGpuBuffers ? 0 : p.offloaded, total: p.total };
+}
+
 /** Say expert weights: --fit's partial layer keeps only part of its FFN on CPU. */
 function describeLayers(p: LoadedPlacement, t: Translate): string | null {
-  const { offloaded, total, overflowLayers, expertCacheMib } = p;
-  if (offloaded === null || total === null || total <= 0) return null;
-  const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
-  if (offloaded <= 0 || noGpuBuffers) return t("generationStats.placement.allOnCpu", { total });
+  const layers = layersInUse(p);
+  if (!layers) return null;
+  const { gpu: offloaded, total } = layers;
+  const { overflowLayers, expertCacheMib } = p;
+  if (offloaded <= 0) return t("generationStats.placement.allOnCpu", { total });
   if (offloaded < total)
     return t("generationStats.placement.split", { gpu: offloaded, total, cpu: total - offloaded });
   if (expertCacheMib !== null && expertCacheMib > 0) {
