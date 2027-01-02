@@ -5667,14 +5667,19 @@ def _patch_base_reference_resume(cls):
         )
         had_ref = "ref" in configs
         trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
-        added = saved and not had_ref and not (native and base)
+        added = saved and not had_ref and not base
         if added:
             # Add first: load fills only known adapters; transformers 4 would skip the policy beside an unknown one.
             _add_frozen_adapter(self.model, "ref", folder)
         before = None
         if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
             before = _reference_digest(self.model)
-        result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        # Its token tables would overwrite the model's, and another LoRA rank would stop the load.
+        self._unsloth_skip_old_ref = saved and base
+        try:
+            result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        finally:
+            del self._unsloth_skip_old_ref
         if added or trainer_ref:
             self.model._unsloth_trainer_ref = True
         if base:
