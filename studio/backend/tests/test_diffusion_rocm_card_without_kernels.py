@@ -32,10 +32,14 @@ def host(monkeypatch, tmp_path):
     ):
         monkeypatch.delenv(var, raising = False)
 
-    def build(cards, packs):
+    def build(
+        cards,
+        packs,
+        rocm = "7.14.0",
+    ):
         torch = types.ModuleType("torch")
         torch.version = types.SimpleNamespace(hip = "7.14.60850", cuda = None)
-        torch.__version__ = "2.11.0+rocm7.14.0"
+        torch.__version__ = f"2.11.0+rocm{rocm}"
         torch.__file__ = str(tmp_path / "torch" / "__init__.py")
         pack_dir = tmp_path / "torch" / ".kpack"
         pack_dir.mkdir(parents = True)
@@ -109,7 +113,7 @@ def _system(monkeypatch, platform):
 
 def test_with_kernels_for_both_cards_the_one_with_more_free_memory_is_used(host, monkeypatch):
     _system(monkeypatch, "win32")
-    host(REPORTED, ["gfx1030", "gfx1102"])
+    host(REPORTED, ["gfx1030", "gfx1102"], rocm = "10.1.0")
     assert dd.auto_cuda_ordinal_for_load() == 1
     free = {0: 8 * GIB, 1: 2 * GIB, 2: 24 * GIB}
     monkeypatch.setattr(sys.modules["torch"].cuda, "mem_get_info", lambda o: (free[o], 16 * GIB))
@@ -130,10 +134,22 @@ def test_with_kernels_for_both_cards_the_one_with_more_free_memory_is_used(host,
 )
 def test_the_first_card_stays_the_choice_for(host, monkeypatch, platform, cards, packs, expected):
     _system(monkeypatch, platform)
-    host(cards, packs)
+    host(cards, packs, rocm = "10.1.0")
     free = [2 * GIB, 16 * GIB]
     monkeypatch.setattr(sys.modules["torch"].cuda, "mem_get_info", lambda o: (free[o], 24 * GIB))
     assert dd.auto_cuda_ordinal_for_load() == expected
+
+
+def test_before_rocm_10_1_a_card_of_another_arch_is_never_picked(host, monkeypatch):
+    # These runtimes load the first covered card's pack for every card, so the larger 6950 XT would fault.
+    _system(monkeypatch, "win32")
+    host(REPORTED, ["gfx1030", "gfx1102"])
+    free = {0: 2 * GIB, 1: 16 * GIB, 2: 24 * GIB}
+    monkeypatch.setattr(sys.modules["torch"].cuda, "mem_get_info", lambda o: (free[o], 16 * GIB))
+    assert hw.rocm_ordinals_on_another_arch_pack() == ("gfx1102", {1, 2})
+    assert dd.auto_cuda_ordinal_for_load() == 0
+    with pytest.raises(ValueError, match = "gfx1102 kernels"):
+        dd.resolve_selected_cuda_ordinals([1])
 
 
 def test_no_card_with_kernels_is_refused_with_the_fix(host):

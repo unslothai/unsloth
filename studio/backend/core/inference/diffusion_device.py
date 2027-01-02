@@ -735,8 +735,16 @@ def _kernels_for_unlike_cards() -> bool:
         return False
 
 
+def _ordinals_on_another_arch_pack() -> set[int]:
+    try:
+        from utils.hardware import hardware as hw
+        return hw.rocm_ordinals_on_another_arch_pack()[1] if hw.IS_ROCM else set()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def rocm_card_with_torch_kernels() -> Optional[int]:
-    missing = _ordinals_without_torch_kernels()
+    missing = _ordinals_without_torch_kernels() | _ordinals_on_another_arch_pack()
     # Among unlike cards the first may be the smallest.
     if not _kernels_for_unlike_cards():
         if not missing:
@@ -779,6 +787,7 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
     try:
         from utils.hardware.hardware import (
             get_parent_visible_gpu_ids,
+            reject_ordinals_on_another_arch_pack,
             resolve_requested_gpu_ids,
         )
     except Exception as exc:  # noqa: BLE001 -- without the hardware layer the mask is unknowable
@@ -795,7 +804,9 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
             f"Requested GPU {wanted} but none of them are visible to this process "
             f"(visible: {visible}). Clear the GPU selection to use the default device."
         )
-    return sorted(dict.fromkeys(ordinals))
+    ordinals = sorted(dict.fromkeys(ordinals))
+    reject_ordinals_on_another_arch_pack(ordinals)
+    return ordinals
 
 
 def torchless_cuda_cards() -> Optional[list[dict]]:

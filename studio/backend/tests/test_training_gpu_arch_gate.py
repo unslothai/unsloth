@@ -299,6 +299,102 @@ class TestMultiArchKernelPacks:
             _hw_module.reject_gpu_ids_without_torch_kernels([0])
 
 
+class TestOneLoadedPackPerProcess:
+    """RX 5700 XT (gfx1010) + RX 6500 XT (gfx1034), both packs installed: the rocm7.14.0 HIP runtime loads the gfx1010
+    pack for both cards, and the image engine's first kernel on the 6500 XT kills the backend."""
+
+    def _torch(
+        self,
+        tmp_path,
+        devices,
+        packs = ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+        hip = "7.14.60850",
+        version = "2.11.0+rocm7.14.0",
+    ):
+        torch = TestMultiArchKernelPacks._torch(self, tmp_path, devices, packs)
+        torch.version.hip = hip
+        torch.__version__ = version
+        return torch
+
+    def test_the_second_arch_is_foreign(self, monkeypatch, no_mask, tmp_path):
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1010", {1})
+
+    @pytest.mark.parametrize(
+        "devices, packs, hip, version",
+        [
+            (["gfx1201", "gfx1201"], ("torch_gfx1201.kpack",), "7.14.60850", "2.11.0+rocm7.14.0"),
+            # The real 10.1 nightly: per-arch loader, but HIP still reports 7.16.
+            (
+                ["gfx1010", "gfx1034"],
+                ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+                "7.16.26332",
+                "2.13.0+rocm10.1.0a20260822",
+            ),
+            (
+                ["gfx1010", "gfx1034"],
+                ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+                "7.14.60850",
+                "2.11.0",
+            ),
+            (["gfx1010", "gfx1034"], None, "7.14.60850", "2.11.0+rocm7.14.0"),
+            (
+                ["", "gfx1034"],
+                ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+                "7.14.60850",
+                "2.11.0+rocm7.14.0",
+            ),
+        ],
+        ids = ["same_arch", "per_arch_runtime", "no_rocm_tag", "no_packs", "unread_first_card"],
+    )
+    def test_nothing_is_foreign(self, monkeypatch, no_mask, tmp_path, devices, packs, hip, version):
+        _install(
+            monkeypatch, self._torch(tmp_path, [_props(a) for a in devices], packs, hip, version)
+        )
+        assert _hw_module.rocm_ordinals_on_another_arch_pack()[1] == set()
+
+    def test_an_uncovered_first_card_loads_the_next_pack(self, monkeypatch, no_mask, tmp_path):
+        torch = self._torch(
+            tmp_path, [_props("gfx1036"), _props("gfx1101")], ("torch_gfx1101.kpack",)
+        )
+        _install(monkeypatch, torch)
+        assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1101", {0})
+
+    def test_an_image_pick_of_the_second_card_is_refused(self, monkeypatch, no_mask, tmp_path):
+        from core.inference import diffusion_device as dd
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "resolve_requested_gpu_ids", lambda ids: list(ids))
+        monkeypatch.setattr(_hw_module, "get_parent_visible_gpu_ids", lambda: [0, 1])
+        with pytest.raises(ValueError, match = r"GPU 1 .*loads the gfx1010 kernels"):
+            dd.resolve_selected_cuda_ordinals([1])
+        with pytest.raises(ValueError):
+            dd.resolve_selected_cuda_ordinals([0, 1])
+        assert dd.resolve_selected_cuda_ordinals([0]) == [0]
+
+    def _automatic(self, monkeypatch, tmp_path, platform):
+        from core.inference import diffusion_device as dd
+        from core.inference import host_pinning
+
+        _install(monkeypatch, self._torch(tmp_path, [_props("gfx1010:xnack-"), _props("gfx1034")]))
+        monkeypatch.setattr(_hw_module, "IS_ROCM", True)
+        monkeypatch.setattr(dd.sys, "platform", platform)
+        monkeypatch.setattr(host_pinning, "device_integrated_status", lambda ordinal: False)
+        # The 6500 XT has more free VRAM.
+        monkeypatch.setattr(
+            dd, "_rank_by_free_vram", lambda ordinals: sorted(ordinals, reverse = True)
+        )
+        return dd.rocm_card_with_torch_kernels()
+
+    def test_an_automatic_load_skips_the_card_on_another_pack(self, monkeypatch, no_mask, tmp_path):
+        assert self._automatic(monkeypatch, tmp_path, "win32") == 0
+
+    def test_an_automatic_load_stays_on_the_loaded_pack_on_linux(
+        self, monkeypatch, no_mask, tmp_path
+    ):
+        assert self._automatic(monkeypatch, tmp_path, "linux") in (None, 0)
+
+
 class TestIdSpace:
     def test_ordinals_map_through_the_mask(self, monkeypatch, no_mask):
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,3")
