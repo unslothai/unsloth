@@ -1343,3 +1343,122 @@ def test_a_resident_video_dit_that_fits_only_stored_gets_fp8_storage(tmp_path, m
     assert widened_pick["fp8_storage"] is False and widened_pick["fp8_widen_chosen"] is False
     with pytest.raises(RuntimeError, match = "Not enough system RAM"):
         load(**widened_pick)
+
+
+@pytest.fixture
+def hub_header(tmp_path, monkeypatch):
+    """The Hub answers with the header of a local file; the list holds what was asked."""
+    import huggingface_hub
+
+    from core.inference import diffusion_hub_evidence as evidence
+
+    files, asked = {}, []
+
+    def parse(
+        _self,
+        repo_id,
+        filename,
+        *,
+        token = None,
+        revision = None,
+        **_k,
+    ):
+        asked.append((repo_id, filename))
+        raw = files[(repo_id, filename)].read_bytes()
+        size = int.from_bytes(raw[:8], "little")
+        header = json.loads(raw[8 : 8 + size])
+        meta = header.pop("__metadata__", None)
+        return types.SimpleNamespace(
+            metadata = meta,
+            tensors = {
+                k: types.SimpleNamespace(dtype = v["dtype"], shape = v["shape"])
+                for k, v in header.items()
+            },
+        )
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", parse)
+    monkeypatch.setattr(evidence, "_VIDEO_VERDICTS", {})
+    monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda *_a: None)
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
+
+    def add(
+        repo,
+        name,
+        fmt = None,
+        layers = None,
+    ):
+        files[(repo, name)] = tmp_path / "hub" / repo.replace("/", "--") / name
+        _h3_file(files[(repo, name)], fmt, layers)
+
+    return types.SimpleNamespace(add = add, asked = asked)
+
+
+@pytest.mark.parametrize("fmt", [None, "int8_tensorwise", "asym_w4a8_int8"])
+@pytest.mark.parametrize(
+    "repo, name",
+    [
+        ("someone/FastClips", "diffusion_models/fast_8step_v2_pruned.safetensors"),
+        ("someone/MiniMax-H3-Hybrid", "Hybrid4turboV1.safetensors"),
+    ],
+)
+def test_an_h3_file_on_the_hub_is_known_by_its_header(hub_header, monkeypatch, repo, name, fmt):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routes.video as video_routes
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+
+    hub_header.add(repo, name, fmt)
+    monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
+    planned = []
+    monkeypatch.setattr(
+        vid.get_video_backend(),
+        "download_plan",
+        lambda *a, **k: planned.append(k) or {"entries": [], "total_bytes": 0},
+        raising = False,
+    )
+    app = FastAPI()
+    app.include_router(video_routes.router, prefix = "/api/inference")
+    app.dependency_overrides[get_current_subject] = lambda: "t"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    body = {"model_path": repo, "gguf_filename": name, "model_kind": "single_file"}
+    client = TestClient(app)
+    for _ in range(2):
+        response = client.post("/api/inference/video/download-plan", json = body)
+        assert response.status_code == 200, response.text
+        assert response.json().get("h3_task_open") is True and planned
+    assert hub_header.asked == [(repo, name)]
+
+
+def test_a_hub_header_that_is_no_loadable_h3_file_changes_nothing(hub_header):
+    from core.inference.diffusion_hub_evidence import prefetch_video_pick
+
+    wan = {"blocks.0.self_attn.q.weight": torch.zeros(4, 4), "head.head.weight": torch.zeros(4, 4)}
+    hub_header.add("someone/Clips", "packed.safetensors", "nvfp4")
+    hub_header.add("someone/Clips", "other.safetensors", None, wan)
+    for name in ("packed.safetensors", "other.safetensors"):
+        prefetch_video_pick("someone/Clips", name, None, None)
+        with pytest.raises(ValueError, match = "not a supported text-to-video model"):
+            vid.VideoBackend().validate_load_request(
+                "someone/Clips", gguf_filename = name, model_kind = "single_file"
+            )
+    assert len(hub_header.asked) == 2
+
+
+def test_no_header_is_read_where_the_name_answers_or_the_network_is_off(hub_header):
+    from core.inference.diffusion_hub_evidence import cached_video_family, prefetch_video_pick
+
+    hub_header.add("someone/Clips", "x.safetensors")
+    prefetch_video_pick("someone/Clips", "x.safetensors", None, None, allow_network = False)
+    prefetch_video_pick("someone/Clips", "x-Q4_0.gguf", None, None)
+    prefetch_video_pick(
+        "Comfy-Org/MiniMax-H3", "minimax_h3_fl2va_pruned_bf16.safetensors", None, None
+    )
+    prefetch_video_pick("someone/Wan2.2-TI2V-5B", "x.safetensors", None, None)
+    assert hub_header.asked == [] and cached_video_family("someone/Clips", "x.safetensors") is None
+    # A Hub that cannot be reached: no answer is kept, so the next pick asks again.
+    prefetch_video_pick("someone/Clips", "missing.safetensors", None, None)
+    prefetch_video_pick("someone/Clips", "missing.safetensors", None, None)
+    assert len(hub_header.asked) == 2
