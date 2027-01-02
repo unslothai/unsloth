@@ -45764,6 +45764,7 @@ from core.inference.tools import (
     _SNAPSHOT_SKIP_DIRS,
     _deeper_walk_skips_dir,
     _is_app_data,
+    _is_app_file,
     _is_compiled,
     _servable_segment,
     _user_path_parts,
@@ -45845,6 +45846,8 @@ def _listing_walk(
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
             if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
+                continue
+            if _is_app_file(parent[:-1], entry):
                 continue
             path = os.path.join(base, entry)
             try:

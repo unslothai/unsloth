@@ -27429,6 +27429,12 @@ def _is_app_data(folder: str, names: "list[str]") -> bool:
     )
 
 
+def _is_app_file(folder: str, name: str) -> bool:
+    """What they leave beside a profile: Chrome's scratch files, Edge's log, Selenium's list of drivers."""
+    scratch = name.endswith(".tmp") and posixpath.basename(folder) == _SANDBOX_TEMP_DIRNAME
+    return scratch or name in ("cv_debug.log", "se-metadata.json")
+
+
 def _is_compiled(name: str) -> bool:
     return name.endswith(".class")
 
@@ -27534,7 +27540,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
         for name in names if here else ():
             if base == workdir and name in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(name):
+            if not _servable_segment(name) or _is_app_file(prefix[:-1], name):
                 continue
             path = joined + name
             try:
