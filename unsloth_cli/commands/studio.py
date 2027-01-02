@@ -3357,6 +3357,21 @@ def _pid_is_studio_server(pid: int, created_times: "Sequence[RecordedStart]" = (
     return pid_start_matches(pid, created_times)
 
 
+def _ps_start_time(pid: int) -> "float | None":
+    """For a CLI without psutil."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output = True,
+            text = True,
+            timeout = 10,
+            env = {**os.environ, "LC_ALL": "C"},
+        ).stdout
+        return time.mktime(time.strptime(out.strip(), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+        return None
+
+
 def _running_studio_server() -> "int | None":
     for path in (*STUDIO_HOME.glob(PID_FILE_GLOB), *STUDIO_HOME.glob("studio-starting-*.marker")):
         record = _read_pid_record(path)
@@ -3368,7 +3383,9 @@ def _running_studio_server() -> "int | None":
                 return pid
         elif recorded is not None:
             actual = process_create_time(pid)
-            if actual is not None and abs(actual - recorded) <= 1.0:
+            if actual is None:
+                actual = _ps_start_time(pid)
+            if actual is not None and abs(actual - recorded) <= 2.0:
                 return pid
     return None
 

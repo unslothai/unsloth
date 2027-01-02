@@ -575,10 +575,15 @@ def test_an_update_does_not_replace_a_running_server(tmp_path, monkeypatch, caps
     with pytest.raises(studio.typer.Exit):
         update()
     starting.rename(record)
+    good = record.read_text()
+    record.write_text("\n".join(good.splitlines()[:3]) + "\n")
+    with monkeypatch.context() as without_psutil:
+        without_psutil.setattr(studio, "process_create_time", lambda _pid: None)
+        with pytest.raises(studio.typer.Exit):
+            update()
     assert not calls
     assert "unsloth studio stop" in capsys.readouterr().err
 
-    good = record.read_text()
     record.write_text(f"{process.pid}\n1.0\n\n{'linux:old-boot:11' if 'linux:' in good else ''}\n")
     update()
     record.write_text(good)
