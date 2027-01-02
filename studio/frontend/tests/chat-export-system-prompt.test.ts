@@ -476,7 +476,7 @@ test("chat training data keeps reasoning, tool calls and their results", async (
     { role: "user", content: "Where is my refund?" },
     {
       role: "assistant",
-      content: "",
+      content: null,
       reasoning_content: "I need the order.",
       tool_calls: [{ id: "c1", type: "function", function: { name: "lookup", arguments: '{"id":7}' } }],
     },
@@ -508,7 +508,7 @@ test("a result does not answer a later call that reuses its id", async () => {
   const messages = JSON.parse(line).messages;
   assert.deepEqual(
     messages.map((m: { role: string; content: string }) => [m.role, m.content]),
-    [["user", "Where is my refund?"], ["assistant", ""], ["tool", "one"], ["assistant", "more\n\ndone"]],
+    [["user", "Where is my refund?"], ["assistant", null], ["tool", "one"], ["assistant", "more\n\ndone"]],
   );
   assert.equal(messages[1].tool_calls.length, 1);
   assert.equal(messages[3].tool_calls, undefined);

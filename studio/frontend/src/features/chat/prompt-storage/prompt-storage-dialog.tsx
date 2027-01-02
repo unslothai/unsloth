@@ -1272,7 +1272,7 @@ export async function bulkExportConversationsByScope(
 
 export type FineTuneMessage = {
   role: "system" | "user" | "assistant" | "tool";
-  content: string;
+  content: string | null;
   reasoning_content?: string;
   tool_calls?: OAIToolCall[];
   tool_call_id?: string;
@@ -1367,7 +1367,8 @@ function assistantAgentTurns(msg: {
     return [
       {
         role: "assistant",
-        content,
+        // DeepSeek templates skip the calls of a turn whose content is a string.
+        content: content || null,
         ...(m.reasoning_content
           ? { reasoning_content: withoutSourceMarks(m.reasoning_content) }
           : {}),
@@ -1456,7 +1457,7 @@ function turnsToFineTuneLines(
       JSON.stringify({
         conversations: turns.map((t) => ({
           from: SHAREGPT_FROM[t.role as keyof typeof SHAREGPT_FROM],
-          value: t.content,
+          value: t.content ?? "",
         })),
       }),
     ];
@@ -1467,12 +1468,13 @@ function turnsToFineTuneLines(
     let system = "";
     let pendingUser: string | null = null;
     for (const t of turns) {
+      const text = t.content ?? "";
       if (t.role === "system") {
-        system = system ? `${system}\n\n${t.content}` : t.content;
+        system = system ? `${system}\n\n${text}` : text;
         continue;
       }
       if (t.role === "user") {
-        pendingUser = t.content;
+        pendingUser = text;
         continue;
       }
       if (pendingUser === null) continue;
@@ -1483,10 +1485,10 @@ function turnsToFineTuneLines(
         JSON.stringify({
           instruction: pendingUser,
           input: inputParts.join("\n\n"),
-          output: t.content,
+          output: text,
         }),
       );
-      context.push(`User: ${pendingUser}`, `Assistant: ${t.content}`);
+      context.push(`User: ${pendingUser}`, `Assistant: ${text}`);
       pendingUser = null;
     }
     return lines;
