@@ -6703,16 +6703,20 @@ def _embedding_scores(dataset, eval_dataset):
         if column and column in eval_dataset.column_names:
             eval_column = column
         if column and eval_column and column != eval_column:
-            # One scale for both: the loss divides the evaluation scores by the highest training score.
+            # The loss divides the evaluation scores by the highest training score.
             highest, eval_highest = (
-                max(abs(score) for score in rows.unique(name))
+                # unique() copies every column of filtered rows, so leave out the texts.
+                max(abs(score) for score in rows.select_columns([name]).unique(name))
                 for rows, name in ((dataset, column), (eval_dataset, eval_column))
             )
-            if (highest > 1) != (eval_highest > 1):
+            low, high = sorted((max(1, highest), max(1, eval_highest)))
+            if high >= 2 * low:
                 eval_dataset = None
                 warnings.append(
                     f"The training scores in '{column}' go up to {highest:g}, but the evaluation scores in "
-                    f"'{eval_column}' go up to {eval_highest:g}. Training will continue without evaluation."
+                    f"'{eval_column}' go up to {eval_highest:g}, which looks like another scale. Training "
+                    "will continue without evaluation. If both files use the same scale, give the two "
+                    "columns the same name."
                 )
         elif not warning and bool(column) != bool(eval_column):
             eval_dataset = None
