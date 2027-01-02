@@ -154,6 +154,8 @@ import {
   useChatPickerInventory,
   useModelLoadTimes,
   usePinnedConnectedModelsStore,
+  modelDisplayNameOf,
+  useModelDisplayNamesStore,
   usePinnedModelsStore,
   usePinnedRowDrag,
   useCheckpointEngineInstalled,
@@ -226,6 +228,7 @@ import {
   Search01Icon,
   Settings01Icon,
   StarIcon,
+  PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -301,6 +304,9 @@ import {
   downloadedQuants,
   ejectTargetId,
   filterRows,
+  isRenamable,
+  shownName,
+  withDisplayNames,
   findChosenRow,
   hubSizeIds,
   isChatTask,
@@ -320,6 +326,7 @@ import {
   sortConnectedRows,
   sortDeviceRows,
 } from "./picker-model";
+import { ModelNameDialog } from "./model-name-dialog";
 import { npuMarkOwner, npuNoticeShown, npuPickerRows } from "./npu-rows";
 import { useComposerReasoning } from "./use-composer-reasoning";
 
@@ -2101,6 +2108,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   );
   const [configFocus, setConfigFocus] = useState<ModelConfigFocus | null>(null);
   const [configStandalone, setConfigStandalone] = useState(false);
+  const [renaming, setRenaming] = useState<Row | null>(null);
   const [connectedSettings, setConnectedSettings] = useState<{
     row: Row;
     view: "settings" | "info";
@@ -2662,7 +2670,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const listsGeneration = chosenFormat === "media" && hasGenerationModels;
   const deviceFormat: FormatFilter = listsGeneration ? "media" : formatFilter;
 
-  const rows = useMemo<Row[]>(() => {
+  const listedRows = useMemo<Row[]>(() => {
     const device: Row[] = [];
     const isAudio = (id: string, task: string | null | undefined) =>
       listsAudio &&
@@ -2925,6 +2933,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     listsGeneration,
     generationPage,
   ]);
+  const displayNames = useModelDisplayNamesStore((s) => s.names);
+  const rows = useMemo(
+    () => withDisplayNames(listedRows, (id) => modelDisplayNameOf(displayNames, id)),
+    [listedRows, displayNames],
+  );
   routeMediaPick.current = (id, meta) => {
     if (!listsAudio) {
       return false;
@@ -3318,9 +3331,14 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       ?.modelName ?? modelDisplayName(id);
   const unlistedMark = (id: string): Parameters<typeof RowMark>[0]["row"] =>
     isExternalModelId(id) ? { kind: "external" } : { kind: "loaded", id };
-  const chosenName = browseOnly
-    ? undefined
-    : (shown?.label ?? (checkpoint ? unlistedName(checkpoint) : null));
+  /** `original` only when the user gave the model another name. */
+  const namesOf = (row: Row | undefined, id: string | null | undefined) => {
+    const original = row?.label ?? (id ? unlistedName(id) : null);
+    const given = row ? row.displayName : modelDisplayNameOf(displayNames, id);
+    return { name: given ?? original, original: given && original };
+  };
+  const chosenNames = browseOnly ? undefined : namesOf(shown, checkpoint);
+  const chosenName = chosenNames?.name;
   const chosenMark = shown ?? (checkpoint ? unlistedMark(checkpoint) : undefined);
   const hasModels =
     !cachedReady ||
@@ -4642,7 +4660,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     return { title: t("composerModelPicker.empty.noModels") };
   };
 
-  const chipName = ownModel ? (ownRow?.label ?? unlistedName(ownModel.id)) : chosenName;
+  const { name: chipName, original: chipOriginalName } =
+    (ownModel ? namesOf(ownRow, ownModel.id) : chosenNames) ?? {};
   const chipLabel = chipName ?? pane?.placeholder ?? t("composerModelPicker.chip.selectModel");
   const chosenVariant = browseOnly ? undefined : shown?.variant;
   const chipVariant = ownModel ? (ownModel.variant ?? ownRow?.variant) : chosenVariant;
@@ -4686,7 +4705,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const [chipTipOpen, setChipTipOpen] = useState(false);
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
   const effortTip = !ownModel && showEffort && !(modelLoading || pending);
-  const chipTip = effortTip || chipDetail !== undefined;
+  const chipTipText = [
+    chipOriginalName,
+    effortTip ? t("composerModelPicker.chip.selectEffort") : chipDetail,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const chipTip = chipTipText !== "";
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
     return label instanceof HTMLElement && getComputedStyle(label).display === "none";
@@ -5257,7 +5282,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             // The Playwright drivers select rows by these attributes.
             data-model-picker-option=""
             data-model-picker-active-option={rowActive ? "true" : undefined}
-            title={row.npu ? (npuRowTooltip(row.npu) ?? undefined) : undefined}
+            title={
+              row.npu
+                ? (npuRowTooltip(row.npu) ?? undefined)
+                : row.displayName && row.label
+            }
             onMouseMove={() => {
               setActive(index);
               setHighlight(true);
@@ -5298,7 +5327,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             ) : null}
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               <span className={cn("truncate", dimmed && DIM_CLASS)}>
-                {row.label}
+                {shownName(row)}
               </span>
               {manyQuants ? (
                 <HugeiconsIcon
@@ -5412,7 +5441,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             <span
               role="toolbar"
               aria-disabled={pleTable ? false : undefined}
-              aria-label={t("composerModelPicker.row.actions", { name: row.label })}
+              aria-label={t("composerModelPicker.row.actions", { name: shownName(row) })}
               className="-ml-[calc(3px*var(--ui-space-scale,1))] flex shrink-0 items-center"
               // Menus portal out but bubble through React: keep their clicks off the row.
               onClick={(event) => event.stopPropagation()}
@@ -5421,7 +5450,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               {row.kind !== "external" && !npuOffer ? (
                 <>
                   <ModelRowMenu
-                    ariaLabel={t("composerModelPicker.row.moreOptions", { name: row.label })}
+                    ariaLabel={t("composerModelPicker.row.moreOptions", { name: shownName(row) })}
                     cachePath={
                       row.gguf || row.cached
                         ? {
@@ -5511,6 +5540,26 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                         ),
                         onSelect: () => openSettings(row),
                       },
+                      ...(isRenamable(row)
+                        ? [
+                            {
+                              key: "rename",
+                              label: t("composerModelPicker.row.rename"),
+                              icon: (
+                                <HugeiconsIcon
+                                  icon={PencilEdit02Icon}
+                                  strokeWidth={1.75}
+                                  className="size-icon"
+                                />
+                              ),
+                              onSelect: () => {
+                                // Outside the panel, like the connected model dialogs.
+                                setOpen(false);
+                                setRenaming(row);
+                              },
+                            },
+                          ]
+                        : []),
                       ...(hubParts(row.id)
                         ? [
                             {
@@ -5540,7 +5589,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                     contentClassName="composer-row-menu"
                   />
                   <ModelLoadSettingsAction
-                    ariaLabel={t("composerModelPicker.row.runSettingsFor", { name: row.label })}
+                    ariaLabel={t("composerModelPicker.row.runSettingsFor", { name: shownName(row) })}
                     tooltip={t("composerModelPicker.row.loadSettings")}
                     savedFor={savedTarget}
                     onConfigure={() => openSettings(row)}
@@ -5552,7 +5601,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               {row.kind === "external" ? (
                 <>
                   <ModelRowMenu
-                    ariaLabel={t("composerModelPicker.row.moreOptions", { name: row.label })}
+                    ariaLabel={t("composerModelPicker.row.moreOptions", { name: shownName(row) })}
                     pin={
                       canStar
                         ? {
@@ -5606,7 +5655,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                     contentClassName="composer-row-menu"
                   />
                   <ModelLoadSettingsAction
-                    ariaLabel={t("composerModelPicker.row.settingsFor", { name: row.label })}
+                    ariaLabel={t("composerModelPicker.row.settingsFor", { name: shownName(row) })}
                     tooltip={t("composerModelPicker.row.modelSettings")}
                     onConfigure={() => openConnectedSettings(row)}
                     className={cn(ACTION_ROUND, actionClass, TOUCH_IN_MENU)}
@@ -5626,7 +5675,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                       favorite
                         ? "composerModelPicker.row.removeFavoriteNamed"
                         : "composerModelPicker.row.favoriteNamed",
-                      { name: row.label },
+                      { name: shownName(row) },
                     )}
                     aria-pressed={favorite}
                     onClick={() => toggleFavorite(row)}
@@ -5815,7 +5864,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         {quantMenuShown(row, variant, onDisk, isGguf) ? (
           <ModelRowMenu
             ariaLabel={t("composerModelPicker.row.moreOptions", {
-              name: `${row.label} ${variant.quant}`,
+              name: `${shownName(row)} ${variant.quant}`,
             })}
             cachePath={
               row.gguf || (onDisk && row.kind === "hub" && isGguf)
@@ -5842,7 +5891,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         ) : null}
         <ModelLoadSettingsAction
           ariaLabel={t("composerModelPicker.row.runSettingsFor", {
-            name: `${row.label} ${variant.quant}`,
+            name: `${shownName(row)} ${variant.quant}`,
           })}
           tooltip={t("composerModelPicker.row.loadSettings")}
           savedFor={quantConfigTarget}
@@ -5860,7 +5909,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 starred
                   ? "composerModelPicker.row.removeFavoriteNamed"
                   : "composerModelPicker.row.favoriteNamed",
-                { name: `${row.label} ${variant.quant}` },
+                { name: `${shownName(row)} ${variant.quant}` },
               )}
               aria-pressed={starred}
               onClick={() => togglePinned(row.id, variant.quant)}
@@ -6530,7 +6579,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           side="top"
           className="tooltip-compact flex items-center gap-1.5"
         >
-          {effortTip ? t("composerModelPicker.chip.selectEffort") : chipDetail}
+          {chipTipText}
           {effortTip && modelPickerShortcut ? (
             <ShortcutKbd>
               {modelPickerShortcut}
@@ -7204,6 +7253,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           />
         ) : null}
       </PopoverContent>
+      {renaming && pageActive ? (
+        <ModelNameDialog
+          modelId={renaming.id}
+          originalName={renaming.label}
+          onClose={() => setRenaming(null)}
+        />
+      ) : null}
       {connectedSettings && pageActive
         ? renderConnectedSettings(connectedSettings.row, connectedSettings.view)
         : null}

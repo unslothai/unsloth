@@ -2221,7 +2221,7 @@ test("hiding the star on small screens never strands Favorite", () => {
   );
   const menus =
     picker.match(
-      /<ModelRowMenu\s+ariaLabel=\{t\("composerModelPicker\.row\.moreOptions", \{ name: row\.label \}\)\}[\s\S]*?items=\{\[/g,
+      /<ModelRowMenu\s+ariaLabel=\{t\("composerModelPicker\.row\.moreOptions", \{ name: shownName\(row\) \}\)\}[\s\S]*?items=\{\[/g,
     ) ?? [];
   assert.equal(menus.length, 2);
   for (const menu of menus) {
@@ -2378,6 +2378,15 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
       ["Q2_K", false, undefined],
     ],
   );
+});
+
+test("the chip of a renamed model carries the original name in its own tooltip, a character's model included", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /\(ownModel \? namesOf\(ownRow, ownModel\.id\) : chosenNames\) \?\? \{\}/);
+  assert.match(picker, /const chipTipText = \[\s*chipOriginalName,\s*effortTip \? t\("composerModelPicker\.chip\.selectEffort"\) : chipDetail,/);
+  assert.match(picker, /\{chipTipText\}\s*\{effortTip && modelPickerShortcut/);
 });
 
 test("hovering the Effort slider shows the chip's Select effort hint", () => {
