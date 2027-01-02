@@ -27,6 +27,12 @@ except ImportError:
     from _symlinks import skip_without_symlinks
 
 
+@pytest.fixture(autouse = True)
+def _only_the_test_cache(monkeypatch):
+    from core.inference import model_cache_search
+    monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *_: None)
+
+
 def _shared_setup_1(monkeypatch):
     import utils.embedding_model_settings as ems
 
@@ -1503,15 +1509,10 @@ def test_a_cached_fallback_repo_does_not_pre_empt_the_preferred_one(monkeypatch,
     assert backend._resolve_model_path() == "/cache/preferred-F16.gguf"
 
 
-def test_the_cache_folder_is_named_from_the_resolved_repo_casing(monkeypatch, tmp_path):
-    import utils.paths as paths_pkg
-
+def test_a_repo_folder_spelled_in_another_case_is_found(monkeypatch, tmp_path):
     _seed_cache(tmp_path / "hub", "Cached/Spelling-GGUF", ["bge-F16.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
-    monkeypatch.setattr(
-        paths_pkg, "resolve_cached_repo_id_case", lambda name: "Cached/Spelling-GGUF"
-    )
-    resolved = LlamaServerBackend._resolve_cached_gguf("as/typed-GGUF")
+    resolved = LlamaServerBackend._resolve_cached_gguf("cached/spelling-gguf")
     assert resolved is not None and resolved.endswith("bge-F16.gguf")
 
 

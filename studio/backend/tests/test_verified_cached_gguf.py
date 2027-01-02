@@ -176,7 +176,7 @@ def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks)
     assert cmd[cmd.index("-m") + 1] == str(snapshot / SHARDS[0])
     assert "--mmproj" in cmd and "--model-draft" in cmd
     _damage(snapshot / damaged)
-    with pytest.raises(DamagedModelFile, match = damaged):
+    with pytest.raises(DamagedModelFile, match = f"{damaged}.*custom folder"):
         _reload(backend, **settings)
 
 
