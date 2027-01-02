@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { EnergyCard } from "./electricity-ui";
 import {
+  cpuSensorLabel,
+  formatLoad,
   formatGiB,
   formatTemperature,
   temperatureLevel,
@@ -72,6 +75,7 @@ import {
   type ContextFill,
   type ModelPhase,
   type MonitorSample,
+  sampleGpu,
   type RequestStatus,
   chartModelNames,
   contextFill,
@@ -90,15 +94,18 @@ import {
   requestStatus,
   requestTotals,
   samplesInWindow,
+  packageChart,
   scopeMonitor,
   thinSamples,
   throughputAt,
   totalQueue,
+  windowEnergy,
 } from "./live-history";
 import {
   ModelsTable,
   SessionStrip,
   SystemSection,
+  formatMonitorWh,
   sensorWidgets,
 } from "./monitor-detailed";
 import {
@@ -144,6 +151,8 @@ import { monitorSummary } from "./monitor-summary";
 import { TimeSeriesChart } from "./time-series";
 import {
   type MonitorView,
+  currentMonitorSession,
+  historyKey,
   useLiveMonitorPolling,
   useLiveMonitorStore,
   useMonitorView,
@@ -151,6 +160,7 @@ import {
 import {
   monitorWindows,
   pageRefreshMs,
+  retainWindowMs,
   selectedWindowMs,
   useMonitorWindowStore,
   windowLabel,
@@ -596,7 +606,7 @@ function ModelCard({
             ariaLabel="Generation speed"
             className="h-36 w-full rounded-lg @max-5xl/monitor:h-16"
             times={samples.map((sample) => sample.t)}
-            gaps={samples.map((sample) => sample.gap)}
+            breaks={samples.map((sample) => !!sample.breakBefore || !!sample.gap)}
             series={series}
             windowMs={windowMs}
             max={max}
@@ -685,11 +695,13 @@ function ModelCard({
 function CpuCard({
   system,
   counters,
+  latestCpu,
   samples,
   windowMs,
 }: {
   system: SystemInfoResponse | null;
   counters: ReturnType<typeof useLiveMonitorStore.getState>["counters"];
+  latestCpu: MonitorSample | undefined;
   samples: readonly MonitorSample[];
   windowMs: number;
 }): ReactElement {
@@ -718,16 +730,14 @@ function CpuCard({
       title="CPU"
       badge={
         [
-          counters?.cpu.temperature_c != null
-            ? formatTemperature(counters.cpu.temperature_c, temperatureUnit)
-            : null,
+          cpuSensorLabel(latestCpu?.cpuTempC, latestCpu?.cpuPowerW, temperatureUnit),
           load ? `load ${load[0].toFixed(2)}` : null,
         ]
           .filter(Boolean)
           .join(" · ") || undefined
       }
       value={usage == null ? "–" : String(Math.round(usage))}
-      unit="%"
+      unit="% load"
       caption={<span title={caption}>{caption || " "}</span>}
       chart={
         <CardChart
@@ -739,6 +749,7 @@ function CpuCard({
             {
               label: "CPU",
               color: COLORS.primary,
+              sensor: "cpu",
               values: samples.map((s) => s.cpu),
             },
             ...peakSeries(
@@ -746,8 +757,8 @@ function CpuCard({
               samples.map((s) => s.peak?.cpu),
             ),
           ]}
-          formatValue={(value) =>
-            value == null ? "–" : `${Math.round(value)}%`
+          formatValue={(value, index, line) =>
+            formatLoad(value, line.beside ? null : samples[index].cpuPowerW)
           }
         />
       }
@@ -841,6 +852,7 @@ function MemoryCard({
             {
               label: "In use",
               color: COLORS.secondary,
+              sensor: "ramUsedGb",
               values: samples.map((s) => s.ramUsedGb),
             },
             ...peakSeries(
@@ -909,23 +921,26 @@ function MemoryCard({
 function GpuCard({
   gpu,
   energy,
+  estimated,
+  liveWindow,
   samples,
   windowMs,
 }: {
   gpu: MonitorGpu;
   energy: number | null;
+  estimated?: boolean;
+  liveWindow?: string;
   samples: readonly MonitorSample[];
   windowMs: number;
 }): ReactElement {
   const temperatureUnit = useTemperatureUnit();
   const { device, vramTotalGb } = gpu;
+  const sampleKey = historyKey(gpu.key, device);
   const load = device.gpu_utilization_pct ?? null;
   const vramUsed = device.vram_used_gb ?? null;
   const temperature = device.temperature_c ?? null;
   const power = device.power_draw_w ?? null;
-  const readings = samples.map((sample) =>
-    sample.gpus.find((entry) => entry.key === gpu.key),
-  );
+  const readings = samples.map((sample) => sampleGpu(sample, sampleKey));
   const showsLoad = load != null;
   const showsVram = !showsLoad && vramTotalGb !== null && vramUsed != null;
   const level = temperature != null ? temperatureLevel(temperature) : "ok";
@@ -961,7 +976,7 @@ function GpuCard({
           <span key="power">{`${Math.round(power)} W`}</span>
         ) : null,
         energy != null ? (
-          <span key="energy">{`${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`}</span>
+          <span key="energy">{formatMonitorWh(energy, estimated, liveWindow)} used</span>
         ) : null,
       ].filter(Boolean)}
       chart={
@@ -971,14 +986,19 @@ function GpuCard({
           windowMs={windowMs}
           max={showsLoad ? 100 : (vramTotalGb ?? device.memory_total_gb ?? 1)}
           series={[
-            {
-              label: showsLoad ? "Load" : "VRAM",
-              color: COLORS.warm,
-              values: readings.map(
-                (reading) =>
-                  (showsLoad ? reading?.load : reading?.vramUsedGb) ?? null,
-              ),
-            },
+            showsLoad
+              ? {
+                  label: "Load",
+                  color: COLORS.warm,
+                  sensor: "load:" + sampleKey,
+                  values: readings.map((reading) => reading?.load ?? null),
+                }
+              : {
+                  label: "VRAM",
+                  color: COLORS.warm,
+                  sensor: "vramUsedGb:" + sampleKey,
+                  values: readings.map((reading) => reading?.vramUsedGb ?? null),
+                },
             ...peakSeries(
               COLORS.warm,
               readings.map((reading) =>
@@ -986,11 +1006,11 @@ function GpuCard({
               ),
             ),
           ]}
-          formatValue={(reading) =>
-            reading == null
-              ? "–"
-              : showsLoad
-                ? `${Math.round(reading)}%`
+          formatValue={(reading, index, line) =>
+            showsLoad
+              ? formatLoad(reading, line.beside ? null : readings[index]?.powerW)
+              : reading == null
+                ? "–"
                 : formatGiB(reading)
           }
         />
@@ -1128,7 +1148,7 @@ function IoRow({
         ariaLabel={`${label} over time`}
         className="h-10 w-full @max-5xl/monitor:hidden"
         times={samples.map((sample) => sample.t)}
-        gaps={samples.map((sample) => sample.gap)}
+        breaks={samples.map((sample) => !!sample.breakBefore || !!sample.gap)}
         windowMs={windowMs}
         max={niceCeiling(peak * 1.1, 1024)}
         series={[
@@ -1759,12 +1779,16 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 
 /** Another open monitor keeps the store moving while this view is paused. */
 function useLiveReadings(paused: boolean) {
-  const [held, setHeld] = useState<ReturnType<
-    typeof useLiveMonitorStore.getState
-  > | null>(null);
+  type Readings = ReturnType<typeof useLiveMonitorStore.getState>;
+  const [snapshot, setSnapshot] = useState<{ session: number; readings: Readings } | null>(null);
+  // A paused view ignores samples but must still release the previous account's data.
+  const session = useLiveMonitorStore(currentMonitorSession);
+  const held = paused && snapshot?.session === session ? snapshot.readings : null;
   const readings = useLiveMonitorStore((state) => held ?? state);
-  if (paused !== (held !== null)) {
-    setHeld(paused ? readings : null);
+  if (paused && !held) {
+    setSnapshot({ session, readings });
+  } else if (!paused && snapshot) {
+    setSnapshot(null);
   }
   return readings;
 }
@@ -1774,6 +1798,7 @@ export function useMonitorCards(
   userPaused: boolean,
   hidden = false,
 ) {
+  const t = useT();
   const paused = userPaused || hidden;
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
@@ -1786,10 +1811,6 @@ export function useMonitorCards(
     customMinutes,
     hasHistory,
   );
-  const recorded = useRecordedHistory(windowMs, hasHistory, {
-    paused: userPaused,
-    hidden,
-  });
   const setWindowMs = useMonitorWindowStore((state) => state.setWindowMs);
   const windowOptions = monitorWindows(customMinutes, hasHistory).map((value) => ({
     value,
@@ -1805,60 +1826,81 @@ export function useMonitorCards(
     counters,
     api: snapshot,
     failures,
-    energyWh: energyTotals,
+    systemFailures,
   } = useLiveReadings(paused);
-  const now = latest(allSamples)?.t ?? Date.now();
+  const current = latest(allSamples);
+  const now = current?.t ?? Date.now();
+  const recorded = useRecordedHistory(windowMs, hasHistory, {
+    paused: userPaused,
+    pausedAt: userPaused ? current?.t : undefined,
+    hidden,
+  });
+  const gpus = useMemo(() => monitorGpus(system), [system]);
   const history = useMemo(
     () =>
       recorded &&
       recordedSamples(
         recorded,
         new Map(
-          monitorGpus(system).map((gpu) => [
+          gpus.map((gpu) => [
             recordedGpuKey(system, gpu),
-            gpu.key,
+            historyKey(gpu.key, gpu.device),
           ]),
         ),
       ),
-    [recorded, system],
+    [recorded, system, gpus],
   );
-  const samples = useMemo(() => {
+  const raw = useMemo(() => {
     if (hasHistory && windowMs >= DAY_MS) {
       return endNow(
         samplesInWindow(history ?? [], now, windowMs),
-        latest(allSamples),
+        current,
         (recorded?.bucket_s ?? 0) * 1000,
       );
     }
     const live = history ? fillGaps(allSamples, history) : allSamples;
-    return thinSamples(
-      samplesInWindow(live, now, windowMs),
-      MAX_CHART_POINTS,
-      snapshot,
-    );
-  }, [allSamples, hasHistory, history, now, recorded, windowMs, snapshot]);
-  const [filter, setFilter] = useState<string | null>(null);
+    return samplesInWindow(live, now, windowMs);
+  }, [allSamples, current, hasHistory, history, now, recorded, windowMs]);
+  // Recorded buckets contain means and independent maxima. Only the original
+  // live stream can supply Wh. Hardware totals remain independent of model.
+  const longHistory = hasHistory && windowMs >= DAY_MS;
+  const liveWindowMs = Math.min(windowMs, retainWindowMs(customMinutes));
+  const liveWindow = longHistory ? null : windowLabel(liveWindowMs);
+  const { cpuWh, energyTotals, estimatedGpus } = useMemo(
+    () => windowEnergy(longHistory ? [] : allSamples, now - liveWindowMs),
+    [allSamples, liveWindowMs, longHistory, now],
+  );
+  const packageRows = useMemo(() => {
+    if (!detailed) return [];
+    return longHistory ? raw : thinSamples(packageChart(raw), MAX_CHART_POINTS);
+  }, [raw, detailed, longHistory]);
+  const samples = useMemo(
+    () => longHistory ? raw : thinSamples(raw, MAX_CHART_POINTS, snapshot),
+    [raw, snapshot, longHistory],
+  );
+  // Changing account in another tab resets the store without remounting this page.
+  const session = currentMonitorSession();
+  const [filter, setFilter] = useState<{ session: number; name: string } | null>(null);
   const names = useMemo(
     () => chartModelNames(snapshot, samples),
     [snapshot, samples],
   );
   const colors = modelColors(names);
   const selected =
-    names.length > 1 && filter !== null && names.includes(filter)
-      ? filter
+    names.length > 1 && filter?.session === session && names.includes(filter.name)
+      ? filter.name
       : null;
   const api = scopeMonitor(snapshot, selected);
   const showModels = names.length > 1 && selected === null;
   const phase = modelPhase(api);
-  const status = headerStatus(phase, failures, paused);
-  const gpus = monitorGpus(system);
+  const status = headerStatus(phase, Math.max(failures, systemFailures), paused);
   const unified =
     gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
   const [npuStatus] = useNpuStatus();
   const dropouts = useGpuDropouts(system);
   const npu = system ? npuCard(npuStatus, [], system.npu_load_percent) : null;
   const fill = contextFill(api);
-  const stale = failures >= 2;
+  const stale = failures >= 2 || systemFailures >= 2;
   const models = detailed ? modelRows(api) : [];
   const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
   const energyValues = Object.values(energyTotals);
@@ -1878,7 +1920,7 @@ export function useMonitorCards(
           names={names}
           colors={colors}
           selected={selected}
-          onSelect={setFilter}
+          onSelect={(name) => setFilter(name === null ? null : { session, name })}
           phase={phase}
           samples={samples}
           windowMs={windowMs}
@@ -1895,6 +1937,7 @@ export function useMonitorCards(
     });
   }
   for (const gpu of gpus) {
+    const sampleKey = historyKey(gpu.key, gpu.device);
     widgets.push({
       id: `gpu-${gpu.key}`,
       title: gpu.label ?? gpu.name,
@@ -1902,7 +1945,9 @@ export function useMonitorCards(
       element: (
         <GpuCard
           gpu={gpu}
-          energy={energyTotals[gpu.key] ?? null}
+          energy={energyTotals[sampleKey] ?? null}
+          estimated={estimatedGpus?.has(sampleKey)}
+          liveWindow={hasHistory ? liveWindow ?? undefined : undefined}
           samples={samples}
           windowMs={windowMs}
         />
@@ -1945,6 +1990,7 @@ export function useMonitorCards(
         <CpuCard
           system={system}
           counters={counters}
+          latestCpu={current}
           samples={samples}
           windowMs={windowMs}
         />
@@ -1977,10 +2023,23 @@ export function useMonitorCards(
       />
     ),
   });
+  widgets.push({
+    id: "electricity",
+    title: t("electricity.title"),
+    span: 4,
+    element: <EnergyCard />,
+  });
   if (detailed) {
     widgets.push(
       ...sensorWidgets({
+        packageRows,
+        latestCpu: current,
+        liveWindow: hasHistory ? liveWindow ?? undefined : undefined,
         energy: energyTotals,
+        estimatedGpus,
+        cpuWh,
+        powerLabel: "CPU " + t("settings.resources.liveMonitor.power"),
+        temperatureLabel: "CPU " + t("settings.resources.liveMonitor.temperature"),
         gpus,
         counters,
         samples,
@@ -1992,7 +2051,13 @@ export function useMonitorCards(
         title: "Session readings",
         span: 4,
         element: (
-          <SessionStrip totals={totals} energy={energy} counters={counters} />
+          <SessionStrip
+            totals={totals}
+            energy={energy}
+            estimated={!!estimatedGpus}
+            liveWindow={liveWindow}
+            counters={counters}
+          />
         ),
       },
     );

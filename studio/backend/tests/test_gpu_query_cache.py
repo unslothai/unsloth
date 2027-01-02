@@ -752,8 +752,10 @@ def test_failing_cli_is_not_cached(smi):
 
 
 def test_missing_cli_is_reported_absent(monkeypatch, tmp_path):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: "nvidia-smi")
+    # Windows can still resolve a bare name from System32 with an empty PATH.
+    missing = str(tmp_path / "nvidia-smi")
+    monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: missing)
+    monkeypatch.setattr(nvidia, "_windows_has_no_nvidia_pci_device", lambda: False)
     gpu_query.reset()
     assert nvidia._query_gpu_inventory("test") is nvidia.NVIDIA_SMI_ABSENT
     assert nvidia.get_physical_gpu_count() is None

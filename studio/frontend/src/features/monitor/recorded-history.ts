@@ -11,13 +11,14 @@ export interface RecordedSample {
   t: number;
   cpu: number | null;
   cpu_temp: number | null;
+  cpu_power?: number | null;
   ram: number | null;
   decode: number | null;
   disk_read: number | null;
   disk_write: number | null;
   net_recv: number | null;
   net_sent: number | null;
-  peak: { cpu: number | null; ram: number | null };
+  peak: { cpu: number | null; cpu_power?: number | null; ram: number | null };
   gpus: (GpuValues & { key: string; peak: GpuValues })[];
 }
 
@@ -43,18 +44,22 @@ export const HISTORY_REFRESH_MS = 60_000;
 export function onBrowserClock(
   history: RecordedHistory,
   browserMs: number,
+  pausedAt?: number,
 ): RecordedHistory {
   const ahead = history.now === undefined ? 0 : browserMs / 1000 - history.now;
-  if (Math.abs(ahead) <= CLOCK_SLACK_S) {
-    return history;
+  const shift = Math.abs(ahead) <= CLOCK_SLACK_S ? 0 : ahead;
+  const samples = shift
+    ? history.samples.map((row) => ({ ...row, t: row.t + shift }))
+    : history.samples;
+  // Only a new fetch on pause can include later readings in the same mean.
+  // Buckets are labelled by their start and cannot be split in the browser.
+  if (pausedAt !== undefined && history.bucket_s > RECORD_STEP_S) {
+    return {
+      ...history,
+      samples: samples.filter((row) => (row.t + history.bucket_s) * 1000 <= pausedAt),
+    };
   }
-  return {
-    ...history,
-    samples: history.samples.map((sample) => ({
-      ...sample,
-      t: sample.t + ahead,
-    })),
-  };
+  return shift ? { ...history, samples } : history;
 }
 
 export function recordedSamples(
@@ -65,11 +70,13 @@ export function recordedSamples(
   const longestStep = (averaged ? 1.5 : 3) * history.bucket_s;
   return history.samples.map((sample, index) => ({
     t: sample.t * 1000,
+    recorded: true,
     ...(index > 0 && sample.t - history.samples[index - 1].t > longestStep
       ? { gap: true }
       : {}),
     cpu: sample.cpu,
     cpuTempC: sample.cpu_temp,
+    cpuPowerW: sample.cpu_power ?? null,
     ramUsedGb: sample.ram,
     gpus: sample.gpus.map((gpu) => ({
       key: liveKeys.get(gpu.key) ?? gpu.key,
@@ -96,7 +103,13 @@ export function recordedSamples(
     netRecv: sample.net_recv,
     netSent: sample.net_sent,
     ...(averaged
-      ? { peak: { cpu: sample.peak.cpu, ramUsedGb: sample.peak.ram } }
+      ? {
+          peak: {
+            cpu: sample.peak.cpu,
+            ramUsedGb: sample.peak.ram,
+            ...(sample.peak.cpu_power != null ? { cpuPowerW: sample.peak.cpu_power } : {}),
+          },
+        }
       : {}),
   }));
 }
@@ -107,12 +120,15 @@ export function fillGaps(
 ): MonitorSample[] {
   const near = 1.5 * RECORD_STEP_S * 1000;
   let next = 0;
-  const missing = recorded.filter((sample) => {
+  const missing: MonitorSample[] = [];
+  for (const sample of recorded) {
     while (next < live.length && live[next].t < sample.t - near) {
       next += 1;
     }
-    return next >= live.length || live[next].t > sample.t + near;
-  });
+    if (next >= live.length || live[next].t > sample.t + near) {
+      missing.push(sample.recorded ? sample : { ...sample, recorded: true });
+    }
+  }
   if (missing.length === 0) {
     return [...live];
   }
@@ -121,6 +137,10 @@ export function fillGaps(
     .map((sample, index, all) => {
       const gap =
         index > 0 && sample.t - all[index - 1].t > 3 * RECORD_STEP_S * 1000;
+      if (index > 0 && sample.recorded !== all[index - 1].recorded) {
+        return { ...sample, gap, breakBefore: true };
+      }
+      if (!sample.recorded) return sample;
       return gap === (sample.gap ?? false) ? sample : { ...sample, gap };
     });
 }

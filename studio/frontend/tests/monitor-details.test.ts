@@ -7,7 +7,11 @@ import test from "node:test";
 
 import {
   MONITOR_DETAIL_METRICS,
+  cpuPower,
+  cpuSensorLabel,
+  cpuTemperature,
   formatGiBUsage,
+  formatLoad,
   formatPower,
   formatTemperature,
   gpuTelemetryByDevice,
@@ -19,6 +23,52 @@ import {
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
+
+test("load tooltips show the sampled watts with the same precision as the power badge", () => {
+  assert.equal(formatLoad(36.8, 39.4), "37% · 39 W");
+  assert.equal(formatLoad(17, 74.6), "17% · 75 W");
+  assert.equal(formatLoad(0, 0), "0% · 0.0 W");
+  assert.equal(formatLoad(100, 0.45), "100% · 0.5 W");
+});
+
+test("load tooltips preserve missing readings without inventing watts", () => {
+  for (const watts of [null, undefined, -1, NaN, Infinity]) {
+    assert.equal(formatLoad(38, watts), "38%");
+  }
+  assert.equal(formatLoad(null, null), "–");
+  assert.equal(formatLoad(null, 62), "– · 62 W");
+});
+
+test("the overview CPU badge keeps available sensors in the panel and on the page", () => {
+  assert.equal(cpuSensorLabel(51, 72.3, "C"), "51°C · 72 W");
+  assert.equal(cpuSensorLabel(20, null, "F"), "68°F");
+  assert.equal(cpuSensorLabel(undefined, 0, "C"), "0.0 W");
+  assert.equal(cpuSensorLabel(null, 3.2, "C"), "3.2 W");
+  assert.equal(cpuSensorLabel(30, -1, "C"), "30°C");
+  assert.equal(cpuSensorLabel(NaN, Infinity, "C"), "");
+  assert.equal(cpuSensorLabel(null, undefined, "C"), "");
+});
+
+test("CPU power requires fresh package watts and the power metric", () => {
+  for (const value of [undefined, null, NaN, Infinity, -1]) {
+    assert.equal(cpuPower(value, true, ALL), null);
+  }
+  assert.equal(cpuPower(0, true, ALL), 0);
+  assert.equal(cpuPower(72.5, true, ALL), 72.5);
+  assert.equal(cpuPower(72, false, ALL), null);
+  assert.equal(cpuPower(72, true, new Set(["temperature"])), null);
+  assert.equal(formatPower(72, null), "72 W");
+});
+
+test("CPU temperature requires fresh data and the temperature metric", () => {
+  for (const value of [undefined, null, NaN, Infinity]) {
+    assert.equal(cpuTemperature(value, true, ALL), null);
+  }
+  assert.equal(cpuTemperature(43.2, false, ALL), null);
+  assert.equal(cpuTemperature(43.2, true, selectedDetailMetrics(["power"])), null);
+  assert.equal(cpuTemperature(43.2, true, ALL), 43.2);
+  assert.equal(formatTemperature(40, "F"), "104°F");
+});
 
 test("stored metric selections survive and garbage falls back to every metric", () => {
   assert.deepEqual([...ALL], [...MONITOR_DETAIL_METRICS]);

@@ -52,7 +52,7 @@ test("at a fast refresh the GPU rows follow it instead of the backend's 10 s GPU
   assert.match(hook, /params\.set\("gpu_max_age", String\(gpuMaxAgeMs \/ 1000\)\)/);
   assert.match(
     readSrc("features/monitor/use-live-monitor.ts"),
-    /fetchSystemInfo\(\{ force: true, gpuMaxAgeMs: intervalMs \}\)/,
+    /fetchSystemInfo\(\{ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true \}\)/,
   );
   assert.doesNotMatch(readSrc("features/settings/tabs/resources-tab.tsx"), /gpuMaxAgeMs/);
 });
@@ -69,11 +69,14 @@ test("CPU, GPU load and VRAM take no warning level: a busy or full card is the n
   const vram = floatingMonitor.match(/testId="floating-monitor-vram"[\s\S]*?<\/MeterRow>/)?.[0];
   const card = floatingMonitor.match(/testId="floating-monitor-gpu-card"[\s\S]*?\n            \/>/)?.[0];
   const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
+  assert.ok(cpu?.includes('label={t("settings.resources.liveMonitor.cpuLoad")}'));
   for (const row of [load, vram, card, cpu]) {
     assert.ok(row);
     assert.doesNotMatch(row, /level=/);
   }
   assert.match(floatingMonitor, /TELEMETRY_LINE_TEXT\[temperatureLevel\(row\.temperatureC\)\]/);
+  assert.match(floatingMonitor, /level=\{temperatureLevel\(celsius\)\}/);
+  assert.match(floatingMonitor, /<TemperatureRow celsius=\{cpuTemp\} cpu/);
   assert.match(floatingMonitor, /level=\{usageLevel\(ramPercent\)\}/);
 });
 
@@ -94,6 +97,14 @@ test("past two cards each card is one row with its readings on a line, so eight 
   assert.match(floatingMonitor, /const MAX_CARD_SECTIONS = 2;/);
   assert.match(floatingMonitor, /const section = details !== undefined && vram\.rows\.length <= MAX_CARD_SECTIONS;/);
   assert.match(floatingMonitor, /footer=\{!section && details && <TelemetryLine row=\{details\} \/>\}/);
+});
+
+test("CPU package power is a watts-only readout without a meter", () => {
+  const row = floatingMonitor.match(/testId="floating-monitor-cpu-power"[\s\S]*?\/>/)?.[0];
+  assert.ok(row);
+  assert.match(row, /readout=\{formatPower\(packageW, null\)\}/);
+  assert.doesNotMatch(row, /percent=|marker=/);
+  assert.match(readSrc("components/monitor-memory.tsx"), /percent !== undefined && \(/);
 });
 
 test("Escape leaves the options before it closes the popup, and they never scroll sideways", () => {

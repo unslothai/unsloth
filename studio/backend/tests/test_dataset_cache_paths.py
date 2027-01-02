@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
 import errno
 import json
 import os
@@ -1253,9 +1254,25 @@ def test_startup_manifest_migration_write_failure_keeps_v2_record(monkeypatch, t
 def test_manifest_compatibility_migration_runs_after_orphan_reaping():
     source = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding = "utf-8")
 
-    reaper = source.index("reap_hub_orphan_workers()")
-    migration = source.index("migrate_ordinary_v2_manifests_for_downgrade()")
-    startup_complete = source.index("\n    yield\n", migration)
+    lifespan = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "lifespan"
+    )
+    calls = [
+        node
+        for node in ast.walk(lifespan)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+    reaper = min(node.lineno for node in calls if node.func.id == "reap_hub_orphan_workers")
+    migration = min(
+        node.lineno
+        for node in calls
+        if node.func.id == "migrate_ordinary_v2_manifests_for_downgrade"
+    )
+    startup_complete = min(
+        node.lineno for node in ast.walk(lifespan) if isinstance(node, ast.Yield)
+    )
 
     assert reaper < migration < startup_complete
 

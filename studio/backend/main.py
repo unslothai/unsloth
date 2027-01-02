@@ -578,7 +578,8 @@ from routes.video_restyle import router as video_restyle_router
 from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.audio_tools import router as audio_tools_router
 from routes.npu import router as npu_router
-from routes.system_live import router as system_live_router
+from routes.energy import router as energy_router, start_service as start_energy_service
+from routes.system_live import router as system_live_router, cpu_telemetry
 from routes.monitor_history import router as monitor_history_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
@@ -1006,6 +1007,58 @@ def bootstrap_banner_lines(
 
 
 @asynccontextmanager
+async def _monitor_history_lifespan():
+    from core import monitor_history
+
+    # start increments a shared user count. A cancelled startup must wait
+    # for its worker before returning that reference, even on a busy server.
+    starting = asyncio.create_task(
+        asyncio.to_thread(monitor_history.start, _monitor_history_system)
+    )
+    try:
+        try:
+            await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            await starting
+            raise
+        yield
+    finally:
+        await asyncio.to_thread(monitor_history.shutdown)
+
+
+@asynccontextmanager
+async def _usage_lifespan(app: FastAPI, read_gpus):
+    """Keep usage receipts and the meter scoped to this server lifespan."""
+    from core.inference.api_monitor import api_monitor as _api_monitor
+    from storage.api_usage_db import (
+        acquire_api_usage_writer as _acquire_api_usage_writer,
+        enqueue_api_usage as _enqueue_api_usage,
+        release_api_usage_writer as _release_api_usage_writer,
+    )
+
+    _api_usage_writer_lease = _acquire_api_usage_writer()
+    try:
+        _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+        energy = None
+        try:
+            energy = start_energy_service(_api_monitor, read_gpus)
+            if energy is not None or not hasattr(app.state, "energy"):
+                app.state.energy = energy
+            yield
+        finally:
+            _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+            if energy is not None:
+                from starlette.concurrency import run_in_threadpool
+
+                # Another lifespan may have replaced the shared app state.
+                if getattr(app.state, "energy", None) is energy:
+                    app.state.energy = None
+                await run_in_threadpool(energy.stop)
+    finally:
+        await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI):
     import time as _time
 
@@ -1284,50 +1337,36 @@ async def lifespan(app: FastAPI):
         "lifespan startup completed in %.1fms",
         (_time.perf_counter() - _lifespan_started) * 1000,
     )
-    from core.inference.api_monitor import api_monitor as _api_monitor
-    from storage.api_usage_db import (
-        acquire_api_usage_writer as _acquire_api_usage_writer,
-        enqueue_api_usage as _enqueue_api_usage,
-        release_api_usage_writer as _release_api_usage_writer,
-    )
-
-    _api_usage_writer_lease = _acquire_api_usage_writer()
-    _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
     from utils.hardware.gpu_dropout import start_watch as _start_gpu_dropout_watch
-
-    _gpu_dropout_watch = _start_gpu_dropout_watch()
-    from core import monitor_history as _monitor_history
-
-    await asyncio.to_thread(_monitor_history.start, _monitor_history_system)
     from core.inference import hosted_video_jobs as _cloud_clips
     from routes.video import resume_cloud_videos
 
-    # Held here: the loop itself keeps only a weak reference to a task.
-    _cloud_resume = asyncio.create_task(resume_cloud_videos())
-    yield
-    _cloud_resume.cancel()
-    _gpu_dropout_watch.set()
+    async with (
+        _monitor_history_lifespan(),
+        _usage_lifespan(app, lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0)),
+    ):
+        _gpu_dropout_watch = _start_gpu_dropout_watch()
+        # Held here: the loop itself keeps only a weak reference to a task.
+        _cloud_resume = asyncio.create_task(resume_cloud_videos())
+        try:
+            yield
+        finally:
+            _cloud_resume.cancel()
+            _gpu_dropout_watch.set()
 
-    _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+            # Retire the warm epoch and stall watchdog before the first shutdown await.
+            _stop_post_warm_thread()
+            from utils.stall_watchdog import stop_stall_watchdog
 
-    # Before any shutdown await, or a warm sees a live lifespan.
-    _stop_post_warm_thread()
+            stop_stall_watchdog()
 
-    # Before teardown blocks the loop, or shutdown dumps as a stall.
-    from utils.stall_watchdog import stop_stall_watchdog
-
-    stop_stall_watchdog()
-
-    _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
-    if _invalidate_detection is not None:
-        _invalidate_detection()
-    _first_response_sent.set()
+            _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
+            if _invalidate_detection is not None:
+                _invalidate_detection()
+            _first_response_sent.set()
 
     await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
-
-    await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
-    await asyncio.to_thread(_monitor_history.shutdown)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
@@ -2485,6 +2524,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(energy_router, prefix = "/api/energy", tags = ["energy"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(monitor_history_router, prefix = "/api/system/history", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
@@ -3076,6 +3116,9 @@ def _get_cached_system_gpu_info(
         except Exception as e:
             logger.debug(f"Failed to get GPU utilization info: {e}")
             utilization_info = {"devices": []}
+        # A slow probe can extend this cache across several energy polls.
+        # Keep its original publication time when the values are reused.
+        power_sampled_at_ms = time.time_ns() // 1_000_000
 
         # Never overlay CUDA/ROCm metrics on Vulkan ordinals.
         visibility_backend = visibility_info.get("backend")
@@ -3128,6 +3171,7 @@ def _get_cached_system_gpu_info(
             _flag_nvidia_gpus_without_llama_kernels(enriched_devices)
         gpu_info = {
             **visibility_info,
+            "power_sampled_at_ms": power_sampled_at_ms,
             "available": visibility_info.get("available", False),
             "devices": enriched_devices,
             "backend": visibility_info.get("backend"),
@@ -3732,6 +3776,8 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    gpu_power_history: bool = False,
+    cpu_power_history: bool = False,
     probe_lora_precision: bool = True,
 ):
     """Get system information.
@@ -3833,6 +3879,11 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    history = {}
+    if gpu_power_history:
+        from utils import gpu_power
+        history["gpu_power_history"] = gpu_power.history(gpu_info)
+
     from core.inference.torch_free import torch_absent
 
     if torch_absent():
@@ -3842,6 +3893,7 @@ def get_system_info(
     from core.inference.llama_server_args import plans_manual_auto_layers
 
     return {
+        **history,
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
         "python_version": platform.python_version(),
@@ -3852,6 +3904,7 @@ def get_system_info(
             "logical_count": psutil.cpu_count(logical = True),
             "physical_count": psutil.cpu_count(logical = False),
             "usage_percent": _cpu_usage_percent(),
+            **cpu_telemetry(history = cpu_power_history or gpu_power_history),
             "frequency_mhz": cpu_freq_mhz,
         },
         "memory": {

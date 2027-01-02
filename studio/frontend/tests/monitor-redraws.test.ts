@@ -84,7 +84,7 @@ test("the pointer over a chart moves the marker without drawing the lines again"
   for (const clientX of [0, 280, 300]) {
     chart.page.find("div", { role: "img" })[0].props.onPointerMove({ clientX, currentTarget: box });
     await chart.page.settle();
-    labels.push(chart.page.find("span").at(-1)?.props.children[0]);
+    labels.push(chart.page.find("span").at(-1)?.props.children);
   }
   assert.deepEqual(labels, ["10", "30", "40"]);
   assert.equal(chart.page.find("path").at(-1), line);
@@ -94,4 +94,39 @@ test("a paused or hidden monitor listens to its held readings only", () => {
   const page = readSrc("features/monitor/monitor-page.tsx");
   assert.match(page, /useLiveMonitorStore\(\(state\) => held \?\? state\)/);
   assert.doesNotMatch(page, /useLiveMonitorStore\(\)/);
+});
+
+test("a gap redraws the visible chart and a series can supply its own breaks", async () => {
+  const values = reading([10, 20, 30, 40]);
+  let props = values;
+  const chart = openChart(() => props);
+  await chart.page.settle();
+  assert.equal(chart.line().split("M").length - 1, 1);
+  props = { ...values, breaks: [false, false, true, false] };
+  await chart.page.settle();
+  assert.equal(chart.line().split("M").length - 1, 2);
+  props = { ...props, series: [{ ...values.series[0], breaks: [] }] };
+  await chart.page.settle();
+  assert.equal(chart.line().split("M").length - 1, 1);
+});
+
+test("hover shows the load and power from the same historical sample", async () => {
+  const values = reading([10, 20, 30]);
+  const props = {
+    ...values,
+    series: [
+      ...values.series,
+      { label: "Power", color: "red", beside: true, values: [41, 52, 63] },
+    ],
+    formatValue: (value: number, _at: number, series: { label: string }) =>
+      series.label === "Power" ? `${value} W` : `${value}%`,
+  };
+  const chart = openChart(() => props);
+  await chart.page.settle();
+  const box = { getBoundingClientRect: () => ({ left: 0, width: 300 }) };
+  chart.page.find("div", { role: "img" })[0].props.onPointerMove({ clientX: 0, currentTarget: box });
+  await chart.page.settle();
+  const text = chart.page.find("span").map((span) => span.props.children);
+  assert.ok(text.includes("10%"));
+  assert.ok(text.includes(" · Power 41 W"));
 });

@@ -36,8 +36,7 @@ function resolveSource(fromFile: string, specifier: string): string | null {
   return null;
 }
 
-function startupGraph(): Map<string, string> {
-  const entry = join(SRC, "main.tsx");
+function startupGraph(entry = join(SRC, "main.tsx")): Map<string, string> {
   const parent = new Map<string, string>([[entry, ""]]);
   const stack = [entry];
   while (stack.length > 0) {
@@ -112,10 +111,35 @@ test("the project dialogs load on first open, not in the startup graph", () => {
   assert.ok(parent.has(join(SRC, "features/chat/components/lazy-project-dialogs.tsx")));
 });
 
+test("the server meter starts with the shell without the browser-only accounting engine", () => {
+  const parent = startupGraph();
+  const bootstrap = join(SRC, "features/monitor/energy-bootstrap.tsx");
+  assert.ok(parent.has(bootstrap));
+  const mount = readFileSync(join(SRC, "features/settings/settings-dialog-mount.tsx"), "utf8");
+  assert.match(mount, /<EnergyBootstrap \/>/);
+  const entry = readFileSync(bootstrap, "utf8");
+  assert.match(entry, /import\("\.\/energy-collector"\)/);
+  assert.match(entry, /<EnergyCollector \/>/);
+  const reached = ["energy-collector.ts", "energy-browser.ts", "electricity.ts", "electricity-ui.tsx"].flatMap((name) => {
+    const file = join(SRC, "features/monitor", name);
+    return parent.has(file) ? [chain(parent, file)] : [];
+  });
+  assert.deepEqual(reached, []);
+});
+
 test("the startup graph walk sees the shell", () => {
   const parent = startupGraph();
   for (const shell of ["app/routes/__root.tsx", "components/app-sidebar.tsx", "app/provider.tsx"]) {
     assert.ok(parent.has(join(SRC, shell)), `${shell} not reached from main.tsx`);
   }
   assert.ok(parent.size > 300, `only ${parent.size} startup modules found`);
+});
+
+
+test("opening the dashboard leaves the browser sampler and storage unloaded", () => {
+  const graph = startupGraph(join(SRC, "features/monitor/electricity-ui.tsx"));
+  for (const name of ["energy-legacy.ts", "energy-browser.ts", "electricity-settings.tsx"]) {
+    const file = join(SRC, "features/monitor", name);
+    assert.ok(!graph.has(file), chain(graph, file));
+  }
 });

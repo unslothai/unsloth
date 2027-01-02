@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { freshPackage } from "@/features/monitor/sensor-energy";
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import {
   FLOATING_PANEL_POSITION_KEYS,
@@ -84,6 +85,8 @@ import {
 } from "react";
 
 import {
+  cpuPower,
+  cpuTemperature,
   formatGiB,
   formatGiBUsage,
   formatPower,
@@ -141,6 +144,21 @@ function MonitorSection({
       </div>
       {children}
     </div>
+  );
+}
+
+function TemperatureRow({ celsius, cpu = false }: { celsius: number; cpu?: boolean }) {
+  const t = useT();
+  const unit = useTemperatureUnit();
+  return (
+    <MeterRow
+      testId={cpu ? "floating-monitor-cpu-temperature" : undefined}
+      label={t("settings.resources.liveMonitor.temperature")}
+      hint={cpu ? "CPU" : t("settings.resources.liveMonitor.temperatureHint")}
+      readout={formatTemperature(celsius, unit)}
+      percent={celsius}
+      level={temperatureLevel(celsius)}
+    />
   );
 }
 
@@ -311,7 +329,7 @@ function SpeedSparkline({ samples }: { samples: readonly MonitorSample[] }) {
       ariaLabel={t("floatingPanels.monitor.speedChart")}
       className="h-7 w-full"
       times={recent.map((sample) => sample.t)}
-      gaps={recent.map((sample) => sample.gap)}
+      breaks={recent.map((sample) => !!sample.breakBefore || !!sample.gap)}
       series={[
         {
           label: "tok/s",
@@ -453,6 +471,12 @@ const MAX_CARD_SECTIONS = 2;
 const SWAP_WORTH_SHOWING_GB = 1;
 
 const MonitorLoadedModels = lazy(() => import("./monitor-loaded-models"));
+// The collector runs independently of the optional monitor details.
+const EnergyCard = lazy(() =>
+  import("@/features/monitor/electricity-ui").then((m) => ({
+    default: m.EnergyCard,
+  })),
+);
 
 const SECTION_CLASS =
   "flex flex-col gap-3 border-t border-border/60 pt-3 first:border-t-0 first:pt-0";
@@ -688,7 +712,13 @@ function FloatingMonitorPanel({
 
   const scaleStyle = scale === 1 ? undefined : monitorScaleStyle(scale);
 
-  const zIndex = useFloatingPanelZIndex("resource-monitor");
+  const panelLayer = useFloatingPanelZIndex("resource-monitor");
+  const editingResources = useSettingsDialogStore(
+    (state) => state.open && state.activeTab === "resources",
+  );
+  // The System dialog is on z-50. Keep the monitor mounted in place behind
+  // it so zooming or dragging cannot obscure tariff fields or their actions.
+  const zIndex = editingResources ? 49 : panelLayer;
   const raisePanel = useFloatingPanelOrderStore((state) => state.raise);
 
   useEffect(() => {
@@ -734,6 +764,17 @@ function FloatingMonitorPanel({
     (state) => state.detailMetrics,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
+  const packageReady = ramKnown && showDetails && !stale && freshPackage(systemInfo.cpu?.sample_age_ms);
+  const packageW = cpuPower(
+    systemInfo.cpu?.power_draw_w,
+    packageReady,
+    detailMetrics,
+  );
+  const cpuTemp = cpuTemperature(
+    systemInfo.cpu?.temperature_c,
+    packageReady,
+    detailMetrics,
+  );
   const cpuPercent = ramKnown
     ? clampPercent(systemInfo.cpu?.usage_percent ?? 0)
     : null;
@@ -1211,11 +1252,19 @@ function FloatingMonitorPanel({
                   </MeterRow>
                   <MeterRow
                     testId="floating-monitor-cpu"
-                    label={t("settings.resources.liveMonitor.cpu")}
+                    label={t("settings.resources.liveMonitor.cpuLoad")}
                     hint={t("settings.resources.liveMonitor.cpuHint")}
                     readout={cpuPercent === null ? "--" : `${Math.round(cpuPercent)}%`}
                     percent={cpuPercent}
                   />
+                  {cpuTemp !== null && <TemperatureRow celsius={cpuTemp} cpu />}
+                  {packageW !== null && (
+                    <MeterRow
+                      testId="floating-monitor-cpu-power"
+                      label={t("settings.resources.liveMonitor.power")}
+                      readout={formatPower(packageW, null)}
+                    />
+                  )}
                   {showSwap && swap && (
                     <MeterRow
                       testId="floating-monitor-swap"
@@ -1260,6 +1309,13 @@ function FloatingMonitorPanel({
                       </div>
                     )}
                   </MonitorSection>
+                )}
+                {showDetails && (
+                  <LazyImportBoundary fallback={null}>
+                    <Suspense fallback={null}>
+                      <EnergyCard compact />
+                    </Suspense>
+                  </LazyImportBoundary>
                 )}
                 {ggufBuildLine && (
                   <MonitorSection title={t("settings.resources.gpu.ggufInference")}>

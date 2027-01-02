@@ -27,6 +27,115 @@ def _start(monitor, **overrides):
     )
 
 
+@pytest.mark.parametrize("failure", ["start", "serve", "stop"])
+def test_usage_lifespan_releases_only_its_own_resources(monkeypatch, failure):
+    import asyncio
+    import main
+    from core import monitor_history
+    from core.inference import api_monitor as monitor_module
+    from storage import api_usage_db
+
+    app = FastAPI()
+    monitor = ApiMonitor()
+    receipts, released, stopped = [], [], []
+    history = []
+    successor = object()
+
+    class Service:
+        def stop(self):
+            stopped.append(self)
+            if failure == "stop":
+                raise RuntimeError(failure)
+
+    service = Service()
+
+    def start(*args):
+        if failure == "start":
+            raise RuntimeError(failure)
+        return service
+
+    monkeypatch.setattr(monitor_module, "api_monitor", monitor)
+    monkeypatch.setattr(api_usage_db, "acquire_api_usage_writer", lambda: "lease")
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", receipts.append)
+    monkeypatch.setattr(api_usage_db, "release_api_usage_writer", released.append)
+    monkeypatch.setattr(main, "start_energy_service", start)
+    monkeypatch.setattr(monitor_history, "start", history.append)
+    monkeypatch.setattr(monitor_history, "shutdown", lambda: history.append("shutdown"))
+
+    def request():
+        monitor.finish(_start(monitor, subject = "alice", via_api_key = True))
+
+    async def exercise():
+        async with main._monitor_history_lifespan(), main._usage_lifespan(app, lambda: []):
+            assert app.state.energy is service
+            request()
+            app.state.energy = successor
+            if failure == "serve":
+                raise RuntimeError(failure)
+
+    with pytest.raises(RuntimeError, match = failure):
+        asyncio.run(exercise())
+    request()
+    assert released == ["lease"]
+    assert history == [main._monitor_history_system, "shutdown"]
+    assert len(receipts) == (0 if failure == "start" else 1)
+    assert stopped == ([] if failure == "start" else [service])
+    if failure != "start":
+        assert app.state.energy is successor
+
+
+def test_cancelled_startup_waits_for_the_history_recorder(monkeypatch):
+    import asyncio
+    import main
+    from core import monitor_history
+
+    calls = []
+
+    async def cancel_during_start():
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def dispatch(fn, *args):
+            if fn is monitor_history.start:
+                entered.set()
+                await resume.wait()
+            calls.append(fn)
+
+        async def boot():
+            async with main._monitor_history_lifespan():
+                pytest.fail("A cancelled server must not start serving")
+
+        monkeypatch.setattr(main.asyncio, "to_thread", dispatch)
+        task = asyncio.create_task(boot())
+        await asyncio.wait_for(entered.wait(), timeout = 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel_during_start())
+    assert calls == [monitor_history.start, monitor_history.shutdown]
+
+
+def test_usage_estimates_do_not_become_energy_tokens():
+    from utils.account_context import AccountContext, run_as
+
+    receipts = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    user = AccountContext("id-a", "alice", credential_gen = "key", via_api_key = True)
+    host = monitor.host_energy_snapshot()["cursor"]
+    cursor = run_as(user, monitor.account_energy_snapshot, "alice")["cursor"]
+    key = run_as(user, _start, monitor, subject = "alice", via_api_key = True)
+    monitor.append_reply(key, "a partial reply")
+    monitor.finish(key, "cancelled")
+    monitor.fail_open(key, "late failure")
+    [receipt] = receipts
+    assert receipt.completion_tokens > 0
+    [personal] = run_as(user, monitor.account_energy_snapshot, "alice", cursor)["entries"]
+    [machine] = monitor.host_energy_snapshot(host)["entries"]
+    assert personal["completion_tokens"] is machine["completion_tokens"] is None
+
+
 def test_terminal_api_usage_receipt_is_immutable_and_emitted_once():
     receipts = []
     monitor = ApiMonitor(terminal_callback = receipts.append)
@@ -1869,6 +1978,109 @@ def test_remove_hides_a_shared_row_for_that_caller_only():
     assert monitor.get(shared, subject = "bob") is not None
 
 
+def test_energy_feed_isolated_from_monitor_history_and_receipts(monkeypatch):
+    receipts = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    app = FastAPI()
+    app.include_router(inference_route.studio_router)
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    with TestClient(app) as client:
+        initial = client.get("/monitor/energy")
+        assert initial.status_code == 200
+        cursor = initial.json()["cursor"]
+        for i in range(1000):
+            entry = _start(monitor, subject = "alice", via_api_key = bool(i % 2))
+            monitor.set_usage(entry, completion_tokens = 10)
+            monitor.finish(entry)
+            monitor.finish(entry)
+        for _ in range(49):
+            monitor.finish(_start(monitor, subject = "bob"))
+        assert len(monitor.snapshot()) == 50
+        assert len(receipts) == 500
+        page = client.get("/monitor/energy", params = {"after": cursor}).json()
+        assert not page["partial"]
+        assert len(page["entries"]) == 1000
+        assert len({r["id"] for r in page["entries"]}) == 1000
+        assert sum(r["completion_tokens"] for r in page["entries"]) == 10000
+        assert set(page["entries"][0]) == {
+            "id",
+            "status",
+            "started_at",
+            "finished_at",
+            "completion_tokens",
+        }
+        assert not client.get("/monitor/energy", params = {"after": page["cursor"]}).json()["entries"]
+
+
+def test_energy_buffer_overflow_clear_restart_and_scope():
+    m = ApiMonitor()
+    assert hasattr(m, "energy_snapshot")
+    a = m.energy_snapshot("alice")["cursor"]
+    b = m.energy_snapshot("bob")["cursor"]
+    for _ in range(1025):
+        m.finish(_start(m, subject = "alice"))
+    page = m.energy_snapshot("alice", a)
+    assert page["partial"] and len(page["entries"]) == 1024
+    assert not m.energy_snapshot("bob", b)["entries"]
+    assert m.energy_snapshot("bob", page["cursor"])["partial"]
+    assert not m.energy_snapshot("bob", page["cursor"])["entries"]
+    m.clear(subject = "alice")
+    assert m.energy_snapshot("alice", page["cursor"])["partial"]
+    assert not m.energy_snapshot("bob", b)["partial"]
+    assert ApiMonitor().energy_snapshot("alice", a)["partial"]
+    disabled = ApiMonitor(enabled = False).energy_snapshot("alice")
+    assert not disabled["logging_enabled"] and not disabled["entries"]
+
+
+def test_energy_running_failed_and_expired(monkeypatch):
+    m = ApiMonitor()
+    assert hasattr(m, "energy_snapshot")
+    cursor = m.energy_snapshot("u")["cursor"]
+    entry = _start(m, subject = "u")
+    assert m.energy_snapshot("u", cursor)["entries"][0]["status"] == "running"
+    m.fail(entry, "failure")
+    page = m.energy_snapshot("u", cursor)
+    assert [r["status"] for r in page["entries"]] == ["error"]
+    assert m.remove(entry, subject = "u") == "removed"
+    assert m.energy_snapshot("u", page["cursor"])["partial"]
+    future = __import__("time").monotonic() + 300
+    monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: future)
+    assert m.energy_snapshot("u", cursor)["partial"]
+
+
+def test_energy_expiry_uses_one_timer_and_stops_when_idle(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    clock = [100.0]
+    timers = []
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    loop = SimpleNamespace(call_later = lambda delay, fn: timers.append((delay, fn)))
+    monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: clock[0])
+
+    async def poll():
+        monkeypatch.setattr(
+            inference_route, "asyncio", SimpleNamespace(get_running_loop = lambda: loop)
+        )
+        for _ in range(20):
+            await inference_route.get_monitor_energy(current_subject = "alice")
+        clock[0] += 30
+        await inference_route.get_monitor_energy(current_subject = "bob")
+        assert len(timers) == 1
+        clock[0] = 161
+        timers.pop()[1]()
+        assert len(timers) == 1
+        clock[0] += 61
+        timers.pop()[1]()
+        assert not timers
+        await inference_route.get_monitor_energy(current_subject = "alice")
+        assert len(timers) == 1
+
+    asyncio.run(poll())
+
+
 def test_non_streaming_first_token_includes_wait_and_does_not_count_a_delta(monkeypatch):
     from core.inference import api_monitor as module
 
@@ -2235,6 +2447,19 @@ def test_final_timings_of_a_wrapped_reply_are_not_a_live_count(monkeypatch):
     [row] = monitor.activity("u", 60, since)["models"]
     assert (row["settled"], row["unmeasured"], row["output_tokens"]) == (0, True, 100)
     assert monitor.get(owner)["tok_per_sec"] == 10
+
+
+@pytest.mark.parametrize("final_tokens", [0, 9])
+def test_energy_uses_final_usage_even_if_zero(monkeypatch, final_tokens):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    cursor = monitor.energy_snapshot("u")["cursor"]
+    key = _start(monitor, subject = "u")
+    inference_route._monitor_usage(key, None, timings = {"predicted_n": 5})
+    inference_route._monitor_usage(key, {"completion_tokens": final_tokens})
+    monitor.finish(key)
+    [row] = monitor.energy_snapshot("u", cursor)["entries"]
+    assert row["completion_tokens"] == final_tokens
 
 
 def test_a_stream_with_several_outputs_counts_all_of_them(monkeypatch):

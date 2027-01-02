@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { historyKey } from "./use-live-monitor";
 import {
   formatGiB,
   formatTemperature,
@@ -22,6 +23,7 @@ import {
   type LiveCounters,
   type ModelRow,
   type MonitorSample,
+  sampleGpu,
   type RequestTotals,
   formatTokens,
   modelDisplay,
@@ -45,7 +47,7 @@ function gpuSeries(
   pick: (gpu: MonitorSample["gpus"][number]) => number | null,
 ): (number | null)[] {
   return samples.map((sample) => {
-    const gpu = sample.gpus.find((entry) => entry.key === key);
+    const gpu = sampleGpu(sample, key);
     return gpu ? pick(gpu) : null;
   });
 }
@@ -55,9 +57,12 @@ function gpuPeaks(
   key: string,
   field: "vramUsedGb" | "temperatureC" | "powerW",
 ): (number | null | undefined)[] {
-  return samples.map(
-    (sample) => sample.gpus.find((entry) => entry.key === key)?.peak?.[field],
-  );
+  return samples.map((sample) => sampleGpu(sample, key)?.peak?.[field]);
+}
+
+export function formatMonitorWh(wh: number, estimated = false, liveWindow?: string): string {
+  const value = `${estimated ? "≈" : ""}${wh.toFixed(wh < 1 ? 2 : 1)} Wh`;
+  return liveWindow ? `Live ${liveWindow} · ${value}` : value;
 }
 
 function temperatureTone(celsius: number | null): string | undefined {
@@ -73,14 +78,28 @@ function temperatureTone(celsius: number | null): string | undefined {
 }
 
 export function sensorWidgets({
+  packageRows,
+  latestCpu,
+  liveWindow,
   energy: energyTotals,
+  estimatedGpus,
+  cpuWh,
+  powerLabel,
+  temperatureLabel,
   gpus,
   counters,
   samples,
   windowMs,
   temperatureUnit,
 }: {
+  packageRows: readonly MonitorSample[];
+  latestCpu: MonitorSample | undefined;
+  liveWindow?: string;
+  cpuWh: number | null;
+  powerLabel: string;
+  temperatureLabel: string;
   energy: Readonly<Record<string, number>>;
+  estimatedGpus?: ReadonlySet<string>;
   gpus: readonly MonitorGpu[];
   counters: LiveCounters | null;
   samples: readonly MonitorSample[];
@@ -88,17 +107,17 @@ export function sensorWidgets({
   temperatureUnit: TemperatureUnit;
 }): MonitorWidget[] {
   const cards: MonitorWidget[] = [];
-  const cpuTemp = counters?.cpu.temperature_c ?? null;
+  const cpuTemp = latestCpu?.cpuTempC ?? null;
   if (cpuTemp != null || samples.some((sample) => sample.cpuTempC != null)) {
     cards.push({
       id: "cpu-temp",
-      title: "CPU temperature",
+      title: temperatureLabel,
       span: 1,
       element: (
         <MetricCard
           testId="monitor-cpu-temperature"
           icon={TemperatureIcon}
-          title="CPU temperature"
+          title={temperatureLabel}
           value={
             cpuTemp == null
               ? "–"
@@ -112,7 +131,7 @@ export function sensorWidgets({
           }
           chart={
             <CardChart
-              label="CPU temperature over time"
+              label={temperatureLabel}
               samples={samples}
               windowMs={windowMs}
               max={100}
@@ -120,6 +139,7 @@ export function sensorWidgets({
                 {
                   label: "CPU",
                   color: COLORS.tertiary,
+                  sensor: "cpuTempC",
                   values: samples.map((sample) => sample.cpuTempC),
                 },
               ]}
@@ -132,14 +152,49 @@ export function sensorWidgets({
       ),
     });
   }
+  const cpuWatts = packageRows.map((sample) => sample.cpuPowerW ?? null);
+  const draw = latestCpu?.cpuPowerW;
+  if (draw != null || cpuWatts.some((value) => value != null)) {
+    const peaks = packageRows.map((sample) => sample.peak?.cpuPowerW);
+    const peak = Math.max(0, ...[...cpuWatts, ...peaks].map((value) => value ?? 0));
+    cards.push({
+      id: "cpu-power",
+      title: powerLabel,
+      span: 1,
+      element: (
+        <MetricCard
+          testId="monitor-cpu-power"
+          icon={ZapIcon}
+          title={powerLabel}
+          badge={cpuWh == null ? undefined : formatMonitorWh(cpuWh, false, liveWindow)}
+          value={draw == null ? "–" : String(Math.round(draw))}
+          unit="W"
+          chart={
+            <CardChart
+              label={powerLabel}
+              samples={packageRows}
+              windowMs={windowMs}
+              max={Math.max(10, Math.ceil(peak))}
+              series={[
+                { label: powerLabel, color: COLORS.tertiary, sensor: "cpuPowerW", values: cpuWatts },
+                ...peakSeries(COLORS.tertiary, peaks),
+              ]}
+              formatValue={(value) => value == null ? "–" : `${Math.round(value)} W`}
+            />
+          }
+        />
+      ),
+    });
+  }
   for (const {
-    key,
+    key: slot,
     device,
     label,
     name: cardName,
     vramTotalGb: total,
   } of gpus) {
     const name = label ?? (gpus.length > 1 ? cardName : "GPU");
+    const key = historyKey(slot, device);
     const temperature = device.temperature_c ?? null;
     const power = device.power_draw_w ?? null;
     const limit = device.power_limit_w ?? null;
@@ -147,7 +202,7 @@ export function sensorWidgets({
     const watts = gpuSeries(samples, key, (gpu) => gpu.powerW);
     if (temperature != null || temps.some((value) => value != null)) {
       cards.push({
-        id: `${key}-temp`,
+        id: `${slot}-temp`,
         title: `${name} temperature`,
         span: 1,
         element: (
@@ -173,7 +228,7 @@ export function sensorWidgets({
                 windowMs={windowMs}
                 max={100}
                 series={[
-                  { label: "Temperature", color: COLORS.warm, values: temps },
+                  { label: "Temperature", color: COLORS.warm, sensor: "temperatureC:" + key, values: temps },
                   ...peakSeries(COLORS.warm, gpuPeaks(samples, key, "temperatureC")),
                 ]}
                 formatValue={(value) =>
@@ -192,7 +247,7 @@ export function sensorWidgets({
       const peaks = gpuPeaks(samples, key, "powerW");
       const peak = Math.max(0, ...[...watts, ...peaks].map((value) => value ?? 0));
       cards.push({
-        id: `${key}-power`,
+        id: `${slot}-power`,
         title: `${name} power`,
         span: 1,
         element: (
@@ -202,7 +257,7 @@ export function sensorWidgets({
             title={`${name} power`}
             badge={
               energy != null
-                ? `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`
+                ? `${formatMonitorWh(energy, estimatedGpus?.has(key), liveWindow)} used`
                 : undefined
             }
             value={power == null ? "–" : String(Math.round(power))}
@@ -217,9 +272,9 @@ export function sensorWidgets({
                 label={`${name} power over time`}
                 samples={samples}
                 windowMs={windowMs}
-                max={limit ?? Math.max(10, Math.ceil(peak * 1.2))}
+                max={Math.max(peak, limit ?? Math.max(10, Math.ceil(peak * 1.2)))}
                 series={[
-                  { label: "Power", color: COLORS.tertiary, values: watts },
+                  { label: "Power", color: COLORS.tertiary, sensor: "powerW:" + key, values: watts },
                   ...peakSeries(COLORS.tertiary, peaks),
                 ]}
                 formatValue={(value) =>
@@ -234,7 +289,7 @@ export function sensorWidgets({
     if (total !== null) {
       const used = device.vram_used_gb ?? null;
       cards.push({
-        id: `${key}-vram`,
+        id: `${slot}-vram`,
         title: `${name} VRAM`,
         span: 1,
         element: (
@@ -259,6 +314,7 @@ export function sensorWidgets({
                   {
                     label: "VRAM",
                     color: COLORS.secondary,
+                    sensor: "vramUsedGb:" + key,
                     values: gpuSeries(samples, key, (gpu) => gpu.vramUsedGb),
                   },
                   ...peakSeries(COLORS.secondary, gpuPeaks(samples, key, "vramUsedGb")),
@@ -279,10 +335,14 @@ export function sensorWidgets({
 export function SessionStrip({
   totals,
   energy,
+  estimated,
+  liveWindow,
   counters,
 }: {
   totals: RequestTotals;
   energy: number | null;
+  estimated?: boolean;
+  liveWindow: string | null;
   counters: LiveCounters | null;
 }): ReactElement {
   const load = counters?.cpu.load_average;
@@ -315,11 +375,8 @@ export function SessionStrip({
     },
     {
       label: "GPU energy",
-      value:
-        energy == null
-          ? "–"
-          : `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
-      hint: "while a monitor was open",
+      value: energy == null ? "–" : formatMonitorWh(energy, estimated),
+      hint: liveWindow ? `all GPUs · live ${liveWindow}` : "live samples only",
     },
     {
       label: "Load average",

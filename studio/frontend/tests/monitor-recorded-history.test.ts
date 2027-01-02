@@ -9,7 +9,9 @@ import { monitorGpus } from "../src/components/monitor-cards.ts";
 import {
   type MonitorSample,
   modelRate,
+  packageChart,
   thinSamples,
+  windowEnergy,
 } from "../src/features/monitor/live-history.ts";
 import {
   type RecordedSample,
@@ -157,6 +159,62 @@ test("recorded samples take the live card's key, and peaks only when averaged", 
   );
   assert.equal(detail.peak, undefined);
   assert.equal(detail.gpus[0].peak, undefined);
+});
+
+test("background watts and independent peaks survive old or missing CPU fields", () => {
+  const [old, current, zero] = [recorded(0), recorded(180), recorded(360)];
+  current.cpu_power = 82;
+  current.peak.cpu_power = 143;
+  current.gpus[0].power = 190;
+  current.gpus[0].peak.power = 352;
+  zero.cpu_power = zero.peak.cpu_power = 0;
+  const rows = recordedSamples(
+    { bucket_s: 180, samples: [old, current, zero] },
+    new Map([["gpu:physical:0:RTX", "physical-uuid"]]),
+  );
+  assert.deepEqual(rows.map((s) => s.cpuPowerW), [null, 82, 0]);
+  assert.deepEqual(rows.map((s) => s.peak?.cpuPowerW), [undefined, 143, 0]);
+  assert.equal(rows[1].gpus[0].key, "physical-uuid");
+  assert.equal(rows[1].gpus[0].powerW, 190);
+  assert.equal(rows[1].gpus[0].peak?.powerW, 352);
+});
+
+test("recorded readings fill charts without bridging or billing a live-monitor pause", () => {
+  const chart = recordedSamples({
+    bucket_s: 10,
+    samples: [20, 30].map((t) => {
+      const sample = recorded(t);
+      sample.cpu_power = 400;
+      sample.gpus[0].power = 500;
+      return sample;
+    }),
+  }, new Map());
+  const seen = [0, 1000, 50_000, 51_000].map((t) => ({
+    ...live(t),
+    cpuPowerW: 100,
+    gpus: [{ ...chart[0].gpus[0], powerW: 200 }],
+  }));
+  const merged = fillGaps(seen, chart);
+  assert.deepEqual(merged.map((s) => !!s.breakBefore), [false, false, true, false, true, false]);
+  assert.deepEqual(packageChart(merged).map((s) => s.cpuPowerW), [100, 100, 400, 400, 100, 100]);
+  assert.deepEqual(windowEnergy(chart, 0), { cpuWh: null, energyTotals: {} });
+  const measured = windowEnergy(merged, 0);
+  assert.equal(measured.cpuWh, 200 / 3600);
+  assert.equal(measured.energyTotals["gpu:physical:0:RTX"], 400 / 3600);
+  const interrupted = fillGaps([{ ...seen[0] }, { ...seen[1], gap: true }], chart);
+  assert.equal(interrupted[1].gap, true);
+});
+
+test("a mixed chart bucket keeps model peaks but recorded-only buckets stay unattributed", () => {
+  const rows = recordedSamples({ bucket_s: 10, samples: [recorded(20), recorded(30)] }, new Map());
+  const point = {
+    ...live(1000), decode: 7,
+    byModel: new Map([["m", { decode: 7, prefill: 0 }]]),
+  };
+  const [mixed] = thinSamples([point, ...rows], 1);
+  assert.equal(modelRate(mixed, "m", "decode"), 7);
+  assert.equal(modelRate(mixed, null, "decode"), 30);
+  assert.equal(modelRate(thinSamples(rows, 1)[0], "m", "decode"), null);
 });
 
 test("time when nothing was recorded breaks the line", () => {

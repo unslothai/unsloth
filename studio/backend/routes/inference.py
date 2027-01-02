@@ -9118,6 +9118,8 @@ def _monitor_usage(
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
     if isinstance(usage, dict) and usage:
         details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
+        # A reported zero is authoritative. Only fall back for an absent count.
+        completion = usage.get("completion_tokens")
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
@@ -9126,7 +9128,7 @@ def _monitor_usage(
             included_hour_cache_writes = hour_cache_writes(usage),
             largest_prompt_tokens = usage.get("largest_prompt_tokens"),
             fast = usage.get("speed") == "fast",
-            completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
+            completion_tokens = completion if completion is not None else usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
         )
@@ -27448,6 +27450,17 @@ async def _forward_remote_approval_call(
         detail = content.get("detail") if isinstance(content, dict) else None
         raise HTTPException(status_code = status, detail = detail or "Remote Unsloth refused")
     return content
+
+
+@studio_router.get("/monitor/energy")
+async def get_monitor_energy(
+    after: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+):
+    """Content-free, opt-in telemetry. Keep the existing monitor response unchanged."""
+    snapshot = api_monitor.energy_snapshot(current_subject, after)
+    if snapshot["logging_enabled"]:
+        api_monitor.schedule_energy_expiry(asyncio.get_running_loop())
+    return snapshot
 
 
 def _monitor_serving_model() -> Optional[str]:

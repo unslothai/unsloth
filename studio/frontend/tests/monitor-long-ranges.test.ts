@@ -86,6 +86,16 @@ for (const skew of [0, 120, -120, -300]) {
   });
 }
 
+test("a range fetched while paused excludes a mean spanning the held live reading", () => {
+  const history = { now: 180, bucket_s: 60, samples: [0, 60, 120].map(recorded) };
+  // The browser is two minutes ahead. A bucket ending exactly at pause is safe.
+  const times = (pausedAt?: number) =>
+    onBrowserClock(history, 300_000, pausedAt).samples.map((sample) => sample.t);
+  assert.deepEqual(times(240_000), [120, 180]);
+  assert.deepEqual(times(239_999), [120]);
+  assert.deepEqual(times(), [120, 180, 240]);
+});
+
 test("an older server's history is used as it is", () => {
   const history = { bucket_s: 10, samples: [recorded(5)] };
   assert.equal(onBrowserClock(history, 9e12), history);

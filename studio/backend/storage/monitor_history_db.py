@@ -29,6 +29,7 @@ SUMMARY_KEEP_S = 30 * 24 * 3600
 _HOST = (
     "cpu",
     "cpu_temp",
+    "cpu_power",
     "ram",
     "decode",
     "disk_read",
@@ -36,7 +37,7 @@ _HOST = (
     "net_recv",
     "net_sent",
 )
-_HOST_PEAKS = ("cpu", "ram")
+_HOST_PEAKS = ("cpu", "ram", "cpu_power")
 _GPU = ("load", "vram", "temp", "power")
 _BEST = frozenset({"decode"})
 
@@ -62,6 +63,7 @@ class Reading:
     net_recv: Optional[float] = None
     net_sent: Optional[float] = None
     gpus: Sequence[GpuReading] = field(default_factory = tuple)
+    cpu_power: Optional[float] = None
 
 
 def history_path() -> Path:
@@ -94,6 +96,17 @@ def _connect() -> Iterator[sqlite3.Connection]:
         conn.row_factory = sqlite3.Row
         conn.executescript(_SCHEMA)
         with conn:
+            # Old recorders wrote named columns. Leave missing watts NULL, including
+            # in their minute summaries. Recheck under the write lock on first use.
+            required = ("cpu_power", "cpu_power_peak")
+            if not set(required).issubset(
+                {row[1] for row in conn.execute("PRAGMA table_info(readings)")}
+            ):
+                conn.execute("BEGIN IMMEDIATE")
+                present = {row[1] for row in conn.execute("PRAGMA table_info(readings)")}
+                for name in required:
+                    if name not in present:
+                        conn.execute(f"ALTER TABLE readings ADD COLUMN {name} REAL")
             yield conn
     finally:
         conn.close()

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -15,6 +16,7 @@ import uuid
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Callable, Optional
 
 from utils.account_context import current_account, current_account_id
@@ -31,6 +33,104 @@ from storage.api_usage_db import (
 
 logger = logging.getLogger(__name__)
 TerminalCallback = Callable[[ApiUsageReceipt], None]
+
+
+_ENERGY_TTL = 60
+_ENERGY_CAPACITY = 1024
+_HOST_ENERGY_CAPACITY = 4096
+# An empty account ID is forbidden by bind_account. Only the internal host
+# meter can select this key, never a subject supplied by a monitor route.
+_HOST_ENERGY = ("", "")
+
+
+def _energy_key(subject: Optional[str]) -> Optional[tuple[str, str]]:
+    if not subject:
+        return None
+    account = current_account()
+    # A renamed account keeps its completion stream. Legacy callers may
+    # report several independent subjects under the same owner context.
+    return (account.account_id, "" if subject == account.username else subject)
+
+
+@dataclass
+class _EnergyBuffer:
+    """Short-lived per-account completion history, independent of the UI list."""
+
+    expires: float
+    rows: deque[Optional[dict[str, Any]]]
+    epoch: str = field(default_factory = lambda: uuid.uuid4().hex)
+    sequence: int = 0
+    edits: int = 0
+
+    def redact(self, entry_id: Optional[str] = None) -> None:
+        # A hole keeps every other sequence number intact. Clear discards
+        # the prefix but keeps the subscription alive for new completions.
+        self.edits += 1
+        if entry_id is None:
+            self.rows.clear()
+        else:
+            for index, row in enumerate(reversed(self.rows), start = 1):
+                if row is not None and row["id"] == entry_id:
+                    self.rows[-index] = None
+                    break
+
+    def read(self, after: str, *, notify_edits: bool) -> tuple[list[dict[str, Any]], bool]:
+        epoch, _, value = after.partition(".")
+        value, suffix, revision = value.partition(".")
+        if suffix and not (
+            revision.isascii()
+            and revision.isdigit()
+            and len(revision) <= 20
+            and int(revision) <= self.edits
+        ):
+            return [], True
+        seq = int(value) if value.isascii() and value.isdigit() and len(value) <= 20 else -1
+        if epoch != self.epoch or not 0 <= seq <= self.sequence:
+            return [], True
+        count = self.sequence - seq
+        # The public monitor also signals a change to previously read history.
+        # For pricing, only gaps in the unread range invalidate the estimate.
+        partial = notify_edits and (revision or "0") != str(self.edits)
+        if not count:
+            return [], partial
+        rows = [row for row in islice(reversed(self.rows), count) if row is not None]
+        rows.reverse()
+        return rows, partial or len(rows) < count
+
+
+def _energy_row(entry: ApiMonitorEntry, *, host: bool) -> dict[str, Any]:
+    row = {
+        "id": entry.id,
+        "started_at": entry.started_at,
+        "finished_at": entry.finished_at,
+        "status": entry.status,
+        "completion_tokens": entry.completion_tokens,
+    }
+    if not entry.generates_text:
+        # Media and embeddings consume host time but produce no text tokens.
+        row["generates_text"] = False
+        row["completion_tokens"] = 0
+    elif entry.many_outputs:
+        # llama-server reports usage per choice. Only the last one is known.
+        row["partial_tokens"] = True
+    elif (
+        entry.finished_at is not None
+        and entry.completion_tokens is None
+        and not entry.terminal_only
+        and entry.predicted_n is not None
+    ):
+        # A cancelled stream can end before usage arrives. Preserve the last
+        # measured lower bound without billing it. Chunks are not tokens.
+        row["completion_tokens"] = entry.predicted_n
+        row["partial_tokens"] = True
+    if host:
+        row["account_id"] = entry.account_id
+    elif not entry.authenticated_usage:
+        row["unattributed"] = True
+    # Both active time and generation price use the process-local clock.
+    row["started_monotonic"] = entry.started_monotonic
+    row["finished_monotonic"] = entry.finished_monotonic
+    return row
 
 
 _MAX_ENTRIES = 50
@@ -268,6 +368,9 @@ class ApiMonitorEntry:
     openai_stream_last_tool_indexes: dict[int, int] = field(default_factory = dict)
     openai_stream_last_segment_was_tool: bool = False
     prompt_complete: bool = True
+    # Capture attribution before a rename or a terminal callback on a worker.
+    energy_key: Optional[tuple[str, str]] = field(default = None, repr = False)
+    authenticated_usage: bool = field(default = False, repr = False)
 
     def _is_counted(self) -> bool:
         return (
@@ -477,6 +580,9 @@ class ApiMonitor:
         self._dropped_before = 0.0
         # Shared rows one subject cleared: deleting would erase another caller's history.
         self._hidden_shared: dict[tuple[str, str], set[str]] = {}
+        self._energy: dict[tuple[str, str], _EnergyBuffer] = {}
+        self._energy_waiters: set[threading.Event] = set()
+        self._expiry_loop: Optional[asyncio.AbstractEventLoop] = None
         self._max_entries = max(0, max_entries)
         self._lock = threading.Lock()
         self._callback_condition = threading.Condition(self._lock)
@@ -527,6 +633,7 @@ class ApiMonitor:
         if not self._enabled:
             return ""
         now = time.time()
+        account = current_account()
         entry = ApiMonitorEntry(
             id = f"apireq_{uuid.uuid4().hex}",
             endpoint = endpoint,
@@ -538,6 +645,10 @@ class ApiMonitor:
             started_at = now,
             updated_at = now,
             subject = subject,
+            energy_key = _energy_key(subject),
+            # Background and keyless calls inherit an owner ID without authenticating.
+            # Capture only the decision at start; callbacks may run in another context.
+            authenticated_usage = account.credential_gen is not None and subject == account.username,
             via_api_key = via_api_key,
             provider_id = provider_id,
             provider_model = provider_model,
@@ -548,6 +659,9 @@ class ApiMonitor:
         )
         with self._lock:
             self._entries.appendleft(entry)
+            for wakeup in self._energy_waiters:
+                if not wakeup.is_set():
+                    wakeup.set()
             self._trim_terminal_locked()
             remaining = _MAX_PROMPT_BYTES
             for retained in self._entries:
@@ -1093,6 +1207,7 @@ class ApiMonitor:
             self._entries.remove(entry)
             self._entries.appendleft(entry)
             self._trim_terminal_locked()
+            self._energy_completed_locked(entry)
             notification = self._terminal_notification_locked(entry)
         self._notify_terminal(notification)
 
@@ -1141,6 +1256,142 @@ class ApiMonitor:
         self._entries.remove(entry)
         self._entries.appendleft(entry)
         self._trim_terminal_locked()
+        self._energy_completed_locked(entry)
+
+    def _energy_completed_locked(self, entry: ApiMonitorEntry) -> None:
+        if not self._energy or entry.kind != "request":
+            return
+        now = time.monotonic()
+        for key in (entry.energy_key, _HOST_ENERGY):
+            if key == _HOST_ENERGY and not entry.authenticated_usage:
+                continue
+            if key != _HOST_ENERGY and not entry.generates_text:
+                continue
+            stream = self._energy.get(key) if key else None
+            if stream is not None and stream.expires > now:
+                stream.sequence += 1
+                stream.rows.append(_energy_row(entry, host = key == _HOST_ENERGY))
+
+    def arm_energy_idle(self, wakeup: threading.Event) -> bool:
+        """Check all running requests and arm the next start atomically."""
+        with self._lock:
+            if not self._enabled:
+                return False
+            self._energy_waiters.add(wakeup)
+            wakeup.clear()
+            return not any(
+                row.kind == "request" and row.status == "running" for row in self._entries
+            )
+
+    def release_energy_idle(self, wakeup: threading.Event) -> None:
+        with self._lock:
+            self._energy_waiters.discard(wakeup)
+
+    def schedule_energy_expiry(self, loop: asyncio.AbstractEventLoop) -> None:
+        """One sweep per monitor, independent of the number of tabs polling."""
+        with self._lock:
+            if not self._energy or self._expiry_loop is loop:
+                return
+            if self._expiry_loop is not None and not self._expiry_loop.is_closed():
+                return
+            self._expiry_loop = loop
+
+        def sweep() -> None:
+            with self._lock:
+                now = time.monotonic()
+                expired = [key for key, stream in self._energy.items() if stream.expires <= now]
+                for key in expired:
+                    del self._energy[key]
+                if not self._energy:
+                    self._expiry_loop = None
+                    return
+                next_expiry = min(stream.expires for stream in self._energy.values())
+            loop.call_later(max(5, next_expiry - now), sweep)
+
+        loop.call_later(_ENERGY_TTL, sweep)
+
+    def energy_snapshot(
+        self,
+        subject: str,
+        after: Optional[str] = None,
+    ) -> dict:
+        """Return completions since the last poll and all still-active requests."""
+        snapshot = self._energy_snapshot(_energy_key(subject), after, notify_edits = True)
+        # Completions are shared with the internal collector. Copy only the
+        # public fields, outside the lock, without mutating retained events.
+        fields = ("id", "started_at", "finished_at", "status")
+        # Older clients would price a lower bound as the final token count.
+        snapshot["entries"] = [
+            {
+                **{k: row[k] for k in fields},
+                "completion_tokens": None
+                if row.get("partial_tokens")
+                else row["completion_tokens"],
+            }
+            for row in snapshot["entries"]
+        ]
+        return snapshot
+
+    def account_energy_snapshot(
+        self,
+        subject: str,
+        after: Optional[str] = None,
+    ) -> dict:
+        """In-process account sampler. Consumed completions retain their price."""
+        snapshot = self._energy_snapshot(_energy_key(subject), after)
+        # Background and keyless calls can share the owner's monitor key.
+        # Filter both active and completed requests *after* reading the shared
+        # cursor, so a buffer overrun is still reported and never hidden.
+        snapshot["entries"] = [row for row in snapshot["entries"] if "unattributed" not in row]
+        return snapshot
+
+    def host_energy_snapshot(self, after: Optional[str] = None) -> dict:
+        """In-process host sampler only. Never return this cross-account feed to a client."""
+        return self._energy_snapshot(_HOST_ENERGY, after)
+
+    def _energy_snapshot(
+        self,
+        key: Optional[tuple[str, str]],
+        after: Optional[str],
+        *,
+        notify_edits: bool = False,
+    ) -> dict:
+        with self._lock:
+            result = dict(
+                server_time = time.time(),
+                logging_enabled = self._enabled,
+                entries = [],
+                partial = False,
+                cursor = None,
+            )
+            if not self._enabled or key is None:
+                return result
+            now = time.monotonic()
+            host = key == _HOST_ENERGY
+            stream = self._energy.get(key)
+            if stream is None or stream.expires <= now:
+                capacity = _HOST_ENERGY_CAPACITY if host else _ENERGY_CAPACITY
+                stream = self._energy[key] = _EnergyBuffer(
+                    now + _ENERGY_TTL, deque(maxlen = capacity)
+                )
+            stream.expires = now + _ENERGY_TTL
+            if after is not None:
+                result["entries"], result["partial"] = stream.read(after, notify_edits = notify_edits)
+            result["entries"].extend(
+                _energy_row(row, host = host)
+                for row in self._entries
+                if row.kind == "request"
+                and row.status == "running"
+                and (
+                    row.authenticated_usage
+                    if host
+                    else row.generates_text and row.energy_key == key
+                )
+            )
+            result["cursor"] = f"{stream.epoch}.{stream.sequence}"
+            if stream.edits:
+                result["cursor"] += f".{stream.edits}"
+            return result
 
     def _terminal_notification_locked(
         self, entry: ApiMonitorEntry
@@ -1371,17 +1622,23 @@ class ApiMonitor:
     def clear(self, *, subject: Optional[str] = None) -> None:
         with self._lock:
             if subject is None:
+                for key, stream in self._energy.items():
+                    if key != _HOST_ENERGY:
+                        stream.redact()
                 self._entries.clear()
                 self._finished.clear()
                 self._dropped_before = 0.0
                 self._hidden_shared.clear()
                 return
+            key = _energy_key(subject)
+            if key and key in self._energy:
+                self._energy[key].redact()
             account = current_account_id()
             self._finished = deque(
                 r for r in self._finished if r.account_id != account or r.subject != subject
             )
             # A running shared row is a load in progress, not history, so it stays.
-            hidden = self._hidden_shared.setdefault((current_account_id(), subject), set())
+            hidden = self._hidden_shared.setdefault((account, subject), set())
             for entry in self._entries:
                 if entry.shared and entry.status != "running":
                     hidden.add(entry.id)
@@ -1409,6 +1666,8 @@ class ApiMonitor:
                 return "removed"
             if not self._attributed(entry, subject):
                 return "missing"
+            if entry.energy_key and entry.energy_key in self._energy:
+                self._energy[entry.energy_key].redact(entry.id)
             self._entries = deque(e for e in self._entries if e.id != entry_id)
             self._finished = deque(r for r in self._finished if r.id != entry_id)
             return "removed"

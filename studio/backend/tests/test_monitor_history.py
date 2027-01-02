@@ -127,6 +127,120 @@ def test_minutes_keep_the_average_and_the_peak_after_the_detail_expires():
     )
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_old_history_keeps_rows_and_does_not_invent_package_power(partial):
+    path = store.history_path()
+    path.parent.mkdir(parents = True, exist_ok = True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "CREATE TABLE readings (step INTEGER, t INTEGER, cpu REAL, cpu_temp REAL, ram REAL, "
+            "decode REAL, disk_read REAL, disk_write REAL, net_recv REAL, net_sent REAL, "
+            "cpu_peak REAL, ram_peak REAL, PRIMARY KEY(step,t)) WITHOUT ROWID"
+        )
+        conn.execute("INSERT INTO readings(step,t,cpu) VALUES (10,?,17)", (NOW - 60,))
+        if partial:
+            conn.execute("ALTER TABLE readings ADD COLUMN cpu_power REAL")
+        conn.commit()
+    finally:
+        conn.close()
+    prior = store.load(3600, 400, now = NOW)["samples"][0]
+    assert prior["cpu"] == 17 and prior["cpu_power"] is None
+    assert prior["peak"]["cpu_power"] is None
+    store.save(
+        [
+            Reading(t = NOW, cpu_power = 0),
+            Reading(t = NOW + 10, cpu_power = 100),
+            Reading(t = NOW + 20, cpu_power = None),
+        ],
+        now = NOW + 60,
+    )
+    detail = store.load(3600, 400, now = NOW + 60)["samples"]
+    assert [r["cpu_power"] for r in detail] == [None, 0, 100, None]
+    later = NOW + 2 * 24 * 3600
+    store.save([Reading(t = later, cpu = 7)], now = later)
+    summary = store.load(7 * 24 * 3600, 1000, now = later)["samples"]
+    measured = [r for r in summary if r["cpu_power"] is not None]
+    assert len(measured) == 1
+    assert measured[0]["cpu_power"] == 50 and measured[0]["peak"]["cpu_power"] == 100
+
+
+def test_history_reads_one_package_sample_without_starting_the_meter(monkeypatch):
+    from routes import system_live
+
+    calls = []
+
+    def sensor():
+        calls.append(True)
+        return {"temperature_c": 61.0, "power_draw_w": 83.5}
+
+    monkeypatch.setattr(system_live, "cpu_telemetry", sensor)
+    reading = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)._read()
+    assert len(calls) == 1
+    assert (reading.cpu_temp, reading.cpu_power) == (61.0, 83.5)
+
+
+def test_failed_history_start_leaves_no_unjoinable_thread(monkeypatch):
+    monitor_history.set_history_enabled(True)
+
+    def fail(self):
+        raise RuntimeError("no worker")
+
+    monkeypatch.setattr(monitor_history.MonitorHistoryRecorder, "start", fail)
+    with pytest.raises(RuntimeError, match = "no worker"):
+        monitor_history.start(lambda: SYSTEM)
+    assert monitor_history._recorder is None
+    monitor_history.shutdown()
+
+
+def test_history_retries_a_failed_batch_and_respects_clear_while_reading(monkeypatch):
+    recorder = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)
+    pending = iter(range(NOW, NOW + 100, 10))
+    monkeypatch.setattr(recorder, "_read", lambda: Reading(t = next(pending), cpu_power = 45))
+    with monkeypatch.context() as m:
+
+        def fail(*args, **kwargs):
+            raise sqlite3.OperationalError("locked")
+
+        m.setattr(store, "save", fail)
+        for _ in range(6):
+            recorder.take()
+    recorder.take()
+    recorder.flush()
+    assert len(store.load(3600, 400, now = NOW + 100)["samples"]) == 7
+
+    def before_clear():
+        recorder.clear()
+        return Reading(t = NOW + 70, cpu_power = 175)
+
+    monkeypatch.setattr(recorder, "_read", before_clear)
+    recorder.take()
+    recorder.flush()
+    assert not store.load(3600, 400, now = NOW + 100)["samples"]
+
+
+def test_retry_limit_and_failed_history_clear_preserve_recent_samples(monkeypatch):
+    recorder = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)
+    times = iter(range(NOW, NOW + 660, 10))
+    monkeypatch.setattr(recorder, "_read", lambda: Reading(t = next(times), cpu_power = 55))
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(store, "save", fail)
+        m.setattr(store, "clear", fail)
+        for _ in range(66):
+            recorder.take()
+        with pytest.raises(sqlite3.OperationalError):
+            recorder.clear()
+    recorder.flush()
+    samples = store.load(3600, 400, now = NOW + 660)["samples"]
+    assert len(samples) == 60
+    assert samples[0]["t"] == NOW + 60
+    assert samples[-1]["t"] == NOW + 650
+
+
 def test_a_minute_split_across_two_writes_is_counted_whole():
     start = NOW // 60 * 60
     store.save(_minute(start, [0, 0, 0]), now = start + 29)

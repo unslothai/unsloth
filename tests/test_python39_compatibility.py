@@ -348,7 +348,7 @@ def test_studio_evaluated_unions_do_not_grow():
     if not studio.is_dir():
         pytest.skip("no studio/ directory in this checkout")
     offenders = sorted(
-        str(p.relative_to(REPO_ROOT))
+        p.relative_to(REPO_ROOT).as_posix()
         for p in package_files(studio, minimum = 1)
         if syntax_of(p).annotation_unions
     )

@@ -17,6 +17,7 @@ logger = get_logger(__name__)
 
 SETTING_KEY = "monitor_history_enabled"
 _WRITE_EVERY = 6
+_RETRY_LIMIT = 10 * _WRITE_EVERY
 _CLOCK_JUMP_S = 60
 _CLOCK_SETTLE_S = 600
 
@@ -79,6 +80,8 @@ class MonitorHistoryRecorder:
         self._clock_offset: Optional[float] = None
         self._clock_since = 0.0
         self._failing = False
+        self._revision = 0
+        self._new_readings = 0
 
     def start(self) -> None:
         self._thread.start()
@@ -88,19 +91,27 @@ class MonitorHistoryRecorder:
         self._thread.join(timeout)
         self.flush()
 
-    def discard(self) -> None:
+    def clear(self) -> None:
         with self._lock:
+            # Keep the retry batch intact if deletion fails.
+            store.clear()
+            self._revision += 1
             self._pending.clear()
+            self._new_readings = 0
 
     def flush(self) -> None:
         with self._lock:
             pending, self._pending = self._pending, []
+            self._new_readings = 0
             if not pending:
                 return
             try:
                 store.save(pending, expire = self._clock_is_settled())
                 self._failing = False
             except Exception as exc:
+                # Retry transient write failures on the usual cadence. A long
+                # outage cannot grow this optional in-memory buffer indefinitely.
+                self._pending = pending[-_RETRY_LIMIT:]
                 log = logger.debug if self._failing else logger.warning
                 log("monitor history not saved: %s", exc)
                 self._failing = True
@@ -115,10 +126,16 @@ class MonitorHistoryRecorder:
         return now - self._clock_since >= _CLOCK_SETTLE_S
 
     def take(self) -> None:
+        with self._lock:
+            revision = self._revision
         reading = self._read()
         with self._lock:
+            # A hardware probe can finish after the user cleared the chart.
+            if revision != self._revision or self._stop.is_set():
+                return
             self._pending.append(reading)
-            due = len(self._pending) >= _WRITE_EVERY
+            self._new_readings += 1
+            due = self._new_readings >= _WRITE_EVERY
         if due:
             self.flush()
 
@@ -152,6 +169,7 @@ class MonitorHistoryRecorder:
             t = self._slot(at),
             cpu = sum(cores) / len(cores) if cores else None,
             cpu_temp = rates["cpu"]["temperature_c"],
+            cpu_power = counters.cpu_power_w,
             ram = _number(system.get("ram_used_gb")),
             decode = speed,
             disk_read = disk.get("read_bytes_per_s"),
@@ -172,8 +190,9 @@ def _apply_locked(enabled: bool) -> None:
     global _recorder
     if enabled and _read_system is not None:
         if _recorder is None:
-            _recorder = MonitorHistoryRecorder(_read_system)
-            _recorder.start()
+            recorder = MonitorHistoryRecorder(_read_system)
+            recorder.start()
+            _recorder = recorder
     elif _recorder is not None:
         recorder, _recorder = _recorder, None
         recorder.stop()
@@ -213,10 +232,11 @@ def load_history(window_s: int, points: int) -> dict[str, Any]:
 
 
 def clear_history() -> None:
-    recorder = _recorder
-    if recorder is not None:
-        recorder.discard()
-    store.clear()
+    with _state_lock:
+        if _recorder is None:
+            store.clear()
+        else:
+            _recorder.clear()
 
 
 def status() -> dict[str, Any]:

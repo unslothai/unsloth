@@ -179,7 +179,46 @@ _SKILL_ON_DESKTOP = Factory(
     extra_params = {"name": "matrix-absent"},
 )
 
+
+@seeder("energy-archive")
+def seed_energy_archive(account, app):
+    from utils import energy_archives
+    from utils.energy_math import empty_sum, new_book
+    from utils.energy_service import EnergyService
+    from utils.energy_store import EnergyStore
+
+    # Store the shared test meter under the seeded workspace so the denial snapshot includes it.
+    store = EnergyStore(run_as(account, workspace_root) / "meter.db")
+    app.state.energy = EnergyService(store, None, None)
+    plan = dict(
+        enabled = False,
+        mode = "gpu",
+        currency = "EUR",
+        rates = ["2"],
+        slots = [dict(start = "00:00", zone = 0)],
+        extra = 0,
+        efficiency = 100,
+    )
+    history = new_book()
+    row = dict(empty_sum(), seconds = 60, gpu = 0.01, kwh = 0.01, cost = 0.02)
+    history["days"]["2026-01-02"] = dict(sum = row, run = dict(row), session = "matrix")
+    data = dict(plan = plan, timezone = "UTC", revision = 1, history = history)
+    with store.batch() as db:
+        energy_archives.archive(db, account.account_id, data, "legacy")
+    (archive,) = store.archives(account.account_id)
+    return {"archive_id": archive["id"]}
+
+
 CORE_FACTORIES = {
+    "routes.energy:GET:/archive/{archive_id}": Factory(
+        "energy-archive", fragment = "2026-01-02", absent = "2026-01-02"
+    ),
+    "routes.energy:POST:/archive/{archive_id}/delete": Factory(
+        "energy-archive",
+        body = {"from": "2026-01-02", "to": "2026-01-02", "expected": 1},
+        fragment = '"archives":[]',
+        absent = "2026-01-02",
+    ),
     "routes.settings:DELETE:/translate-history/{entry_id}": Factory(
         "translate-history",
         fragment = '"entries":[]',
@@ -346,8 +385,10 @@ def seed_resource(
     factory: Factory,
     account,
     actor: str = "right",
+    *,
+    app,
 ) -> dict[str, str]:
-    params = dict(call_seeder(factory.name, account, actor))
+    params = dict(call_seeder(factory.name, account, actor, app = app))
     params.update(factory.extra_params)
     return params
 

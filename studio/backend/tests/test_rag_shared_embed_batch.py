@@ -43,14 +43,24 @@ def _wait_finished(job_id, timeout = 60.0):
 
 
 @contextmanager
-def _documents_still_parsing(monkeypatch):
+def _documents_still_parsing(monkeypatch, *, documents = 0):
     monkeypatch.setattr(ingestion, "_EMBED_LINGER_SECONDS", 30.0)
     model = config.effective_embedding_model()
-    ingestion._embed_queue.expect(model)
+    queue = ingestion._embed_queue
+    queue.expect(model)
     try:
         yield
+        if documents:
+            # A worker drops its parse count before it joins the queue.
+            # Keep the extra expectation until every request is pending.
+            key = ingestion.account_key(model or "")
+            with queue._cond:
+                assert queue._cond.wait_for(
+                    lambda: sum(r.key == key for r in queue._pending) >= documents,
+                    timeout = 20.0,
+                ), f"Timed out waiting for {documents} documents in the embedding queue"
     finally:
-        ingestion._embed_queue.unexpect(model)
+        queue.unexpect(model)
 
 
 def _record_batches(monkeypatch):
@@ -105,7 +115,7 @@ def test_two_documents_embed_in_one_call(rag_home, stub_embeddings, tmp_path, mo
     batches = _record_batches(monkeypatch)
     scope = store.kb_scope("K1")
     slots = threading.Semaphore(1)
-    with _documents_still_parsing(monkeypatch):
+    with _documents_still_parsing(monkeypatch, documents = 2):
         jobs = [
             _start(scope, tmp_path, "a.txt", "alpha document words", slots),
             _start(scope, tmp_path, "b.txt", "bravo document words", slots),
@@ -326,7 +336,7 @@ def test_many_small_documents_need_far_fewer_encode_calls(
     batches = _record_batches(monkeypatch)
     scope = store.kb_scope("K1")
     slots = threading.Semaphore(2)
-    with _documents_still_parsing(monkeypatch):
+    with _documents_still_parsing(monkeypatch, documents = documents):
         jobs = [
             _start(scope, tmp_path, f"note{i}.txt", f"note {i} searchable words", slots)
             for i in range(documents)
