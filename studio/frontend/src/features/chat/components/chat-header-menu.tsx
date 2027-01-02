@@ -39,6 +39,7 @@ import {
   Download01Icon,
   Edit03Icon,
   LayerIcon,
+  LinkSquare02Icon,
   PinIcon,
   PinOffIcon,
   PlusSignIcon,
@@ -83,10 +84,10 @@ import {
 } from "./chat-row-menu";
 import {
   chatFolderSessionId,
-  OpenChatFolderItem,
   UploadToChatFolderItem,
 } from "./open-chat-folder-item";
 import { ExportFormatItems } from "./export-format-items";
+import { OpenInItems } from "./open-in-items";
 
 const MENU = "library-actions-menu pill-menu-items";
 const ICON = "size-icon";
@@ -330,6 +331,18 @@ function ChatMenuItems({
         )}
       </Item>
       <DropdownMenuSeparator className="mx-3" />
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger className="gap-2.5">
+          <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.75} className={ICON} />
+          {t("chatMenu.openIn")}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className={cn(MENU, "w-48")}>
+          <OpenInItems
+            item={menu.item}
+            separator={<DropdownMenuSeparator className="mx-3" />}
+          />
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
       <Item
         icon={CollapseIcon}
         onSelect={compact}
@@ -459,9 +472,8 @@ function ChatMenuItems({
         {t("chatMenu.addScheduledTask")}
       </Item>
       {menu.sleep ? <SleepSubmenu sleep={menu.sleep} /> : null}
-      {/* Only with the folder items, or it doubles the next separator. */}
+      {/* Only with the folder item, or it doubles the next separator. */}
       {chatFolderSessionId(menu.item) ? <DropdownMenuSeparator className="mx-3" /> : null}
-      <OpenChatFolderItem item={menu.item} />
       <UploadToChatFolderItem item={menu.item} />
       <DropdownMenuSeparator className="mx-3" />
       <Item icon={ArchiveIcon} onSelect={menu.archive} shortcut="archiveChat">

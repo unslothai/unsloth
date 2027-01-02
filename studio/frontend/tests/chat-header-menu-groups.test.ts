@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 const MENU = readSrc("features/chat/components/chat-header-menu.tsx");
 
-test("the chat menu splits into naming and marking, copying the chat, moving it out, scheduling, its folder, and removal", () => {
+test("the chat menu splits into naming and marking, opening and copying the chat, moving it out, scheduling, its folder, and removal", () => {
   const body = MENU.slice(
     MENU.indexOf("  return (\n    <>\n      <Item icon={Edit03Icon}"),
   );
@@ -20,6 +20,9 @@ test("the chat menu splits into naming and marking, copying the chat, moving it 
     "togglePin",
     "toggleUnread",
     'DropdownMenuSeparator className="mx-3"',
+    "chatMenu.openIn",
+    "<OpenInItems",
+    'DropdownMenuSeparator className="mx-3"',
     "chatMenu.compact",
     "library.chats.menu.fork",
     'DropdownMenuSeparator className="mx-3"',
@@ -28,7 +31,6 @@ test("the chat menu splits into naming and marking, copying the chat, moving it 
     'DropdownMenuSeparator className="mx-3"',
     "chatMenu.addScheduledTask",
     'chatFolderSessionId(menu.item) ? <DropdownMenuSeparator className="mx-3" /> : null',
-    "<OpenChatFolderItem",
     "<UploadToChatFolderItem",
     'DropdownMenuSeparator className="mx-3"',
     "settings.data.library.archive",
@@ -42,7 +44,7 @@ test("the chat menu splits into naming and marking, copying the chat, moving it 
   }
   assert.equal(
     outer.match(/<DropdownMenuSeparator className="mx-3" \/>/g)?.length,
-    5,
+    6,
   );
   // Rename leads the marking group: no separator between them.
   assert.match(outer, /\{t\("common\.rename"\)\}\s*<\/Item>\s*<Item\s*icon=\{menu\.pinned/);

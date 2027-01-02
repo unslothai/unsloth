@@ -1214,6 +1214,12 @@ export const zhTW = {
   },
   chatMenu: {
     more: "聊天選項",
+    openIn: "開啟於",
+    splitView: "分割檢視",
+    newWindow: "新視窗",
+    finder: "Finder",
+    explorer: "檔案總管",
+    files: "檔案",
     copy: "複製",
     addScheduledTask: "新增排程任務",
     compact: "壓縮對話",

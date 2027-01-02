@@ -1172,6 +1172,12 @@ export const fr = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "Options de la discussion",
+    openIn: "Ouvrir dans",
+    splitView: "Vue partagée",
+    newWindow: "Nouvelle fenêtre",
+    finder: "Finder",
+    explorer: "Explorateur de fichiers",
+    files: "Fichiers",
     copy: "Copier",
     addScheduledTask: "Ajouter une tâche planifiée",
     compact: "Compacter la conversation",

@@ -17,7 +17,7 @@ import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { FolderOpenIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useT } from "@/i18n";
-import { isTauri } from "@/lib/api-base";
+import { inDesktopApp } from "@/lib/api-base";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
 import { useState, type ComponentProps, type ComponentType } from "react";
@@ -49,16 +49,18 @@ export function chatFolderSessionId(item: SidebarItem): string | undefined {
 
 export function OpenChatFolderItem({
   item,
+  label,
   Item = DropdownMenuItem,
 }: {
   item: SidebarItem;
+  label?: string;
   Item?: ComponentType<ComponentProps<typeof DropdownMenuItem>>;
 }) {
   const t = useT();
   const threadIds = getSidebarItemThreadIds(item);
   const sandboxSessionId = chatFolderSessionId(item);
   if (!sandboxSessionId) return null;
-  if (!isTauri) return <OpenChatFolderUnavailableItem Item={Item} />;
+  if (!inDesktopApp) return <OpenChatFolderUnavailableItem Item={Item} label={label} />;
   return (
     <Item
       title={t("library.chats.folder.openChatTitle")}
@@ -82,7 +84,7 @@ export function OpenChatFolderItem({
       }}
     >
       <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.75} className="size-icon" />
-      <span>{t("library.chats.folder.openChat")}</span>
+      <span>{label ?? t("library.chats.folder.openChat")}</span>
     </Item>
   );
 }
@@ -166,7 +168,7 @@ export function OpenProjectFolderItem({
   const t = useT();
   const sandboxSessionId = sandboxSessionIdFor(undefined, projectId);
   if (!sandboxSessionId) return null;
-  if (!isTauri) {
+  if (!inDesktopApp) {
     return (
       <OpenChatFolderUnavailableItem
         Item={Item}

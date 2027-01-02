@@ -46,7 +46,7 @@ import {
 } from "@/features/hub";
 import type { TranslationKey } from "@/i18n";
 import { useT } from "@/i18n";
-import { getApiBase, isTauri } from "@/lib/api-base";
+import { getApiBase, inDesktopApp, isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -467,7 +467,7 @@ export function AgentsTab() {
   });
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   // The CLI cannot reach a Tauri origin, so use the backend URL.
-  const studioBase = isTauri ? (serverUrl ?? getApiBase()) : origin;
+  const studioBase = inDesktopApp ? (serverUrl ?? getApiBase()) : origin;
   const freshApiKey = useFreshApiKeyStore((s) => s.key);
   const inferredCommandOs: ExampleOs = (
     isLoopbackBase(studioBase)

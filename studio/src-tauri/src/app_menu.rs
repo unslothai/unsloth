@@ -248,6 +248,12 @@ pub fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
     let Some(action) = id.strip_prefix(ID_PREFIX) else {
         return;
     };
+    // The settings shown by a chat window lack the desktop's own, and folders are picked by the shell.
+    let main_only = action.contains("settings")
+        || ["check-for-updates", "log-out", "open-folder"].contains(&action);
+    if let Some(window) = crate::chat_windows::focused(app).filter(|_| !main_only) {
+        return crate::chat_windows::send(window.as_ref(), APP_MENU_ACTION_EVENT, &action);
+    }
     crate::show_main_window(app);
     if let Err(error) = app.emit_to("main", APP_MENU_ACTION_EVENT, action) {
         log::warn!("Could not send menu action {action}: {error}");

@@ -1267,6 +1267,12 @@ export const cs = {
   },
   chatMenu: {
     more: "Možnosti chatu",
+    openIn: "Otevřít v",
+    splitView: "Rozdělené zobrazení",
+    newWindow: "Nové okno",
+    finder: "Finder",
+    explorer: "Průzkumník souborů",
+    files: "Soubory",
     copy: "Kopírovat",
     addScheduledTask: "Přidat naplánovanou úlohu",
     compact: "Zkomprimovat konverzaci",

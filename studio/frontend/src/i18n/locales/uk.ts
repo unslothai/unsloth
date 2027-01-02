@@ -1272,6 +1272,12 @@ export const uk = {
   },
   chatMenu: {
     more: "Параметри чату",
+    openIn: "Відкрити в",
+    splitView: "Розділений вигляд",
+    newWindow: "Нове вікно",
+    finder: "Finder",
+    explorer: "Провідник",
+    files: "Файли",
     copy: "Копіювати",
     addScheduledTask: "Додати заплановане завдання",
     compact: "Стиснути розмову",

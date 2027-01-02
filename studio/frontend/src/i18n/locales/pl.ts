@@ -1274,6 +1274,12 @@ export const pl = {
   },
   chatMenu: {
     more: "Opcje czatu",
+    openIn: "Otwórz w",
+    splitView: "Widok podzielony",
+    newWindow: "Nowe okno",
+    finder: "Finder",
+    explorer: "Eksplorator plików",
+    files: "Pliki",
     copy: "Kopiuj",
     addScheduledTask: "Dodaj zaplanowane zadanie",
     compact: "Kompaktuj rozmowę",

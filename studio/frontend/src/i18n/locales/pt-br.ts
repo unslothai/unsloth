@@ -1171,6 +1171,12 @@ export const ptBR = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "Opções do chat",
+    openIn: "Abrir em",
+    splitView: "Visualização dividida",
+    newWindow: "Nova janela",
+    finder: "Finder",
+    explorer: "Explorador de Arquivos",
+    files: "Arquivos",
     copy: "Copiar",
     addScheduledTask: "Adicionar tarefa agendada",
     compact: "Compactar conversa",

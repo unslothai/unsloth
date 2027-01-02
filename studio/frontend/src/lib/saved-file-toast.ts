@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type TranslationKey, getLocale, translate } from "@/i18n";
-import { isTauri } from "@/lib/api-base";
+import { isChatWindow, isTauri } from "@/lib/api-base";
 import { toast } from "@/lib/toast";
 
 export type SavedFile = {
@@ -69,7 +69,9 @@ export function showSavedFile(file: SavedFile): void {
   toast(title, {
     id: toastId,
     duration: SAVED_FILE_TOAST_MS,
-    ...(file.openable
+    ...(isChatWindow
+      ? {}
+      : file.openable
       ? {
           className: "toast-action-pair",
           action: button("browser.downloads.open", "saved_file_open"),
@@ -83,6 +85,11 @@ export function showSavedFile(file: SavedFile): void {
 
 /** Desktop only: a web page cannot open the downloads folder. */
 export function listenForSavedFiles(): () => void {
+  if (isChatWindow) {
+    const show = (event: Event) => showSavedFile((event as CustomEvent<SavedFile>).detail);
+    window.addEventListener("file-saved", show);
+    return () => window.removeEventListener("file-saved", show);
+  }
   if (!isTauri) return () => undefined;
   let stopped = false;
   let unlisten: (() => void) | undefined;

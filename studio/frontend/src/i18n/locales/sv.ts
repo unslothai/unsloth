@@ -1223,6 +1223,12 @@ export const sv = {
   },
   chatMenu: {
     more: "Chattalternativ",
+    openIn: "Öppna i",
+    splitView: "Delad vy",
+    newWindow: "Nytt fönster",
+    finder: "Finder",
+    explorer: "Utforskaren",
+    files: "Filer",
     copy: "Kopiera",
     addScheduledTask: "Lägg till schemalagd uppgift",
     compact: "Komprimera konversationen",

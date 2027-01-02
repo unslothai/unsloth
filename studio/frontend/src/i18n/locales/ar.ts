@@ -1170,6 +1170,12 @@ export const ar = {
   // The chat header's "…" menu.
   chatMenu: {
     more: "خيارات المحادثة",
+    openIn: "فتح في",
+    splitView: "عرض مقسّم",
+    newWindow: "نافذة جديدة",
+    finder: "Finder",
+    explorer: "مستكشف الملفات",
+    files: "الملفات",
     copy: "نسخ",
     addScheduledTask: "إضافة مهمة مجدولة",
     compact: "ضغط المحادثة",

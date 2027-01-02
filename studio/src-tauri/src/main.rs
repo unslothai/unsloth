@@ -17,6 +17,7 @@ mod browser_proxy;
 #[cfg(target_os = "linux")]
 mod browser_linux;
 mod browser_webview;
+mod chat_windows;
 mod commands;
 #[cfg(target_os = "linux")]
 mod debian_update;
@@ -339,6 +340,7 @@ fn should_hide_dock_icon_with_window(app: &tauri::AppHandle) -> bool {
         .map(|dir| read_hide_from_dock_preference(&dir))
         .unwrap_or(false);
     hide_dock_icon_with_window(hide_from_dock, TRAY_ICON_SHOWN.load(Ordering::SeqCst))
+        && !chat_windows::any_open(app)
 }
 
 #[tauri::command]
@@ -1123,17 +1125,16 @@ fn keep_resizable_across_first_configure(
 
 // WebKitGTK denies media by default, breaking dictation; allow only user-media. Spell check is off too.
 #[cfg(target_os = "linux")]
-fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn setup_linux_media_permissions(
+    window: &tauri::WebviewWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
     use webkit2gtk::{
         glib::Cast, PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, WebContextExt,
         WebViewExt,
     };
 
-    let window = app.get_webview_window("main").ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
-    })?;
-    let handle = app.handle().clone();
-    // Runs synchronously here (setup is on the main thread), before any command is served.
+    let handle = window.app_handle().clone();
+    // For the main window this runs synchronously (setup is on the main thread), before any command is served.
     window.with_webview(move |webview| {
         let webview = webview.inner();
         if let Some(settings) = webview.settings() {
@@ -1797,6 +1798,7 @@ fn main_window_needs_hiding(
 
 /// The hide only lands once the event loop runs again: never call this on the main thread before blocking it.
 fn hide_main_window_for_quit(app: &tauri::AppHandle) -> bool {
+    chat_windows::close_all(app);
     let hide = main_window_on_screen(app);
     // Not get_webview_window: that is None while browser views are children of the window.
     if let Some(window) = app.get_window("main").filter(|_| hide) {
@@ -1925,7 +1927,10 @@ fn setup_quit_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         if event.id() == APP_QUIT_MENU_ID {
             request_quit(app);
         } else if event.id() == app_menu::RELOAD_WINDOW_MENU_ID {
-            renderer_recovery::reload_requested(app);
+            match chat_windows::focused(app) {
+                Some(window) => drop(window.reload()),
+                None => renderer_recovery::reload_requested(app),
+            }
         } else {
             app_menu::handle_menu_event(app, event.id().as_ref());
         }
@@ -2624,6 +2629,7 @@ fn main() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
+            chat_windows::open_chat_window,
             #[cfg(not(target_os = "macos"))]
             app_menu::quit_app,
             #[cfg(not(target_os = "macos"))]
@@ -2838,7 +2844,9 @@ fn main() {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             setup_custom_titlebar(app)?;
             #[cfg(target_os = "linux")]
-            setup_linux_media_permissions(app)?;
+            if let Some(window) = app.get_webview_window("main") {
+                setup_linux_media_permissions(&window)?;
+            }
             #[cfg(target_os = "linux")]
             appimage_webkit::list_plugins_in_background();
             #[cfg(target_os = "linux")]
@@ -2895,8 +2903,11 @@ fn main() {
                     _ => {}
                 }
             }
+            if chat_windows::is_chat_window(window.label()) {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Never close directly: the only window, so closing exits before the reap.
+                // Never close directly: the one window that is always there, so closing exits before the reap.
                 api.prevent_close();
                 let close_to_tray = window.state::<CloseToTrayState>().0.load(Ordering::SeqCst);
                 match main_window_close_action(close_to_tray) {

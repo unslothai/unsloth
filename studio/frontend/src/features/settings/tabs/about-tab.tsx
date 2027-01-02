@@ -15,7 +15,7 @@ import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
 import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
 import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, inDesktopApp } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -86,7 +86,7 @@ const UNKNOWN_INSTALL: InstallSourceInfo = {
 };
 
 async function fetchInstallSource(): Promise<InstallSourceInfo> {
-  if (isTauri) {
+  if (inDesktopApp) {
     return UNKNOWN_INSTALL;
   }
 
@@ -286,7 +286,7 @@ export function AboutTab() {
           <div className="py-2">
             <UpdateStudioInstructions
               defaultShell={defaultShell}
-              installSource={isTauri ? null : installSource}
+              installSource={inDesktopApp ? null : installSource}
               docker={dockerInstall}
               showTitle={false}
             />
@@ -411,7 +411,7 @@ export function AboutTab() {
         </SettingsRow>
       </SettingsSection>
 
-      {!isTauri && (
+      {!inDesktopApp && (
         <SettingsSection danger={true} title={t("settings.about.dangerZone")}>
           <SettingsRow
             label={t("settings.about.shutDownStudio")}
@@ -430,7 +430,7 @@ export function AboutTab() {
         </SettingsSection>
       )}
 
-      {!isTauri && (
+      {!inDesktopApp && (
         <ShutdownDialog
           open={shutdownOpen}
           onOpenChange={setShutdownOpen}

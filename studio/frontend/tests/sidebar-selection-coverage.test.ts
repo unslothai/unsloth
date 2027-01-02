@@ -186,7 +186,7 @@ test("the shared menu items are written against the injected family", () => {
     );
     assert.match(body, /<P\.Item/);
   }
-  assert.match(APP_SIDEBAR, /<OpenChatFolderItem item=\{item\} Item=\{FolderItem\} \/>/);
+  assert.match(APP_SIDEBAR, /<UploadToChatFolderItem item=\{item\} Item=\{FolderItem\} \/>/);
   assert.match(APP_SIDEBAR, /<P\.Item disabled=\{item\.type !== "single"\} onSelect=\{\(\) => setTaskChat\(item\)\}>/);
 });
 

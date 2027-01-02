@@ -1276,6 +1276,12 @@ export const nl = {
   },
   chatMenu: {
     more: "Chatopties",
+    openIn: "Openen in",
+    splitView: "Gesplitste weergave",
+    newWindow: "Nieuw venster",
+    finder: "Finder",
+    explorer: "Verkenner",
+    files: "Bestanden",
     copy: "Kopiëren",
     addScheduledTask: "Geplande taak toevoegen",
     compact: "Gesprek comprimeren",

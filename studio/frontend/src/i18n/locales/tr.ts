@@ -1260,6 +1260,12 @@ export const tr = {
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
+    openIn: "Şurada aç",
+    splitView: "Bölünmüş görünüm",
+    newWindow: "Yeni pencere",
+    finder: "Finder",
+    explorer: "Dosya Gezgini",
+    files: "Dosyalar",
     copy: "Kopyala",
     addScheduledTask: "Zamanlanmış görev ekle",
     compact: "Konuşmayı sıkıştır",

@@ -63,7 +63,7 @@ import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
 import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
 import { ConnectedModelsPanel } from "./components/connected-models-panel";
 import { MultiModelPanel } from "./components/multi-model-panel";
-import { getApiBase, isTauri } from "@/lib/api-base";
+import { getApiBase, inDesktopApp, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -1353,7 +1353,7 @@ export function ApiMonitorPage(): ReactElement {
 
   // Tauri uses the runtime API base because its tauri:// origin omits the dynamic port.
   const origin = typeof window === "undefined" ? "" : window.location.origin;
-  const localOrigin = isTauri ? (serverUrl ?? getApiBase()) : origin;
+  const localOrigin = inDesktopApp ? (serverUrl ?? getApiBase()) : origin;
   const baseUrl = `${remoteApiOrigin(cloudflareUrl, localOrigin, lanUrls)}/v1`;
   const activeModel = data?.active_model ?? null;
   const now = useServerNow(data?.server_time, entries.length > 0);

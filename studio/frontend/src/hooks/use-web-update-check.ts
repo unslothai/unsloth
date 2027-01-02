@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getAuthToken } from "@/features/auth";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, inDesktopApp } from "@/lib/api-base";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 
@@ -125,7 +125,7 @@ export function useWebUpdateCheck({
   const [status, setStatus] = useState<WebUpdateStatus | null>(null);
 
   useEffect(() => {
-    if (isTauri || !enabled || !getAuthToken()) {
+    if (inDesktopApp || !enabled || !getAuthToken()) {
       setStatus(null);
       return;
     }
@@ -161,5 +161,5 @@ export function useWebUpdateCheck({
     setStatus(null);
   }, []);
 
-  return { status: enabled && !isTauri ? status : null, dismiss, snooze };
+  return { status: enabled && !inDesktopApp ? status : null, dismiss, snooze };
 }
