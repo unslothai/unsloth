@@ -6098,6 +6098,11 @@ class TestGenerationSettingsComeFromTheLoader:
         assert mm._generation_settings({"model_type": "llama"}) == (mm.MLX_PREFILL_CHUNK, 64)
 
 
+def _cache_growth(snapshot, n_ctx, kv_bits):
+    sizing = mm._size_load(snapshot, kv_bits, None, True)
+    return mm._growth_bytes(sizing.plan, n_ctx, sizing.chunk, sizing.quant_start is not None)
+
+
 @_NEEDS_MLX
 @pytest.mark.parametrize("reported, compute", [(None, 1_035_321_999), (512, 903_201_423)])
 def test_the_estimate_prices_the_chunk_the_loader_reports(monkeypatch, reported, compute):
@@ -6105,21 +6110,23 @@ def test_the_estimate_prices_the_chunk_the_loader_reports(monkeypatch, reported,
     if reported is not None:
         from core.inference import mlx_inference as mi
         monkeypatch.setattr(mi, "mlx_prefill_chunk", lambda **kw: reported)
+    snapshot = _local_snapshot("unsloth/Qwen3-4B-Thinking-2507")
+    growth = _cache_growth(snapshot, 32768, 4)
     breakdown = mm.mlx_memory_breakdown(
-        _local_snapshot("unsloth/Qwen3-4B-Thinking-2507"),
+        snapshot,
         n_ctx = 32768,
         load_in_4bit = True,
         kv_bits = 4,
     )
-    assert breakdown is not None and breakdown.compute_bytes == compute
+    assert breakdown is not None and breakdown.compute_bytes == compute + growth
     override = mm.mlx_memory_breakdown(
-        _local_snapshot("unsloth/Qwen3-4B-Thinking-2507"),
+        snapshot,
         n_ctx = 32768,
         load_in_4bit = True,
         kv_bits = 4,
         prefill_chunk = 512,
     )
-    assert override.compute_bytes == 903_201_423
+    assert override.compute_bytes == 903_201_423 + growth
 
 
 @_NEEDS_MLX
@@ -6708,15 +6715,15 @@ def test_a_real_checkpoint_is_priced_to_the_byte(
     repo, n_ctx, kv_bits, weights, kv, compute, layers, caption, tmp_path
 ):
     _on_bfloat16_chip()
-    breakdown = mm.mlx_memory_breakdown(
-        _snapshot_or_headers(repo, tmp_path), n_ctx = n_ctx, load_in_4bit = True, kv_bits = kv_bits
-    )
+    snapshot = _snapshot_or_headers(repo, tmp_path)
+    breakdown = mm.mlx_memory_breakdown(snapshot, n_ctx = n_ctx, load_in_4bit = True, kv_bits = kv_bits)
     assert breakdown is not None
     assert (breakdown.weights_bytes, breakdown.kv_bytes) == (weights, kv)
     from unsloth_zoo.mlx.nax import nax_available
 
     unfused = _UNFUSED_HEAD_DIM_256_SCORES.get(repo, {}).get(nax_available(), 0)
-    assert breakdown.compute_bytes == compute + unfused
+    growth = _cache_growth(snapshot, n_ctx, kv_bits)
+    assert breakdown.compute_bytes == compute + unfused + growth
     assert breakdown.layer_count == layers
     assert breakdown.cache_type_kv == caption
 
@@ -6783,7 +6790,7 @@ class TestTheContextSearch:
 
 
 @_NEEDS_MLX
-@pytest.mark.parametrize("budget_gib, fitted", [(6, 18_432), (12, 61_952), (24, 149_504)])
+@pytest.mark.parametrize("budget_gib, fitted", [(6, 20_992), (12, 62_208), (24, 145_152)])
 def test_a_real_checkpoint_is_fitted_to_the_byte(budget_gib, fitted):
     _on_bfloat16_chip()
     snapshot = _local_snapshot("unsloth/Qwen3-4B-Thinking-2507")
@@ -6814,7 +6821,87 @@ def test_a_companion_drafter_adds_its_stored_weights_and_a_cache_to_the_load(mon
     alone = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True)
     paired = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True, drafter = (drafter, False))
     assert paired.weights_bytes - alone.weights_bytes == stored
-    assert paired.kv_bytes > alone.kv_bytes and paired.compute_bytes > alone.compute_bytes
+    assert paired.kv_bytes > alone.kv_bytes
+    row = 3 * 8 * 2560 * 2
+    assert paired.compute_bytes - alone.compute_bytes == row * 8192
+    monkeypatch.setattr(mm, "_capture_window", lambda *_: 2047)
+    mm._clear_sizing_cache()
+    slides = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True, drafter = (drafter, False))
+    mm._clear_sizing_cache()
+    assert slides.compute_bytes - alone.compute_bytes == row * (2047 + 2048)
+
+
+@_NEEDS_MLX
+@pytest.mark.parametrize(
+    "rows, crops, chunks, kept",
+    [(7, True, True, 7), (7, False, True, None), (7, True, False, None), (None, True, True, None)],
+)
+def test_a_drafters_capture_window_is_what_the_prefill_keeps(
+    monkeypatch, rows, crops, chunks, kept
+):
+    from core.inference import mlx_speculative
+
+    class Prefill:
+        kwargs = {"capture_layer_ids": [1, 5]}
+
+        def __init__(self, _kind, draft):
+            assert draft.prepared
+            self.chunks = []
+
+        def append(self, output):
+            self.chunks.append([h[:, -7:] if crops else h for h in output.hidden_states])
+
+    def prepare(*_):
+        draft.prepared = True
+
+    def chunked(model, *, draft_model, draft_kind, prefill_kwargs):
+        asked = (model, draft_model, draft_kind, prefill_kwargs)
+        return chunks and asked == ("target", draft, "dflash", Prefill.kwargs)
+
+    draft = SimpleNamespace(draft_kind = "dflash", prepared = False, prepare = prepare)
+    monkeypatch.setattr(mlx_speculative, "_draft", lambda *_: draft)
+    runtime = SimpleNamespace(SpeculativePrefill = Prefill, _chunked_prefill_enabled = chunked)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.generate.ar", runtime)
+    drafter = SimpleNamespace(context_rows = rows, capture = Prefill.kwargs)
+    assert mm._capture_window(drafter, "target") == kept
+
+
+@_NEEDS_MLX
+@pytest.mark.parametrize("lag, crops", [(7, True), (8, False)])
+def test_the_installed_prefill_answers_the_capture_probe(monkeypatch, lag, crops):
+    speculative = pytest.importorskip("unsloth_zoo.mlx.speculative")
+    drafter = speculative.ContextDrafter.__new__(speculative.ContextDrafter)
+    drafter.model = SimpleNamespace(config = SimpleNamespace(target_layer_ids = [0, 1]))
+    drafter.target_language = lambda: None
+    drafter.capture = {"capture_layer_ids": [0, 1]}
+    drafter.context_rows, drafter.max_lag = 7, lag
+    unanswered = []
+    monkeypatch.setattr(mm.logger, "debug", lambda *args: unanswered.append(args))
+    chunks = SimpleNamespace(chunked_prefill_policy = lambda **_: True)
+    assert mm._capture_window(drafter, chunks) in ((7, None) if crops else (None,))
+    assert mm._capture_window(drafter, SimpleNamespace()) is None
+    assert not unanswered
+
+
+def _sized_by_hand(plan, **over):
+    fields = {"weights": 0, "dtype": SimpleNamespace(size = 2), "plan": plan, "quant_start": None}
+    fields |= {"facts": {"whole_prompt": False, "layers": len(plan)}, "widths": (0,) * 6}
+    return mm._MlxSizing(**{**fields, "chunk": 2048, "kv_bits": None, "kv_group_size": 64, **over})
+
+
+@pytest.mark.parametrize("window, rows", [(2047, [1024, 4095, 4095]), (None, [1024, 8192, 65_536])])
+def test_a_windowed_capture_stops_growing_with_the_context(window, rows):
+    sizing = _sized_by_hand([_RECURRENT], capture = (1000, window))
+    priced = [mm._priced_at(sizing, n).compute_bytes for n in (1024, 8192, 65_536)]
+    assert priced == [1000 * n for n in rows]
+
+
+@pytest.mark.parametrize("quant_start, widest", [(None, 4096 + 2048), (0, 1152 + 1152)])
+def test_a_prefill_holds_the_outgrown_arrays_of_its_two_widest_layers(quant_start, widest):
+    plan = [_plan_entry(slope = 2048.0), _plan_entry(), _plan_entry(slope = 1024.0), _RECURRENT]
+    sizing = _sized_by_hand(plan, quant_start = quant_start)
+    assert mm._priced_at(sizing, 2048).compute_bytes == 0
+    assert mm._priced_at(sizing, 8192).compute_bytes == widest * (8192 + 256)
 
 
 @_NEEDS_MLX
