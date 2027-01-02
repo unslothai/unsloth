@@ -1369,11 +1369,23 @@ class TestEstimateMemoryRoute:
         adapter = self._running(monkeypatch, gqa_gguf, ctx = 2048)
         adapter._gguf_lora_path = str(tmp_path / "adapter.gguf")
         monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: base)
-        monkeypatch.setattr(ri.model_slots, "visible", lambda: [SimpleNamespace(llama = adapter)])
+        monkeypatch.setattr(
+            ri.model_slots, "visible", lambda: [SimpleNamespace(llama = adapter, last_used = 1.0)]
+        )
         assert _estimate(model_path = "org/model", loaded = True).n_ctx == 8192
         config = _local_config(gqa_gguf, gguf_lora_file = adapter._gguf_lora_path)
         monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
         assert _estimate(model_path = "org/model", loaded = True).n_ctx == 2048
+
+    def test_a_file_loaded_twice_is_priced_as_the_copy_used_last(self, monkeypatch, gqa_gguf):
+        primary = self._running(monkeypatch, gqa_gguf, ctx = 4096)
+        extra = self._running(monkeypatch, gqa_gguf, ctx = 32768)
+        slot = SimpleNamespace(llama = extra, last_used = 2.0)
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: primary)
+        monkeypatch.setattr(ri.model_slots, "visible", lambda: [slot])
+        for primary_used, ctx in ((1.0, 32768), (2.0, 4096), (3.0, 4096)):
+            monkeypatch.setattr(ri.model_slots, "primary_last_used", primary_used)
+            assert _estimate(model_path = "org/model", loaded = True).n_ctx == ctx
 
     def test_another_accounts_loaded_model_stays_hidden(self, monkeypatch, gqa_gguf):
         self._running(monkeypatch, gqa_gguf, ctx = 8192)

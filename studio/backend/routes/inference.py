@@ -16584,20 +16584,19 @@ class _ResidentGguf(NamedTuple):
 def _resident_gguf(gguf_path: str, lora_path: Optional[str]) -> Optional[_ResidentGguf]:
     from core.inference.llama_cpp import _child_spec_env, _draft_n_ubatch, _kv_offload_from_args
 
-    backends = [slot.llama for slot in model_slots.visible()]
+    backends = [(slot.last_used, slot.llama) for slot in model_slots.visible()]
     # Another account's model stays hidden, else its launch settings show in the estimate.
     if not account_access.resident_hidden("chat", _loaded_slot_ident()):
-        backends.insert(0, get_llama_cpp_backend())
-    backend = next(
-        (
-            b
-            for b in backends
-            if b.is_loaded
-            and not b.is_diffusion
-            and (b.gguf_path, b._gguf_lora_path) == (gguf_path, lora_path)
-        ),
-        None,
-    )
+        backends.insert(0, (model_slots.primary_last_used, get_llama_cpp_backend()))
+    running = [
+        (used, b)
+        for used, b in backends
+        if b.is_loaded
+        and not b.is_diffusion
+        and (b.gguf_path, b._gguf_lora_path) == (gguf_path, lora_path)
+    ]
+    # One file can run twice: take the copy that chats use, as model_slots.serving_slot does.
+    _used, backend = max(running, key = lambda row: row[0], default = (0.0, None))
     if backend is None:
         return None
     settings = {
