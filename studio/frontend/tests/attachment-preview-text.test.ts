@@ -325,6 +325,131 @@ test("extractHtmlAttachmentText keeps the ticked state of check boxes", async ()
   assert.equal(extracted, "☒ Ship\n\n☐ Docs\n\nSmoker: ☒ Yes ☐ No");
 });
 
+test("saved HTML attachments retain the values of visible fields only", async () => {
+  function field(type: string, value: string, parentElement?: object, extra: object = {}) {
+    const node = {
+      ...element("input"), type, value, parentElement, ...extra,
+      hasAttribute: (name: string) => name === "value",
+      getAttribute: (name: string) => name === "type" ? type : null,
+      replaceWith(text: string) {
+        const children = node.parent!.childNodes;
+        children[children.indexOf(node)] = textNode(text);
+      },
+    };
+    return node;
+  }
+  const form = () => element(
+    "body",
+    element("p", textNode("Room"), field("text", "Twin room"), textNode("Guests"), field("number", "2")),
+    element("p", field("date", "2027-01-19"), field("time", "18:15"), field("number", "0")),
+    field("number", ""), field("password", "masked"), field("hidden", "internal"),
+    field("submit", "Buy"), field("range", "50"), field("color", "#000000"),
+    field("text", "old", { hidden: true }),
+    field("text", "old", { style: { display: "none" } }),
+    field("text", "old", { style: { visibility: "hidden" } }),
+    field("text", "old", { style: { visibility: "collapse" } }),
+    field("text", "old", { style: { display: "none" } }, { style: { visibility: "visible" } }),
+    element("p", field("text", "Shown", { style: { visibility: "hidden" } }, { style: { visibility: "visible" } })),
+  );
+  const actual = await withStubDom(form, () =>
+    extractHtmlAttachmentText("<html/>", { includeFormValues: true }),
+  );
+  assert.equal(actual, "Room Twin room Guests 2\n\n2027-01-19 18:15 0\n\nShown");
+  assert.equal(await withStubDom(form, () => extractHtmlAttachmentText("<html/>")), "RoomGuests");
+});
+
+test("saved HTML attachments show which drop-down entry was chosen", async () => {
+  const list = (chosen: string, extra: object = {}) => {
+    const options = ["North Gate", "East Door"].map((label) => ({
+      ...element("option", textNode(label)),
+      label,
+      selected: label === chosen,
+      set textContent(text: string) {
+        this.childNodes = [textNode(text)];
+      },
+    }));
+    return { ...element("select", ...options), options, ...extra };
+  };
+  const text = (chosen: string) => withStubDom(
+    () => element(
+      "body",
+      element("p", textNode("Pickup"), list(chosen)),
+      element("p", list(chosen, { hidden: true })),
+      element("svg", element("select", element("option", textNode("Foreign")))),
+    ),
+    () => extractHtmlAttachmentText("<html/>", { includeFormValues: true }),
+  );
+  assert.equal(await text("East Door"), "Pickup ☐ North Gate ☒ East Door\n\nNorth GateEast Door\nForeign");
+  assert.equal(await text("North Gate"), "Pickup ☒ North Gate ☐ East Door\n\nNorth GateEast Door\nForeign");
+});
+
+test("saved HTML attachments ignore form named controls clobbering DOM properties", async () => {
+  const parents = new WeakMap<object, object | null>();
+  const hiddenFlags = new WeakMap<object, boolean>();
+  const styles = new WeakMap<object, { display?: string; visibility?: string }>();
+  class FakeNode {
+    get parentElement() {
+      return parents.get(this) ?? null;
+    }
+  }
+  class FakeHtmlElement extends FakeNode {
+    get hidden() {
+      return hiddenFlags.get(this) ?? false;
+    }
+    get style() {
+      return styles.get(this) ?? {};
+    }
+  }
+  const makeEl = (tagName: string, children: StubNode[], style: { display?: string } = {}) => {
+    const el = Object.assign(new FakeHtmlElement(), element(tagName, ...children));
+    parents.set(el, null);
+    hiddenFlags.set(el, false);
+    styles.set(el, style);
+    for (const child of children) parents.set(child, el);
+    return el;
+  };
+  const makeInput = (type: string, value: string) => {
+    const node = Object.assign(new FakeHtmlElement(), element("input"), {
+      type,
+      value,
+      hasAttribute: (name: string) => name === "value",
+      getAttribute: (name: string) => (name === "type" ? type : null),
+      replaceWith(text: string) {
+        const children = node.parent!.childNodes;
+        children[children.indexOf(node)] = textNode(text);
+      },
+    });
+    return node;
+  };
+
+  const globals = globalThis as { Node?: unknown; HTMLElement?: unknown };
+  const prevNode = globals.Node;
+  const prevHtml = globals.HTMLElement;
+  globals.Node = FakeNode;
+  globals.HTMLElement = FakeHtmlElement;
+  try {
+    const extracted = await withStubDom(
+      () => {
+        const qty = makeInput("number", "9");
+        const count = makeInput("number", "19");
+        const secret = makeInput("text", "secret");
+        const hiddenClobbered = makeEl("form", [textNode("Qty"), qty]);
+        Object.defineProperty(hiddenClobbered, "hidden", { value: qty });
+        const parentClobbered = makeEl("form", [textNode("Count"), count]);
+        Object.defineProperty(parentClobbered, "parentElement", { value: count });
+        const styleClobbered = makeEl("form", [secret], { display: "none" });
+        Object.defineProperty(styleClobbered, "style", { value: secret });
+        return makeEl("body", [hiddenClobbered, parentClobbered, styleClobbered]);
+      },
+      () => extractHtmlAttachmentText("<html/>", { includeFormValues: true }),
+    );
+    assert.equal(extracted, "Qty 9\n\nCount 19");
+  } finally {
+    globals.Node = prevNode;
+    globals.HTMLElement = prevHtml;
+  }
+});
+
 test("extractHtmlAttachmentText keeps superscript exponents", async () => {
   const sup = (text: string, attrs: Record<string, string> = {}) => ({
     ...element("sup", textNode(text)),

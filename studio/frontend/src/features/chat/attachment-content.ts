@@ -1289,10 +1289,157 @@ function strictDecode(
   }
 }
 
-export function extractHtmlAttachmentText(html: string): string {
+const SAVED_INPUT_TYPES = new Set([
+  "text",
+  "search",
+  "tel",
+  "url",
+  "email",
+  "number",
+  "date",
+  "month",
+  "week",
+  "time",
+  "datetime-local",
+]);
+
+function protoGetter<T, R>(
+  proto: object | undefined,
+  key: string,
+): ((this: T) => R) | undefined {
+  for (
+    let current: object | null = proto ?? null;
+    current;
+    current = Object.getPrototypeOf(current)
+  ) {
+    const get = Object.getOwnPropertyDescriptor(current, key)?.get;
+    if (get) {
+      return get as (this: T) => R;
+    }
+  }
+  return undefined;
+}
+
+type DomGetters = {
+  nodeCtor: typeof Node;
+  htmlElementCtor: typeof HTMLElement;
+  parentElement?: (this: Node) => Element | null;
+  hidden?: (this: HTMLElement) => boolean | string;
+  style?: (this: HTMLElement) => CSSStyleDeclaration;
+};
+
+let cachedDomGetters: DomGetters | undefined;
+
+// Prototype getters avoid HTMLFormElement named-control clobbering.
+function domGetters(): DomGetters | undefined {
+  if (typeof Node !== "function" || typeof HTMLElement !== "function") {
+    return undefined;
+  }
+  if (
+    cachedDomGetters?.nodeCtor === Node &&
+    cachedDomGetters.htmlElementCtor === HTMLElement
+  ) {
+    return cachedDomGetters;
+  }
+  cachedDomGetters = {
+    nodeCtor: Node,
+    htmlElementCtor: HTMLElement,
+    parentElement: protoGetter<Node, Element | null>(
+      Node.prototype,
+      "parentElement",
+    ),
+    hidden: protoGetter<HTMLElement, boolean | string>(
+      HTMLElement.prototype,
+      "hidden",
+    ),
+    style: protoGetter<HTMLElement, CSSStyleDeclaration>(
+      HTMLElement.prototype,
+      "style",
+    ),
+  };
+  return cachedDomGetters;
+}
+
+function readSavedFields(doc: Document): void {
+  const getters = domGetters();
+  for (const field of doc.querySelectorAll("input, select")) {
+    if (field.tagName.toLowerCase() === "input") {
+      const input = field as HTMLInputElement;
+      if (
+        input.hasAttribute("value") &&
+        input.value &&
+        SAVED_INPUT_TYPES.has(input.type) &&
+        !hiddenInForm(input, getters)
+      ) {
+        input.replaceWith(` ${input.value} `);
+      }
+    } else {
+      const select = field as HTMLSelectElement;
+      if (select.options && !hiddenInForm(select, getters)) {
+        for (const option of select.options) {
+          if (option.label) {
+            option.textContent = ` ${option.selected ? "☒" : "☐"} ${option.label} `;
+          }
+        }
+      }
+    }
+  }
+}
+
+function readNodeVisibility(
+  node: Element,
+  getters: DomGetters | undefined,
+): { hidden: boolean; display?: string; visibility?: string } {
+  const html = Boolean(getters && node instanceof getters.htmlElementCtor);
+  const hidden = Boolean(
+    html && getters?.hidden
+      ? getters.hidden.call(node as HTMLElement)
+      : (node as HTMLElement).hidden,
+  );
+  const style =
+    html && getters?.style
+      ? getters.style.call(node as HTMLElement)
+      : (node as HTMLElement).style;
+  return { hidden, display: style?.display, visibility: style?.visibility };
+}
+
+function hiddenInForm(
+  node: Element | null,
+  getters = domGetters(),
+): boolean {
+  let visible = false;
+  let current = node;
+  while (current) {
+    const { hidden, display, visibility } = readNodeVisibility(current, getters);
+    if (hidden || display === "none") {
+      return true;
+    }
+    if (visibility === "visible") {
+      visible = true;
+    } else if (
+      !visible &&
+      (visibility === "hidden" || visibility === "collapse")
+    ) {
+      return true;
+    }
+    current =
+      getters?.parentElement && current instanceof getters.nodeCtor
+        ? getters.parentElement.call(current)
+        : current.parentElement;
+  }
+  return false;
+}
+
+export function extractHtmlAttachmentText(
+  html: string,
+  { includeFormValues = false } = {},
+): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const el of doc.querySelectorAll("script, style, noscript, template")) {
     el.remove();
+  }
+  if (includeFormValues) {
+    readSavedFields(doc);
   }
   const preformatted: string[] = [];
   return normalizeExtractedText(collectHtmlBlockText(doc.body, preformatted))
