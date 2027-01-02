@@ -957,7 +957,7 @@ test("task pickers offer MLX only on a Mac and coerce a stale filter", () => {
   );
   assert.match(
     pickerSource,
-    /const formatFilter = coerceFormatFilter\(\s*chosenFormatFilter,\s*offeredFormatFilters,\s*\);/,
+    /const formatFilter =\s*format \?\? coerceFormatFilter\(chosenFormatFilter, offeredFormatFilters\);/,
   );
   assert.match(pickerSource, /options=\{formatFilterOptions\}/);
 });

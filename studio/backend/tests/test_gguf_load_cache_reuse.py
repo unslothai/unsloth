@@ -1236,6 +1236,9 @@ class TestLoadHubDownloadExclusion:
             "mlx_offload",
             "mlx_context_budget",
             "spec_draft_model",
+            # Read from the launched command line, not an attribute.
+            "cache_type_kv_served",
+            "spec_draft_cache_type_served",
             "chat_template_override_reason",
             "context_length_enforced",
             "context_length_fitted",

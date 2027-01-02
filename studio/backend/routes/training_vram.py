@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import sys
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hub.utils.hf_tokens import HfTokenArg, normalize_token
@@ -418,7 +419,28 @@ class ManagedEngineStillRunning(RuntimeError):
     blocks_training = True
 
 
+@contextmanager
+def _evicting_chat():
+    """Refuses the start while a sweep is measuring the chat model, and keeps a sweep from starting
+    while it unloads."""
+    from routes.benchmarks import admit_chat_eviction
+
+    try:
+        release = admit_chat_eviction()
+    except RuntimeError as exc:
+        raise ManagedEngineStillRunning(str(exc)) from exc
+    try:
+        yield
+    finally:
+        release()
+
+
 def free_chat_models_for_training(reason: str) -> List[str]:
+    with _evicting_chat():
+        return _free_chat_models(reason)
+
+
+def _free_chat_models(reason: str) -> List[str]:
     freed: List[str] = []
     managed_stop_failed = False
 
@@ -484,13 +506,14 @@ def free_kept_models_for_training(reason: str) -> List[str]:
         for slot in [*model_slots.slots, *model_slots.stuck]
     ]
     if kept:
-        logger.info("Unloading %d model(s) kept alongside for training (%s)", len(kept), reason)
-        try:
-            model_slots.unload_extra_models(strict = True)
-        except RuntimeError as exc:
-            raise ManagedEngineStillRunning(
-                "A model kept alongside could not be stopped. Retry before starting training."
-            ) from exc
+        with _evicting_chat():
+            logger.info("Unloading %d model(s) kept alongside for training (%s)", len(kept), reason)
+            try:
+                model_slots.unload_extra_models(strict = True)
+            except RuntimeError as exc:
+                raise ManagedEngineStillRunning(
+                    "A model kept alongside could not be stopped. Retry before starting training."
+                ) from exc
     return [f"kept:{name}" for name in kept]
 
 

@@ -1194,6 +1194,7 @@ export const it = {
       settings: "Impostazioni",
       api: "API",
       apiMonitor: "Monitor API",
+      benchmarks: "Benchmark",
       lightMode: "Tema chiaro",
       darkMode: "Tema scuro",
       guidedTour: "Tour guidato",
