@@ -1839,6 +1839,14 @@ def _unlisted_verdict(index: int) -> Optional[dict]:
     return v if v.get("unlisted_h16") in ("ieee", "tf32x3") else None
 
 
+def _unlisted_slower(index: int, stock_quant: Any) -> bool:
+    return _verdict_entry(index).get("unlisted_slower") == ("quant" if stock_quant else "rotation")
+
+
+def _unlisted_lost(index: int) -> bool:
+    return unlisted_mode() != "force" and bool(_verdict_entry(index).get("unlisted_slower"))
+
+
 def _verdict_store(index: int, update: dict) -> None:
     slot = _verdict_slot(index)
     if slot is None:
@@ -2112,6 +2120,7 @@ def rotq_probes_pending(index: int) -> bool:
         index not in _ROTQ_DEVICE
         and _verdict_load(index) is None
         and _unlisted_verdict(index) is None
+        and not _unlisted_lost(index)
     )
 
 
@@ -2119,6 +2128,8 @@ def producer_probe_pending(index: int) -> bool:
     if index in _PRODUCER_DEVICE:
         return False
     stored = _verdict_load(index) or _unlisted_verdict(index)
+    if not stored and _unlisted_lost(index):
+        return False
     return not (isinstance(stored, dict) and isinstance(stored.get("producer"), bool))
 
 
@@ -2793,23 +2804,29 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
                 and _rotq_op() is not None
             ):
                 hit = _unlisted_verdict(index)
+                slower = hit is None and mode != "force" and _unlisted_slower(index, stock_quant)
                 if hit is not None:
                     _UNLISTED_PROBE[index] = hit["unlisted_h16"]
                     if hit.get("swiglu") is True:
                         _UNLISTED_SWIGLU[index] = True
                     if hit.get("producer") is True:
                         _PRODUCER_DEVICE[index] = True
-                elif index not in _UNLISTED_PROBE:
+                elif index not in _UNLISTED_PROBE and not slower:
                     _UNLISTED_PROBE[index] = _h16_probe(index)
-                h16 = _UNLISTED_PROBE[index]
+                h16 = _UNLISTED_PROBE.get(index)
                 if hit is not None:
                     ok = True
-                elif h16:
+                elif h16 and not slower:
                     ok = fresh = True
                     if mode != "force":
                         timing = _unlisted_latency(index, h16 == "tf32x3", stock_quant)
                         _UNLISTED_TIMING[index] = {k: round(v, 2) for k, v in timing.items()}
                         ok = fresh = timing["h16"] <= timing["stock"]
+                        if not ok and all(0 < v < float("inf") for v in timing.values()):
+                            # kept like a win: the two sides draw different pictures from one seed
+                            _verdict_store(
+                                index, {"unlisted_slower": "quant" if stock_quant else "rotation"}
+                            )
         except Exception:  # noqa: BLE001 - main's path stays
             ok = fresh = False
         _UNLISTED_DEVICE[key] = ok

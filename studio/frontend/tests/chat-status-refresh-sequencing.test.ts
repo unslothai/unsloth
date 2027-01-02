@@ -52,7 +52,7 @@ test("the lora inventory settles from its own request, not from a sibling's", ()
   );
   assert.match(
     LORA_REQUEST,
-    /setLoras\(\s*lorasRes\.loras\s*\.filter\(\(lora\) => !lora\.is_decision\)\s*\.map\(toLoraSummary\),?\s*\)/,
+    /setLoras\(\s*lorasRes\.loras\s*\.filter\(\(lora\) => !lora\.is_decision && !lora\.is_embedding\)\s*\.map\(toLoraSummary\),?\s*\)/,
   );
   assert.match(LORA_REQUEST, /loraInventorySettled: true/);
   assert.match(LORA_REQUEST, /!loraSuperseded\(\)/);

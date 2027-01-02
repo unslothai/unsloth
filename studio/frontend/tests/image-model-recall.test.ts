@@ -14,6 +14,10 @@ import {
   rememberImageModel,
   loadedElsewhere,
 } from "../src/features/images/image-model-recall.ts";
+import { residentDefaultsKey, residentRecipeFor, resolutionFor } from "../src/features/images/image-generation-defaults.ts";
+import { recipeFor } from "../src/features/media-catalog/recipes.ts";
+import { setSavedSettings } from "../src/features/media-catalog/saved-settings-store.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
 import { submittedForm } from "../src/features/images/lib/submitted-form.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
@@ -419,4 +423,67 @@ test("only a model that this page did not load counts as loaded elsewhere", () =
   assert.equal(loadedElsewhere(klein, klein, false), false);
   assert.equal(loadedElsewhere(null, base, false), false);
   assert.equal(loadedElsewhere(klein, null, false), false);
+});
+
+test("Default with nothing loaded is that of the model Generate loads again", () => {
+  seedServerRecipes();
+  const source = readSrc("features/images/images-page.tsx");
+  const slice = source.slice(source.indexOf("const residentDefaults ="), source.indexOf("const applyRecipe ="));
+  const engaged = source.match(/function withEngagedFamily\([\s\S]*?\n\}\n/)![0];
+  const { outputText } = ts.transpileModule(
+    `${engaged}
+    return { withEngagedFamily, preset(status, rememberedModel, pendingModelDefaults = null) {
+      ${slice}
+      return imageDefaultRecipe;
+    } };`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  );
+  const scope = {
+    residentDefaultsKey, residentRecipeFor, resolutionFor, explicitFamily,
+    resolvedFamilyOverrideSelection: () => null,
+    external: null, remote: null,
+    useMemo: (read: () => unknown) => read(),
+    useEffect: () => {}, useRef: () => ({}),
+    loadedModelRef: (s: { loaded: boolean; repo_id: string }) => s.loaded ? { repoId: s.repo_id } : null,
+    useModelSettings: (kind: "image", model: { repoId: string; filename?: string } | null, reported: Parameters<typeof recipeFor>[3]) =>
+      model ? { start: recipeFor(kind, model.repoId, model, reported) } : null,
+  };
+  const { withEngagedFamily, preset } = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
+  const empty = { loaded: false };
+  const raw = "krea/Krea-2-Raw";
+  const old = { repoId: raw, kind: "pipeline" as const };
+  const expected = (steps: number, guidance: number, width = 1024, height = width) =>
+    ({ negativePrompt: "", steps, guidance, width, height, batchSize: 1, runs: 1 });
+  try {
+    rememberImageModel(old);
+    assert.deepEqual(preset(empty, readImageModel()), expected(52, 3.5));
+    const gguf = { repoId: "org/checkpoints", kind: "gguf" as const, filename: "flux-2-klein-4b-Q4_K_M.gguf" };
+    rememberImageModel(gguf);
+    assert.deepEqual(preset(empty, readImageModel()), expected(4, 1));
+    const pick = { repoId: "/models/custom", kind: "pipeline" };
+    rememberImageModel(withEngagedFamily(pick, {
+      generation_defaults: { steps: 20, guidance: 5 }, default_size: { width: 512, height: 512 },
+    }));
+    const saved = readImageModel();
+    assert.deepEqual(preset(empty, saved), expected(20, 5, 512));
+    setSavedSettings({ image: [{ model: pick.repoId, steps: 17, guidance: 4, width: 768, height: 512 }] });
+    assert.deepEqual(preset(empty, saved), expected(17, 4, 768, 512));
+    assert.deepEqual(preset({ loaded: true, repo_id: raw }, saved), expected(52, 3.5));
+    assert.deepEqual(preset(empty, saved, { model: { repoId: raw }, steps: 52, guidance: 3.5 }), expected(52, 3.5));
+    assert.deepEqual(preset(empty, null), expected(9, 0));
+  } finally {
+    storage.removeItem("unsloth:images:last-model");
+    setSavedSettings(null);
+  }
+});
+
+test("an invalid recommended size or recipe does not make the last model unreadable", () => {
+  const pick = { repoId: "org/model", kind: "pipeline" as const };
+  rememberImageModel({
+    ...pick,
+    generationDefaults: { steps: 1.5, guidance: 22 },
+    defaultSize: { width: 513, height: 512 },
+  });
+  assert.deepEqual(readImageModel(), pick);
+  storage.removeItem("unsloth:images:last-model");
 });

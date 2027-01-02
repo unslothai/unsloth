@@ -4,7 +4,7 @@
 import { usePlatformStore } from "@/config/env";
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
 import type { PipelineType } from "@huggingface/hub";
-import { listModels, modelInfo } from "@huggingface/hub";
+import { listModels, modelInfo } from "@/lib/hf-hub-client";
 import {
   startTransition,
   useCallback,

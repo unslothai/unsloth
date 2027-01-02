@@ -228,7 +228,7 @@ export function useTranscription({
     };
   }, [draftKey, transcript, transcribedName, transcriptModel, transcriptRecord, transcriptExported, transcriptDetails, speakerNames]);
 
-  const prepareTranscriptionModel = useCallback(async () => {
+  const prepareTranscriptionModel = useCallback(async (held = false) => {
     const repo = selectedSttRepoRef.current ?? lastSttRepo;
     if (!repo) {
       toast.info("Pick a speech-to-text model first.");
@@ -247,7 +247,7 @@ export function useTranscription({
         : null,
     );
     // An Eject, pick or page leave during the status read wins; a refresh clearing the selection does not.
-    if (sttLoadGeneration.current !== generation || !activeRef.current) return null;
+    if (sttLoadGeneration.current !== generation || !(activeRef.current || held)) return null;
     const current = selectedSttRepoRef.current;
     if (current !== null && current !== repo) return null;
     if (current === null) {
@@ -265,7 +265,7 @@ export function useTranscription({
         sttRepoIdForSidecarKey,
       )
     ) {
-      if (!(await ensureSttLoaded(repo, model, engine))) return null;
+      if (!activeRef.current || !(await ensureSttLoaded(repo, model, engine))) return null;
     }
     setLastSttRepo(repo);
     return { model, engine };
@@ -298,8 +298,8 @@ export function useTranscription({
       try {
         const target = connection
           ? { model: connection.modelId, engine: "" }
-          : await prepareTranscriptionModel();
-        if (!target || controller.signal.aborted || !activeRef.current) return false;
+          : await prepareTranscriptionModel(held);
+        if (!target || controller.signal.aborted || !(activeRef.current || held)) return false;
         setBusy("transcribing");
         clearTranscript();
         setTranscribedName(source.name);

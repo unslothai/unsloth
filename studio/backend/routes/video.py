@@ -47,6 +47,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
@@ -156,6 +157,15 @@ def _derived_h3_task(gguf_filename: Optional[str], kind: str) -> Optional[str]:
         return None
 
 
+def _h3_task_is_open(fam, kind: str, request: VideoLoadRequest) -> bool:
+    """A MiniMax-H3 file whose name names no mode: both modes have the same layers, so the user has to say."""
+    if getattr(fam, "name", None) != "minimax-h3" or kind != "single_file" or request.h3_task:
+        return False
+    from core.inference.video_minimax_h3_comfy import h3_comfy_fixed_task
+
+    return h3_comfy_fixed_task(request.gguf_filename) is None
+
+
 def _guard_video_load_against_training() -> None:
     """Video VRAM cannot be estimated up front: an active training run refuses the load with 409."""
     from core.training import get_training_backend
@@ -225,7 +235,9 @@ def _plan_video_files(
 @hub_replay.replays_plan("video")
 @media_plan_route
 async def video_download_plan(
-    request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: VideoLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend stages them through the Hub
     download manager instead of the load downloading inline. Mirrors /images/download-plan."""
@@ -341,12 +353,17 @@ async def video_download_plan(
                 False,
             )
         plan = await asyncio.to_thread(
-            _plan_video_files,
+            plan_in_best_folder,
+            functools.partial(
+                _plan_video_files,
+                request,
+                backend,
+                kind,
+                gpu_ordinal,
+                allow_device_probe = not training,
+            ),
             request,
-            backend,
-            kind,
-            gpu_ordinal,
-            allow_device_probe = not training,
+            via_api_key,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
@@ -361,6 +378,8 @@ async def video_download_plan(
             )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
+            from core.inference.video_families import video_family_limits
+
             plan_target = None
             if not training and gpu_ordinal is not None:
                 try:
@@ -374,7 +393,10 @@ async def video_download_plan(
             plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
-                "precision_options": plan_precision_options(
+                "video_limits": video_family_limits(fam),
+                "h3_task_open": _h3_task_is_open(fam, kind, request),
+                "precision_options": await asyncio.to_thread(
+                    plan_precision_options,
                     getattr(fam, "name", None),
                     model_kind = kind,
                     repo_id = request.model_path,
@@ -430,8 +452,10 @@ async def load_video_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("video", request.load_token), hub_replay.load_request("video", request):
-            loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("video", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("video", request):
+                loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -459,6 +483,7 @@ async def load_video_model_gated(
         _route_nvfp4_request,
     )
 
+    allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_references, request)
@@ -469,7 +494,7 @@ async def load_video_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request, user_initiated)
+    await _refuse_disabled_nvfp4_checkpoint(request, allow_network)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
@@ -539,7 +564,7 @@ async def load_video_model_gated(
             if sole is not None:
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
-        kind = await _fill_default_gguf(request, kind, local_files_only = not user_initiated)
+        kind = await _fill_default_gguf(request, kind, local_files_only = not allow_network)
         # Validate cheaply BEFORE touching the GPU so an unloadable pick can't evict chat then 400.
         fam = await asyncio.to_thread(
             backend.validate_load_request,
@@ -594,7 +619,7 @@ async def load_video_model_gated(
                 memory_mode = request.memory_mode,
                 gpu_ordinal = gpu_ordinal,
                 hf_token = request.hf_token,
-                local_files_only = not user_initiated,
+                local_files_only = not allow_network,
             )
             if shortfall:
                 raise RuntimeError(shortfall)
@@ -606,7 +631,7 @@ async def load_video_model_gated(
             request.model_path,
             request.gguf_filename,
             request.hf_token,
-            user_initiated,
+            allow_network,
         )
         # Before chat is evicted: a Nano load without guardrail access would otherwise download ~33 GB first.
         await asyncio.to_thread(
@@ -615,11 +640,9 @@ async def load_video_model_gated(
             kind,
             request.model_path,
             request.hf_token,
-            not user_initiated,
+            not allow_network,
         )
-        may_download = (
-            user_initiated and not request.local_files_only and not hub_reachability.offline_mode()
-        )
+        may_download = allow_network and not hub_reachability.offline_mode()
         await asyncio.to_thread(
             files_not_here.refuse_too_large,
             lambda: backend.memory_refusal_before_unload(
@@ -708,7 +731,7 @@ async def load_video_model_gated(
                 request.model_path,
                 display_repo_id = request.display_repo_id,
                 # A load nobody asked for may not reach the hub.
-                local_files_only = not user_initiated or request.local_files_only,
+                local_files_only = not allow_network,
                 gguf_filename = request.gguf_filename,
                 base_repo = request.base_repo,
                 family_override = request.family_override,
@@ -1222,6 +1245,7 @@ async def _generate_with_connection(
 ) -> VideoGenerateResponse:
     from core.inference import hosted_video_jobs, hosted_videos
     from core.inference.hosted_images import parse_generator
+    from routes.gallery_write import require_gallery_available
     from utils.paths import storage_roots
 
     picked = parse_generator(request.generator)
@@ -1265,6 +1289,7 @@ async def _generate_with_connection(
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
+    await require_gallery_available("videos")
     account = current_account()
     job = hosted_video_jobs.HostedVideoJob(
         id = video_id,
@@ -1358,7 +1383,14 @@ async def generate_video(
 def _model_ref(status: dict) -> str:
     """One MiniMax-H3 repo holds a model for start and end pictures and one for references."""
     from core.inference.remote_unsloth_images import model_id
-    return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+
+    name = ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+    specs = status.get("baked_lora_specs")
+    if not specs:
+        return name
+    # Another device can change only the LoRA or its strength. Hashed: the reference travels in the URL.
+    build = json.dumps((name, specs, status.get("baked_lora_files") or {}), sort_keys = True)
+    return "video-lora:" + _hashlib.sha256(build.encode()).hexdigest()
 
 
 def _require_expected_video_model(expect_model: str) -> Optional[tuple]:
@@ -1443,10 +1475,51 @@ async def _queue_page_video(
     )
 
 
-_QUEUED_MODEL_CHANGED_MSG = (
-    "The video model changed while this clip was queued, so it was not rendered on the new one. "
-    "Generate it again."
-)
+def _queued_model_change(pinned_model: Optional[tuple], status: dict, state) -> Optional[str]:
+    """Why a clip queued for pinned_model may not run now; None when it may, or when nothing is loaded."""
+    if pinned_model is None or state is None:
+        return None
+    loaded = _resident_identity(status, state)
+    if loaded == pinned_model:
+        return None
+    was, now = _build_labels(pinned_model, loaded)
+    hidden = account_access.managed_account() and account_access.resident_hidden(
+        "video", status.get("repo_id")
+    )
+    named = (
+        f" It was queued for {was}, and {now} is loaded now." if was != now and not hidden else ""
+    )
+    return (
+        "The video model changed while this clip was queued, so it was not rendered on the new one."
+        f"{named} Generate it again."
+    )
+
+
+def _build_labels(first: tuple, second: tuple) -> tuple[str, str]:
+    """Names two builds from _resident_identity; two builds of one model by what differs."""
+    from core.inference.video_minimax_h3 import H3_TASK_REFERENCES
+
+    names = [public_model_id(build[0]) or "another model" for build in (first, second)]
+    if names[0] != names[1]:
+        return names[0], names[1]
+
+    def details(build: tuple) -> dict:
+        _repo, _kind, _variant, h3_task, _family, adapters, file, _base, *precisions = build
+        return {
+            "file": public_model_id(file and os.path.basename(file)),
+            "mode": h3_task
+            and (
+                "reference to video" if h3_task == H3_TASK_REFERENCES else "text / frames to video"
+            ),
+            "adapters": " + ".join(f"LoRA {public_model_id(i)} at {w:g}" for i, w in adapters)
+            or "no LoRA",
+            "precision": " / ".join(p for p in precisions if p) or "standard precision",
+        }
+
+    seen = [details(build) for build in (first, second)]
+    differs = [key for key in seen[0] if seen[0][key] != seen[1][key]]
+    labels = [", ".join([names[0], *(row[key] for key in differs if row[key])]) for row in seen]
+    return labels[0], labels[1]
 
 
 def _resident_identity(status: dict, state) -> tuple:
@@ -1520,6 +1593,7 @@ async def _start_page_video(
         VIDEO_NOT_LOADED_MSG,
         VideoShapeError,
     )
+    from routes.gallery_write import require_gallery_available
 
     def _refuse_unservable_request(pick) -> None:
         from core.inference.media_model_index import expected_partition
@@ -1534,6 +1608,7 @@ async def _start_page_video(
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
 
+    await require_gallery_available("videos")
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
         await maybe_auto_switch_media_model(
@@ -1569,6 +1644,7 @@ async def _start_page_video(
         reference_image_size = request.reference_image_size,
         flow_shift = request.flow_shift,
         audio_flow_shift = request.audio_flow_shift,
+        sampler = request.sampler,
         continuation_video = request.continuation_video,
         continuation_keep = request.continuation_keep,
         live_preview = request.live_preview,
@@ -1583,12 +1659,9 @@ async def _start_page_video(
         if account_access.managed_account() or pinned_model is not None:
             status, expected_state = await asyncio.to_thread(backend.generation_snapshot)
             # Nothing resident is the not-loaded refusal below, not a changed model.
-            if (
-                pinned_model is not None
-                and expected_state is not None
-                and _resident_identity(status, expected_state) != pinned_model
-            ):
-                raise HTTPException(status_code = 409, detail = _QUEUED_MODEL_CHANGED_MSG)
+            changed = _queued_model_change(pinned_model, status, expected_state)
+            if changed:
+                raise HTTPException(status_code = 409, detail = changed)
         if account_access.managed_account():
             await asyncio.to_thread(account_access.require_media_generation_access, status, "video")
         try:
@@ -2175,11 +2248,12 @@ async def export_gallery_video(
     )
 
 
-@router.post("/video/read-settings", response_model = VideoFileSettings)
+@router.post(
+    "/video/read-settings", response_model = VideoFileSettings, response_model_exclude_unset = True
+)
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:
@@ -2196,10 +2270,13 @@ async def read_video_settings(
             )
         if (upload.size or 0) > LIBRARY_UPLOAD_MAX_BYTES:
             raise HTTPException(status_code = 413, detail = "The video file is too large.")
-        settings, source = await asyncio.to_thread(read_settings, upload.file)
+        settings, source, notes = await asyncio.to_thread(read_settings, upload.file)
     finally:
         await form.close()
-    return VideoFileSettings(settings = settings, source = source)
+    found = VideoFileSettings(settings = settings, source = source)
+    if notes:
+        found.notes = notes
+    return found
 
 
 class VideoJoinRequest(BaseModel):
@@ -2970,7 +3047,7 @@ def _audio_ref_data_url(ref) -> str:
 
     from core.inference import audio_inputs
 
-    source = audio_inputs.resolve_source(ref.model_dump(exclude_none = True))
+    source = audio_inputs.resolve_voice(ref.model_dump(exclude_none = True))
     # Stored audio can reach 200 MB, so size it before reading it into memory.
     if source.path.stat().st_size > _VIDEO_REFERENCE_AUDIO_MAX_BYTES:
         raise audio_inputs.AudioInputError(
@@ -3366,6 +3443,7 @@ async def _start_openai_video(
     seed: int,
     created_at: Optional[int] = None,
     queued_account: Optional[AccountContext] = None,
+    pinned_model: Optional[tuple] = None,
     batch: Optional[str] = None,
 ):
     from core.inference.gpu_arbiter import VIDEO
@@ -3380,8 +3458,10 @@ async def _start_openai_video(
         VIDEO_NOT_LOADED_MSG,
         VideoShapeError,
     )
+    from routes.gallery_write import require_gallery_available
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
+    await require_gallery_available("videos")
     size, seconds, reference_audios = inputs.size, inputs.seconds, inputs.reference_audios
     width, height = size if size is not None else (None, None)
     audio_checked = [False]
@@ -3426,12 +3506,21 @@ async def _start_openai_video(
         decoded_audios[0] = await asyncio.to_thread(_refuse_unreadable_audio, reference_audios)
 
     backend = get_video_backend()
-    # Pin to the resident state for requested-model, managed-account or explicit-fps (family-checked) requests.
-    pin_state = pin_requested_model or account_access.managed_account() or body.fps is not None
+    # Pin to the resident state for queued, requested-model, managed-account or explicit-fps (family-checked) requests.
+    pin_state = (
+        pinned_model is not None
+        or pin_requested_model
+        or account_access.managed_account()
+        or body.fps is not None
+    )
     for attempt in range(2):
         expected_state = None
         if pin_state:
             status, expected_state = await asyncio.to_thread(backend.generation_snapshot)
+            changed = _queued_model_change(pinned_model, status, expected_state)
+            if changed:
+                # Its own code: "model_changed" keeps a clip waiting for a switch still under way.
+                raise _openai_video_error(409, changed, code = "queued_model_changed", param = "model")
             if pin_requested_model and not await asyncio.to_thread(
                 resident_answers_media_request, status, body.model, owner = VIDEO
             ):
@@ -3599,7 +3688,7 @@ class _QueuedVideo:
     shown: Optional[tuple] = _dc_field(default = None, compare = False, repr = False)
     # Request arrival order, kept even when a later request is admitted first.
     arrival: int = 0
-    # Page clip's resident model at admission; its start refuses another.
+    # The resident model a clip was checked for at admission; its start refuses another.
     pinned_model: Optional[tuple] = None
     # API or chat clip's resident or switch checkpoint at admission.
     batch_target: Optional[tuple] = None
@@ -4190,19 +4279,23 @@ def _queued_job_display(
     backend = get_video_backend()
     status = backend.status()
     named = isinstance(body.model, str) and bool(body.model.strip())
-    resident_renders = (
-        not named
-        or not get_media_auto_switch_enabled()
-        or resident_answers_media_request(status, body.model, owner = VIDEO)
+    # Such a clip runs on the model it names, loaded again for it when needed.
+    switches = named and get_media_auto_switch_enabled()
+    resident_renders = not switches or resident_answers_media_request(
+        status, body.model, owner = VIDEO
     )
     if resident_renders and account_access.managed_account():
         account_access.require_media_generation_access(status, "video")
-    target = None
+    target = pinned = None
     if resident_renders:
         snapshot, state = backend.generation_snapshot()
         fam, h3_task = getattr(state, "family", None), getattr(state, "h3_task", None)
         if state is not None:
             target = _resident_identity(snapshot, state)
+            loading = getattr(backend, "loading_repo_ids", None)
+            # While another model loads, the clip waits for that one.
+            if not switches and not (callable(loading) and loading()):
+                pinned = target
     else:
         pick = _resolve_pick(VIDEO, body.model.strip(), VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
@@ -4265,6 +4358,7 @@ def _queued_job_display(
         key_fps,
         target,
         _queued_batch_shifts(fam, None, None, None, defaults),
+        pinned,
     )
     return model, size, seconds, clip
 
@@ -4343,6 +4437,7 @@ async def _queue_openai_video(
         batch_fps = clip[3],
         batch_target = clip[4] if len(clip) > 4 else None,
         batch_shifts = clip[5] if len(clip) > 5 else None,
+        pinned_model = clip[6] if len(clip) > 6 else None,
         arrival = arrival,
         payload_bytes = _payload_bytes(
             [body.model_dump(), reference, list(inputs.reference_audios or [])]
@@ -4359,10 +4454,12 @@ async def _create_or_queue_chat_video(
     body: VideoJobCreateRequest,
     current_subject: str,
     hf_token: Optional[str] = None,
+    *,
+    reference: Optional[str] = None,
 ) -> VideoJob:
-    inputs = await _validated_video_inputs(body, None)
+    inputs = await _validated_video_inputs(body, reference)
     return await _create_or_queue_openai_video(
-        body, None, inputs, current_subject, hf_token, kind = "chat"
+        body, reference, inputs, current_subject, hf_token, kind = "chat"
     )
 
 
@@ -4478,6 +4575,7 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                     seed = entry.seed,
                     created_at = entry.created_at,
                     queued_account = entry.account,
+                    pinned_model = entry.pinned_model,
                     **({"batch": batch} if batch else {}),
                 )
             await arun_as(entry.account, start)

@@ -1442,13 +1442,16 @@ export function AppSidebar() {
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
   const fullInstallOffered = useFullInstallOffered();
-  const { open: fullInstallOpen, openAfter: openAfterFullInstall, model: pyTorchModel } = useFullInstallPrompt();
-  // A Mac whose training is blocked still gets PyTorch for a picked image or video model.
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall, model: pyTorchModel, forTraining } = useFullInstallPrompt();
+  // A Mac whose training is blocked still gets PyTorch for a picked image or video model, and for Restyle.
   const videoInstall = useFullInstallBringsVideo();
-  const askedInstall = fullInstall ?? (pyTorchModel ? videoInstall : null);
+  const askedInstall = fullInstall ?? (forTraining ? null : videoInstall);
+  // Never where the question would close at once; before the verdict, the click measures first.
+  const offerable = fullInstall !== null || (fullInstallOffered && capabilitiesUnknown);
+  const offerableForMedia = offerable || videoInstall !== null;
   useEffect(() => {
-    useFullInstallPrompt.setState({ offerable: fullInstallOffered });
-  }, [fullInstallOffered]);
+    useFullInstallPrompt.setState({ offerable, offerableForMedia });
+  }, [offerable, offerableForMedia]);
   // Asked for before the hardware was looked at: find out first, then ask or drop it.
   useEffect(() => {
     if (!fullInstallOpen || askedInstall) return;

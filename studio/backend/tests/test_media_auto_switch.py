@@ -26,6 +26,7 @@ import routes.models as models_route
 import utils.openai_auto_switch_settings as settings
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.openai_auto_download import preferred_quant
+from core.inference.openai_image_edits import Edit
 from utils.api_errors import install_api_error_handlers
 from routes.video import router as video_router
 import core.inference.diffusion as diffusion_module
@@ -413,6 +414,7 @@ def _switch(
     *,
     owner = arb.DIFFUSION,
     openai_errors = True,
+    **options,
 ):
     return asyncio.run(
         mas.maybe_auto_switch_media_model(
@@ -420,6 +422,7 @@ def _switch(
             owner = owner,
             current_subject = "test-user",
             openai_errors = openai_errors,
+            **options,
         )
     )
 
@@ -1388,6 +1391,91 @@ def test_an_edit_only_single_file_directory_is_refused(catalog, enabled, tmp_pat
         _switch("local/edit")
 
     assert excinfo.value.status_code == 400
+    assert loads == []
+
+
+def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_edit(
+    catalog, flux, enabled, tmp_path, backend, loads
+):
+    directory = tmp_path / "mystuff"
+    directory.mkdir()
+    (directory / "qwen_image_edit_2509_fp8.safetensors").write_bytes(b"\0")
+    catalog.append(_info("local/edit", directory, task = mas.IMAGE_TASK))
+    backend.repo_id = "Qwen/Qwen-Image"
+
+    with pytest.raises(HTTPException) as excinfo:
+        _switch("black-forest-labs/FLUX.1-dev", edit = Edit(("photo",)))
+    assert excinfo.value.status_code == 400
+    assert "cannot edit photos" in str(excinfo.value.detail)
+    assert loads == []
+
+    with pytest.raises(HTTPException) as excinfo:
+        _switch("local/edit", edit = Edit(("photo",), "mask"))
+    assert "takes no mask" in str(excinfo.value.detail)
+    assert loads == []
+
+    _switch("local/edit", edit = Edit(("photo",)))
+    assert [pick.model_id for _owner, pick in loads] == ["local/edit"]
+
+
+@pytest.mark.parametrize(
+    "repo, engine, installed, photo, mask",
+    [
+        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, None),
+        ("unsloth/FLUX.3-klein-4B-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "diffusers", True, None, None),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", True, "stable-diffusion.cpp", "takes no mask"),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", False, None, None),
+        ("unsloth/Qwen-Image-2.1-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "diffusers", True, None, "takes no mask"),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "sd_cpp", True, None, "takes no mask"),
+        ("unsloth/Z-Image-Turbo-GGUF", "sd_cpp", True, "stable-diffusion.cpp", None),
+    ],
+)
+def test_an_edit_asks_what_the_engine_that_loads_the_model_can_do(
+    monkeypatch, repo, engine, installed, photo, mask
+):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.media_locality as locality
+
+    monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: engine)
+    monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: installed)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: False)
+    pick = mas.MediaModelPick(repo, repo, "model-Q4_K_M.gguf")
+    for edit, expected in ((Edit(("photo",)), photo), (Edit(("photo",), "mask"), mask)):
+        why = edit.refusal(pick)
+        assert why is None if expected is None else expected in why
+
+
+def test_without_a_gpu_no_edit_waits_for_a_fallback_to_pytorch(monkeypatch):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.media_locality as locality
+
+    monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: "sd_cpp")
+    monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: False)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
+    repo = "unsloth/FLUX.2-klein-4B-GGUF"
+    pick = mas.MediaModelPick(repo, repo, "flux-2-klein-4b-Q4_K_M.gguf")
+    assert "stable-diffusion.cpp" in Edit(("photo",)).refusal(pick)
+
+
+def test_an_edit_goes_to_the_loaded_model_or_names_why_none_can_load(
+    flux, enabled, backend, loads, monkeypatch
+):
+    import core.inference.media_locality as locality
+
+    def _no_engine(*_args, **_kwargs):
+        raise ValueError("This needs a GGUF on a PC without a graphics card.")
+
+    monkeypatch.setattr(locality, "predicted_engine", _no_engine)
+    name = "black-forest-labs/FLUX.1-dev"
+    with pytest.raises(HTTPException) as excinfo:
+        _switch(name, edit = Edit(("photo",), "mask"))
+    assert excinfo.value.status_code == 400 and "needs a GGUF" in str(excinfo.value.detail)
+
+    monkeypatch.setattr(mas, "_resident_answers_exactly", lambda *_args: False)
+    monkeypatch.setattr(mas, "satisfied_by", lambda *_args: True)
+    _switch(name, edit = Edit(("photo",), "mask"))
     assert loads == []
 
 

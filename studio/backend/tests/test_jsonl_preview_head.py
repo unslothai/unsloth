@@ -228,3 +228,77 @@ def test_dated_preview_fills_its_rows_past_a_byte_bounded_chunk(tmp_path, monkey
     )
     dataset, _ = local._stream_file_preview_slice(path, 3, dates_as_written = True)
     assert dataset["when"] == ["1945-05-01", "1945-05-02", "1945-05-03"]
+
+
+def test_a_broken_line_in_mixed_chats_is_named(tmp_path):
+    row = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "q"}]},
+            {"role": "assistant", "content": "a"},
+        ]
+    }
+    path = tmp_path / "chat.jsonl"
+    _write_jsonl(path, [row, row], tail = '{"messages": [{"role": "user" "content": "x"}]}\n')
+
+    with pytest.raises(ValueError) as caught:
+        local._stream_file_preview_slice(path, 10)
+    assert str(caught.value) == "Invalid JSON at chat.jsonl:3: Expecting ',' delimiter"
+
+
+@pytest.mark.parametrize("name", ["chat.jsonl", "chat.json"])
+def test_mixed_chats_preview_in_the_shape_training_loads(tmp_path, name):
+    from utils.datasets.cache_safe import load_dataset_cache_safe
+
+    rows = [
+        {
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": f"q{i}"}]},
+                {"role": "assistant", "content": '{"a": 1}' if i % 2 else "null"},
+            ]
+        }
+        for i in range(12)
+    ]
+    path = tmp_path / name
+    if name == "chat.json":
+        path.write_text(json.dumps(rows), encoding = "utf-8")
+    else:
+        _write_jsonl(path, rows)
+
+    preview, total = local._load_local_preview_slice(
+        dataset_path = path, train_split = "train", preview_size = 5
+    )
+    trained = load_dataset_cache_safe(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+
+    assert preview.to_list() == trained.select(range(5)).to_list()
+    assert preview[1]["messages"][1]["content"] == [{"type": "text", "text": '{"a": 1}'}]
+    assert total == 12
+
+
+def test_a_plain_text_in_quotes_does_not_read_the_whole_file(tmp_path, monkeypatch):
+    import utils.datasets.json_rows as json_rows
+
+    monkeypatch.setattr(
+        json_rows, "file_text_beside_parts", lambda *args: pytest.fail("read the whole file")
+    )
+    rows = [{"messages": [{"role": "user", "content": f'"Hi" {i}'}]} for i in range(20)]
+    path = tmp_path / "chat.json"
+    path.write_text("\n".join(map(json.dumps, rows)), encoding = "utf-8")
+
+    dataset, _ = local._stream_file_preview_slice(path, 5)
+    assert dataset.to_list() == rows[:5]
+
+
+def test_a_large_json_array_is_shown_without_reading_all_of_it(tmp_path, monkeypatch):
+    rows = [{"day": "2024-01-01", "text": f"row {i}"} for i in range(200_000)]
+    path = tmp_path / "train.json"
+    path.write_text(json.dumps(rows), encoding = "utf-8")
+    before, _ = local._stream_file_preview_slice(path, 3, dates_as_written = True)
+
+    monkeypatch.setattr(local, "_JSON_ARRAY_LOAD_MAX_BYTES", 0)
+    with path.open("r+b") as file:
+        file.seek(path.stat().st_size // 2)
+        file.write(b"\xff" * 100)
+    after, total = local._stream_file_preview_slice(path, 3, dates_as_written = True)
+    assert after.to_list() == before.to_list() == rows[:3] and total is None

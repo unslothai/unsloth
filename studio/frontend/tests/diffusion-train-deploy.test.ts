@@ -12,7 +12,9 @@ import {
   resolveDiffusionTrainingBase,
 } from "../src/features/images/train/diffusion-train-deploy.ts";
 
+import { toolForModel, toolForPicture } from "../src/features/images/workflows.ts";
 import { readSrc, readSrcAsync } from "./helpers/kit.ts";
+import { effect } from "./helpers/page-code.ts";
 
 const klein = {
   name: "flux.2-klein",
@@ -177,8 +179,10 @@ function deployPage() {
     setLoras: (next: Lora[] | ((now: Lora[]) => Lora[])) => {
       page.loras = typeof next === "function" ? next(page.loras) : next;
     },
-    deploy: (name: string) =>
-      callback("handleDeployAdapter", { ...scope, loras: page.loras })({ baseRepo: "u/base", family: "f", catalogPath: `/l/${name}.safetensors`, trigger: "" }),
+    workflow: "transform",
+    prompts: { transform: "turn it into a sketch", create: "a boat" } as Record<string, string>,
+    deploy: (name: string, trigger = "") =>
+      callback("handleDeployAdapter", { ...scope, loras: page.loras })({ baseRepo: "u/base", family: "f", catalogPath: `/l/${name}.safetensors`, trigger }),
     pick: () => callback("beginPick", scope)(),
     drop: () => scope.dropDeploy(),
   };
@@ -191,7 +195,10 @@ function deployPage() {
     busy: null, toast: {}, pickGuard: { cancel: noOp }, pickToast: { dismissAll: noOp }, quantRevert: ref(), restoredRecipe: ref(),
     pendingRecalledGeneration: ref(), pendingStagedLoad: ref(), pendingLoadEntries: ref(), stagedLoadDeferred: ref(), stagedQuantRevert: ref(),
     pickSeq: { current: 0 }, quant: null, steps: 1, guidance: 1,
-    setExternalModelId: noOp, setPrompt: noOp, setPageMode: noOp, setPickInFlight: noOp, setQuant: noOp, dismissLoadAnyway: noOp,
+    useImageWorkflowStore: { getState: () => page },
+    setWorkflow: (id: string) => { page.workflow = id; },
+    replacePrompt: (id: string, text: string) => { page.prompts[id] = text; },
+    leaveCloud: noOp, setPrompt: noOp, setPageMode: noOp, setPickInFlight: noOp, setQuant: noOp, dismissLoadAnyway: noOp,
     applyImageModelDefaults: noOp, revertPick: noOp, currentLoadAdvanced: () => ({}),
     loadOrStage: () => {
       scope.dropDeploy();
@@ -200,6 +207,37 @@ function deployPage() {
   };
   return page;
 }
+
+test("Deploy to Create opens Create, and the tool that was open last keeps its text", () => {
+  for (const trigger of ["a red fox", ""]) {
+    const page = deployPage();
+    page.deploy("redprint", trigger);
+    assert.equal(page.workflow, "create");
+    assert.deepEqual(page.prompts, { transform: "turn it into a sketch", create: trigger || "a boat" });
+    assert.deepEqual(page.loras, [{ id: "redprint", weight: 1 }]);
+  }
+});
+
+test("the edit model that a deploy replaces does not take the page back to its own tool", () => {
+  const editOnly = ["edit"];
+  const opened = (over: Record<string, unknown>, now: string[] = editOnly) => {
+    let tool = "create";
+    effect("features/images/images-page.tsx", "toolForModel(workflow, supported", {
+      workflow: tool, supported: editOnly, pageMode: "create", autoPicked: false, initImage: null,
+      toolForModel, toolForPicture,
+      pickInFlight: true,
+      pendingDeploy: { current: { loraId: "a" } },
+      useImageWorkflowStore: { getState: () => ({ supported: now }) },
+      autoPickWorkflow: (next: string) => (tool = next),
+      ...over,
+    })();
+    return tool;
+  };
+  assert.equal(opened({}), "create", "while the deployed model is on its way");
+  assert.equal(opened({ pickInFlight: false, pendingDeploy: { current: null } }, ["create", "transform"]), "create", "as it arrives");
+  assert.equal(opened({ pickInFlight: false, pendingDeploy: { current: null } }), "edit", "a deploy that did not start");
+  assert.equal(opened({ pickInFlight: false }), "edit", "a deployed model that only edits");
+});
 
 test("a trained adapter leaves with the download of its model, and never reaches another pick", async () => {
   const picked = deployPage();

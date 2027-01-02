@@ -21,7 +21,9 @@ const song = (lyrics: string) => ({ id: "song", lyrics, description: "required",
 const sfx = { id: "sfx", duration: { min: 1, max: 120, default: 8 } };
 const ABOUT: Record<string, object> = {
   PocketTTS: { audio_family: "pocket_tts", audio_workflows: ["speak", "clone"], audio_options: voice(["alba", "anna"]) },
-  "Kokoro-82M": { audio_family: "kokoro_tts", audio_workflows: ["speak"], audio_options: voice(["af_heart", "ff_siwis"]) },
+  "Kokoro-82M": { audio_request_inputs: [], audio_family: "kokoro_tts", audio_workflows: ["speak"], audio_options: voice(["af_heart", "ff_siwis"]) },
+  "OmniVoice": { audio_family: "omnivoice", audio_workflows: ["speak", "clone"], audio_options: [], audio_reference_text: "required" },
+  "Supertonic-3": { audio_family: "supertonic", audio_workflows: ["speak"], audio_options: voice(["M1", "F1"]) },
   VoxCPM2: { audio_family: "voxcpm2", audio_workflows: ["speak", "clone"], audio_options: [] },
   "ACE-Step1.5": { audio_family: "ace_step", audio_workflows: ["music"], audio_music: { modes: [song("optional"), { id: "edit", actions: ["repaint", "extend", "cover"], max_ranges: 1, max_source_s: 600 }] } },
   "Stable-Audio-3-Small-Music": { audio_family: "stable_audio", audio_workflows: ["music"], audio_music: { modes: [song("unused"), { id: "edit", actions: ["inpaint", "restyle"], max_ranges: 8, max_source_s: 120 }] } },
@@ -79,7 +81,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     open: opened,
     loads: [] as Load[],
     download: null as null | { ids: string[]; finish: () => void; cancel: () => void },
-    made: [] as { model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
+    made: [] as { language?: string; model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
     hold: false,
     release: () => {},
     lookup: null as Promise<void> | null,
@@ -229,8 +231,15 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
       fetchAudioCatalog: async () => ({ models: [] }),
       fetchConnectionVoices: async (_id: string, name: string) => ["alloy", ...(name === "tts-1" ? [] : ["verse"])].map((id) => ({ id, name: id })),
       audioSlotRoutingId: () => null,
-      generateAudio: async (text: string, { audio_options, audio_instructions }: any) => {
-        const made = { model: world.open, text, options: audio_options, style: audio_instructions, tool: "speak" };
+      transcribeAudioInput: async () => {
+        await new Promise((done) => setTimeout(done, 5));
+        return { text: "the words", language: null, model: "x" };
+      },
+      generateAudio: async (text: string, { audio_options, audio_instructions, audio_language }: any) => {
+        const made = {
+          model: world.open, text, options: audio_options, style: audio_instructions, tool: "speak",
+          ...(audio_language && { language: audio_language }),
+        };
         await make(made);
         return { clip_id: null, model: made.model, audio: { data: "" }, choices: [{}] };
       },
@@ -294,6 +303,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
   const audio = (path: string) => load(join(AUDIO, path));
   const simple = audio("stores/simple-mode.ts").useSimpleMode;
   const clones = audio("stores/audio-clone-store.ts").useAudioCloneStore;
+  const edits = audio("stores/audio-edit-store.ts").useAudioEditStore;
   const songs = audio("stores/audio-music-store.ts").useAudioMusicStore;
   const heard = audio("stores/audio-transcribe-store.ts").useAudioTranscribeStore;
 
@@ -312,7 +322,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
   const selector = () => (one("ModelSelector") ?? box().frame.picker.props.children).props;
   const act = async (run: () => unknown) => { run(); await settle(); };
   return {
-    world, simple, clones, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
+    world, simple, clones, edits, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
     picker: () => selector().value as string,
     getting: () => { const now = (box().frame ?? box()).getting; return now && { id: now.id, line: now.line, opening: now.opening, stop: now.onStop }; },
     asked: () => { const now = box().frame ?? box(); return now.getting ? null : now.asked; },

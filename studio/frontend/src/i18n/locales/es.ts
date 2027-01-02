@@ -86,6 +86,11 @@ export const es = {
     lensShrink: "Reducir",
   },
 
+  savedFile: {
+    copy: "Copia guardada en {folder}",
+    named: "{name} guardado en {folder}",
+    many: "{count} archivos guardados en {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir en el navegador de Unsloth",
     openExternal: "Abrir en el navegador externo",
@@ -478,9 +483,15 @@ export const es = {
     switchToNewTabsSetting: "Cambiar a las pestañas nuevas al instante",
     switchToNewTabsSettingDescription: "Cuando abres un enlace en una pestaña nueva con ⌘ o Ctrl, muéstrala en lugar de abrirla en segundo plano.",
     switchToNewTabsNative: "Las páginas en la aplicación de escritorio siempre abren las pestañas nuevas en primer plano.",
-    blockAdsSetting: "Bloquear anuncios",
+    blockAdsSetting: "Bloquear anuncios y rastreadores",
     blockAdsSettingDescription:
-      "Las páginas omiten servidores conocidos de anuncios, ventanas emergentes y redirecciones (EasyList). Desactívalo si un sitio no funciona.",
+      "Las páginas del navegador integrado omiten servidores conocidos de anuncios, rastreo y ventanas emergentes. Desactívalo si un sitio no funciona.",
+    blockHarmfulSetting: "Bloquear sitios dañinos",
+    blockHarmfulSettingDescription:
+      "Las páginas del navegador integrado no pueden acceder a servidores conocidos por malware o páginas de inicio de sesión falsas.",
+    blockHarmfulOffTitle: "¿Desactivar el bloqueo de sitios dañinos?",
+    blockHarmfulOffDescription:
+      "Las páginas del navegador integrado podrían entonces cargar desde servidores conocidos por malware o páginas de inicio de sesión falsas.",
     defaultZoomSetting: "Zoom predeterminado",
     defaultZoomSettingDescription: "El tamaño de las páginas al abrirse. Restablecer el zoom de una página vuelve a este valor.",
     newTabPageTitle: "Página de nueva pestaña",
@@ -1150,6 +1161,13 @@ export const es = {
       "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Descárgalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
     reloadDescription:
       "La memoria de la tarjeta gráfica vuelve a estar libre, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
+    pictureTitle: "Las imágenes van lentas ahora",
+    pictureDescription:
+      "Otro programa está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Ciérralo y la próxima imagen volverá a ir rápido.",
+    pictureOwnDescription:
+      "Otro modelo de Unsloth está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Descárgalo de la memoria y la próxima imagen volverá a ir rápido.",
+    pictureNoRoomDescription:
+      "La parte de este modelo que lee imágenes no cabe en la tarjeta gráfica junto al modelo: faltan {mib} MiB. Las lee el procesador.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1313,6 +1331,7 @@ export const es = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    remove: "Quitar",
     discard: "Descartar",
     done: "Listo",
     error: "Error",
@@ -2563,6 +2582,7 @@ export const es = {
     },
     sandbox: {
       title: "Seguridad",
+      turnOff: "Desactivar",
       description: "Si las llamadas a herramientas de Python y Terminal se ejecutan dentro de un sandbox del sistema en este equipo.",
       docs: "Documentación",
       docsLabel: "Abrir la documentación del sandbox",
@@ -2650,6 +2670,23 @@ export const es = {
       trustedFoldersAdd: "Añadir carpeta",
       trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
       trustedFoldersInvalidPathError: "No se pueden añadir carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
+      modelChecks: {
+        title: "Comprobaciones de modelos",
+        gguf: {
+          label: "Comprobar plantillas de chat GGUF",
+          description: "Antes de cargar un GGUF, busca comandos ocultos en su plantilla de chat y archivos ocultos detrás de sus pesos.",
+          offTitle: "¿Desactivar la comprobación de GGUF?",
+          offDescription: "Los archivos GGUF sospechosos se cargarían sin aviso. Una plantilla de chat dañina puede hacer que un modelo ejecute comandos con sus herramientas.",
+        },
+        remoteCode: {
+          label: "Comprobar el código propio de los modelos",
+          description: "Analiza el código Python que necesitan algunos modelos safetensors (trust_remote_code) antes de que pueda ejecutarse.",
+          offTitle: "¿Desactivar la comprobación de código propio?",
+          offDescription: "El código dañino ya no se detectaría ni se bloquearía, y puede hacer en este ordenador todo lo que puedes hacer tú. Unsloth seguirá preguntando antes de ejecutar el código de un modelo.",
+        },
+        loadError: "No se pudieron cargar las comprobaciones de modelos.",
+        saveError: "No se pudieron guardar las comprobaciones de modelos.",
+      },
       network: {
         title: "Red",
         modeLabel: "Lo que el modelo puede alcanzar",
@@ -2717,9 +2754,7 @@ export const es = {
       downloadAllLogs: "Descargar todos los registros (.zip)",
       downloadingAllLogs: "Empaquetando los registros...",
       exportMaskedNote: "Las credenciales se enmascaran en los archivos exportados. Los registros muy grandes conservan solo sus líneas más recientes y algunos pueden quedar fuera por completo; consulta EXPORT_WARNINGS.txt en el archivo.",
-      downloadedTo: "Guardado en {path}",
       downloadedToBrowser: "Descarga iniciada.",
-      showInFolder: "Mostrar en la carpeta",
       openLogsFolder: "Abrir la carpeta de registros",
       openLogsFolderFailed: "No se pudo abrir la carpeta de registros.",
       exportFailed: "No se pudieron descargar los registros.",
@@ -3090,7 +3125,7 @@ export const es = {
           "Si una solicitud de la API especifica un modelo que ya está descargado, carga ese modelo antes de responder. Desactivado por defecto.",
         idleUnload: "Liberar automáticamente por inactividad",
         idleUnloadDescription:
-          "Libera la VRAM después de este número de segundos de inactividad. El valor 0 mantiene el modelo cargado; el mínimo es 60.",
+          "Libera la VRAM después de este número de segundos de inactividad. El siguiente mensaje vuelve a cargar el modelo. El valor 0 mantiene el modelo cargado; el mínimo es 60.",
         idleSecondsAriaLabel:
           "Segundos de inactividad antes de liberar el modelo",
         mediaEnable: "Cambiar de modelo de imagen y vídeo según la solicitud",
@@ -3104,9 +3139,6 @@ export const es = {
           "Segundos de inactividad antes de liberar los modelos de imagen y vídeo",
         mediaIdlePaused:
           "En pausa mientras «Mantener el modelo en la memoria de la GPU» está activado.",
-        idleNeedsEnable: "Activa primero «Cambiar de modelo según la solicitud».",
-        idleActiveViaEnv:
-          "La descarga automática por inactividad está activa mediante la variable de entorno UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "No se pudo cargar la configuración de cambio automático de modelo.",
         saveError:
@@ -3430,19 +3462,20 @@ export const es = {
         descriptionCpu:
           "Instalación ligera (GGUF). No se ha encontrado una GPU compatible, así que la instalación completa añade entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
+        enableFast: "Activar generación rápida",
         confirmTitle: "Hay que instalar PyTorch",
         confirmDescription:
-          "El entrenamiento, la exportación, el vídeo y la generación rápida de imágenes necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
         confirmDescriptionCpu:
           "El entrenamiento en la CPU de este ordenador necesita PyTorch, que ocupa 5 GB de espacio en disco. Es mucho más lento que en una tarjeta gráfica.",
         runCommand: "Cierra Unsloth y después ejecuta esto en el ordenador donde está instalado:",
         modelTitle: "Este modelo necesita PyTorch",
         modelDescription:
-          "PyTorch ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
         modelDescriptionNoGguf:
-          "PyTorch ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
         useGguf: "Usar GGUF",
-        installPyTorch: "Instalar PyTorch",
+        install: "Instalar",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf add training entrenamiento entrenar train fine-tune pytorch torch exportar vídeo generación de imágenes safetensors",
       },
@@ -4079,7 +4112,7 @@ export const es = {
         title: "Carga del modelo",
         keepResident: "Mantener el modelo en la memoria de la GPU",
         keepResidentDescription: "Permanece en la VRAM entre mensajes.",
-        keepResidentHint: "No devuelve los pesos a la RAM del sistema mientras el modelo siga cargado. Desactiva la descarga automática por inactividad y, cuando los pesos sí residen en la RAM del host (memoria unificada o descarga parcial a la GPU), también pasa --mlock para que el sistema operativo no los pagine ni los vuelva a subir en tu siguiente mensaje.",
+        keepResidentHint: "No devuelve los pesos a la RAM del sistema mientras el modelo siga cargado. Desactiva la descarga automática por inactividad y, cuando los pesos sí residen en la RAM del host (memoria unificada o descarga parcial a la GPU), también pasa --mlock para que el sistema operativo no los pagine ni los vuelva a subir en tu siguiente mensaje. Aun así, Windows puede mover el modelo a la RAM cuando el PC entra en suspensión.",
         noRamReserve: "No reservar RAM del sistema para el modelo",
         noRamReserveDescription: "Reduce la RAM ocupada por los pesos del modelo.",
         noRamReserveHint: "Omite la carga mapeada en memoria en las compilaciones de Windows compatibles cuando el modelo está totalmente descargado en la GPU, de modo que sus páginas no quedan residentes. En caso contrario conserva la carga mapeada en memoria. Los búferes de CPU necesarios pueden seguir usando RAM. Elimina --no-mmap y --mlock.",
@@ -5729,13 +5762,13 @@ export const es = {
       streaming: {
         label: "Activar streaming",
         description:
-          "Transmite conjuntos de datos de texto de Hugging Face en lugar de descargarlos.",
+          "Lee conjuntos de datos de texto de Hugging Face o de archivos locales durante el entrenamiento, en lugar de descargar o preparar primero todos los datos.",
         unavailable: "Streaming no disponible. Para activarlo:",
         completionsUnavailable:
           "No disponible mientras el streaming del conjunto de datos esté activado.",
         blockers: {
           source:
-            "Usa un conjunto de datos de Hugging Face (no una subida local ni un origen de S3).",
+            "Usa un conjunto de datos de Hugging Face o local (no un origen de S3).",
           maxSteps:
             "Establece Pasos máximos > 0; los conjuntos de datos en streaming no tienen una longitud conocida.",
           trainOnCompletions:
@@ -5780,6 +5813,17 @@ export const es = {
       endPlaceholder: "Fin",
       clear: "Borrar",
       dropFileOrClick: "Suelta 1 archivo aquí o haz clic para subir",
+      addLocalLabel: "Usar un archivo o carpeta local",
+      dropOrChoose: "Suelta o elige un archivo o una carpeta",
+      inPlaceDetails:
+        "Se usa donde está, sin copiarlo y sea cual sea su tamaño. Los archivos PDF, DOCX y TXT no son conjuntos de datos listos para entrenar; conviértelos primero en Learning Recipes.",
+      chooseFolder: "Elegir una carpeta",
+      chooseTitle: "Elegir un conjunto de datos",
+      chooseConfirm: "Elegir",
+      chooseEvalFile: "Elegir archivo de evaluación",
+      chooseLargeFile: "Elige {file} aquí para usarlo sin copiarlo.",
+      datasetAdded: "Conjunto de datos añadido",
+      usedInPlace: "{file} se usa donde está. No se ha copiado nada.",
       uploadDetails: "Detalles de la subida",
       uploadDetailsTooltip:
         "Hasta {limit} por archivo. Los archivos PDF, DOCX y TXT no son conjuntos de datos listos para entrenar, así que conviértelos primero en Recetas.",
@@ -6851,6 +6895,7 @@ export const es = {
       descriptionPlaceholder: "{{char}} es un farero jubilado que...",
       greetings: "Saludos",
       greetingsHint: "Cómo empieza un chat nuevo.",
+      greetingsOpenWith: "Los chats nuevos empiezan con «{greeting}». Las flechas de debajo cambian a los demás.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Añadir un saludo",
@@ -7671,6 +7716,7 @@ export const es = {
       chatFilesWaiting: "{count} se adjuntarán cuando se cargue un modelo que pueda leerlos.",
       openFilesFailed: "No se pudieron abrir los archivos",
       editImageFailed: "No se pudo abrir la imagen para editarla",
+      notChatModel: "{name} no es un modelo de chat",
       speechModel: "{name} es un modelo de voz",
       speechModelDescription: "Selecciónalo en el menú de modelos de la página Audio.",
       noMediaLink: "El servidor no devolvió ningún enlace para reproducir este archivo.",
@@ -7964,6 +8010,7 @@ export const es = {
     filesIntro: "Archivos de Python que pueden ejecutarse en tu ordenador si continúas:",
     nothingFlagged:
       "Nuestro analizador automático no detectó archivos preocupantes, pero compruébalo tú también.",
+    notChecked: "Este código no se comprobó porque la comprobación de código propio está desactivada en Ajustes > Seguridad.",
     unscannedTitle: "No se pudieron analizar los archivos del modelo",
     unscannedBody: "{model} incluye pesos pickle, que pueden ejecutar código al cargarse, y no hay ningún análisis de malware disponible para ellos, por lo que no se puede cargar. {note}",
     unscannedIntro: "Archivos que no se pudieron analizar:",
@@ -8649,7 +8696,7 @@ export const es = {
       mtpPartialOffload:
         "Con MTP activado, parte de este modelo tendría que ejecutarse en la CPU, donde el estado adicional de MTP cuesta más de lo que se gana con el borrador, así que Automático lo desactivó para esta carga. Deja espacio en la GPU para todas las capas para recuperarlo, o elige MTP en Configuración para forzarlo.",
       drafterNoVram:
-        "Este modelo cabe en la VRAM, pero su drafter {drafter} no, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
+        "En la VRAM no hay espacio para el drafter {drafter} junto a este modelo y su contexto, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
       drafterMoeSpill:
         "Parte de los expertos de este modelo ya se ejecutan desde la RAM del sistema, y la VRAM del drafter {drafter} movería allí aún más, lo que haría la decodificación más lenta que sin él. Automático desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo.",
       runtimeError:

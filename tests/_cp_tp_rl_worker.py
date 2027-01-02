@@ -19,6 +19,7 @@ out, root, kind, per_device, arch = (
 )
 run = json.loads(sys.argv[6]) if len(sys.argv) > 6 else {}
 four, full, compiled = (bool(run.get(k)) for k in ("four", "full", "compile"))
+layers = run.get("layers")  # None: the fewest that two cards need
 if compiled:
     os.environ["UNSLOTH_COMPILE_DISABLE"] = "0"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -71,7 +72,7 @@ if not os.path.isdir(fixture):
     shape = dict(
         vocab_size = V,
         hidden_size = 64,
-        num_hidden_layers = 2,
+        num_hidden_layers = layers or 2,
         num_attention_heads = 4,
         num_key_value_heads = 4,
         head_dim = 16,
@@ -93,7 +94,10 @@ if not os.path.isdir(fixture):
 
         _tiny_mm.VOCAB = V
         tiny = _tiny_mm.build(
-            vlm, layers = 3 if vlm.startswith("qwen4") else 2, lora = False, wide = four
+            vlm,
+            layers = layers or (3 if vlm.startswith("qwen4") else 2),
+            lora = False,
+            wide = four or bool(layers),  # four cards need four linear attention heads
         )
         for key, value in vars(tiny.config).items():
             if key.endswith(("_token_id", "_token_index")) and value in range(120, 125):
@@ -102,7 +106,7 @@ if not os.path.isdir(fixture):
     elif own_layers:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import _tiny_own_layers
-        _tiny_own_layers.save(arch, fixture, words, V, wide = four)
+        _tiny_own_layers.save(arch, fixture, words, V, wide = four, heads = 4 if layers else 2)
     else:
         config = getattr(transformers, arch + "Config")(**shape)
         getattr(transformers, arch + "ForCausalLM")(config).save_pretrained(fixture)
@@ -155,6 +159,10 @@ if config_aux is not None:
     model.config.router_aux_loss_coef = model.router_aux_loss_coef = config_aux
 if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
+if full:
+    for name, p in model.named_parameters():
+        if any(part in name for part in ("vision", "visual", "audio")):
+            p.requires_grad_(False)
 if not full:
     targets = "q_proj k_proj v_proj o_proj gate_proj up_proj down_proj".split()
     if arch == "Phi3":
@@ -180,12 +188,24 @@ if run.get("save"):  # as the GPU loaders do, before the layout wraps save_pretr
 if compiled:  # aot_eager stands in for inductor, which needs a GPU
     from unsloth.models import _block_compile
 
+    from torch._dynamo.backends.debugging import aot_eager as eager_backend, boxed_nop
+    from torch._inductor.fx_passes.post_grad import view_to_reshape
+
     real_compile, available = torch.compile, torch.cuda.is_available
+
+    def views_as_reshapes(graph, inputs):
+        view_to_reshape(graph)  # as inductor does: saved tensors may have another stride
+        return boxed_nop(graph, inputs)
+
+    def like_inductor(graph, inputs):
+        return eager_backend(
+            graph, inputs, fw_compiler = views_as_reshapes, bw_compiler = views_as_reshapes
+        )
 
     def aot_eager(fn, **kwargs):
         kwargs.pop("options", None)
         return real_compile(
-            fn, **{**kwargs, "backend": os.environ.get("CP_TP_BACKEND", "aot_eager")}
+            fn, **{**kwargs, "backend": os.environ.get("CP_TP_BACKEND") or like_inductor}
         )
 
     _block_compile.torch.cuda.is_available = lambda: True
@@ -255,6 +275,15 @@ if not compiled:  # A counter in a compiled layer adds a guard.
 
         setattr(module, name, counted_mixer)
 grpo = kind in ("grpo", "server")
+
+
+def trl_classes(name):
+    import trl
+    if not hasattr(trl, f"{name}Trainer"):
+        trl = importlib.import_module(f"trl.experimental.{name.lower()}")
+    return getattr(trl, f"{name}Config"), getattr(trl, f"{name}Trainer")
+
+
 if kind == "sft":
     from trl import SFTConfig, SFTTrainer
     class Trainer(SFTTrainer):
@@ -275,9 +304,30 @@ if kind == "sft":
         ),
         processing_class = tok,
     )
-elif kind == "dpo":
-    from trl import DPOConfig, DPOTrainer
+elif kind == "kto":
+    KTOConfig, KTOTrainer = trl_classes("KTO")
+    # Rows by length: KTO's own sampler would differ between one process and replicas.
+    rows = [
+        {
+            "prompt": " ".join(f"w{100 + 7 * k + j}" for j in range(3 + k % 4)),
+            "completion": " " + " ".join(f"w{200 + 5 * k + j}" for j in range(4 + k % 5)),
+            "label": k % 2 == 0,
+        }
+        for k in range(16)
+    ]
 
+    class Trainer(KTOTrainer):
+        def _get_train_sampler(self, *args, **kwargs):
+            return torch.utils.data.SequentialSampler(self.train_dataset)
+
+    trainer = Trainer(
+        model = model,
+        args = KTOConfig(**common, max_length = 64),
+        train_dataset = Dataset.from_list(rows),
+        processing_class = tok,
+    )
+elif kind in ("dpo", "orpo"):
+    DPOConfig, DPOTrainer = trl_classes(kind.upper())
     rows = [
         {
             "prompt": " ".join(f"w{100 + 7 * k + j}" for j in range(3 + k % 4)),
@@ -293,7 +343,7 @@ elif kind == "dpo":
 
     trainer = Trainer(
         model = model,
-        ref_model = None,
+        **({"ref_model": None} if kind == "dpo" else {}),
         args = DPOConfig(**common, beta = 0.5, max_length = 64),
         train_dataset = Dataset.from_list(rows),
         processing_class = tok,
@@ -476,7 +526,7 @@ if arch == "deepseek_v41":
     own_replay._non_reentrant_checkpoint = lambda layer = None: recomputes_counted(pick(layer))
 else:
     trainer.compute_loss = compute_loss
-if compiled:
+if compiled and "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
     from torch.profiler import ProfilerActivity, profile
     with profile(activities = [ProfilerActivity.CPU]) as prof:
         trainer.train()
@@ -583,6 +633,12 @@ torch.save(
             router_aux_loss = query.router_aux_loss,
         ),
         layer_runs = layer_runs,
+        driver = dict(
+            getattr(getattr(trainer, "_unsloth_pipeline_parallel", None), "__dict__", {}).get(
+                "_unsloth_driver_stats"
+            )
+            or {}
+        ),
         seen = sorted(seen),
         exchanges = len(exchanges),
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),

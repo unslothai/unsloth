@@ -1120,6 +1120,7 @@ def _all_builders(binary, extra_args = None):
 @pytest.mark.parametrize(
     "tag, expected",
     [
+        ("master-982-0518b34-u948c5de", True),
         ("master-982-0518b34-ufd67052", True),
         ("master-982-0518b34-u44c0022", True),
         ("master-982-0518b34-ua1f8282", True),
@@ -1207,7 +1208,7 @@ def _cpu_install(
     binary = root / "bin" / "sd-cli"
     binary.write_text("")
     (root / ".unsloth-sd-cpp-install.json").write_text(
-        json.dumps({"tag": "master-982-0518b34-ufd67052", "accelerator": accelerator})
+        json.dumps({"tag": "master-982-0518b34-u948c5de", "accelerator": accelerator})
     )
     for fn in (
         _sd_cpp_args_module._installed_sd_cpp_tag,

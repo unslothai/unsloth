@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { noteDiffusionTraining } from "@/features/training/lib/diffusion-training-activity";
 import {
   type DiffusionTrainingStatus,
   getDiffusionTrainingStatusText,
@@ -35,6 +36,7 @@ export function useDiffusionTrainingStatus(active: boolean): {
       lastText.current = text;
       settled.current = isDiffusionTrainingSettled(next);
       setStatus(next);
+      noteDiffusionTraining(next.active);
     } catch {
       /* best-effort */
     }

@@ -62,7 +62,7 @@ export { useOverPictures } from "./over-pictures";
 export { WallDownload } from "./wall-download";
 export { promptKindOf } from "./saved-prompts";
 export { SortByMenu } from "./sort-by";
-export { TRAIN_TOOL, useTrainBlocked, useTrainNeedsPyTorch } from "./create-tools";
+export { TRAIN_TOOL, useTrainBlocked, useTrainNeedsPyTorch, useTrainUnchecked, useVideoTrainBlocked } from "./create-tools";
 export { DictateButton } from "./dictate-button";
 export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";

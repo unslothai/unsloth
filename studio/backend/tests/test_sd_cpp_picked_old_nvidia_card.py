@@ -89,7 +89,11 @@ def cards(old_card, monkeypatch):  # noqa: F811
         monkeypatch.setattr(
             LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: probe)
         )
-        _torch(old_card, monkeypatch, "cuda" if torch else "cpu")
+        # llama.cpp installs its CUDA build for the newest card, and the Vulkan one only without such a card.
+        newer = any("GTX" not in name for name in names)
+        _torch(
+            old_card, monkeypatch, "cuda" if torch else "cpu", llama = "cuda12" if newer else "vulkan"
+        )
         return old_card
 
     return pc

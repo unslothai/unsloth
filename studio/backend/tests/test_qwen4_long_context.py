@@ -348,7 +348,11 @@ Q4 = "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 FIXED = b"LLAMA_KV_LEND\0%s: KV lend: a MoE cache of %.2f MiB leaves only\0"
 
 
-def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
+@pytest.mark.parametrize("system", ["linux", "win32"])
+def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path, monkeypatch, system):
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.delenv("UNSLOTH_QWEN4_LONG_CONTEXT_Q8", raising = False)
+
     def keep(
         ctx = 131072,
         spec = MTP,
@@ -362,21 +366,24 @@ def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
         cmd = _cmd(ctx, *spec, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
         return lc._qwen4_keep_env(cmd, env, tmp_path)
 
-    assert keep() == {
+    kept = {
         "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
         "LLAMA_KV_LEND_KEEP": "2",
         "LLAMA_KV_LEND_SHRINK": "1",
         "LLAMA_KV_LEND_SHRINK_FIRST": "1",
         "LLAMA_KV_LEND_STEP": "8192",
     }
+    assert keep() == kept
     assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
     assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
     assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
-    # Windows grows a q8_0 KV cache too.
-    q8 = keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
-    assert bool(q8) == (sys.platform == "win32")
     assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
+    # Windows also keeps it with a chosen q8_0 cache (#28448).
+    q8 = ("--ubatch-size", "1536", "--cache-type-k", "q8_0")
+    assert keep(more = q8) == (kept if system == "win32" else {})
+    monkeypatch.setenv("UNSLOTH_QWEN4_LONG_CONTEXT_Q8", "0")
+    assert keep(more = q8) == {}
 
 
 def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
@@ -452,7 +459,8 @@ def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
 
     assert lean() == lean(ram = 48 * 1024 - 1) == (65536, 8192)
     assert lean(ram = 48 * 1024) == (131072, 20480)
-    assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None) and not lean(free = 11519)
+    assert lean(free = 10241) == (65536, 8192) and not lean(free = 10240)
+    assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None)
     assert not lean(ctx = 20480) and not lean(ctx = 49152) and not lean(np = 2)
     assert not lean(quant = "UD-IQ3_XXS") and not lean(more = (*MTP, *ub))
     assert not lean(more = (*Q8, *ub, "--spec-type", "none"))
@@ -463,6 +471,8 @@ def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
     assert not lean(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not lean(env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "128"})
     assert lean(ctx = 65536, explicit = True) == (65536, 20480)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert lean() == (65536, 8192) and not lean(free = 11519)
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
     assert not lean()
 
@@ -557,8 +567,8 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
         "w30_least": {**W12_30, "free_mib": 10600},
     }
     keep = {
-        "full": {**W12, "free_mib": 10599},
-        "w40_full": {**W12_40, "free_mib": 10599},
+        "full": {**W12, "free_mib": 10499},
+        "w40_full": {**W12_40, "free_mib": 10499},
         "x4": {**W12, "width": 4},
         "picked": {**W12, "ctx": 65536},
         "slots": {**W12, "n_parallel": 2},
@@ -643,7 +653,7 @@ def test_a_chosen_8_bit_cache_keeps_autos_context_on_windows(tmp_path):
         for card, have in (("w30", {**W12_30, "free_mib": 10600}), ("w50", W12))
         for how, asked in q8.items()
     }
-    profiles["least"] = {**W12_30, "free_mib": 10599, "kv": "q8_0"}
+    profiles["least"] = {**W12_30, "free_mib": 10499, "kv": "q8_0"}
     cells = [cell + name for name in profiles]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     on, off = H.plan_variants(
@@ -763,7 +773,11 @@ def test_a_shorter_context_set_by_hand_keeps_autos_prompt_settings(tmp_path):
         auto = env[f"{name}_0"]
         assert auto["LLAMA_MOE_PROMPT_CHAIN"] == "1"
         assert auto["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == "384"
-        assert env[f"{name}_65536"] == env[f"{name}_98304"] == auto
+        # An RTX 40 reads in groups of 6,144 tokens only with the context that Studio picks.
+        groups = dict(lc._QWEN4_12GB_GROUP_SETS, LLAMA_MOE_PROMPT_JOIN = "2") if name == "40" else {}
+        assert groups.items() <= auto.items()
+        by_hand = {k: v for k, v in auto.items() if k not in groups}
+        assert env[f"{name}_65536"] == env[f"{name}_98304"] == by_hand
         assert "LLAMA_MOE_PROMPT_CHAIN" not in env[f"{name}_49152"]
     for ctx in ("65536", "98304"):
         short, auto = (plans[f"{cell}50_{c}"][0]["argv"] for c in (ctx, 0))

@@ -92,6 +92,9 @@ class OAICompatTransport:
             client.provider_type in ("llama_cpp", "unsloth_studio", "vllm", "minimax")
             or is_deepseek_api(client.provider_type, getattr(client, "base_url", None))
             or _is_kimi_k3(client.provider_type, model)
+            or (
+                client.provider_type == "custom" and request_kwargs.get("preserve_thinking") is True
+            )
         )
 
     def stream(

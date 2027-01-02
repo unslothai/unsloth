@@ -599,6 +599,9 @@ def _run_lora_gguf(
     class _FakePeft:
         config = _FakeModel.config
 
+        def named_modules(self):
+            return []
+
     class _FakePopen:
         def __init__(self, _cmd, **kwargs):
             captured["env"] = kwargs["env"]

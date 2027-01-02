@@ -137,7 +137,7 @@ def studio(monkeypatch):
         decodes.append(audio)
         if audio == b"not audio":
             raise SttAudioDecodeError("Could not decode the audio.")
-        return b"\0" * int(float(audio.decode()) * RATE)
+        return b"\1" * int(float(audio.decode()) * RATE)
 
     def ensure_downloaded(_self, model_id):
         if not downloaded["value"]:

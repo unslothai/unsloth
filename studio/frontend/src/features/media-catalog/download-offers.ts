@@ -129,7 +129,8 @@ function noteOf(
   return FULL_NOTE;
 }
 
-function artifactsOf(group: CatalogGroup, catalog: CatalogGroup[]): ModelArtifact[] {
+/** With our GGUF repository of the same name, where the server offers one that no list shows. */
+function artifactsOf(group: CatalogGroup, catalog: CatalogGroup[], { mediaOffers }: DownloadOffersHost): ModelArtifact[] {
   const apart = catalog.filter(
     (g) =>
       g !== group &&
@@ -137,13 +138,15 @@ function artifactsOf(group: CatalogGroup, catalog: CatalogGroup[]): ModelArtifac
       g.scope === group.scope &&
       g.displayName === group.displayName,
   );
-  return [group, ...apart].flatMap((g) => g.artifacts);
+  const listed = [group, ...apart].flatMap((g) => g.artifacts);
+  const repoId = `unsloth/${group.canonicalId.trim().split("/").pop()}-GGUF`;
+  if (listed.some((a) => a.format === "gguf") || !offersOf(mediaOffers, repoId)) return listed;
+  return [...listed, { repoId, format: "gguf", loadKind: "gguf", label: "GGUF" }];
 }
 
 const OTHER_FILES = /-(?:gguf|fp8|int8|nvfp4|nf4|nf4-diffusers|bnb-4bit)$/i;
 
-/** The group of a Hub page. A model that the server offers but no list names has its 16-bit weights on the page itself,
- * and its GGUF, if there is one, in our repository of the same name. */
+/** The group of a Hub page. A model that the server offers but no list names has its 16-bit weights on the page itself. */
 function groupOfPage(id: string, catalog: CatalogGroup[], { mediaOffers }: DownloadOffersHost): CatalogGroup | null {
   const wanted = id.trim().toLowerCase();
   const named = listedGroupFor(id, catalog);
@@ -151,14 +154,12 @@ function groupOfPage(id: string, catalog: CatalogGroup[], { mediaOffers }: Downl
   const mirrored = catalog.find((g) => g.artifacts.some((a) => a.fetchedFrom?.toLowerCase() === wanted));
   if (mirrored) return mirrored;
   if (OTHER_FILES.test(wanted) || !offersOf(mediaOffers, wanted) || !catalog.length) return named;
-  const repoId = `unsloth/${id.trim().split("/").pop()}-GGUF`;
-  const gguf: ModelArtifact[] = offersOf(mediaOffers, repoId) ? [{ repoId, format: "gguf", loadKind: "gguf", label: "GGUF" }] : [];
   return {
     canonicalId: id,
     displayName: id,
     description: "",
     scope: catalog[0].scope,
-    artifacts: [{ repoId: id, format: "bf16", loadKind: "pipeline", label: "BF16", denseQuantable: true }, ...gguf],
+    artifacts: [{ repoId: id, format: "bf16", loadKind: "pipeline", label: "BF16", denseQuantable: true }],
   };
 }
 
@@ -173,7 +174,7 @@ export function downloadOffersFor(
   const model =
     offersInGroup(host.mediaOffers, group, id) ?? offersOf(host.mediaOffers, ...group.artifacts.map((a) => a.repoId));
   if (!model) return [];
-  const artifacts = artifactsOf(group, catalog);
+  const artifacts = artifactsOf(group, catalog, host);
   const wanted = id.trim().toLowerCase();
   const listed = [...artifacts].sort(
     (a, b) => Number(b.repoId.toLowerCase() === wanted) - Number(a.repoId.toLowerCase() === wanted),

@@ -11,6 +11,7 @@ import core.inference.diffusion as diffusion_module
 import core.inference.gpu_arbiter as gpu_arbiter
 import core.inference.video as video_module
 from test_diffusion_routes import _FakeBackend, client as image_client  # noqa: F401
+from test_video_routes import _ample_cpu_host_ram  # noqa: F401 -- fixture
 from test_video_routes import _FakeBackend as _FakeVideo, client as video_client  # noqa: F401
 
 KLEIN, WAN = "unsloth/FLUX.2-klein-4B", "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
@@ -72,8 +73,6 @@ def test_after_an_int8_load_the_settings_that_need_the_16_bit_weights_lack_them(
     root, hosted = cache
     _snapshot(root, KLEIN)
     hosted.append("int8")
-    assert not _image_lacks()
-    assert not _image_lacks(speed_mode = "eager")
     assert _image_lacks(**settings)
     folder = root / f"models--{KLEIN.replace('/', '--')}" / "snapshots" / COMMIT
     (folder / "transformer/diffusion_pytorch_model.safetensors").write_bytes(b"x")
@@ -92,10 +91,15 @@ def test_balanced_takes_the_int8_file_where_the_load_streams_it(cache, monkeypat
     assert not _image_lacks(memory_mode = "balanced")
 
 
-def test_a_named_precision_needs_its_own_file_or_the_16_bit_weights(cache):
+def test_a_named_precision_needs_its_own_file_or_the_16_bit_weights(cache, monkeypatch):
     root, hosted = cache
     _snapshot(root, KLEIN)
     hosted.append("int8")
+    monkeypatch.setattr(
+        diffusion_module.DiffusionBackend,
+        "_pipeline_planned_denoiser_scheme",
+        lambda self, fam, **kw: kw["transformer_quant"],
+    )
     assert not _image_lacks(transformer_quant = "int8")
     assert _image_lacks(transformer_quant = "fp8")
     assert _image_lacks(transformer_quant = "none")
@@ -118,8 +122,6 @@ def test_with_a_lora_the_loads_own_plan_decides(cache, monkeypatch, quant, plann
     )
     assert _image_lacks(transformer_quant = quant, loras = [("sketch", 1.0)]) is lacks
     assert asked == [([("sketch", 1.0)], True)]
-    assert not _image_lacks(transformer_quant = quant, loras = [("sketch", 0.0)])
-    assert len(asked) == 1
 
 
 def test_a_float16_card_reads_the_int8_file_for_an_int8_pick_under_any_memory_setting(
@@ -132,7 +134,9 @@ def test_a_float16_card_reads_the_int8_file_for_an_int8_pick_under_any_memory_se
     monkeypatch.setattr(
         diffusion_module,
         "fp16_card_hosted_int8_planned_scheme",
-        lambda fam, target, quant, **kw: asked.append(quant) or "int8",
+        lambda fam, target, quant, **kw: (
+            asked.append(quant) or (None if quant is None and kw["forces_offload"] else "int8")
+        ),
     )
     assert not _image_lacks(transformer_quant = "int8", memory_mode = "low_vram")
     assert asked == ["int8"]

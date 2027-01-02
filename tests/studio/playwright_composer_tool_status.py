@@ -269,6 +269,20 @@ def geometry(page):
     }""")
 
 
+def fade_measured(page, at_least = 0):
+    """The page measures the status row in the frame after a layout change; a fade that stays behind times out."""
+    page.wait_for_function(
+        """(atLeast) => {
+          const row = document.querySelector('[data-slot="composer-tool-status"]');
+          const viewport = document.querySelector('.aui-thread-viewport');
+          const measured = Number.parseFloat(viewport.style.getPropertyValue('--thread-tool-status-clip'));
+          const expected = viewport.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+          return measured >= atLeast && Math.abs(measured - expected) <= 1;
+        }""",
+        arg = at_least,
+    )
+
+
 def show(
     page,
     run,
@@ -442,12 +456,7 @@ def layout_and_labels(page, server):
     for width, height in [(930, 640), (390, 740), (320, 520), (1280, 800)]:
         page.set_viewport_size({"width": width, "height": height})
         expect(status_row(page)).to_be_visible()
-        page.wait_for_function("""() => {
-          const row = document.querySelector('[data-slot="composer-tool-status"]');
-          const viewport = document.querySelector('.aui-thread-viewport');
-          const measured = Number.parseFloat(viewport.style.getPropertyValue('--thread-tool-status-clip'));
-          return Math.abs(measured - (viewport.getBoundingClientRect().bottom - row.getBoundingClientRect().top)) <= 1;
-        }""")
+        fade_measured(page)
         facts = geometry(page)
         assert facts["above"] and facts["singleLine"] and facts["timerFits"], facts
         assert facts["iconWidth"] >= 12, facts
@@ -541,22 +550,14 @@ def draft_and_queue(page, server):
     composer(page).fill(
         "Review the results.\nCheck for outliers.\nPlot the loss.\nGive the final metric."
     )
-    page.wait_for_function(
-        """(originalClip) => {
-          const row = document.querySelector('[data-slot="composer-tool-status"]');
-          const viewport = document.querySelector('.aui-thread-viewport');
-          const measured = Number.parseFloat(viewport.style.getPropertyValue('--thread-tool-status-clip'));
-          const expected = viewport.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
-          return measured >= originalClip + 12 && Math.abs(measured - expected) <= 1;
-        }""",
-        arg = original["clip"],
-    )
+    fade_measured(page, at_least = original["clip"] + 12)
     show(page, run, "Opening: duckduckgo.com", "Opening: duckduckgo.com")
     queued_prompt = "Review the final metric when the current tool finishes."
     composer(page).fill(queued_prompt)
     page.get_by_role("button", name = "Queue message", exact = True).click()
     expect(page.get_by_text(queued_prompt, exact = True)).to_be_visible()
     expect(status_row(page).get_by_text("Opening: duckduckgo.com", exact = True)).to_be_visible()
+    fade_measured(page)
     facts = geometry(page)
     assert facts["above"] and facts["aboveQueue"] and facts["mask"] != "none", facts
     assert facts["queueGap"] <= 1, facts

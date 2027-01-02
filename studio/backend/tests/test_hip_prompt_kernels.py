@@ -529,13 +529,14 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
     binary = _build(tmp_path)
     assert _raise(binary, monkeypatch)
     assert _raise(binary, monkeypatch, cache_type_kv = "f16")
+    assert _raise(binary, monkeypatch, cache_type_kv = "q8_0")
     assert _raise(binary, monkeypatch, extra_args = ["--top-k", "20"])
     assert _raise(binary, monkeypatch, n_ctx = lc._HIP_BIT_MASK_UBATCH_MIN_CTX)
     for bad in (
         {"n_ctx": lc._HIP_BIT_MASK_UBATCH_MIN_CTX - 1},
         {"n_parallel": 2},
         {"flash_attn": False},
-        {"cache_type_kv": "q8_0"},
+        {"cache_type_kv": "q4_0"},
         {"extra_args": ["--cache-type-k", "q8_0"]},
         {"extra_args": ["-c", "262144"]},
         {"extra_args": ["--parallel", "2"]},
@@ -564,6 +565,9 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
         monkeypatch.setenv(name, "0")
         assert not _raise(binary, monkeypatch), name
         monkeypatch.delenv(name)
+    monkeypatch.setenv("UNSLOTH_HIP_Q8_KV_UBATCH", "0")
+    assert _raise(binary, monkeypatch)
+    assert not _raise(binary, monkeypatch, cache_type_kv = "q8_0")
 
 
 @pytest.mark.parametrize("missing", ["GGML_HIP_FA_256_GROUP", *LLAMA])

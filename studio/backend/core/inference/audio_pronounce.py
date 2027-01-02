@@ -35,7 +35,11 @@ _LEFT_ALONE = re.compile(
 
 
 def _path() -> Path:
-    return audio_voices.voices_dir() / "pronunciations.json"
+    from utils.paths.storage_roots import account_path
+
+    # A settings-only restore must not replace the gallery or write to an external drive.
+    restored = account_path("pronunciations.json")
+    return restored if restored.is_file() else audio_voices.voices_dir() / restored.name
 
 
 def _exact(word: str) -> bool:

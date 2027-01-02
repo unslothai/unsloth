@@ -432,7 +432,10 @@ def test_save_pretrained_writes_a_reloadable_checkpoint(ckpt, tmp_path):
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]
     x = torch.tensor([[1, 2, 3, 4]])
-    assert torch.equal(model(x).logits, reloaded(x).logits)
+    live, again = model(x).logits.detach(), reloaded(x).logits.detach()
+    # Transformers 5.5 adds the bf16 products of packed and of plain experts in another order.
+    limit = 2**-7 * live.abs().max().item() if transformers.__version__.startswith("5.5.") else 0
+    torch.testing.assert_close(again, live, rtol = 0, atol = limit)
 
 
 def test_rewritten_config_reaches_the_fast_language_model_load(ckpt):

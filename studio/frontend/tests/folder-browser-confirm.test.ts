@@ -12,6 +12,9 @@ const TREE: Record<string, string[]> = {
   "C:\\code": ["blog", "todo-app"],
   "/models": [],
 };
+const FILES: Record<string, { name: string; size_bytes: number }[]> = {
+  "/models": [{ name: "train.jsonl", size_bytes: 9 }, { name: "eval.csv", size_bytes: 3 }],
+};
 const { FolderBrowser } = loadWithStubs<{ FolderBrowser: (props: Props) => unknown }>(
   new URL("../src/features/model-picker/components/model-selector/folder-browser.tsx", import.meta.url),
   {
@@ -26,9 +29,10 @@ const { FolderBrowser } = loadWithStubs<{ FolderBrowser: (props: Props) => unkno
     "@/features/chat": {
       browseFolders: async (path: string) => {
         const current = path.replace(/\/$/, "");
-        return { current, parent: null, entries: TREE[current].map((name) => ({ name })), suggestions: [], model_files_here: current === "/models" ? 5 : 2 };
+        return { current, parent: null, entries: TREE[current].map((name) => ({ name })), files: FILES[current] ?? [], suggestions: [], model_files_here: current === "/models" ? 5 : 2 };
       },
     },
+    "@/features/hub/lib/format": { formatBytes: (bytes: number) => `${bytes} B` },
     "@/hooks/use-scroll-fades": { useScrollFades: () => ({}) },
     "@/i18n": { useT: () => (key: string) => key },
     "@/lib/chevron-icons": names,
@@ -102,4 +106,26 @@ test("the model files line speaks only of the folder the button uses", async () 
   assert.equal(await shown("todo"), "");
   assert.equal(await shown("zzz"), "");
   assert.equal(await shown("/models/"), "folderBrowser.modelFileOther");
+});
+
+test("a file is picked with one click and used with the button or a second click", async () => {
+  const { view } = await typed("", "/models");
+  const row = (name: string) => view.find("button", { role: "option" }).find((option) => JSON.stringify(option.props.children).includes(name))!;
+  row("train.jsonl").props.onClick();
+  await view.settle();
+  assert.deepEqual(picked, []);
+  assert.equal(row("train.jsonl").props["aria-selected"], true);
+  await view.find("Button", { variant: "dark" })[0].props.onClick();
+  assert.deepEqual(picked.splice(0), ["/models/train.jsonl"]);
+
+  const typedName = await typed("eval", "/models");
+  await typedName.button.onClick();
+  assert.deepEqual(picked.splice(0), ["/models/eval.csv"]);
+
+  const again = await typed("", "/models");
+  for (let click = 0; click < 2; click += 1) {
+    again.view.find("button", { role: "option" })[0].props.onClick();
+    await again.view.settle();
+  }
+  assert.deepEqual(picked, ["/models/train.jsonl"]);
 });

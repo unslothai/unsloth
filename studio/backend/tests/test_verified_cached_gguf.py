@@ -423,6 +423,40 @@ def _forget_the_run(monkeypatch):
     monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", {})
 
 
+def test_a_file_the_load_and_the_hubs_answer_take_at_once_is_read_once(hub, monkeypatch):
+    path = hub.root / SHARDS[0]
+    checksums = {path: hashlib.sha256(path.read_bytes()).hexdigest()}
+    check, meet, unread = lc._FileCheck(lambda: False), threading.Barrier(2, timeout = 10), []
+    known = snapshot_reuse.cached_file_digest
+
+    def both_here(*args, **kwargs):
+        meet.wait()
+        return known(*args, **kwargs)
+
+    monkeypatch.setattr(snapshot_reuse, "cached_file_digest", both_here)
+    takers = [
+        threading.Thread(target = lambda: unread.extend(check._expect(checksums, dict)))
+        for _ in range(2)
+    ]
+    for thread in takers:
+        thread.start()
+    for thread in takers:
+        thread.join(20)
+    assert unread == [path]
+
+
+def test_a_second_taker_does_not_hide_a_change_of_the_file(hub):
+    path = hub.root / SHARDS[0]
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    check = lc._FileCheck(lambda: False)
+    check._expect({path: checksum}, dict)
+    path.write_bytes(path.read_bytes() + b"more")
+    check._expect({path: checksum}, dict)
+    check._found[path] = checksum
+    with pytest.raises(lc.DamagedModelFile, match = "was changed while it was loading"):
+        check._refuse_damaged()
+
+
 def test_without_a_record_the_hub_is_asked_once_for_good(hub, backend, monkeypatch, hashed):
     path = str(hub.root / SHARDS[0])
     check = lc._FileCheck(lambda: False)

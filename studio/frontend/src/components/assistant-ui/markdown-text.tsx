@@ -38,6 +38,7 @@ import {
   partsImageTokens,
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
+import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { cjk } from "@/lib/cjk-emphasis";
 import {
@@ -120,6 +121,7 @@ import {
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 import { createCodePlugin } from "./code-plugin";
+import { setCodeBlockExpanded } from "./code-block-expand";
 import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
@@ -802,12 +804,13 @@ export function CodeBlockActions({
       wrapper.removeEventListener("pointerenter", check);
     };
   }, [wrappable]);
+  const detachFromBottom = useDetachThreadFromBottom();
   const expandLabel = expanded ? "Collapse code" : "Expand code";
 
   return (
     <div
       className="pointer-events-none absolute top-3 right-3 z-20 flex items-center justify-end"
-      data-code-block-actions=""
+      data-code-block-actions={wrappable ? "pinned" : ""}
       ref={actionsRef}
     >
       <div className={ACTION_PANEL_CLASS}>
@@ -835,7 +838,8 @@ export function CodeBlockActions({
           aria-expanded={expanded}
           onClick={() => {
             const next = !expanded;
-            actionsRef.current?.parentElement?.toggleAttribute("data-code-expanded", next);
+            if (!disabled) detachFromBottom();
+            if (actionsRef.current) setCodeBlockExpanded(actionsRef.current, next);
             rememberBlockView(viewKey, { expanded: next });
             setExpanded(next);
           }}

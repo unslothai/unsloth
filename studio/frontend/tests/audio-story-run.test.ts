@@ -17,6 +17,8 @@ type Asked = { workflow: string; text: string; options: object; inputs?: { refer
 let asked: Asked[] = [];
 let joined: { lines: { clip_id: string; text: string }[]; title: string; kind: string }[] = [];
 let deleted: string[] = [];
+const lost = new Set<string>();
+let checking: Promise<void> | undefined;
 let session = 0;
 const deletes = { open: 0, peak: 0 };
 let greeted: string[] = [];
@@ -60,7 +62,12 @@ const load = () => loadWithStubs<typeof import("../src/features/audio/story/stor
         deletes.open -= 1;
       },
       fetchAudioBlob: async () => new Blob(["x"]),
+      audioFileAlive: async (id: string) => {
+        await checking;
+        return !lost.has(id);
+      },
     },
+    "../audio-run-request": { sourceFileUrl: ({ id }: { id: string }) => id },
     "../records/sound-tools-api": {
       joinClips: async (body: (typeof joined)[number]) => {
         const problem = joinFails();
@@ -107,6 +114,8 @@ beforeEach(() => {
   asked = [];
   joined = [];
   deleted = [];
+  lost.clear();
+  checking = undefined;
   greeted = [];
   failing = () => null;
   refusedWith = undefined;
@@ -285,6 +294,70 @@ test("a chapter at a time, and a finished one is not read again", async () => {
   await until("done");
   assert.deepEqual(joined.map(({ title }) => title), ["Part 1", "Part 2"]);
   assert.equal(asked.filter(({ text }) => text === "One.").length, 1);
+});
+
+test("a page opened again reads on after the finished chapters", async (t) => {
+  const store = new Map<string, string>();
+  const real = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const localStorage = {
+    getItem: (name: string) => store.get(name) ?? null,
+    setItem: (name: string, value: string) => void store.set(name, value),
+    removeItem: (name: string) => void store.delete(name),
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage } });
+  t.after(() => (real ? Object.defineProperty(globalThis, "window", real) : Reflect.deleteProperty(globalThis, "window")));
+  const both = job([line("a", "One.")], [line("b", "Two.")]);
+  const finish = async (page: ReturnType<typeof load>) => {
+    for (let i = 0; i < 400 && page.useStoryRun.getState().phase !== "done"; i += 1) await new Promise((go) => setTimeout(go, 1));
+    assert.equal(page.useStoryRun.getState().phase, "done");
+  };
+  const release = holdAt("Two.");
+  const closed = load();
+  closed.readTheStory(both);
+  for (let i = 0; i < 400 && closed.useStoryRun.getState().joined.length < 1; i += 1) await new Promise((go) => setTimeout(go, 1));
+  hold = () => null;
+  const opened = load();
+  opened.readTheStory(both);
+  assert.deepEqual(opened.useStoryRun.getState().clips.map(({ id, title }) => [id, title]), [["story1", "Part 1"]]);
+  await finish(opened);
+  assert.deepEqual(joined.map(({ title }) => title), ["Part 1", "Part 2"]);
+  assert.equal(asked.filter(({ text }) => text === "One.").length, 1);
+
+  const again = load();
+  again.readTheStory(both);
+  await finish(again);
+  assert.equal(asked.filter(({ text }) => text === "One.").length, 2);
+  release();
+});
+
+test("a finished chapter deleted from the history is read again", async () => {
+  failing = (text) => (text === "Two." ? "No." : null);
+  const both = job([line("a", "One.")], [line("b", "Two.")]);
+  readTheStory(both);
+  await until("trouble");
+  lost.add(state().clips[0].id);
+  failing = () => null;
+  readTheStory(both);
+  await until("done");
+  assert.deepEqual(joined.map(({ title }) => title), ["Part 1", "Part 1", "Part 2"]);
+  assert.deepEqual(state().clips.map(({ part }) => part), [0, 1]);
+});
+
+test("a check that ends after Stop leaves the next run's chapters alone", async () => {
+  failing = (text) => (text === "Three." ? "No." : null);
+  const three = job([line("a", "One.")], [line("b", "Two.")], [line("c", "Three.")]);
+  readTheStory(three);
+  await until("trouble");
+  lost.add(state().clips[0].id);
+  let answer = () => {};
+  checking = new Promise((done) => (answer = done));
+  readTheStory(three);
+  stopTheStory();
+  readTheStory({ ...three, parts: three.parts.slice(1) });
+  stopTheStory();
+  answer();
+  await new Promise((go) => setTimeout(go, 5));
+  assert.deepEqual(state().joined, [0]);
 });
 
 test("a part deleted from the history is made again", async () => {

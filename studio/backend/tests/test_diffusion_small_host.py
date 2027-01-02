@@ -316,7 +316,7 @@ def test_stored_components_read_headers_only(tmp_path):
     assert sh.resolve_snapshot_dir(tmp_path) == tmp_path
 
 
-def test_t5_kept_fp32_layers_are_budgeted_and_variants_ignored(tmp_path):
+def test_t5_kept_fp32_layers_stay_in_the_file_and_variants_are_ignored(tmp_path):
     te = tmp_path / "text_encoder_2"
     te.mkdir()
     (te / "config.json").write_text(json.dumps({"architectures": ["T5EncoderModel"]}))
@@ -334,8 +334,8 @@ def test_t5_kept_fp32_layers_are_budgeted_and_variants_ignored(tmp_path):
         "transformer": sh.StoredComponent("transformer", 4000, "bfloat16"),
         "text_encoder_2": sh.StoredComponent("text_encoder_2", 9084, "bfloat16", 1920),
     }
-    # the streamed encoder's wo converts to fp32 on the host: 1920 MiB stored -> 3840 MiB
-    assert _decide(tiny).route_host_mib == 2000 + 3840
+    # wo turns float32 on the card, layer by layer
+    assert _decide(tiny).route_host_mib == 2000
 
 
 def test_int8_weight_storage_matches_the_dense_layer():

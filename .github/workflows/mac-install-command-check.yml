@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+name: Mac install command check
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '47 7 * * *'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/mac-install-command-check.yml'
+      - '.github/scripts/check_mac_command_lines.py'
+      - '.github/scripts/mac_address_lookup.m'
+
+# Called from the release, `github.workflow` is the release's name, so key by run id instead.
+concurrency:
+  group: mac-install-command-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Install on a Mac and look up every command line
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/check_mac_command_lines.py
+            .github/scripts/mac_address_lookup.m
+            README.md
+          sparse-checkout-cone-mode: false
+
+      - name: Install, update and look up
+        run: |
+          python3 .github/scripts/check_mac_command_lines.py --markdown README.md \
+            --output-markdown "$RUNNER_TEMP/summary.md"
+
+      - name: Publish the summary
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi

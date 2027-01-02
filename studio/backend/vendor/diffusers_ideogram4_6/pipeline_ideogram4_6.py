@@ -599,8 +599,10 @@ class Ideogram46Pipeline(DiffusionPipeline, Ideogram46LoraLoaderMixin):
 
         # Scatter the text features and reference latents into the packed sequence; image positions carry neither.
         total_seq_len = cond_len + num_image_tokens
+        # Unsloth patch: no rows past the last text token; the transformer takes the shorter tensor.
+        text_end = max(cond_len - num_ref for num_ref in reference_lengths)
         prompt_embeds = torch.zeros(
-            batch_size, total_seq_len, text_features.shape[-1], dtype=text_features.dtype, device=device
+            batch_size, text_end, text_features.shape[-1], dtype=text_features.dtype, device=device
         )
         # A pipeline loaded without a transformer (the LoRA trainer's text-encoding pipeline) has no reference-latent
         # width; it also has no VAE, so it cannot have encoded any references to place here.

@@ -22,6 +22,7 @@ from typing import Any, BinaryIO, Optional
 from core.inference import audio_cpp_full_runtime
 from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure, failure_of
+from core.inference.audio_device import card_instead_of_integrated_gpu
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
 from utils import binary_scan, gpu_stop
@@ -34,6 +35,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.windows_power import full_speed_without_window
 
@@ -357,14 +359,20 @@ _NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b
 
 
 _vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
+# A broken driver can take the full timeout, and the picker asks once per task.
+_FAILED_LIST_SECONDS = 60.0
+_vulkan_failed_lists: dict[tuple, tuple[float, list[tuple[int, str, str]]]] = {}
 
 
-def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
+def _vulkan_device_rows(binary: str, retry: bool = True) -> list[tuple[int, str, str]]:
     key = binary_scan.file_identity(binary)
     if key is None:
         return []
     if key in _vulkan_rows_cache:
         return _vulkan_rows_cache[key]
+    failed = _vulkan_failed_lists.get(key)
+    if not retry and failed and time.monotonic() - failed[0] < _FAILED_LIST_SECONDS:
+        return failed[1]
     try:
         proc = subprocess.run(
             [binary, "--list-devices"],
@@ -377,6 +385,7 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
             check = False,
         )
     except (OSError, subprocess.SubprocessError):
+        _vulkan_failed_lists[key] = (time.monotonic(), [])
         return []
     rows = [
         (int(i), name, kind.upper())
@@ -384,11 +393,12 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
     ]
     if proc.returncode == 0:
         _vulkan_rows_cache[key] = rows
+    else:
+        _vulkan_failed_lists[key] = (time.monotonic(), rows)
     return rows
 
 
-def vulkan_amd_device(binary: str) -> Optional[int]:
-    """Keeps a Vulkan build off the NVIDIA card on a mixed NVIDIA + AMD host; None means device 0."""
+def vulkan_device(binary: str, launch: bool = True) -> Optional[int]:
     if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return None
     try:
@@ -400,19 +410,67 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
             vendors = host_gpu_vendors()
     except Exception:  # noqa: BLE001 - unknown host: the device list decides
         vendors = None
-    if vendors is not None and not {"nvidia", "amd"} <= vendors:
+    if vendors is not None and vendors <= {"nvidia"}:
         return None
-    rows = _vulkan_device_rows(binary)
+    rows = _vulkan_device_rows(binary, retry = launch)
     # Discrete only: a Ryzen iGPU beside an NVIDIA card must not take voice.
     amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
     nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
-    if not amd or not nvidia:
-        if vendors is not None and nvidia:
-            logger.warning(
-                "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
-            )
+    if amd and nvidia:
+        return amd[0]
+    if launch and vendors is not None and "amd" in vendors and nvidia:
+        logger.warning("audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host")
+    return card_instead_of_integrated_gpu(
+        (i, kind == "IGPU") for i, _, kind in rows if kind in ("GPU", "IGPU")
+    )
+
+
+_INTEL_DEVICE_NAME = re.compile(r"\b(?:intel|arc)\b", re.IGNORECASE)
+_BACKEND_VENDORS = {"cuda": "nvidia", "hip": "amd", "rocm": "amd", "sycl": "intel"}
+
+
+def _vulkan_vendor(binary: str) -> Optional[str]:
+    rows = _vulkan_device_rows(binary, retry = False)
+    if not rows:
         return None
-    return amd[0]
+    device = vulkan_device(binary, launch = False)
+    name = next((name for i, name, _ in rows if i == device), rows[0][1])
+    for vendor, pattern in (
+        ("amd", _AMD_DEVICE_NAME),
+        ("nvidia", _NVIDIA_DEVICE_NAME),
+        ("intel", _INTEL_DEVICE_NAME),
+    ):
+        if pattern.search(name):
+            return vendor
+    return None
+
+
+def runs_off_torch_gpu() -> bool:
+    """True when the server uses another vendor's card than torch, whose free memory then says nothing (#28972)."""
+    import utils.hardware as hardware
+
+    device = hardware.get_device()
+    if device == hardware.DeviceType.CUDA:
+        torch_vendor = "amd" if hardware.IS_ROCM else "nvidia"
+    elif device == hardware.DeviceType.XPU:
+        torch_vendor = "intel"
+    else:
+        return False
+    binary = find_audio_cpp_server_binary()
+    if not binary:
+        return False
+    backend = select_backend(binary, False)
+    vendor = _vulkan_vendor(binary) if backend == "vulkan" else _BACKEND_VENDORS.get(backend)
+    return vendor is not None and vendor != torch_vendor
+
+
+def runs_on_picked_card() -> bool:
+    binary = find_audio_cpp_server_binary()
+    return (
+        bool(binary)
+        and select_backend(binary, False) == "vulkan"
+        and vulkan_device(binary, launch = False) is not None
+    )
 
 
 def runtime_runs_on_cpu() -> bool:
@@ -422,8 +480,8 @@ def runtime_runs_on_cpu() -> bool:
     backend = select_backend(binary, False)
     if backend != "vulkan" or (os.environ.get("UNSLOTH_AUDIO_CPP_BACKEND") or "").strip():
         return backend == "cpu"
-    # A failed listing is not cached and proves nothing.
-    return not _vulkan_device_rows(binary) and (
+    # A failed listing proves nothing.
+    return not _vulkan_device_rows(binary, retry = False) and (
         binary_scan.file_identity(binary) in _vulkan_rows_cache
     )
 
@@ -648,7 +706,7 @@ class AudioCppServer:
             "mode": "offline",
         }
         entry.update(model.model_options)
-        device = vulkan_amd_device(binary) if backend == "vulkan" else None
+        device = vulkan_device(binary) if backend == "vulkan" else None
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
                 return cls._start_once(
@@ -731,14 +789,16 @@ class AudioCppServer:
         reservation.close()
         try:
             with open(log_path, "wb") as log:
-                process = subprocess.Popen(
-                    command,
-                    stdout = log,
-                    stderr = subprocess.STDOUT,
-                    stdin = subprocess.DEVNULL,
-                    env = env,
-                    cwd = str(config_dir),
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        command,
+                        stdout = log,
+                        stderr = subprocess.STDOUT,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        cwd = str(config_dir),
+                        **child_popen_kwargs(),
+                    )
                 )
         except OSError as exc:
             shutil.rmtree(config_dir, ignore_errors = True)

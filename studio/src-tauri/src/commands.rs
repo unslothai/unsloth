@@ -826,15 +826,20 @@ pub async fn start_backend_update(
         .map_err(|e| format!("Update task panicked: {e}"))?
 }
 
-/// Only a backend this process spawned holds the per-process lease key.
+/// Whether this app can sign grants the live server accepts, including one it did not start.
 #[tauri::command]
 pub async fn native_path_leases_usable(
     backend_state: tauri::State<'_, BackendState>,
+    native_state: tauri::State<'_, crate::native_intents::NativeIntakeState>,
+    port: Option<u16>,
 ) -> Result<bool, String> {
-    Ok(
-        matches!(process::owned_backend_snapshot(backend_state.inner())?,
-            Some(snapshot) if !snapshot.is_adopted),
-    )
+    let key =
+        crate::desktop_auth::path_lease_key(&backend_state, native_state.lease_secret(), port)
+            .await;
+    if let Err(error) = &key {
+        log::debug!("Native path grants unavailable: {error}");
+    }
+    Ok(key.is_ok())
 }
 
 /// `force_installer` skips `studio update`, which keeps a CPU-only torch; only the installer re-selects it.

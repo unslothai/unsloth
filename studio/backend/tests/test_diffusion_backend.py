@@ -2781,10 +2781,10 @@ def _load_ideogram(backend, tmp_path):
 def test_ideogram_rejects_single_file_and_gguf_kinds(fake_runtime, tmp_path):
     backend = DiffusionBackend()
     write_whole(tmp_path / "model.gguf")
-    with pytest.raises(ValueError, match = "full diffusers pipeline"):
+    with pytest.raises(ValueError, match = "Pick the full repository"):
         _load_into(backend, tmp_path, base_repo = None, family_override = "ideogram-4")
     write_whole(tmp_path / "model.safetensors")
-    with pytest.raises(ValueError, match = "full diffusers pipeline"):
+    with pytest.raises(ValueError, match = "Pick the full repository"):
         _load_into(
             backend,
             tmp_path,
@@ -6473,9 +6473,10 @@ def test_dense_quant_prefetch_needed_gates(fake_runtime, monkeypatch):
         is True
     )
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "none"}) is False
-    assert (
-        backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8", "speed_mode": "off"})
-        is False
+    # Speed Off turns Auto off; the load still builds a named precision.
+    assert backend._dense_quant_prefetch_needed(fam, {"speed_mode": "off"}) is False
+    assert backend._dense_quant_prefetch_needed(
+        fam, {"transformer_quant": "fp8", "speed_mode": "off"}
     )
     monkeypatch.setattr(
         dmod, "resolve_dense_quant_candidate", lambda **kw: types.SimpleNamespace(prequant = True)
@@ -9492,6 +9493,42 @@ def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
     assert cuda.target == -1
 
 
+def test_h3_image_is_refused_before_the_download_where_its_load_refuses_the_ram(
+    monkeypatch, tmp_path
+):
+    from core.inference import diffusion_memory
+    from core.inference.diffusion_families import detect_family
+
+    cuda = _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    asked_for = {}
+
+    def asked(ram_gib, **kwargs):
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram_gib * 1024)
+        plan = _h3_image_download_plan(
+            monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1, **kwargs
+        )
+        before_the_unload = DiffusionBackend().precision_refusal_before_unload(
+            detect_family("MiniMaxAI/MiniMax-H3-Image"),
+            "MiniMaxAI/MiniMax-H3-Image",
+            kind = "pipeline",
+            base_repo = None,
+            gguf_filename = None,
+            hf_token = None,
+            gpu_ordinal = 1,
+        )
+        asked_for.update(code = plan["incompatible_code"], entries = plan["entries"])
+        return plan["incompatible_reason"], before_the_unload
+
+    monkeypatch.setattr(diffusion_memory, "_allocatable_host_memory_mib", lambda *_a: 8 * 1024)
+    said, before_the_unload = asked(12)
+    assert "this computer has 12.0 GB. Choose the GGUF instead." in said
+    assert asked_for["code"] == "host-ram" and asked_for["entries"]
+    assert before_the_unload == said
+    assert asked(32) == (None, None)
+    assert asked(12, memory_verdict = False)[0] is None
+    assert set(cuda.asked) == {1}
+
+
 def test_h3_preview_refuses_fp8_for_the_selected_card(monkeypatch):
     from core.inference.media_plan import media_plan_scope
 
@@ -11540,6 +11577,8 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
         size = 7 * GB,
     )
 
+    # Not this machine's: a Mac with 7 GB refuses the model.
+    monkeypatch.setattr("core.inference.diffusion.snapshot_device_memory", _unified_snapshot(64))
     plan = _flux_download_plan()
 
     assert plan["entries"] == []
@@ -15780,6 +15819,62 @@ def test_qwen_true_cfg_gets_an_empty_negative_like_comfy(fake_runtime, tmp_path,
     assert backend._state.pipe.last_kwargs["negative_prompt"] == "blurry"
     backend.generate(prompt = "a sloth", steps = 4, guidance = 1.0)
     assert backend._state.pipe.last_kwargs["negative_prompt"] is None
+
+
+def test_a_guided_request_gets_the_models_text_unless_it_names_one(
+    fake_runtime, tmp_path, monkeypatch
+):
+    diffusers = sys.modules["diffusers"]
+    monkeypatch.setattr(diffusers, "ChromaPipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(diffusers, "ChromaTransformer2DModel", _FakeTransformer, raising = False)
+    _no_cache(monkeypatch)
+    backend = _loaded_backend(tmp_path, family_override = "chroma")
+    default = backend.status()["default_negative_prompt"]
+    assert default.startswith("This low quality greyscale")
+
+    def run(**asked):
+        out = backend.generate(prompt = "a sloth", steps = 4, **asked)
+        return out["negative_prompt"], backend._state.pipe.last_kwargs["negative_prompt"]
+
+    assert run(guidance = 3.5) == (default, default)
+    assert run(guidance = 3.5, negative_prompt = "rain") == ("rain", "rain")
+    assert run(guidance = 3.5, negative_prompt = "") == (None, None)
+    assert run(guidance = 1.0) == (None, None)
+
+
+def test_the_models_text_stays_with_the_workflows_that_have_it():
+    from core.inference.diffusion import _default_negative_prompt
+
+    def text(
+        family,
+        workflow,
+        name = None,
+    ):
+        state = types.SimpleNamespace(
+            family = detect_family("", family), repo_id = name, base_repo = None, gguf_filename = None
+        )
+        return bool(_default_negative_prompt(state, 4.0, workflow))
+
+    asked = ("txt2img", "img2img", "inpaint", "outpaint", "upscale", "edit", "controlnet", "hires")
+    kept = {
+        name: [w for w in asked if text(name[0], w, name[1])]
+        for name in (
+            ("sdxl", None),
+            ("chroma", None),
+            ("anima", None),
+            ("moss-image", None),
+            ("qwen-image", "Qwen/Qwen-Image-2512"),
+            ("qwen-image", "Qwen/Qwen-Image"),
+        )
+    }
+    assert list(kept.values()) == [
+        ["txt2img"],
+        ["txt2img"],
+        ["txt2img", "inpaint", "controlnet"],
+        ["txt2img", "edit", "controlnet"],
+        ["txt2img", "controlnet"],
+        [],
+    ]
 
 
 def test_guidance_scale_families_get_no_injected_negative(fake_runtime, tmp_path):

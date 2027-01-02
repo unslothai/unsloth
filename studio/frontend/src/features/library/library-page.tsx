@@ -82,6 +82,7 @@ import {
   type NewAction,
 } from "./components/library-toolbar";
 import { audioWorkflowOptions } from "./audio-items";
+import { currentDay } from "./format";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
 import { searchNames, shownName } from "./shown-name";
@@ -493,7 +494,7 @@ function LibraryView({
   const fail = (message: string) => (err: unknown) =>
     toast.error(message, { description: errorMessage(err) });
 
-  const filesInFolder = (id: string) => {
+  const filesInFolder = useCallback((id: string) => {
     const inside = new Set([id]);
     for (let grew = true; grew; ) {
       grew = false;
@@ -507,7 +508,7 @@ function LibraryView({
     return items.filter(
       (item) => item.folderId !== null && inside.has(item.folderId) && isFileItem(item),
     );
-  };
+  }, [folders, items]);
 
   const chatAbout = (item: LibraryItem) =>
     void (item.model ? chatWithModel(navigate, item) : chatAboutItems(navigate, [item]));
@@ -783,14 +784,28 @@ function LibraryView({
     return () => window.removeEventListener("keydown", onKey);
   }, [showsChats, selecting, orderedKeys, setSelection]);
 
-  const selectedTargets = (): LibraryTarget[] => {
+  const selectedTargets = useMemo(() => {
     const out: LibraryTarget[] = [];
+    if (selection.size === 0) {
+      return out;
+    }
     for (const folder of visibleFolders)
       if (selection.has(`folder:${folder.id}`)) out.push({ kind: "folder", folder });
     for (const item of visibleItems)
       if (selection.has(`item:${item.id}`)) out.push({ kind: "item", item });
     return out;
-  };
+  }, [selection, visibleFolders, visibleItems]);
+  const selectedFiles = useMemo(() => {
+    const out = new Map<string, LibraryItem>();
+    for (const target of selectedTargets) {
+      const files =
+        target.kind === "item"
+          ? [target.item].filter(isFileItem)
+          : filesInFolder(target.folder.id);
+      for (const file of files) out.set(file.id, file);
+    }
+    return [...out.values()];
+  }, [selectedTargets, filesInFolder]);
 
   const bulkDestinations = () =>
     folders.filter((folder) => {
@@ -840,6 +855,31 @@ function LibraryView({
   );
 
 
+  const day = currentDay();
+  const pictureGrid = tab === "images" && !folderId;
+  const itemsGrid = useMemo(
+    () =>
+      visibleItems.length > 0 && (
+        <Masonry
+          items={visibleItems}
+          getKey={(item) => item.id}
+          render={(item, index) => <ItemCard item={item} order={index} day={day} />}
+          ratio={cardRatio}
+          pictures={pictureGrid}
+        />
+      ),
+    [visibleItems, pictureGrid, day],
+  );
+  const favoriteCards = useMemo(
+    () =>
+      visibleItems.map((item, index) => ({
+        key: item.id,
+        node: <ItemCard item={item} order={index} day={day} />,
+        file: item,
+      })),
+    [visibleItems, day],
+  );
+
   const uploadButton = (
     <Button variant="muted" className="rounded-full" onClick={() => fileInput.current?.click()}>
       {t("library.empty.uploadFiles")}
@@ -847,15 +887,6 @@ function LibraryView({
   );
 
   function renderCards() {
-    const itemsGrid = visibleItems.length > 0 && (
-      <Masonry
-        items={visibleItems}
-        getKey={(item) => item.id}
-        render={(item, index) => <ItemCard item={item} order={index} />}
-        ratio={cardRatio}
-        pictures={tab === "images" && !folderId}
-      />
-    );
     if (folderId || tab === "all") {
       const sectioned = !folderId;
       return (
@@ -952,15 +983,11 @@ function LibraryView({
                   <Masonry
                     items={[
                       ...entries.cards,
-                      ...visibleItems.map((item, index) => ({
-                        key: item.id,
-                        node: <ItemCard item={item} order={index} />,
-                        ratio: cardRatio(item),
-                      })),
+                      ...favoriteCards,
                     ]}
                     getKey={(entry) => entry.key}
                     render={(entry) => entry.node}
-                    ratio={(entry) => ("ratio" in entry ? entry.ratio : 1)}
+                    ratio={(entry) => ("file" in entry ? cardRatio(entry.file) : 1)}
                   />
                 </CardSelectionProvider>
               </div>
@@ -1066,44 +1093,32 @@ function LibraryView({
         };
 
   const selectedCount = selection.size;
-  const selectedFiles = () => {
-    const out = new Map<string, LibraryItem>();
-    for (const target of selectedTargets()) {
-      const files =
-        target.kind === "item"
-          ? [target.item].filter(isFileItem)
-          : filesInFolder(target.folder.id);
-      for (const file of files) out.set(file.id, file);
-    }
-    return [...out.values()];
-  };
   const selectedModel = () => {
-    const targets = selectedTargets();
-    const only = targets.length === 1 ? targets[0] : undefined;
+    const only = selectedTargets.length === 1 ? selectedTargets[0] : undefined;
     return only?.kind === "item" && isModelItem(only.item) ? only.item : null;
   };
   const bulkChat = () => {
     const model = selectedModel();
     if (model) chatAbout(model);
-    else void chatAboutItems(navigate, selectedFiles());
+    else void chatAboutItems(navigate, [...selectedFiles, ...selectedExamples]);
     setSelection(new Set());
   };
   const selectedExamples = examples.filter(({ id }) => selection.has(exampleSelectKey(id)));
   const bulkJoin = () => {
-    joinItems(selectedFiles());
+    joinItems(selectedFiles);
     setSelection(new Set());
   };
   const bulkDownload = () => {
-    const files = selectedFiles();
+    const files = selectedFiles;
     setSelection(new Set());
     void downloadLibraryItems(files, selectedExamples);
   };
   const bulkMove = (destination: string | null) => {
-    void moveAll(selectedTargets(), destination);
+    void moveAll(selectedTargets, destination);
     setSelection(new Set());
   };
   const deletableSelection = () =>
-    selectedTargets().filter((t) => t.kind === "folder" || isDeletable(t.item));
+    selectedTargets.filter((t) => t.kind === "folder" || isDeletable(t.item));
   const deleteText = pendingDelete ? deleteCopy(pendingDelete) : null;
 
   const headerTabs = {
@@ -1210,7 +1225,9 @@ function LibraryView({
             </span>
             <button
               type="button"
-              disabled={selectedModel() === null && selectedFiles().length === 0}
+              disabled={selectedModel() !== null
+                ? selectedExamples.length > 0
+                : selectedFiles.length === 0 && selectedExamples.length === 0}
               onClick={bulkChat}
               className={cn(BAR_PILL, "bg-action text-background transition-opacity hover:opacity-85")}
             >
@@ -1219,7 +1236,7 @@ function LibraryView({
             </button>
             <button
               type="button"
-              disabled={selectedFiles().length === 0 && selectedExamples.length === 0}
+              disabled={selectedFiles.length === 0 && selectedExamples.length === 0}
               onClick={bulkDownload}
               className={cn(
                 BAR_PILL,
@@ -1229,7 +1246,7 @@ function LibraryView({
               <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4" />
               {t("library.menu.download")}
             </button>
-            {selectedExamples.length === 0 && canJoin(selectedFiles()) && (
+            {selectedExamples.length === 0 && canJoin(selectedFiles) && (
               <button
                 type="button"
                 onClick={bulkJoin}
@@ -1268,7 +1285,7 @@ function LibraryView({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="center" side="top" className="library-menu w-48">
                 <DropdownMenuSub>
-                  <DropdownMenuSubTrigger className="gap-2.5" disabled={selectedTargets().length === 0}>
+                  <DropdownMenuSubTrigger className="gap-2.5" disabled={selectedTargets.length === 0}>
                     <HugeiconsIcon icon={FolderExportIcon} strokeWidth={1.75} className="size-icon" />
                     {t("library.selection.move")}
                   </DropdownMenuSubTrigger>

@@ -295,6 +295,7 @@ export function useAudioSource({
     });
     recorderRef.current = recorder;
     discardRecording.current = false;
+    uploadAbort.current?.abort();
     onMicrophoneLost(stream, () => {
       if (recorder.state !== "inactive") recorder.stop();
     });

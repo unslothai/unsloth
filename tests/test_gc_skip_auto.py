@@ -23,6 +23,8 @@ NAMES = (
     "_gc_keep_layers_env",
     "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
+    "_forget_forward_without_backward",
+    "_inside_training_step",
     "attention_used_in_training",
     "usable_cuda_bytes",
     "_memory_fraction",
@@ -36,6 +38,19 @@ NAMES = (
     "checkpoint_skip_pending",
     "_retry_step_on_oom",
     "_give_back_after_oom",
+    "_copied_layers_after_oom",
+    "_note_micro_batch",
+    "_copied_layers_to_ram",
+    "_host_promotion_swapper",
+    "_input_tokens",
+    "_layer_devices",
+    "_graphs_after_oom",
+    "_graphs_stay",
+    "_OOM_SEEN",
+    "_holds_graph_pool",
+    "_held_grad_marks",
+    "_grad_marks",
+    "graph_pool_room",
     "_gguf_int8_after_oom",
     "_gguf_int8_can_leave",
     "_set_grads_aside",
@@ -98,6 +113,7 @@ def _load():
         "os": os,
         "functools": functools,
         "math": __import__("math"),
+        "collections": __import__("collections"),
         "_PAIRED_FORWARD_TRAINERS": ("DPOTrainer", "ORPOTrainer", "CPOTrainer"),
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "logger": logging.getLogger("test_gc_skip_auto"),
@@ -1188,6 +1204,277 @@ def test_oom_with_kept_layers_retries_the_step_once_with_every_layer_recomputed(
     assert trainer.steps == 3 and capsys.readouterr().out == ""
 
 
+def _graphs(
+    monkeypatch,
+    held,
+    replays = lambda tokens, room: True,
+):
+    import sys, types
+
+    module = types.ModuleType("unsloth.models._block_compile")
+    module.held, module.asked = [held], []
+    module.graph_pool_bytes = lambda device = None: module.held[0]
+    module.driver = [0]
+    module.graph_driver_bytes = lambda device = None: module.driver[0]
+    module.kept_layers_replay = lambda tokens, room = None: (
+        module.asked.append((tokens, room)) or replays(tokens, room)
+    )
+    module.drop_graphs_after_oom = lambda: module.held.__setitem__(0, 0) or True
+    module.training_pass_ended = lambda: None
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", module)
+    return module
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_oom_gives_back_kept_layers_once_and_then_the_graph_pool(monkeypatch, where):
+    ns, found = _load()
+    pool = 5 << 30
+    graphs = _graphs(monkeypatch, pool)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+
+    def case(fails):
+        graphs.held[0] = pool
+        model, planner, trainer, step = _oom_case(ns, where)
+        full, left = trainer._full, [fails]
+
+        def _full(*args):
+            if left[0]:
+                left[0] -= 1
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+        trainer._full = _full
+        loss = step(ids)
+        assert trainer.steps == 1 + fails
+        grads = {n: p.grad for n, p in model.named_parameters()}
+        _assert_same_step((loss, grads), _reference_grads(ids))
+        return model, planner, left, step
+
+    model, planner, left, step = case(1)
+    assert _checkpointed(model) == [True] * 6 and graphs.held == [pool]
+    planner.oom_seen, left[0] = True, 1
+    planner._apply(6)
+    model.zero_grad()
+    step(ids)
+    assert graphs.held == [0] and _checkpointed(model) == [False] * 6
+    model = case(2)[0]
+    assert _checkpointed(model) == [True] * 6 and graphs.held == [0]
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+@pytest.mark.parametrize("plan", ["kept", "nothing kept", "no planner"])
+@pytest.mark.parametrize("held", [False, True])
+def test_oom_gives_the_graph_pool_back_whatever_the_plan_and_the_held_gradients(
+    monkeypatch, where, plan, held
+):
+    ns, found = _load()
+    graphs = _graphs(monkeypatch, 5 << 30)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(
+        ns, where, kept = 6 if plan == "kept" else 0, always = True
+    )
+    if plan == "no planner":
+        del model._unsloth_auto_skip
+    given = []
+
+    def drop():
+        given.append(trainer.steps)
+        graphs.held[0] = trainer.always = False
+        return True
+
+    graphs.drop_graphs_after_oom = drop
+    if held:
+        model(input_ids = ids, labels = ids).loss.backward()
+        trainer.__dict__[ns["_OOM_SEEN"]] = True
+    loss = step(ids)
+    assert given == [trainer.steps - 1] == [2 if plan == "kept" else 1]
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}),
+        _reference_grads(ids, 2 if held else 1),
+    )
+
+
+def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 8, memory, trainable = True)
+    model.max_seq_length = 32
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden[:, :, 0])
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(hidden)
+    model(hidden[:, :, 0])
+    longer = next(n for n in range(17, 64) if planner.count_for(1, n) < 6)
+    short, long = planner.count_for(1, 16), planner.count_for(1, longer)
+    assert short == 8 and long == 5
+    room = planner.pool_room()
+    graphs = _graphs(monkeypatch, 2 * gib, lambda tokens, room: tokens <= 16)
+    assert planner.count_for(1, 16) == 8 and graphs.asked[-1] == (16, room)
+    assert planner.count_for(1, longer) < long
+    counts = planner.count_for(1, 16), planner.count_for(1, longer)
+    graphs.driver[0] = gib
+    assert planner.pool_room() < room
+    assert planner.count_for(1, 16) == 8 and planner.count_for(1, longer) < counts[1]
+    graphs.held[0] = graphs.driver[0] = 0
+    assert (planner.count_for(1, 16), planner.count_for(1, longer)) == (short, long)
+    s = planner.sizing
+    longest = planner._terms(*s["target"])[0] + s["optimizer"] + s["margin"]
+    assert planner.held[-1] * room / 16 * planner.POOL_SHARE + longest == pytest.approx(s["usable"])
+
+
+def _planned_beside_graphs(
+    monkeypatch,
+    usable,
+    pool = 0,
+    driver = 0,
+):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = usable * gib)
+    graphs = _graphs(monkeypatch, pool * gib, lambda tokens, room: False)
+    graphs.driver[0] = driver * gib
+    model = _FakeModel([gib // 2] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden[:, :, 0])
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(hidden)
+    model(hidden[:, :, 0])
+    return model, planner, graphs
+
+
+def test_a_longest_batch_that_never_fits_leaves_the_pool_to_the_ones_that_come(monkeypatch):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 12)
+    assert planner.pool_room() > 0
+    planner.sizing["target"] = (1, 4096)  # max_seq_length of a vision notebook whose rows are short
+    gib = 1 << 30
+    assert planner._terms(1, 4096)[0] > planner.sizing["usable"]
+    assert planner.pool_room() == 0
+    planner.backward_seen = True
+    model(torch.zeros(1, 16))
+    assert planner.longest_seen == (1, 16)
+    assert planner.pool_room() == float("inf")
+    graphs.driver[0] = 11 * gib
+    assert planner.pool_room() < 16
+
+
+@pytest.mark.parametrize("why", ["out of memory", "too many lengths"])
+def test_layers_are_kept_again_once_the_graphs_are_gone(monkeypatch, why):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 12)
+    before = planner.count_for(1, 16)
+
+    def step():
+        planner.backward_seen = True
+        model(torch.zeros(1, 16))
+        return planner.last_forward[1]
+
+    def gone():
+        graphs.held[0] = graphs.driver[0] = 0
+        return True
+
+    graphs.held[0], graphs.driver[0] = 6 << 30, 1 << 30
+    assert step() < before
+    planner.checkpoint_all()  # the first failure: fewer layers
+    assert step() == 0 and step() < before
+    if why == "out of memory":
+        trainer = type("SFTTrainer", (), {})()
+        trainer.model, graphs.drop_graphs_after_oom = model, gone
+        ns = planner.checkpoint_all.__func__.__globals__
+        ns["_before_oom_retry"](trainer, ns["_step_state"](trainer), "graphs")
+        assert step() == 0  # the failed step again
+    else:
+        gone()
+    assert step() == planner.applied == before and not planner.oom_seen
+
+
+def test_graphs_of_an_earlier_run_are_taken_off_the_plan_once(monkeypatch):
+    planner = _planned_beside_graphs(monkeypatch, 14)[1]
+    alone, beside = planner.count_for(1, 16), planner._count_beside(1, 16, 5 << 30)
+    assert alone > beside > 0
+    planner = _planned_beside_graphs(monkeypatch, 9, pool = 4, driver = 1)[1]
+    assert planner.count_for(1, 16) == beside
+
+
+@pytest.mark.parametrize("held", [0, 4])
+@pytest.mark.parametrize("what", ["out of memory", "peak inside the margin"])
+def test_a_full_card_drops_as_many_layers_beside_graphs_as_without(monkeypatch, held, what):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 14)
+    gib, s = 1 << 30, planner.sizing
+    graphs.held[0], graphs.driver[0] = held * gib, held * gib // 4
+    kept = planner.count_for(1, 16)
+    planner.last_forward = ((1, 16), kept)
+    if what == "out of memory":
+        planner.checkpoint_all()
+    else:
+        s["full"], s["corrected"], planner.peak_seen = None, True, 0
+        total = 24 * gib
+        peak = total - s["margin"] + gib // 4
+        monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda device = None: peak)
+        monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: total)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (0, total))
+        planner._fit_to_peak()
+    assert kept // 2 <= planner.count_for(1, 16) < kept
+
+
+@pytest.mark.parametrize("writers", [0, 1])
+def test_kept_layers_beside_one_that_always_recomputes_do_not_use_the_pool(monkeypatch, writers):
+    """Gemma 3n's K/V writers stay checkpointed, so its kept layers run without graphs."""
+    monkeypatch.setattr(
+        _FakeLayer, "self_attn", property(lambda self: self.__dict__.get("attn")), raising = False
+    )
+    install = _FakeModel.__init__
+
+    def _with_writers(self, *args, **kwargs):
+        install(self, *args, **kwargs)
+        for layer in list(self.model.layers)[:writers]:
+            layer.__dict__["attn"] = type("Attention", (), {"store_full_length_kv": True})()
+
+    monkeypatch.setattr(_FakeModel, "__init__", _with_writers)
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 12)
+    graphs.kept_layers_replay = lambda tokens, room = None: True
+    alone = planner.count_for(1, 16)
+    assert alone == planner.sizing["eligible"] == 8 - writers
+    graphs.held[0] = 5 << 30
+    assert (planner.count_for(1, 16) == alone) is not bool(writers)
+
+
+def test_graph_memory_of_the_driver_is_not_another_process(monkeypatch):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 14)
+    gib, used = 1 << 30, [0]
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (24 * gib - used[0], 24 * gib)
+    )
+    optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.0)
+    planner.foreign = 0
+    graphs.driver[0] = used[0] = 3 * gib
+    planner.forwards += 1
+    optimizer.step()
+    assert planner.sizing is not None
+    used[0] += 3 * gib
+    planner.forwards += 1
+    optimizer.step()
+    assert planner.sizing is None
+
+
+def test_the_pool_is_unlimited_where_it_can_hold_the_longest_batch(monkeypatch):
+    planner = _planned_beside_graphs(monkeypatch, 14)[1]
+    s = planner.sizing
+    fixed = planner._terms(*s["target"])[0] + s["optimizer"] + s["margin"]
+    enough = fixed + planner.POOL_SHARE * planner.held[-1]
+    s["usable"] = enough + 1
+    assert planner.pool_room() == float("inf")
+    s["usable"] = enough - (1 << 20)
+    assert 15 < planner.pool_room() < 16
+
+
 def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():
     ns, found = _load()
     ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
@@ -1203,6 +1490,266 @@ def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():
     with pytest.raises(torch.cuda.OutOfMemoryError):
         step(ids)
     assert trainer.steps == 1
+
+
+class _Swap:
+    def __init__(self, copied = 3):
+        self.calls, self._host_promoted = [], list(range(copied))
+        self._unsloth_host_promoted_now, self._unsloth_host_promotion_keep = True, 1 << 30
+        self._unsloth_measured_promotion = {"done": True, "after": 2, "seen": 8, "tokens": 64}
+
+    def promote_host_to_vram(self, budgets):
+        raise AssertionError("not inside a retry")
+
+    def reset(self):
+        self.calls.append("reset")
+
+    def demote_host_promotions(self):
+        moved = len(self.__dict__.pop("_host_promoted", []))
+        self.calls.append(moved)
+        return moved, moved << 28
+
+
+def _longer_batch(ns, where, swap, **case):
+    import types
+
+    model, planner, trainer, step = _oom_case(ns, where, kept = 0, **case)
+    del model._unsloth_auto_skip
+    model._unsloth_block_swap = swap
+    trainer.state = types.SimpleNamespace(global_step = 8)
+
+    def full(*_):
+        if swap is not None and swap.__dict__.get("_host_promoted"):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    trainer._full = full
+    return model, trainer, step
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_a_longer_batch_sends_the_copied_layers_back_to_ram_and_runs_again(capsys, where):
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    swap = _Swap()
+    model, trainer, step = _longer_batch(ns, where, swap)
+    loss = step(ids)
+    assert trainer.steps == 2 and swap.calls == ["reset", 3]
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}), _reference_grads(ids)
+    )
+    out = capsys.readouterr().out
+    assert "3 host RAM layers (0.75 GiB)" in out and "as many as still fit" in out
+    plan = swap._unsloth_measured_promotion
+    assert not swap._unsloth_host_promoted_now and not hasattr(swap, "_unsloth_host_promotion_keep")
+    assert (plan["done"], plan["after"], plan["oom_seen"]) == (False, 9, True)
+    plan["done"], swap._host_promoted = True, [0]
+    trainer.state.global_step = 20
+    model.zero_grad(set_to_none = True)
+    step(ids)
+    assert trainer.steps == 4 and swap.calls == ["reset", 3, "reset", 1]
+    assert plan["done"] and "where they stay" in capsys.readouterr().out
+
+
+def _accumulates(
+    ns,
+    where,
+    fails_at,
+    micro_batches = 3,
+    copied = 3,
+    dropout = 0.0,
+    needs = None,
+):
+    import types
+
+    swap = _Swap(copied)
+    model, trainer, step = _longer_batch(ns, where, swap)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = micro_batches)
+    for layer in model.model.layers:
+        layer.self_attn.attention_dropout = dropout
+    ran, inner = [], trainer._full
+
+    def full(*a):
+        if needs is not None:
+            if ran[-1] == int(batches[fails_at][0, 0]) and needs(swap):
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+        elif len(ran) == fails_at + 1:
+            inner(*a)
+
+    trainer._full, trainer._metrics = full, {"train": {"loss": []}}
+
+    def training_step(self, ids):
+        ran.append(int(ids[0, 0]))
+        self._metrics["train"]["loss"].append(ran[-1])
+        return type(self).training_step(self, ids)
+
+    run = ns["_retry_step_on_oom"](training_step)
+    batches = [
+        torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(i))
+        for i in range(micro_batches)
+    ]
+    torch.manual_seed(5)
+    losses = [run(trainer, ids) for ids in batches]
+    grads = {n: p.grad for n, p in model.named_parameters()}
+    return swap, trainer, ran, [int(b[0, 0]) for b in batches], losses, grads
+
+
+@pytest.mark.parametrize("fails_at", [1, 2])
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_a_later_micro_batch_runs_the_whole_accumulation_step_again(capsys, where, fails_at):
+    ns, found = _load()
+    swap, trainer, ran, ids, losses, grads = _accumulates(ns, where, fails_at, dropout = 0.5)
+    assert ran == ids[: fails_at + 1] * 2 + ids[fails_at + 1 :] and swap.calls == ["reset", 3]
+    assert trainer._metrics["train"]["loss"] == ids
+    assert "from its first micro-batch" in capsys.readouterr().out
+    assert "_unsloth_earlier_micro_batches" not in trainer.__dict__
+    _, _, ran, _, expected, reference = _accumulates(ns, where, 9, copied = 0, dropout = 0.5)
+    assert ran == ids
+    torch.testing.assert_close(losses, expected)
+    _assert_same_step((losses[-1], grads), (expected[-1], reference))
+
+
+@pytest.mark.parametrize("fails_at", [0, 1, 2])
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_graph_pool_and_copied_layers_can_both_be_in_the_way(monkeypatch, where, fails_at):
+    ns, found = _load()
+    graphs, passes = _graphs(monkeypatch, 1 << 30), []
+    graphs.training_pass_ended = lambda: passes.append(1)
+    needs = lambda swap: graphs.held[0] or swap.__dict__.get("_host_promoted")
+    swap, trainer, ran, ids, losses, grads = _accumulates(ns, where, fails_at, needs = needs)
+    assert graphs.held == [0] and swap.calls == ["reset", 3]
+    assert len(passes) == len(ran) - 2
+    _, _, _, _, expected, reference = _accumulates(ns, where, 9, copied = 0)
+    torch.testing.assert_close(losses, expected)
+    _assert_same_step((losses[-1], grads), (expected[-1], reference))
+
+
+def _two_failures(monkeypatch, body = lambda trainer, i: None):
+    import types
+
+    ns, found = _load()
+    graphs, swap = _graphs(monkeypatch, 1 << 30), _Swap()
+    model, trainer, step = _longer_batch(ns, "backward", swap)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 3)
+    ran, trainer._metrics = [], {"train": {"loss": []}}
+
+    def full(*_):
+        if graphs.held[0] or ran[-1] == 1 and swap.__dict__.get("_host_promoted"):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    def training_step(self, i, ids):
+        ran.append(i)
+        self._metrics["train"]["loss"].append(i)
+        body(self, i)
+        return type(self).training_step(self, ids)
+
+    trainer._full, run = full, ns["_retry_step_on_oom"](training_step)
+    for i in range(3):
+        run(trainer, i, torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(i)))
+    return graphs, model, trainer, ran
+
+
+def test_the_state_of_the_first_micro_batch_outlives_its_own_retry(monkeypatch):
+    _, _, trainer, ran = _two_failures(monkeypatch)
+    assert ran == [0, 0, 1, 0, 1, 2]
+    assert trainer._metrics["train"]["loss"] == [0, 1, 2]
+
+
+def test_a_second_failure_of_the_whole_step_adds_no_micro_batch_twice(monkeypatch):
+    import sys, types
+
+    pack = types.ModuleType("unsloth.models.varlen_pack")
+    pack.ADDS_TO_GRADS, pack.HELD_GRADS, pack.TOGETHER = "_adds", "_held", "_together"
+    pack.step_starts = lambda trainer: None
+
+    def restore_held_grads(trainer, marks):
+        if trainer.__dict__.pop("_held", None) is None:
+            return marks
+        return {id(p): (p.grad, p.grad._version) for p in trainer.model.parameters()}
+
+    pack.restore_held_grads = restore_held_grads
+    monkeypatch.setitem(sys.modules, "unsloth.models.varlen_pack", pack)
+    tries = []
+
+    def body(trainer, i):
+        tries.append(i)
+        if tries == [0, 0, 1, 0, 1]:
+            if trainer.__dict__["_adds"]:
+                trainer.__dict__["_held"] = True
+            sys.modules["unsloth.models._block_compile"].held[0] = 1
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    _, model, _, ran = _two_failures(monkeypatch, body)
+    assert ran == [0, 0, 1, 0, 1, 0, 1, 2]
+    other = _model()
+    for i in range(3):
+        ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(i))
+        other(input_ids = ids, labels = ids).loss.backward()
+    for (name, p), q in zip(model.named_parameters(), other.parameters()):
+        assert torch.equal(p.grad, q.grad), name
+
+
+def test_kept_layers_are_still_planned_after_the_copied_layers_left():
+    ns, found = _load()
+    swap, gib = _Swap(), 1 << 30
+    model, trainer, step = _longer_batch(ns, "forward", swap)
+    planner = ns["_AutoCheckpointSkip"](model, model.model.layers, model.model.layers[-1])
+    model._unsloth_auto_skip = planner
+    planner.sizing = dict(
+        usable = 8 * gib, optimizer = 0, margin = gib, step = gib, persistent = 0, rows = 16, batch = 2,
+        exponent = 1, eligible = 6, mixed = False, target = (2, 64), cap = None,
+    )  # fmt: skip
+    planner.layer_bytes = planner.usual = gib
+    planner.extra, planner.held = 0, [i * gib for i in range(7)]
+    planner._apply(0)
+    planner.backward_seen = True
+    model.register_forward_pre_hook(planner._resize_pre_hook, with_kwargs = True)
+    step(torch.randint(0, 128, (2, 16)))
+    assert swap.calls == ["reset", 3]
+    assert planner.sizing is not None and planner.dynamic
+
+
+def test_a_first_step_that_fails_still_waits_for_the_optimizer_state():
+    ns, found = _load()
+    swap = _Swap()
+    model, trainer, step = _longer_batch(ns, "forward", swap)
+    trainer.state.global_step = 0
+    plan = swap._unsloth_measured_promotion = {"tokens": 64, "seen": 0, "after": 2}
+    step(torch.randint(0, 128, (2, 16)))
+    assert (plan["done"], plan["after"]) == (False, 2)
+
+
+def test_steps_with_enough_memory_change_nothing(monkeypatch):
+    ns, found = _load()
+    for name in ("_copied_layers_after_oom", "_copied_layers_to_ram", "_before_oom_retry"):
+        monkeypatch.setitem(ns, name, lambda *_, name = name: pytest.fail(name))
+    before = dict(_Swap()._unsloth_measured_promotion)
+    swap, trainer, ran, ids, _, _ = _accumulates(ns, "forward", 9)
+    assert ran == ids and swap.calls == [] and swap._unsloth_measured_promotion == before
+    assert swap._host_promoted == [0, 1, 2] and swap._unsloth_host_promotion_keep == 1 << 30
+    assert "_unsloth_earlier_micro_batches" not in trainer.__dict__
+
+
+@pytest.mark.parametrize("case", ["no copies", "GRPOTrainer", "joined", "still full"])
+def test_copied_layers_stay_where_a_second_try_cannot_help(monkeypatch, case):
+    import sys, types
+
+    ns, found = _load()
+    joined = types.ModuleType("unsloth.models._merged_accumulation")
+    joined.runs_joined = lambda trainer: case == "joined"
+    monkeypatch.setitem(sys.modules, "unsloth.models._merged_accumulation", joined)
+    swap = _Swap(copied = 0 if case == "no copies" else 3)
+    name = case if case == "GRPOTrainer" else "SFTTrainer"
+    model, trainer, step = _longer_batch(ns, "forward", swap, name = name)
+    if case in ("no copies", "still full"):
+
+        def full(*_):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+        trainer._full = full
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        step(torch.randint(0, 128, (2, 16)))
+    assert trainer.steps == (2 if case == "still full" else 1)
+    assert swap.calls == (["reset", 3] if case == "still full" else [])
 
 
 @pytest.mark.parametrize("where", ["forward", "backward"])
@@ -2575,8 +3122,11 @@ def test_pipeline_driver_passes_plan_on_every_stage(monkeypatch, hooked):
     monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
     one_pass(planner, model, 2, 1)
     _fake_step(model, rows = 16)
+    one_pass(planner, model, 2, 1)  # gradient accumulation: no optimizer step yet
+    assert planner.pending and planner.kept is None
     planner.stepped = True
     one_pass(planner, model, 2, 1)
+    assert not planner.pending
     # As stage 0 above with 2 micro-batches in flight: 0.125 GiB keeps one layer.
     assert len(planner.kept) == 1 and len(votes) == 1, (planner.kept, votes)
     if hooked:
@@ -3085,4 +3635,39 @@ def test_auto_first_planned_forward_owns_its_measured_room(monkeypatch):
     longer = planner.count_for(1, 20)
     s.pop("loop_room"), s.pop("loop_slack")
     assert longer == planner.count_for(1, 20)
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_stopped_step_does_not_count_the_room_it_never_reached(monkeypatch, stopped):
+    ns, _ = _load()
+    gib, peak = 1 << 30, [0]
+    model, planner = _hybrid_planned(monkeypatch, ns, 7, 20, peak, 1)
+    peak[0] = 8 * gib
+    assert _next_forward(model, planner) == 8
+    before = _next_forward(model, planner, rows = 48)
+    peak[0] = 19 * gib // 2 if stopped else 16 * gib
+    if stopped:
+        for _ in range(2):  # both train() wrappers call it
+            ns["_forget_forward_without_backward"](model)
+        model(torch.zeros(1, 48, 4))
+        assert planner.sizing is not None and len(planner.kept) == before
+    peak[0] = 16 * gib
+    assert _next_forward(model, planner, rows = 48) == before + 1
+    monkeypatch.undo()
+
+
+def test_starting_a_run_does_not_hide_its_first_chunked_loss(monkeypatch):
+    ns, _ = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    ns["_forget_forward_without_backward"](model)
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is not None
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is None
     monkeypatch.undo()

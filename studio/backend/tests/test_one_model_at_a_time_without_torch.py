@@ -174,6 +174,7 @@ def studio(monkeypatch, tmp_path):
     ):
         monkeypatch.setattr(router, name, answer)
     monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    monkeypatch.setattr(sd_cpp_engine, "_llama_server_binary", lambda: None)
     monkeypatch.setattr(sd_cpp_backend, "find_sd_server_binary", lambda: "/x/sd-server")
     monkeypatch.setattr(sd_cpp_backend, "find_sd_cpp_binary", lambda: "/x/sd-cli")
     # Pictures with their weights on the card; test_when_they_fit_without_torch.py has the other plan.
@@ -312,7 +313,9 @@ def test_a_model_whose_weights_are_not_read_yet_still_needs_its_room(
     studio, name, first, second, missing
 ):
     studio.machine(name)
-    studio.memory(28_000 if second == "image" and name != "mac-metal" else 24_000)
+    # The video is priced at its largest listed clip (1216x704).
+    card = 30_500 if second == "image" else 26_500
+    studio.memory(24_000 if name == "mac-metal" else card)
     studio.mode("always")
     assert studio.load(first).status_code == 200
     setattr(studio.media[first], missing, False)
@@ -361,15 +364,20 @@ def test_unreadable_memory_counts_as_no_room(studio, monkeypatch, cards):
     assert studio.loaded() == {"image"}
 
 
-def test_a_file_still_to_be_downloaded_has_no_price(studio, monkeypatch):
+@pytest.mark.parametrize("offline", [True, False])
+def test_a_file_still_to_be_downloaded_is_priced_by_its_size_on_the_hub(
+    studio, monkeypatch, offline
+):
     studio.machine("windows-cuda")
     studio.memory(60_000)
     studio.mode("fit")
     monkeypatch.setattr(
         gpu_residency, "_cached_pick", lambda _repo, name: name if "z-image" in name else None
     )
+    monkeypatch.setattr("core.inference.diffusion_component_sizes.hub_disabled", lambda: offline)
+    monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *_a: 2048 * 1024 * 1024)
     assert studio.load("chat").status_code == studio.load("image").status_code == 200
-    assert studio.loaded() == {"image"}
+    assert studio.loaded() == ({"image"} if offline else {"chat", "image"})
 
 
 @pytest.mark.parametrize("name", MACHINES)

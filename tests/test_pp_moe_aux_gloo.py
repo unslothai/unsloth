@@ -53,6 +53,21 @@ VOCAB = 128
 DEEPSEEK_V3 = "trl-internal-testing/tiny-DeepseekV3ForCausalLM"
 
 
+def _record_granitemoe_router_logits():
+    """transformers 5.0 to 5.5 records none, so its own forward crashes with the router loss on. unsloth_zoo adds
+    the recorder on a GPU import; the spawned ranks import neither package."""
+    from transformers.models.granitemoe import modeling_granitemoe as modeling
+
+    recorded = getattr(modeling.GraniteMoePreTrainedModel, "_can_record_outputs", None)
+    router = getattr(modeling, "GraniteMoeTopKGating", None)
+    if isinstance(recorded, dict) and "router_logits" not in recorded and router is not None:
+        from transformers.utils.output_capturing import OutputRecorder
+        modeling.GraniteMoePreTrainedModel._can_record_outputs = {
+            **recorded,
+            "router_logits": OutputRecorder(router, index = 4),
+        }
+
+
 def build(
     aux = True,
     coef = 0.01,
@@ -130,6 +145,7 @@ def build(
             **common,
         )
     elif family == "granitemoe":
+        _record_granitemoe_router_logits()
         config = transformers.GraniteMoeConfig(num_local_experts = 8, num_experts_per_tok = 2, **common)
     elif family == "jamba":
         config = transformers.JambaConfig(num_experts = 8, num_experts_per_tok = 2, **common)

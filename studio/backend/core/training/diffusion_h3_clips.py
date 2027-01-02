@@ -344,15 +344,27 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     chunks = []
     have = 0
     from core.inference.audio_inputs import default_audio_stream
-    from utils.media_tracks import UnreadableTrack
+    from utils.media_tracks import CLOCK_SLACK_SECONDS, PictureClock, UnreadableTrack
 
     with open_clip(av, path) as container:
         try:
             track = default_audio_stream(container)
         except UnreadableTrack as exc:
             raise UnreadableTrack(f"{Path(path).name}: {exc}") from exc
+        clock = PictureClock(container)
+        early = None
         # Decoding past the training window can fail on unused damage.
         for frame in container.decode(track):
+            missing = clock.missing(frame, have / H3_AUDIO_SAMPLING_RATE)
+            if early is None:
+                early = 0
+                if clock.picture is not None and clock.picture - clock.start > CLOCK_SLACK_SECONDS:
+                    early = round((clock.picture - clock.start) * H3_AUDIO_SAMPLING_RATE)
+                    target_samples += early
+            if missing:
+                gap = min(round(missing * H3_AUDIO_SAMPLING_RATE), target_samples - have)
+                chunks.append(np.zeros((gap, H3_AUDIO_CHANNELS), dtype = "float32"))
+                have += gap
             for resampled in resampler.resample(frame):
                 block = resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS)
                 chunks.append(block)
@@ -365,7 +377,8 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
                 chunks.append(resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS))
     if not chunks:
         raise ValueError(f"{Path(path).name} decoded to no audio samples.")
-    samples = np.concatenate(chunks, axis = 0).astype("float32")[:target_samples]
+    samples = np.concatenate(chunks, axis = 0).astype("float32")[early:target_samples]
+    target_samples -= early
     if samples.shape[0] < target_samples:
         missing = target_samples - samples.shape[0]
         if missing > _MAX_AUDIO_PAD_FRACTION * target_samples:

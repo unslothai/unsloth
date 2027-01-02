@@ -28,6 +28,7 @@ export interface ImageGenerationPresetParams {
   guidance: number;
   batchSize: number;
   runs: number;
+  negativeCleared?: true | null;
 }
 
 export interface VideoGenerationPresetParams {

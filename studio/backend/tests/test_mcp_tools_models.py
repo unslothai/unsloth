@@ -145,6 +145,7 @@ def test_entries_carry_only_the_allowlisted_fields(monkeypatch):
         "low_vram": None,
         "fits_now": None,
         "source": None,
+        "video_limits": None,
         "audio_workflows": None,
     }
     assert models["unsloth/orpheus-3b"]["audio_workflows"] == ["speak", "clone"]
@@ -242,6 +243,25 @@ def test_catalog_lists_media_rows_then_audio_rows_one_to_one(monkeypatch):
     assert {m["source"] for m in models} == {"catalog"}
     assert models[2]["display_name"] == "TI2V" and models[2]["size_bytes"] == 24200000000
     assert sorted(paths) == sorted([MEDIA_ROUTE, AUDIO_ROUTE, HARDWARE_ROUTE])
+
+
+def test_catalog_says_which_sizes_and_lengths_a_video_model_takes(monkeypatch):
+    from core.inference import media_catalog
+
+    # A test runner without Diffusers would list no video model at all.
+    monkeypatch.setattr(media_catalog, "family_selectable", lambda _fam: True)
+    payload = media_catalog.media_catalog_payload()
+    rows = [row.model_dump() for row in payload.models if row.kind == "video"]
+    routes = {**PAYLOADS, ("GET", MEDIA_ROUTE): {"models": rows}}
+    models, _paths = _catalog(monkeypatch, {"kind": "video"}, routes = routes)
+    limits = {m["id"]: m["video_limits"] for m in models}
+    assert limits["unsloth/LTX-2.3-GGUF"] == {
+        "size_presets": ["768x512", "1216x704", "704x1216", "512x768"],
+        "frame_counts": "8 * k + 1, from 1",
+        "fps": "24",
+    }
+    assert limits["unsloth/MiniMax-H3-GGUF"]["frame_counts"].startswith("17 * k + 5, from ")
+    assert None not in limits.values()
 
 
 # A 24 GiB card holds 25.77 decimal GB; one load lands on one GPU, so two cards never add up.

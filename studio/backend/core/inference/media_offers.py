@@ -33,6 +33,15 @@ _SAME_DENOISER = {"flux.1-kontext": "flux.1", "qwen-image-layered": "qwen-image"
 _HOSTED_GB = {"qwen-image": 34.1, "flux.1": 15.2, "minimax-h3-image": 20.3}
 # 16-bit GB of the modulation layers that diffusion_adaln_precompute runs once per picture: no step reads them.
 _ONCE_PER_PICTURE_GB = {"qwen-image": 13.6, "flux.1": 6.5}
+# Our GGUF repositories that no list of models shows.
+_UNLISTED_GGUFS = (
+    "unsloth/FLUX.2-dev-GGUF",
+    "unsloth/FLUX.2-klein-base-9B-GGUF",
+    "unsloth/FLUX.2-klein-base-4B-GGUF",
+    "unsloth/Qwen-Image-Edit-GGUF",
+    "unsloth/Qwen-Image-Edit-2509-GGUF",
+    "unsloth/LTX-2-GGUF",
+)
 # Their 16-bit pipelines cannot be placed without a card.
 _FULL_NEEDS_A_CARD = frozenset({"minimax-h3", "minimax-h3-image"})
 
@@ -69,18 +78,29 @@ def _models() -> tuple[_Model, ...]:
         names = tuple(dict.fromkeys(x.lower() for x in (base, *ids, gguf) if x))
         found[base.lower()] = _Model(family, video, base, gguf, names)
 
-    ggufs = {_leaf(repo): repo for repo in _IMAGE_GGUFS}
+    unlisted = {_leaf(repo): repo for repo in _UNLISTED_GGUFS}
+    ggufs = unlisted | {_leaf(repo): repo for repo in _IMAGE_GGUFS}
     for vendor, mirror in images._MIRROR_PAIRS:
         add(images.detect_family(vendor), False, vendor, ggufs, mirror)
     for fam in images._FAMILIES:
         if images.family_selectable(fam):
             add(fam, False, fam.base_repo, ggufs)
-    ggufs = {_leaf(fam.gguf_repo): fam.gguf_repo for fam in videos._FAMILIES if fam.gguf_repo}
+    ggufs = unlisted | {_leaf(f.gguf_repo): f.gguf_repo for f in videos._FAMILIES if f.gguf_repo}
     for vendor, mirror in images._VIDEO_MIRROR_PAIRS:
         add(videos.detect_video_family(vendor), True, vendor, ggufs, mirror)
     for fam in videos._FAMILIES:
         add(fam, True, fam.base_repo, ggufs)
     return tuple(found.values())
+
+
+def offered_ggufs(video: bool) -> tuple[str, ...]:
+    """Every GGUF repository that a model is offered with, also where the installed diffusers lacks its pipeline."""
+    from . import video_families as videos
+    from .media_catalog import _IMAGE_GGUFS
+
+    listed = [f.gguf_repo for f in videos._FAMILIES if f.gguf_repo] if video else _IMAGE_GGUFS
+    offered = [m.gguf for m in _models() if m.gguf and m.video is video]
+    return tuple(dict.fromkeys([*offered, *listed]))
 
 
 def _hosted(model: _Model, scheme: str) -> bool:
@@ -164,6 +184,14 @@ def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
     return FAST_FP8 if hosted else CONVERTED
 
 
+def _ltx25_request(model: _Model) -> dict:
+    """Our INT8 text encoder by name: left to Auto, the load's checks ask the Hub for it."""
+    from .video_ltx25 import ltx25_te_quant_scheme
+
+    encoder = ltx25_te_quant_scheme(None)
+    return {"text_encoder_quant": encoder and str(encoder), "base": model.base}
+
+
 def _auto_build(model: _Model, target: Any) -> Optional[str]:
     """FAST_FP8 if Auto fetches an 8-bit file, CONVERTED if it converts the 16-bit one, None if it runs 16 bits."""
     from . import diffusion_transformer_quant as tq
@@ -187,21 +215,42 @@ def _auto_build(model: _Model, target: Any) -> Optional[str]:
         build = _video_auto_build if model.video else _image_auto_build
         return build(model, target, scheme)
     if model.video:
-        from .video import _video_fp16_card_hosted_int8
-        return FAST_FP8 if _video_fp16_card_hosted_int8(model.family, target) else None
-    if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
-        return FAST_FP8 if _hosted(model, "int8") else CONVERTED
+        from . import video
+
+        fam = model.family
+        stored = video._ltx25_lowram_target(fam, target, kind = "pipeline", **_ltx25_request(model))
+        if stored is not target:
+            fast = video._ltx25_lowram_hosted_dit(
+                fam, stored, transformer_quant = None, base = model.base
+            )
+        else:
+            fast = video._video_fp16_card_hosted_int8(fam, target)
+        return FAST_FP8 if fast else None
     from . import diffusion_fp16_hosted_int8 as hosted
 
+    if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
+        fast = (
+            _hosted(model, "int8")
+            and hosted._official_hub_base(model.family, model.base)
+            and hosted.fp16_card_hosted_int8_reason(model.family, "int8", target) is not None
+        )
+        return FAST_FP8 if fast else CONVERTED
     if name not in hosted.FP16_CARD_HOSTED_INT8_AUTO_FAMILIES:
         return None
-    reason = hosted.small_host_hosted_int8_reason(model.family, target, base = model.base)
+    reason = hosted.small_host_hosted_int8_reason(
+        model.family, target, base = model.base, whole_pc = True
+    )
     return FAST_FP8 if reason is not None else None
 
 
 def _native_gguf(model: _Model) -> bool:
     if model.video:
+        from .video_families import ltx_pick_version
         from .video_sd_cpp import native_family_names
+
+        # As refuse_without_torch: the native engine reads LTX-2.3 and LTX-2.5, not LTX-2.
+        if (ltx_pick_version(model.base) or ("",))[0] == "2.0":
+            return False
         return model.family.name in (*native_family_names(), "minimax-h3")
     from .diffusion_families import family_sd_cpp_supported
     return family_sd_cpp_supported(model.family)
@@ -216,11 +265,48 @@ def _full_refused_on_cpu(model: _Model) -> bool:
     return (model.gguf or "").lower() in CPU_GGUF_ONLY_VIDEO_REPOS
 
 
+def _full_is_refused(model: _Model, target: Any) -> bool:
+    """As the loads do: the device can run it, and it comes from us or from a repository that a family names."""
+    from .diffusion_families import pipeline_device_refused
+
+    if pipeline_device_refused(model.family, getattr(target, "device", None)):
+        return True
+    if model.video:
+        from .video import _is_trusted_video_repo
+        return not _is_trusted_video_repo(model.base)
+    from .diffusion import _is_trusted_diffusion_repo
+
+    return not _is_trusted_diffusion_repo(model.base)
+
+
+def _full_is_one_file(model: _Model) -> bool:
+    from .video_families import ltx_pick_version
+    from .video_ltx25 import is_ltx25_single_file_base
+
+    if is_ltx25_single_file_base(model.base):
+        return True
+    return (ltx_pick_version(model.base) or ("",))[0] == "2.3"
+
+
 def _full_cannot_load(model: _Model, target: Any) -> bool:
     if not model.video:
         return False
-    from .video import h3_fp16_host_shortfall
-    return h3_fp16_host_shortfall(model.family, target, model_kind = "pipeline") is not None
+    from .video import h3_fp16_host_shortfall, ltx25_fp16_host_shortfall
+    from .video_fp16_host import fp16_video_host_shortfall
+
+    fam = model.family
+    return bool(
+        h3_fp16_host_shortfall(fam, target, model_kind = "pipeline")
+        or ltx25_fp16_host_shortfall(fam, target, model_kind = "pipeline", **_ltx25_request(model))
+        # "none": the weights alone decide; Auto would look the encoder up on the Hub.
+        or fp16_video_host_shortfall(
+            fam,
+            target,
+            model_kind = "single_file" if _full_is_one_file(model) else "pipeline",
+            base = model.base,
+            text_encoder_quant = "none",
+        )
+    )
 
 
 def _on_a_vulkan_card(model: _Model) -> bool:
@@ -254,7 +340,10 @@ def _first_denoiser_mib(model: _Model, target: Any, auto: Optional[str]) -> Opti
     parts = fam.bf16_components_gb if model.video else family_bf16_components_gb(fam, model.base)
     if not parts:
         return None
-    if auto is None:
+    import torch
+
+    # LTX-2.5 on a card without bf16 takes about 40 GB of RAM for its 24 GB file: the 16-bit size stays the bar.
+    if auto is None or (model.video and target.dtype is torch.float16):
         return parts[0] * _MIB_PER_GB
     if model.video:
         from .video_families import video_family_prequant_resident_gb
@@ -373,18 +462,131 @@ def _disk_mib_per_step(
     return streamed if streamed > total - _RAM_IN_USE_MIB - held - locked else 0
 
 
+def _h3_renders(target: Any) -> bool:
+    """The load accepts smaller cards, on which every usual clip is then refused."""
+    from .video_minimax_h3 import h3_card_renders_default_clip
+
+    card = _empty_card(target)
+    if card.is_unified or not card.total_mib:
+        return True
+    return h3_card_renders_default_clip(
+        card.total_mib / 1024, card.free_mib / _MIB_PER_GB, rocm = target.backend == "rocm"
+    )
+
+
+def _windows_refuses(
+    model: _Model,
+    target: Any,
+    auto: Optional[str],
+    *,
+    gguf: bool = False,
+) -> bool:
+    from . import diffusion_windows_room as windows_room
+
+    if not windows_room.asked_about("pipeline", {"repo_id": model.base}):
+        return False
+    card = _empty_card(target)
+    if card.backend != "cuda" or card.memory_kind != "discrete_vram" or not card.total_mib:
+        return False
+    build = "gguf" if gguf else _image_build(model, target, auto)
+    return windows_room.answer(model.base, build, card.total_mib)[0] is not None
+
+
+def _image_build(model: _Model, target: Any, auto: Optional[str]) -> Optional[str]:
+    from . import diffusion_transformer_quant as tq
+    if auto and tq.dense_quant_host_capable(target):
+        return next(iter(tq.auto_scheme_candidates_cached(target, model.family.name)), None)
+    return "int8" if auto == FAST_FP8 else None
+
+
+def _small_host_image_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    import torch
+
+    from . import diffusion_memory as memory
+    from . import diffusion_small_host as small_host
+    from .diffusion_auto_policy import family_bf16_components_gb
+    from .diffusion_fp16_guard import fp16_promotes_to_fp32
+    from utils.host_memory import ram_for_a_load_mib
+
+    fam = model.family
+    if auto == FAST_FP8 or getattr(fam, "denoiser_attr", "transformer") != "transformer":
+        return False
+    if not small_host.download_first_enabled():
+        return False
+    dtype = getattr(target, "dtype", None)
+    if dtype is torch.float16 and fp16_promotes_to_fp32(fam):
+        dtype = torch.float32
+    if small_host.small_host_ineligible(dtype, device = getattr(target, "backend", "")) is not None:
+        return False
+    parts = family_bf16_components_gb(fam, model.base)
+    total = small_host._capped(memory._host_ram_capacity_mib(), small_host._host_ram_limit_mib())
+    if not parts or not total:
+        return False
+    denoiser = small_host.StoredComponent("transformer", int(parts[0] * _MIB_PER_GB), "bfloat16")
+    return (
+        small_host.decide_small_host(
+            {"transformer": denoiser},
+            dtype,
+            device = target.backend,
+            host_total_mib = total,
+            host_available_mib = ram_for_a_load_mib(total),
+            spill_free_mib = small_host.spill_capacity_mib(),
+        ).refuse
+        is not None
+    )
+
+
+def _radeon_cannot_load(model: _Model, target: Any, *, gguf: bool) -> bool:
+    from . import diffusion_memory as memory
+    from . import diffusion_rocm_host_ram as rocm_ram
+    from . import diffusion_small_host as small_host
+    from utils.host_memory import ram_for_a_load_mib
+
+    total = small_host._capped(memory._host_ram_capacity_mib(), small_host._host_ram_limit_mib())
+    room = ram_for_a_load_mib(total)
+    refusal = rocm_ram.table_refusal(
+        model.family, model.base, target, gguf = gguf, total_mib = total, room_mib = room
+    )
+    return refusal is not None
+
+
+def _only_the_gguf_loads(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    """By the refusals of a load that do not change with the programs that run now."""
+    if model.video:
+        return False
+    if getattr(target, "backend", None) == "rocm":
+        return _radeon_cannot_load(model, target, gguf = False) and not _radeon_cannot_load(
+            model, target, gguf = True
+        )
+    refused = _windows_refuses(model, target, auto) or _small_host_image_cannot_load(
+        model, target, auto
+    )
+    return refused and not _windows_refuses(model, target, auto, gguf = True)
+
+
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    """The first offer cannot be loaded, or is read from the disk in every step and the GGUF hardly or not."""
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)
-    if not model.gguf or getattr(target, "backend", None) != "cuda":
+    if not model.gguf:
         return False
+    if name == "minimax-h3-image":
+        from .diffusion_minimax_h3_image import ram_refusal
+        if ram_refusal(target) is not None:
+            return True
     if name == "minimax-h3":
-        from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
-        return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
+        from .video import _h3_host_shortfall
+        if _h3_host_shortfall(model.family, target, whole_pc = True) is not None:
+            return True
+        return auto == FAST_FP8 and not _h3_renders(target)
+    if getattr(target, "backend", None) != "cuda":
+        return getattr(target, "backend", None) == "rocm" and _only_the_gguf_loads(
+            model, target, auto
+        )
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
+    if _only_the_gguf_loads(model, target, auto):
+        return True
     first = _first_denoiser_mib(model, target, auto)
     if not first:
         return False
@@ -447,6 +649,9 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
                 auto = _auto_build(model, target) if on_a_card else None
                 short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
                 offers = _order(model, target, auto, short_of_ram)
+                refused = on_a_card and GGUF not in offers and _full_cannot_load(model, target)
+                if FULL in offers and _full_is_refused(model, target):
+                    offers, auto = [kind for kind in offers if kind == GGUF], None
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
         # Without the RAM for the converted weights an image load keeps 16 bits.
@@ -456,12 +661,13 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
             offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
         )
         row = rows.setdefault(
-            (*offers, needs_card, in_8_bits, weigh_engines),
+            (*offers, needs_card, in_8_bits, weigh_engines, refused),
             {
                 "offers": offers,
                 "needs_card": needs_card,
                 "full_in_8_bits": in_8_bits,
                 "weigh_engines": weigh_engines,
+                "refused": refused,
                 "models": [],
             },
         )

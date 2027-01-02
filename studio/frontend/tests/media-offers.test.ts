@@ -278,6 +278,26 @@ test("a start card keeps the FP8 repository of a model whose offers do not name 
   assert.equal(choice?.id, "nvidia/Cosmos3-Nano-FP8");
 });
 
+test("no start card suggests a video model that the load refuses for RAM", () => {
+  const entry = {
+    model: "nvidia/Cosmos3-Edge",
+    scope: "video",
+    files: [
+      { repoId: "nvidia/Cosmos3-Edge-FP8", downloadBytes: 6e9 },
+      { repoId: "nvidia/Cosmos3-Edge", downloadBytes: 9e9 },
+    ],
+  };
+  const choice = (refused: boolean) =>
+    chooseStarter(entry as never, { image: IMAGE_CATALOG, video: VIDEO_CATALOG, starters: [], settings: [] } as never, {
+      ...host("accelerated", { ...row(["full"], ["nvidia/cosmos3-edge"]), refused }),
+      budgetKnown: true,
+      isMac: false,
+      budget: { gpuGb: 15, systemRamGb: 12.7, denseQuantSchemes: [] },
+    })?.id;
+  assert.equal(choice(false), "nvidia/Cosmos3-Edge");
+  assert.equal(choice(true), undefined);
+});
+
 test("the last answer for the same PC stands in until Studio has measured it again", () => {
   const store = new Map<string, string>();
   (globalThis as { localStorage?: unknown }).localStorage = {
@@ -299,6 +319,22 @@ test("an open list keeps its order and names", () => {
   assert.match(readSrc("features/model-picker/components/model-selector/pickers.tsx"), /useMediaHost\(mediaCard, open\)/);
   for (const page of ["images/images-page.tsx", "video/video-page.tsx"])
     assert.match(readSrc(`features/${page}`), /useMediaHost\(mediaCard, selectorOpen\)/);
+});
+
+test("our GGUF that no list shows is a build of its model, on its Hub page and on the Create pages", () => {
+  const on = host(
+    "dense-quant",
+    row(["full", "gguf"], ["lightricks/ltx-2", "unsloth/ltx-2-fp8", "unsloth/ltx-2-gguf"]),
+    row(["gguf"], ["qwen/qwen-image-edit", "unsloth/qwen-image-edit-gguf"]),
+  );
+  const builds = (pick: Parameters<typeof offersOfPick>[0], catalog = VIDEO_CATALOG) =>
+    offersOfPick(pick, catalog, on)?.offers.map((o) => [o.kind, o.repoId, o.loadKind]);
+  const ltx = [["full", "Lightricks/LTX-2", "pipeline"], ["gguf", "unsloth/LTX-2-GGUF", "gguf"]];
+  for (const pick of [{ repoId: "Lightricks/LTX-2" }, { repoId: "unsloth/LTX-2-FP8" }, { repoId: "Lightricks/LTX-2", kind: "pipeline" }])
+    assert.deepEqual(builds(pick), ltx);
+  assert.deepEqual(builds({ repoId: "Qwen/Qwen-Image-Edit" }, IMAGE_CATALOG), [["gguf", "unsloth/Qwen-Image-Edit-GGUF", "gguf"]]);
+  const old = host("dense-quant", row(["full"], ["lightricks/ltx-2"]));
+  assert.deepEqual(downloadOffersFor("Lightricks/LTX-2", VIDEO_CATALOG, old).map((o) => o.kind), ["full"]);
 });
 
 test("a model without a build for this PC stays listed as the host decides", () => {

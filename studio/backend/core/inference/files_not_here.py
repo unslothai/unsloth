@@ -72,6 +72,17 @@ def _weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> 
     )
 
 
+def only_config_here(repo: Optional[str], component: str) -> bool:
+    """Every copy of the model on this computer has the component's config and none has its weights."""
+    from .diffusion import _transformer_folder_complete
+
+    folders = [copy / component for copy in _copies((repo,))]
+    folders = [folder for folder in folders if (folder / "config.json").is_file()]
+    return bool(folders) and not any(
+        _has_weights(folder, _transformer_folder_complete) for folder in folders
+    )
+
+
 def _copies(repos: Iterable[Optional[str]]) -> list[Path]:
     from .diffusion import DiffusionBackend
 

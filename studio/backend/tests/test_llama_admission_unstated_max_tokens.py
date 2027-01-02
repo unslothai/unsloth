@@ -2,9 +2,17 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import json
+import sys
 from types import SimpleNamespace
 
+import pytest
+
+import routes.inference as inference
 from core.inference.llama_admission import LlamaAdmissionConfig, LlamaAdmissionQueue
+from core.inference.llama_cpp import LlamaCppBackend
+from core.inference.llama_server_preempt import full_cache_replays
+from core.inference.mcp_images import SENTINEL
 from routes.inference import (
     _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS,
     _openai_llama_admission_output_allowance,
@@ -306,15 +314,18 @@ class TestAClientDefaultCapDoesNotHoldTheOtherSlots:
             )
             assert self._cost(256, prompt) == prompt + 256
 
-    def test_a_tool_loop_opens_and_re_costs_at_the_same_charge(self):
+    @pytest.mark.parametrize("replays", [True, False])
+    def test_a_tool_loop_opens_and_re_costs_at_the_same_charge(self, replays):
         payload = _chat(max_tokens = 100000)
         backend = SimpleNamespace(
-            context_length = self.BUDGET, effective_parallel_slots = self.CAPACITY
+            context_length = self.BUDGET,
+            effective_parallel_slots = self.CAPACITY,
+            full_cache_replay_active = replays,
         )
 
         async def scenario():
             queue = LlamaAdmissionQueue("issue-28668")
-            opened = self._cost(100000, 100, tool_loop = True)
+            opened = self._cost(100000, 100, tool_loop = True, server_replays = replays)
             _openai_llama_admission_recost(
                 self._reserve(queue, opened),
                 payload.messages,
@@ -325,4 +336,217 @@ class TestAClientDefaultCapDoesNotHoldTheOtherSlots:
             )
             return opened, queue.snapshot().committed
 
-        assert asyncio.run(scenario()) == (self.SHARE, self.SHARE)
+        opened, committed = asyncio.run(scenario())
+        if replays:
+            assert (opened, committed) == (self.SHARE, self.SHARE)
+        else:
+            assert opened > 100000 and committed > 100000
+
+
+class TestWhereAFullCacheEndsARequest:
+    PROMPT, CAP, SHARE = 4228, 6200, 5632
+    PNG = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+
+    def _cost(
+        self,
+        messages = None,
+        *,
+        replays = True,
+        parks = False,
+        cap = CAP,
+        **fields,
+    ):
+        return _openai_llama_admission_tokens(
+            _chat(max_tokens = cap, **fields),
+            messages_override = messages,
+            budget = 2 * self.SHARE,
+            capacity = 2,
+            counted_prompt_tokens = self.PROMPT,
+            server_replays = replays,
+            server_parks = parks,
+        )
+
+    def test_plain_text_is_still_held_at_the_share(self):
+        assert self._cost() == self.SHARE
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            {"role": "user", "content": [{"type": "text", "text": "hi"}, PNG]},
+            {"role": "user", "content": [{"type": "image", "source": {"data": "AA=="}}]},
+            {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "AA=="}}]},
+            {"role": "user", "content": [{"type": "video_url", "video_url": {"url": "x"}}]},
+            {"role": "tool", "content": [PNG]},
+            {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "image"}]}]},
+        ],
+    )
+    def test_media_anywhere_in_the_chat_is_charged_in_full(self, message):
+        older = [
+            message,
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "go on"},
+        ]
+        assert self._cost(older) == self.PROMPT + self.CAP
+
+    def test_a_picture_a_tool_returned_counts(self):
+        content = f"done\n{SENTINEL}" + json.dumps(
+            [{"data": "iVBORw0KGgo=", "mimeType": "image/png"}]
+        )
+        assert self._cost([{"role": "tool", "content": content}]) == self.PROMPT + self.CAP
+        assert self._cost([{"role": "tool", "content": "done"}]) == self.SHARE
+
+    def test_a_tool_picture_is_not_parsed_on_the_event_loop(self, monkeypatch):
+        def parsed(_content):
+            raise AssertionError("parsed")
+
+        monkeypatch.setattr(inference, "split_mcp_images", parsed)
+        content = f"done\n{SENTINEL}" + json.dumps([{"data": "AA==", "mimeType": "image/png"}])
+        assert self._cost([{"role": "tool", "content": content}]) == self.PROMPT + self.CAP
+
+    @pytest.mark.parametrize(
+        "fields", [{"image_base64": "AA=="}, {"audio_base64": "AA=="}, {"n": 2}]
+    )
+    def test_request_fields_count(self, fields):
+        assert self._cost(**fields) == self.PROMPT + self.CAP
+
+    def test_a_server_without_the_replay_is_charged_in_full(self):
+        assert self._cost(replays = False) == self.PROMPT + self.CAP
+
+    def test_a_cap_that_fits_and_a_parking_server_are_unchanged(self):
+        picture = [{"role": "user", "content": [self.PNG]}]
+        assert self._cost(picture, cap = 800) == self.PROMPT + 800
+        assert self._cost(picture, parks = True) is None
+
+    def test_the_switch_restores_the_share(self, monkeypatch):
+        monkeypatch.setattr(inference, "_ADMISSION_REPLAY_GUARD", False)
+        assert self._cost([{"role": "user", "content": [self.PNG]}]) == self.SHARE
+
+    def test_an_unknown_server_counts_as_one_without_it(self):
+        replays = inference._openai_llama_admission_server_replays
+        assert replays(SimpleNamespace(full_cache_replay_active = True)) is True
+        assert replays(SimpleNamespace(full_cache_replay_active = False)) is False
+        assert replays(SimpleNamespace()) is False
+
+
+class TestWhetherTheServerReplays:
+    ARGS = ["llama-server", "--parallel", "2", "--kv-unified", "--no-context-shift"]
+
+    @pytest.mark.parametrize(
+        "extra, env, replays",
+        [
+            ([], {}, True),
+            (["--no-kv-unified-preempt"], {}, False),
+            (["--no_kv_unified_preempt"], {}, False),
+            (["--context-shift"], {}, False),
+            (["--context-shift", "--kv-unified-preempt"], {}, True),
+            (["--no-kv-unified-preempt", "--preempt-ram", "4096"], {}, True),
+            (["--preempt-ram", "0"], {}, True),
+            ([], {"LLAMA_ARG_KV_UNIFIED_PREEMPT": "0"}, False),
+            (["--kv-unified-preempt"], {"LLAMA_ARG_KV_UNIFIED_PREEMPT": "0"}, True),
+            (
+                [],
+                {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": "", "LLAMA_ARG_KV_UNIFIED_PREEMPT": "1"},
+                False,
+            ),
+            (["--kv-unified-preempt"], {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": ""}, True),
+            ([], {"LLAMA_ARG_CONTEXT_SHIFT": "1"}, True),
+        ],
+    )
+    def test_the_last_word_on_the_command_line_wins(self, extra, env, replays):
+        assert full_cache_replays(self.ARGS + extra, supported = True, env = env) is replays
+
+    def test_a_build_without_the_flag_ends_a_request(self):
+        assert full_cache_replays(self.ARGS, supported = False, env = {}) is False
+        assert (
+            full_cache_replays(self.ARGS, supported = False, env = {"LLAMA_ARG_PREEMPT_RAM": "4096"})
+            is False
+        )
+
+    def test_slots_with_cells_of_their_own_cannot_fill_each_other(self):
+        args = ["llama-server", "--parallel", "2", "--no-kv-unified"]
+        assert full_cache_replays(args, supported = False, env = {}) is True
+        assert full_cache_replays(args[:3], supported = True, env = {}) is False
+
+    @pytest.mark.skipif(sys.platform == "win32", reason = "shell script stands in for llama-server")
+    @pytest.mark.parametrize("known", [True, False])
+    def test_the_flag_is_read_from_the_help_text(self, tmp_path, monkeypatch, known):
+        monkeypatch.setattr(LlamaCppBackend, "_capability_cache", {})
+        binary = tmp_path / "llama-server"
+        line = (
+            "--kv-unified-preempt, --no-kv-unified-preempt   pause the newest request"
+            if known
+            else ""
+        )
+        binary.write_text(
+            f"#!/bin/sh\ncat <<'EOF'\n-kvu,  --kv-unified   shared cache\n{line}\nEOF\n"
+        )
+        binary.chmod(0o755)
+        caps = LlamaCppBackend.probe_server_capabilities(str(binary))
+        assert caps["supports_kv_unified"] is True
+        assert caps["supports_kv_unified_preempt"] is known
+
+
+class TestAPictureThatAToolReturnsLater:
+    PROMPT, CAP, SHARE = 5, 6200, 5632
+
+    def _charges(
+        self,
+        monkeypatch,
+        name,
+        *,
+        clears = False,
+        vision = True,
+    ):
+        backend = SimpleNamespace(
+            context_length = 2 * self.SHARE,
+            effective_parallel_slots = 2,
+            is_vision = vision,
+            idle_slot_clearing_active = clears,
+            full_cache_replay_active = True,
+        )
+        payload = _chat(max_tokens = self.CAP)
+        tools = [{"type": "function", "function": {"name": name}}]
+
+        async def scenario():
+            queue = LlamaAdmissionQueue("tool-picture")
+            monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _key: queue)
+            monkeypatch.setattr(
+                inference, "_count_gguf_admission_prompt", lambda *_a, **_k: self.PROMPT
+            )
+            reservation, _ = inference._openai_llama_admission_reserve(
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                tool_loop = True,
+                injected_tools = tools,
+                counted_prompt_tokens = self.PROMPT,
+            )
+            opened = queue.snapshot().committed
+            _openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                output_tokens = self.CAP,
+                injected_tools = tools,
+                count_prepared_prompt = True,
+            )
+            return opened, queue.snapshot().committed
+
+        return asyncio.run(scenario())
+
+    @pytest.mark.parametrize("name", ["view_image", "mcp__files__read_media_file"])
+    def test_the_room_is_taken_at_the_start(self, monkeypatch, name):
+        assert self._charges(monkeypatch, name) == (self.PROMPT + self.CAP,) * 2
+
+    @pytest.mark.parametrize(
+        "name, options",
+        [
+            ("view_image", {"clears": True}),
+            ("view_image", {"vision": False}),
+            ("web_search", {}),
+        ],
+    )
+    def test_the_share_stays_where_no_picture_can_strand_the_chat(self, monkeypatch, name, options):
+        assert self._charges(monkeypatch, name, **options) == (self.SHARE,) * 2

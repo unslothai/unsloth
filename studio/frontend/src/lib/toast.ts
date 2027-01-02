@@ -33,7 +33,7 @@ const error: typeof sonner.error = (message, options) =>
   sonner.error(
     message,
     !options?.action && [message, options?.description].some(saysPyTorchIsMissing)
-      ? { ...options, action: upgradeAction() }
+      ? { ...options, action: upgradeAction(undefined, false) }
       : options,
   );
 

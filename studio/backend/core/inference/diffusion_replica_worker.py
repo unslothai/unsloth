@@ -69,10 +69,12 @@ def main() -> int:
     load_account = message[2] if len(message) > 2 else None
     try:
         from utils.account_context import AccountContext, bind_account, reset_account
+        from utils.hf_cache_settings import media_hub_cache
 
         load_token = bind_account(AccountContext(**load_account)) if load_account else None
         try:
-            backend.begin_load(**message[1])
+            with media_hub_cache(message[3] if len(message) > 3 else None):
+                backend.begin_load(**message[1])
         finally:
             if load_token is not None:
                 reset_account(load_token)

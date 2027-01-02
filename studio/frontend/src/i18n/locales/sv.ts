@@ -83,6 +83,11 @@ export const sv = {
     lensShrink: "Förminska",
   },
 
+  savedFile: {
+    copy: "En kopia sparades i {folder}",
+    named: "{name} sparades i {folder}",
+    many: "{count} filer sparades i {folder}",
+  },
   linkMenu: {
     openInBrowser: "Öppna i Unsloth-webbläsaren",
     openExternal: "Öppna i extern webbläsare",
@@ -489,9 +494,15 @@ export const sv = {
     switchToNewTabsSetting: "Växla till nya flikar direkt",
     switchToNewTabsSettingDescription: "När du öppnar en länk i en ny flik med ⌘ eller Ctrl visas den i stället för att öppnas i bakgrunden.",
     switchToNewTabsNative: "Sidor i skrivbordsappen öppnar alltid nya flikar i förgrunden.",
-    blockAdsSetting: "Blockera annonser",
+    blockAdsSetting: "Blockera annonser och spårare",
     blockAdsSettingDescription:
-      "Sidor hoppar över kända annons-, popup- och omdirigeringsservrar (EasyList). Stäng av om en webbplats inte fungerar.",
+      "Sidor i den inbyggda webbläsaren hoppar över kända annons-, spårnings- och popup-servrar. Stäng av om en webbplats inte fungerar.",
+    blockHarmfulSetting: "Blockera skadliga webbplatser",
+    blockHarmfulSettingDescription:
+      "Sidor i den inbyggda webbläsaren kan inte nå servrar som är kända för skadlig kod eller falska inloggningssidor.",
+    blockHarmfulOffTitle: "Stänga av blockering av skadliga webbplatser?",
+    blockHarmfulOffDescription:
+      "Sidor i den inbyggda webbläsaren kan då läsas in från servrar som är kända för skadlig kod eller falska inloggningssidor.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Hur stora sidor visas när de öppnas. När du återställer en sidas zoom går den tillbaka till detta.",
     newTabPageTitle: "Ny flik-sida",
@@ -1202,6 +1213,13 @@ export const sv = {
       "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
     reloadDescription:
       "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
+    pictureTitle: "Bilder är långsamma just nu",
+    pictureDescription:
+      "Ett annat program använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Stäng det så går nästa bild snabbt igen.",
+    pictureOwnDescription:
+      "En annan Unsloth-modell använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Ta bort den ur minnet så går nästa bild snabbt igen.",
+    pictureNoRoomDescription:
+      "Den del av modellen som läser bilder får inte plats på grafikkortet bredvid modellen: {mib} MiB saknas. Processorn läser dem i stället.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -1362,6 +1380,7 @@ export const sv = {
     cancel: "Avbryt",
     close: "Stäng",
     delete: "Ta bort",
+    remove: "Ta bort",
     discard: "Kassera",
     done: "Klar",
     error: "Fel",
@@ -2634,6 +2653,7 @@ export const sv = {
     },
     sandbox: {
       title: "Säkerhet",
+      turnOff: "Stäng av",
       description:
         "Om verktygsanrop för Python och Terminal körs i en OS-sandlåda på den här datorn.",
       docs: "Dokumentation",
@@ -2741,6 +2761,23 @@ export const sv = {
       trustedFoldersAdd: "Lägg till mapp",
       trustedFoldersChooseTitle: "Välj en betrodd mapp",
       trustedFoldersInvalidPathError: "Mappar vars sökväg innehåller radbrytningar eller inledande eller avslutande mellanslag kan inte läggas till.",
+      modelChecks: {
+        title: "Modellkontroller",
+        gguf: {
+          label: "Kontrollera GGUF-chattmallar",
+          description: "Letar innan en GGUF läses in efter kommandon som är dolda i chattmallen och filer som är dolda bakom vikterna.",
+          offTitle: "Stänga av GGUF-kontrollen?",
+          offDescription: "Flaggade GGUF-filer läses då in utan varning. En skadlig chattmall kan få en modell att köra kommandon med sina verktyg.",
+        },
+        remoteCode: {
+          label: "Kontrollera modellers egen kod",
+          description: "Söker igenom Python-koden som vissa safetensors-modeller behöver (trust_remote_code) innan den kan köras.",
+          offTitle: "Stänga av kontrollen av egen kod?",
+          offDescription: "Skadlig kod flaggas eller blockeras då inte längre, och den kan göra allt på den här datorn som du kan. Unsloth frågar fortfarande innan en modells kod körs.",
+        },
+        loadError: "Det gick inte att läsa in modellkontrollerna.",
+        saveError: "Det gick inte att spara modellkontrollerna.",
+      },
       network: {
         title: "Nätverk",
         modeLabel: "Vad modellen får nå",
@@ -2814,9 +2851,7 @@ export const sv = {
       downloadingAllLogs: "Packar loggar...",
       exportMaskedNote:
         "Inloggningsuppgifter maskeras i de exporterade filerna. Mycket stora loggar behåller bara sina senaste rader, och vissa loggar kan utelämnas helt; se EXPORT_WARNINGS.txt i arkivet.",
-      downloadedTo: "Sparad i {path}",
       downloadedToBrowser: "Hämtningen har startat.",
-      showInFolder: "Visa i mapp",
       openLogsFolder: "Öppna loggmappen",
       openLogsFolderFailed: "Det gick inte att öppna loggmappen.",
       exportFailed: "Det gick inte att hämta loggarna.",
@@ -3187,7 +3222,7 @@ export const sv = {
           "Hämta en GGUF som nämns i en API-begäran men ännu inte är hämtad. Då kan alla med API-nyckel använda diskutrymme och bandbredd.",
         idleUnload: "Automatisk avlastning vid inaktivitet",
         idleUnloadDescription:
-          "Frigör VRAM efter så många inaktiva sekunder. 0 behåller den inläst; minst 60.",
+          "Frigör VRAM efter så många inaktiva sekunder. Nästa meddelande läser in modellen igen. 0 behåller den inläst; minst 60.",
         idleSecondsAriaLabel:
           "Sekunder till automatisk avlastning vid inaktivitet",
         mediaEnable: "Byt bild- och videomodell enligt begäran",
@@ -3201,8 +3236,6 @@ export const sv = {
           "Sekunder till automatisk avlastning av bild och video vid inaktivitet",
         mediaIdlePaused:
           "Pausad när Behåll modellen i GPU-minnet är aktiverad.",
-        idleNeedsEnable: "Aktivera först Byt modell enligt begäran.",
-        idleActiveViaEnv: "Aktiv via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Det gick inte att läsa in inställningarna för automatiskt modellbyte.",
         saveError:
@@ -3547,18 +3580,20 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
+        enableFast: "Aktivera snabb generering",
         confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
           "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
         modelTitle: "Den här modellen behöver PyTorch",
-        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescription:
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
         modelDescriptionNoGguf:
-          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
         useGguf: "Använd GGUF",
-        installPyTorch: "Installera PyTorch",
+        install: "Installera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -4185,7 +4220,7 @@ export const sv = {
         keepResident: "Behåll modellen i GPU-minnet",
         keepResidentDescription: "Ligger kvar i VRAM mellan uppmaningar.",
         keepResidentHint:
-          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning.",
+          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning. Windows kan ändå flytta modellen till RAM när datorn går i strömsparläge.",
         noRamReserve: "Reservera inte system-RAM för modellen",
         noRamReserveDescription: "Minska värd-RAM som hålls för modellvikter.",
         noRamReserveHint:
@@ -5864,13 +5899,13 @@ export const sv = {
       streaming: {
         label: "Aktivera strömning",
         description:
-          "Strömma Hugging Face-textdatauppsättningar i stället för att hämta dem.",
+          "Läs textdatauppsättningar från Hugging Face eller lokala filer under träningen, i stället för att först hämta eller förbereda alla data.",
         unavailable: "Strömning är inte tillgängligt. Så här aktiverar du det:",
         completionsUnavailable:
           "Inte tillgängligt när strömning av datauppsättning är aktiverad.",
         blockers: {
           source:
-            "Använd en Hugging Face-datauppsättning (inte en lokal uppladdning eller S3-källa).",
+            "Använd en Hugging Face-datauppsättning eller en lokal datauppsättning (inte en S3-källa).",
           maxSteps:
             "Ange Maxsteg > 0 – strömmande datauppsättningar har ingen känd längd.",
           trainOnCompletions: "Stäng av ”Endast assistentslutföranden”.",
@@ -5913,6 +5948,17 @@ export const sv = {
       endPlaceholder: "Slut",
       clear: "Rensa",
       dropFileOrClick: "Släpp filen eller klicka för att ladda upp",
+      addLocalLabel: "Använd en lokal fil eller mapp",
+      dropOrChoose: "Släpp eller välj en fil eller mapp",
+      inPlaceDetails:
+        "Används där den ligger, utan kopia och oavsett storlek. PDF, DOCX och TXT är inte färdiga träningsdataset, så konvertera dem först i Learning Recipes.",
+      chooseFolder: "Välj en mapp",
+      chooseTitle: "Välj ett dataset",
+      chooseConfirm: "Välj",
+      chooseEvalFile: "Välj utvärderingsfil",
+      chooseLargeFile: "Välj {file} här för att använda den utan kopia.",
+      datasetAdded: "Dataset tillagt",
+      usedInPlace: "{file} används där den ligger. Inget kopierades.",
       uploadDetails: "Uppladdningsinformation",
       uploadDetailsTooltip:
         "Upp till {limit} per fil. PDF, DOCX och TXT är inte färdiga datauppsättningar för träning, så konvertera dem först i Lärrecept.",
@@ -6980,6 +7026,7 @@ export const sv = {
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
       greetingsHint: "Hur en ny chatt börjar.",
+      greetingsOpenWith: "Nya chattar börjar med ”{greeting}”. Pilarna under den växlar till de andra.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",
@@ -7826,6 +7873,7 @@ export const sv = {
         "{count} bifogas när en modell som kan läsa dem har lästs in.",
       openFilesFailed: "Det gick inte att öppna filerna",
       editImageFailed: "Det gick inte att öppna bilden för redigering",
+      notChatModel: "{name} är inte en chattmodell",
       speechModel: "{name} är en talmodell",
       speechModelDescription: "Välj den i modellmenyn på sidan Ljud.",
       noMediaLink:
@@ -8121,6 +8169,7 @@ export const sv = {
     filesIntro: "Python-filer som kan köras på din dator om du fortsätter:",
     nothingFlagged:
       "Vår automatiska skanner flaggade inga oroande filer, men dubbelkolla ändå.",
+    notChecked: "Den här koden har inte kontrollerats, eftersom kontrollen av egen kod är avstängd i Inställningar > Säkerhet.",
     unscannedTitle: "Modellfilerna kunde inte genomsökas",
     unscannedBody: "{model} innehåller pickle-vikter, som kan köra kod när de läses in, och ingen genomsökning efter skadlig kod finns tillgänglig för dem, så modellen kan inte läsas in. {note}",
     unscannedIntro: "Filer som inte kunde genomsökas:",
@@ -8805,7 +8854,7 @@ export const sv = {
       mtpPartialOffload:
         "Med MTP på skulle en del av modellen behöva köras på CPU:n, där MTP:s extra tillstånd kostar mer än vad utkasten ger tillbaka, så Auto stängde av det för den här inläsningen. Ge GPU:n plats för alla lager för att få tillbaka det, eller välj MTP i Inställningar för att tvinga fram det.",
       drafterNoVram:
-        "Modellen får plats i VRAM men inte dess {drafter}-drafter, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
+        "VRAM har inte plats för {drafter}-draftern bredvid modellen och dess kontext, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
       drafterMoeSpill:
         "En del av modellens experter körs redan från systemets RAM, och {drafter}-drafterns VRAM skulle flytta dit ännu fler, vilket gör avkodningen långsammare än utan den. Auto stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det.",
       runtimeError:

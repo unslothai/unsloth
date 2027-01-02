@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import functools
+import sys
 import threading
 import time
 import weakref
@@ -203,6 +204,9 @@ _ROOM = {}
 def _free_above_limit(device):
     free, total = torch.cuda.mem_get_info(device)
     free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    graphs = sys.modules.get("unsloth.models._block_compile")
+    if graphs is not None:
+        free -= graphs.graph_pool_bytes(device)
     return free - int(total * _MIN_FREE)
 
 

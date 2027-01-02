@@ -132,6 +132,7 @@ import {
   contentBlocksToMarkdownBlocks,
   renderConversationBlocks,
 } from "../utils/conversation-markdown";
+import { numberedSourceMarks, withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
 import {
   CONVERSATION_HTML_MIME_TYPE,
   CONVERSATION_PDF_MIME_TYPE,
@@ -234,15 +235,17 @@ function exportAllListsCsv(entries: PromptListEntry[]): Promise<void> {
   return downloadBlob(csvDocument([header, rows]), "prompt-lists.csv", CSV_MIME);
 }
 
-function contentBlocksToText(content: unknown): string {
-  if (typeof content === "string") return content;
+type RewriteText = (text: string) => string;
+
+function contentBlocksToText(content: unknown, rewrite: RewriteText = (text) => text): string {
+  if (typeof content === "string") return rewrite(content);
   if (!Array.isArray(content)) return JSON.stringify(content);
   const parts: string[] = [];
   for (const part of content) {
     if (!part || typeof part !== "object") continue;
       const p = part as Record<string, unknown>;
       if (p.type === "text" && typeof p.text === "string") {
-        parts.push(p.text);
+        parts.push(rewrite(p.text));
       } else if (p.type === "reasoning" || p.type === "thinking") {
         const thinkText =
           typeof p.thinking === "string"
@@ -251,7 +254,7 @@ function contentBlocksToText(content: unknown): string {
               ? p.text
               : "";
         if (thinkText) {
-          parts.push("[thinking]\n" + thinkText + "\n[/thinking]");
+          parts.push("[thinking]\n" + rewrite(thinkText) + "\n[/thinking]");
         }
       } else if (p.type === "tool-call") {
         // Export model-visible text so base64 images and card metadata stay out.
@@ -408,9 +411,12 @@ async function conversationBasename(threadId: string): Promise<string> {
 }
 
 // attachment content is separate from message content and must be flattened for export
-function messageToText(msg: { content: unknown; attachments?: unknown }): string {
+function messageToText(
+  msg: { role?: unknown; content: unknown; attachments?: unknown },
+  rewriteReply?: RewriteText,
+): string {
   const parts: string[] = [];
-  const main = contentBlocksToText(msg.content);
+  const main = contentBlocksToText(msg.content, msg.role === "assistant" ? rewriteReply : undefined);
   if (main) parts.push(main);
   if (Array.isArray(msg.attachments)) {
     for (const attachment of msg.attachments as Array<{ content?: unknown }>) {
@@ -946,7 +952,7 @@ function messagesAsFormat(
     const conversations: Array<{ from: string; value: string }> = [];
     for (const msg of messages) {
       const role = msg.role as string;
-      const value = messageToText(msg);
+      const value = messageToText(msg, withoutSourceMarks);
       if (value.trim()) conversations.push({ from: role === "user" ? "human" : role === "system" ? "system" : "gpt", value });
     }
     if (conversations.length === 0) return null;
@@ -977,7 +983,7 @@ async function exportConversation(
 function csvMessageRows(messages: MessageRecord[]): string[] {
   const rows: string[] = [];
   for (const msg of messages) {
-    const content = messageToText(msg);
+    const content = messageToText(msg, numberedSourceMarks);
     if (!content.trim()) continue;
     rows.push(`${csvEscape(msg.role as string)},${csvEscape(content)}`);
   }
@@ -1314,7 +1320,8 @@ function messagesToFineTuneTurns(
   for (const msg of messages) {
     const role = msg.role as FineTuneMessage["role"];
     if (!FINE_TUNE_ROLES.has(role)) continue;
-    const content = messageToPlainText(msg);
+    const text = messageToPlainText(msg);
+    const content = role === "assistant" ? withoutSourceMarks(text).trim() : text;
     // Any assistant turn, even one without text, answers the prompts before it.
     if (role === "user" && previousRole === "assistant") dropExchange = false;
     if (role !== "system") previousRole = role;

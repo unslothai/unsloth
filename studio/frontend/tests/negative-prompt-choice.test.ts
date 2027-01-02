@@ -30,6 +30,17 @@ test("a cleared field stays cleared, also after a reload, and asks for none", ()
   assert.equal(shownNegative(reloaded, TEXT), "");
 });
 
+test("a field cleared while guidance hides the model's text stays cleared", () => {
+  const cleared = editedNegative("", "", TEXT);
+  assert.equal(shownNegative(cleared, TEXT), "");
+  assert.equal(requestedNegative(cleared), "");
+  assert.equal(editedNegative(TEXT, "", TEXT), TEXT);
+  for (const file of ["images/images-page.tsx", "video/video-page.tsx"]) {
+    const source = readFileSync(new URL(`../src/features/${file}`, import.meta.url), "utf8");
+    assert.ok(source.includes("editedNegative(value, modelNegative, familyNegative)"), file);
+  }
+});
+
 test("an edited text wins, and typing the model's text again unpins it", () => {
   assert.equal(shownNegative(editedNegative("rain", TEXT), "another"), "rain");
   assert.equal(requestedNegative(" rain "), "rain");

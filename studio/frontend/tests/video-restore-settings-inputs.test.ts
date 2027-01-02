@@ -6,6 +6,7 @@ import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
 import { recipeModelReloadNote, recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import { clipLorasNotLoaded } from "../src/features/video/video-lora.ts";
 import { matchedCanvas, requestCanvas } from "../src/features/video/keyframe-canvas.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
@@ -37,6 +38,7 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
     videoSizeAspect: () => ({ key: "16:9", portrait: false }),
     toast: { success: (message: string) => toasts.push(message) },
     recipeModelToReload,
+    clipLorasNotLoaded,
     restoreStatusRef: { current: null },
     clipPrecisionSelection,
     clipTextEncoderPrecisionSelection,

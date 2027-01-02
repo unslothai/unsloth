@@ -652,3 +652,190 @@ def test_registry_forwards_voice_context_only_to_mtmd(monkeypatch, engine):
         assert calls[0]["context_length"] == 4096
     else:
         assert "context_length" not in calls[0]
+
+
+@pytest.fixture
+def voice(monkeypatch):
+    sidecar = _Sidecar("transformers")
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("transformers",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+
+    def load(model, **kwargs):
+        sidecar.loaded_model = model
+
+    sidecar.load = load
+    return sidecar
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_last_temporary_user_releases_the_model_once(voice, reverse):
+    owners = [stt_registry.load("small", "transformers", temporary = True) for _ in range(2)]
+    if reverse:
+        owners.reverse()
+    owners[0]()
+    owners[0]()
+    assert not voice.unloaded
+    owners[1]()
+    assert voice.unload_expected == ["small"]
+    assert voice.unload_waits == [False]
+
+
+@pytest.mark.parametrize("downloaded", [True, False])
+def test_failed_edit_load_cannot_retire_another_request(voice, monkeypatch, downloaded):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: downloaded)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("cannot start")
+
+    voice.load = fail
+    with pytest.raises(RuntimeError, match = "cannot start"):
+        stt_registry.load("large", "transformers", temporary = True)
+    assert not voice.unloaded
+    release()
+    assert voice.unload_expected == ["small"]
+
+
+def test_edit_does_not_claim_a_load_already_in_progress(voice):
+    voice._loading = True
+    assert stt_registry.load("small", "transformers", temporary = True) is None
+    assert not voice.unloaded
+
+
+def test_a_new_load_invalidates_an_older_temporary_release(voice):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    stt_registry.load("small", "transformers")
+    release()
+    assert not voice.unloaded
+    assert stt_registry.load("small", "transformers", temporary = True) is None
+    old = stt_registry.load("large", "transformers", temporary = True)
+    voice.loaded_model = None  # Ejected and loaded again under the same name.
+    new = stt_registry.load("large", "transformers", temporary = True)
+    old()
+    assert not voice.unloaded
+    new()
+    assert voice.unload_expected == ["large"]
+
+
+def test_release_does_not_wait_for_another_model_to_start(voice, monkeypatch):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    other = _Sidecar("gguf")
+    starting, resume, released = threading.Event(), threading.Event(), threading.Event()
+
+    def start(*args, **kwargs):
+        starting.set()
+        assert resume.wait(5)
+
+    # The other load may evict this engine too; only the owner names its model.
+    voice.unload = lambda wait, expected_model: expected_model == "small" and released.set()
+    other.load = start
+    monkeypatch.setattr(stt_registry, "sidecar_for", {"transformers": voice, "gguf": other}.get)
+    loader = threading.Thread(target = stt_registry.load, args = ("large", "gguf"))
+    loader.start()
+    try:
+        assert starting.wait(5)
+        caller = threading.Thread(target = release)
+        caller.start()
+        caller.join(2)
+        assert not caller.is_alive()
+        assert not released.is_set()
+    finally:
+        resume.set()
+        loader.join(5)
+    assert released.wait(5)
+
+
+def test_edit_borrowing_an_audio_cpp_alias_does_not_eject_it(monkeypatch):
+    sidecar = _resident_audiocpp(loaded_as = "audiocpp-qwen3-asr-0.6b")
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("audiocpp",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+    monkeypatch.setattr(sidecar, "load", lambda *a, **k: setattr(sidecar, "_loaded_as", _ACM_ID))
+    assert stt_registry.load(_ACM_ID, "audiocpp", temporary = True) is None
+    assert sidecar.loaded_model == _ACM_ID
+
+
+@pytest.mark.parametrize("case", ["success", "error", "disconnect", "cancel-load", "cancel-decode"])
+def test_temporary_transcription_releases_after_the_worker_finishes(voice, monkeypatch, case):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from core.inference import orchestrator
+    from core.inference.stt_sidecar import SttAudioDecodeError, SttTranscriptionCancelledError
+    from routes import inference as ri
+
+    backend = None if case == "success" else object.__new__(orchestrator.InferenceOrchestrator)
+    monkeypatch.setattr(orchestrator, "peek_inference_backend", lambda: backend)
+    monkeypatch.setattr(ri, "_resolve_serving_stt_engine", lambda _: "transformers")
+    monkeypatch.setattr(ri, "_prepare_runtime_fallback_checkpoint", lambda *_: None)
+    monkeypatch.setattr(ri, "_log_stt_engine_fallback", lambda *_: None)
+    notes = []
+    monkeypatch.setattr(ri.account_access, "note_resident_account", lambda *a: notes.append(a))
+    entered, resume, released = threading.Event(), threading.Event(), threading.Event()
+    load, unload = voice.load, voice.unload
+
+    def pause():
+        entered.set()
+        assert resume.wait(5)
+
+    def start(*a, **k):
+        load(*a, **k)
+        if case == "cancel-load":
+            pause()
+
+    def decode(raw, model, language, fast, event, *, preloaded):
+        assert preloaded
+        if case == "error":
+            raise SttAudioDecodeError("bad clip")
+        if case == "cancel-decode":
+            pause()
+        if case == "disconnect":
+            assert event.wait(3)
+            raise SttTranscriptionCancelledError("cancelled")
+        return {"text": "hello"}
+
+    def stop(**kwargs):
+        unload(**kwargs)
+        released.set()
+
+    async def disconnected():
+        return case == "disconnect"
+
+    voice.load, voice.transcribe, voice.unload = start, decode, stop
+    voice.cancel_transcription = lambda event: event.set()
+
+    async def run():
+        task = asyncio.create_task(
+            ri._transcribe_audio_result(
+                b"audio",
+                "small",
+                None,
+                False,
+                "gguf",
+                SimpleNamespace(is_disconnected = disconnected),
+                temporary = True,
+            )
+        )
+        if case.startswith("cancel-"):
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert not released.is_set()
+            finally:
+                resume.set()
+            assert await asyncio.to_thread(released.wait, 3)
+        elif case == "success":
+            assert await task == {"text": "hello"}
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await task
+            assert exc.value.status_code == (499 if case == "disconnect" else 400)
+        assert released.is_set()
+
+    asyncio.run(run())
+    assert notes == [("stt:transformers", "small")]
+    assert voice.unload_expected == ["small"]

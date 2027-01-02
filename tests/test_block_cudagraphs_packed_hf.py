@@ -808,3 +808,195 @@ def test_flex_row_outside_the_bucket_layout_runs_varlen(monkeypatch, case, taken
     if taken:
         assert varlen[0].tolist() == [0, *torch.tensor(lengths).cumsum(0).tolist()]
         assert varlen[1].numel() == max(lengths) and not hpa.block_varlen_static(varlen)
+
+
+def _packed_row(total = 100):
+    ids = torch.arange(total)[None]
+    lengths = torch.tensor([total], dtype = torch.int32)
+    return dict(input_ids = ids, labels = ids, position_ids = ids, packed_seq_lengths = lengths)
+
+
+def _stock_block(attention, packs_itself = False):
+    def forward(self, hidden_states, **kwargs):
+        return hidden_states
+
+    if packs_itself:
+        forward.__module__ = "unsloth.models.llama"
+    cls = type(f"{attention}DecoderLayer", (torch.nn.Module,), {"forward": forward})
+    layer = cls()
+    if attention is not None:
+        layer.self_attn = torch.nn.Module()
+        layer.self_attn.config = types.SimpleNamespace(_attn_implementation = attention)
+    return layer
+
+
+def _stock_model(monkeypatch, *layers):
+    monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, hpa)
+    monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: True)
+    monkeypatch.setattr(torch, "compile", lambda fn, **k: fn)
+    model = torch.nn.Module().train()
+    model.config = types.SimpleNamespace(pad_token_id = 7)
+    model.layers = torch.nn.ModuleList(layers)
+    monkeypatch.setattr(bc, "_layers", lambda m: [(layer, True) for layer in m.layers])
+    return model
+
+
+def _compile_blocks(*layers):
+    for layer in layers:
+        bc._wrap(type(layer), dict(bc._COMPILE_OPTIONS))
+
+
+def _is_padded(model):
+    out = bc.bucket_training_inputs(model, _packed_row())
+    lengths = out["packed_seq_lengths"].tolist()
+    assert (out["input_ids"].shape[1], lengths) in ((100, [100]), (112, [100, 12]))
+    return len(lengths) == 2
+
+
+@pytest.mark.parametrize(
+    "layers, moe, pads",
+    [
+        (["sdpa"], False, False),
+        (["sdpa"], True, True),
+        (["flex_attention"], False, True),
+        (["flex_attention", "sdpa"], False, False),
+        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: None = linear attention, no static layout
+        (["unsloth"], False, True),
+    ],
+)
+def test_a_row_is_padded_only_where_its_layers_can_record_it(monkeypatch, layers, moe, pads):
+    layers = [_stock_block(a, packs_itself = a == "unsloth") for a in layers]
+    if moe:
+        layers[0].experts = torch.nn.Module()
+    bc._set_block_peers(layers)
+    model = _stock_model(monkeypatch, *layers)
+    _compile_blocks(*layers)
+    bc._CUDAGRAPH_STATE["auto"]["moe"] = moe
+    if moe:  # watched without padding until the verdict
+        assert not _is_padded(model)
+        bc._CUDAGRAPH_STATE["auto"]["decision"] = "on"
+    assert [_is_padded(model) for _ in range(2)] == [pads, pads]
+
+
+def test_padding_follows_the_attention_mode(monkeypatch):
+    layer = _stock_block("sdpa")
+    model = _stock_model(monkeypatch, layer)
+    _compile_blocks(layer)
+    for mode, pads in (("sdpa", False), ("flex_attention", True), ("sdpa", False)):
+        layer.self_attn.config._attn_implementation = mode
+        assert _is_padded(model) == pads
+
+
+def test_padding_follows_layers_found_or_compiled_after_the_first_row(monkeypatch):
+    layer = _stock_block("sdpa")
+    model = _stock_model(monkeypatch, layer)
+    assert _is_padded(model)
+    _compile_blocks(layer)
+    assert not _is_padded(model)
+    wrapped = torch.nn.Module().train()
+    wrapped.config, wrapped.layers = model.config, model.layers
+    assert not _is_padded(wrapped)
+
+
+@pytest.mark.parametrize("mode", ["auto", "on"])
+@pytest.mark.parametrize("moe_loaded_last", [False, True])
+def test_padding_asks_the_model_of_the_row(monkeypatch, mode, moe_loaded_last):
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
+    dense, moe = (
+        _stock_model(monkeypatch, _stock_block("sdpa"), _stock_block("sdpa")) for _ in "ab"
+    )
+    moe.layers[1].experts = torch.nn.Module()
+    for model in (dense, moe):
+        bc._set_block_peers(list(model.layers))
+        _compile_blocks(*model.layers)
+    bc._CUDAGRAPH_STATE["auto"]["moe"] = mode == "auto" and moe_loaded_last
+    bc._CUDAGRAPH_STATE["auto"]["decision"] = (
+        "on"  # before it no packed row of a MoE model is padded
+    )
+    assert [_is_padded(model) for model in (moe, dense, moe, dense)] == [True, False, True, False]
+
+
+def _tiny_text_model(model_type, **extra):
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    sizes = dict(
+        vocab_size = 128,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        max_position_embeddings = 256,
+        pad_token_id = 0,
+    )
+    try:
+        config = AutoConfig.for_model(model_type, **{**sizes, **extra})
+    except ValueError:
+        pytest.skip(reason = f"this transformers has no {model_type}")
+    torch.manual_seed(0)
+    return AutoModelForCausalLM.from_config(config, attn_implementation = "sdpa").float().train()
+
+
+_MOE = dict(num_experts_per_tok = 2, moe_intermediate_size = 16)
+_DENSE_FIRST = dict(**_MOE, n_routed_experts = 4, first_k_dense_replace = 1, n_group = 1, topk_group = 1)
+_GEMMA4 = dict(
+    hidden_size_per_layer_input = 8, vocab_size_per_layer_input = 128, num_kv_shared_layers = 0
+)
+_LINEAR = dict(layer_types = ["linear_attention", "full_attention"])
+
+
+@pytest.mark.parametrize(
+    "model_type, extra, pads",
+    [
+        ("llama", {}, False),
+        ("gemma3_text", {}, False),
+        ("gemma4_text", _GEMMA4, False),
+        ("qwen3_5_text", _LINEAR, False),
+        ("lfm2", dict(layer_types = ["conv", "full_attention"]), False),
+        ("qwen3_moe", dict(**_MOE, num_experts = 4), True),
+        ("glm4_moe", _DENSE_FIRST, True),
+        (
+            "qwen3_next",
+            dict(**_MOE, **_LINEAR, num_experts = 4, shared_expert_intermediate_size = 16),
+            False,
+        ),
+    ],
+)
+def test_rows_keep_their_length_only_where_transformers_layers_cannot_record(
+    monkeypatch, model_type, extra, pads
+):
+    monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, hpa)
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: True)
+    monkeypatch.setattr(torch, "compile", lambda fn, **k: fn)
+    model = _tiny_text_model(model_type, **extra)
+    layers = [layer for layer, _ in bc._layers(model)]
+    assert len(layers) == 2
+    bc._set_block_peers(layers)
+    for cls in {type(layer) for layer in layers}:
+        monkeypatch.setattr(cls, "forward", cls.forward)
+    _compile_blocks(*{type(layer): layer for layer in layers}.values())
+    bc._CUDAGRAPH_STATE["auto"]["decision"] = "on"
+    assert _is_padded(model) == pads
+
+    refused = []
+
+    def watch(layer, args, kwargs):
+        attention = getattr(layer, "self_attn", None)
+        mode = getattr(getattr(attention, "config", None), "_attn_implementation", None)
+        static = attention is not None and hpa._static_enabled(
+            mode, hpa._moe_block_static(layer, attention)
+        )
+        refused.append(bc._packed_kwargs(kwargs) and not static)
+
+    for layer in layers:
+        layer.register_forward_pre_hook(watch, with_kwargs = True)
+    row = _packed_row()
+    model(
+        input_ids = row["input_ids"],
+        position_ids = row["position_ids"],
+        packed_seq_lengths = row["packed_seq_lengths"],
+        use_cache = False,
+    )
+    assert len(refused) == 2 and any(refused) != pads

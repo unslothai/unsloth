@@ -143,6 +143,15 @@ def _direct_llama_slot():
         return contextlib.nullcontext()
 
 
+def hold_vision_model():
+    """Until closed, idle unload leaves the model alone: it cannot see calls that bypass the API."""
+    held = contextlib.ExitStack()
+    if _loaded_vision_model() is not None:
+        from core.inference.llama_keepwarm import background_model_use
+        held.enter_context(background_model_use())
+    return held
+
+
 def _vision_complete(
     base_url: str,
     model: str,
@@ -187,7 +196,11 @@ def _vision_complete(
         from core.inference.llama_cpp import with_current_reasoning_budget
         from routes.inference import get_llama_cpp_backend
 
-        payload = with_current_reasoning_budget(get_llama_cpp_backend(), payload)
+        from storage.api_usage_db import note_app_usage
+
+        backend = get_llama_cpp_backend()
+        model_id = getattr(backend, "model_identifier", None) or model
+        payload = with_current_reasoning_budget(backend, payload)
         with _direct_llama_slot(), ModelCall(LOCAL, payload) as metered:
             r = httpx.post(
                 f"{base_url}/v1/chat/completions",
@@ -199,7 +212,9 @@ def _vision_complete(
             )
             metered.read_response(r)
             r.raise_for_status()
-            text = r.json()["choices"][0]["message"]["content"]
+            data = r.json()
+            text = data["choices"][0]["message"]["content"]
+            note_app_usage("/v1/chat/completions", model_id, data.get("usage"))
         return text.strip() or None
     except Exception:  # noqa: BLE001 - a failed vision call is non-fatal
         logger.debug("vision request failed", exc_info = True)

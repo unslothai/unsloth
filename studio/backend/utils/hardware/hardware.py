@@ -25,7 +25,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Collection, Dict, Optional
 
 from . import gpu_sensors
-from .torch_facts import torch_facts, unloaded_torch
+from .torch_facts import torch_agrees_in_a_helper, torch_facts, unloaded_torch
 
 logger = get_logger(__name__)
 
@@ -98,6 +98,9 @@ _VERDICT_FROM_TORCH_FILES = False
 # detect_hardware(), a forced pass, always asks torch itself.
 _TORCH_FILES_MAY_ANSWER = False
 _confirm_thread: Optional[threading.Thread] = None
+_confirm_thread_loads = False
+_HELPER_LOCK = threading.Lock()
+_HELPER_CONFIRMED_GENERATION: Optional[int] = None
 
 
 def _torch_answers() -> bool:
@@ -1906,9 +1909,21 @@ def torch_was_asked() -> bool:
     return DETECTION_COMPLETE.is_set() and not _VERDICT_FROM_TORCH_FILES
 
 
-def confirm_torch() -> None:
+def _torch_confirms_in_a_helper() -> bool:
+    global _HELPER_CONFIRMED_GENERATION
+    with _HELPER_LOCK:
+        generation = DETECTION_GENERATION
+        if _HELPER_CONFIRMED_GENERATION != generation:
+            facts = unloaded_torch()
+            if facts is None or not torch_agrees_in_a_helper(facts):
+                return False
+            _HELPER_CONFIRMED_GENERATION = generation
+        return True
+
+
+def confirm_torch(load: bool = False) -> None:
     ensure_hardware_detected()
-    if _VERDICT_FROM_TORCH_FILES:
+    if _VERDICT_FROM_TORCH_FILES and (load or not _torch_confirms_in_a_helper()):
         _has_torch()
         ensure_hardware_detected()
 
@@ -1918,11 +1933,17 @@ def confirming_torch() -> bool:
     return _confirm_thread is not None and _confirm_thread.is_alive()
 
 
-def confirm_torch_in_background() -> None:
-    global _confirm_thread
-    if (DEVICE is None or _VERDICT_FROM_TORCH_FILES) and not confirming_torch():
-        _confirm_thread = threading.Thread(target = confirm_torch, name = "confirm-torch", daemon = True)
-        _confirm_thread.start()
+def confirm_torch_in_background(load: bool = False) -> None:
+    global _confirm_thread, _confirm_thread_loads
+    if torch_was_asked() or (confirming_torch() and (_confirm_thread_loads or not load)):
+        return
+    if not load and DEVICE is not None and _HELPER_CONFIRMED_GENERATION == DETECTION_GENERATION:
+        return
+    _confirm_thread_loads = load
+    _confirm_thread = threading.Thread(
+        target = confirm_torch, args = (load,), name = "confirm-torch", daemon = True
+    )
+    _confirm_thread.start()
 
 
 def _torch_reports_a_usable_accelerator() -> bool:
@@ -2329,6 +2350,22 @@ def _native_video_available() -> bool:
     except Exception as exc:  # noqa: BLE001 -- the gate must answer even when the engine probe cannot
         logger.debug("video_capability: native engine probe failed (%s)", exc)
         return False
+
+
+def restyle_capability() -> dict:
+    """Whether PyTorch is all Restyle lacks, or why Restyle would not run even with it. Not for polled paths."""
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        # Said outright: the page reads a missing answer as an older server.
+        return {"video_restyle_needs_pytorch": False, "video_restyle_refusal": None}
+    refusal = None
+    try:
+        from core.inference.video_restyle_setup import gpu_plan, metal_working_set
+        refusal = gpu_plan(working_set = metal_working_set(allow_import = False))["refusal"]
+    except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
+        logger.debug("restyle_capability: GPU check failed (%s)", exc)
+    return {"video_restyle_needs_pytorch": refusal is None, "video_restyle_refusal": refusal}
 
 
 def _video_capability_verdict() -> dict:
@@ -3051,7 +3088,10 @@ def get_gpu_memory_info() -> Dict[str, Any]:
             reserved = torch.xpu.memory_reserved(idx)
 
             try:
-                free, _driver_total = trusted_mem_get_info(idx, module = torch.xpu)
+                from core.inference.diffusion_memory import credit_page_cache
+                free, _driver_total = credit_page_cache(
+                    *trusted_mem_get_info(idx, module = torch.xpu), f"xpu:{idx}"
+                )
             except Exception as e:
                 logger.debug("xpu mem_get_info probe failed; free VRAM from reserved: %s", e)
                 free = max(0, total - reserved)
@@ -3504,6 +3544,11 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
             if hasattr(mod, "mem_get_info"):
                 try:
                     free_bytes, total_bytes = cuda_memory.get(ordinal) or mod.mem_get_info(ordinal)
+                    if device == DeviceType.XPU:
+                        from core.inference.diffusion_memory import credit_page_cache
+                        free_bytes, total_bytes = credit_page_cache(
+                            free_bytes, total_bytes, f"xpu:{ordinal}"
+                        )
                     used_bytes = total_bytes - free_bytes
                 except Exception as e:
                     if device != DeviceType.XPU:

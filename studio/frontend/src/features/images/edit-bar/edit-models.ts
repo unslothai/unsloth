@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { savedSettingsFor } from "@/features/media-catalog/saved-settings-store";
 import { translate } from "@/i18n";
 import { loadedMediaName, mediaModelName } from "@/lib/loaded-media-name";
 
@@ -16,6 +17,7 @@ import {
 } from "../api";
 import { useImageConnections } from "../connected-models-api";
 import { matchSizeOmitted, resolveEditSize, seedMatchResolution } from "../edit-conditioning";
+import { DEFAULT_GEN, maxStepsFor } from "../image-generation-defaults";
 import { sizeLimitsFrom } from "../image-size";
 import { type ConnectedImageModel, connectedConditioning, connectedModelId } from "../lib/connected-models";
 import { type EditDownload, useEditDownload } from "./edit-download";
@@ -202,10 +204,20 @@ function workflowOf(model: ReadyEditModel): EditWorkflow | null {
 
 export function maxReferences(model: EditModel | null): number {
   if (!model) return 0;
-  if (model.kind === "downloaded" || model.kind === "arriving") return 3;
+  if (model.kind === "arriving") return 3;
+  if (model.kind === "downloaded") return Math.max(0, (model.source.max_condition_images ?? 4) - 1);
   const conditioning = conditioningOf(model);
   if (!conditioning || !(workflowOf(model) === "reference" || conditioning.unified_edit || conditioning.multi_image_edit)) return 0;
   return Math.max(0, conditioning.max_condition_images - 1);
+}
+
+/** Called before a model is loaded too: a draft can hold more pictures than the model picked since takes. */
+export function checkReferences(model: EditModel, count: number): void {
+  const limit = maxReferences(model);
+  if (count <= limit) return;
+  throw new Error(limit === 0
+    ? translate("imageEdit.noReferences")
+    : translate("imageEdit.referenceLimit", { count: limit }));
 }
 
 export interface EditSource {
@@ -220,9 +232,22 @@ export const sourceFields = ({ galleryId, original, temporaryChat }: EditSource 
   temporary_chat: temporaryChat,
 });
 
+function savedEditQuality(status: DiffusionStatus) {
+  const repo = status.display_repo_id ?? status.repo_id;
+  const saved = repo && savedSettingsFor("image", repo, status.gguf_filename);
+  if (!saved) return {};
+  const limit = maxStepsFor(status.family);
+  return {
+    steps: limit === null ? saved.steps : Math.min(saved.steps, limit),
+    guidance: status.supports_guidance === false
+      ? (status.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
+      : saved.guidance,
+  };
+}
+
 export function editRequest(
   model: ReadyEditModel,
-  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; from?: EditSource },
+  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; from?: EditSource; marked?: boolean },
 ): DiffusionGenerateRequest {
   const conditioning = conditioningOf(model);
   const limits = sizeLimitsFrom(conditioning);
@@ -241,12 +266,7 @@ export function editRequest(
         family,
       );
   const references = ask.references ?? [];
-  const limit = maxReferences(model);
-  if (references.length > limit) {
-    throw new Error(limit === 0
-      ? translate("imageEdit.noReferences")
-      : translate("imageEdit.referenceLimit", { count: limit }));
-  }
+  checkReferences(model, references.length);
   return {
     prompt: ask.prompt,
     saved_prompt: ask.title === ask.prompt ? undefined : ask.title,
@@ -257,8 +277,10 @@ export function editRequest(
     seed: Math.floor(Math.random() * 2 ** 32),
     seed_is_random: true,
     ...sourceFields(ask.from),
+    ...(ask.marked ? { init_has_marks: true } : {}),
     live_preview: true,
     ...(remote || (model.kind === "loaded" && model.status.supports_prompt_upsampler) ? { enhance_prompt: false } : {}),
+    ...(model.kind === "loaded" ? savedEditQuality(model.status) : {}),
     ...(remote ? { steps: remote.defaults.steps, guidance: remote.defaults.guidance } : {}),
     ...(model.kind === "connected" ? { provider_id: model.source.provider_id, model: model.source.id } : {}),
   };

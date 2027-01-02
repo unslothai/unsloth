@@ -179,7 +179,9 @@ export function ProgressSection({
         sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
-  const showCompletedHint = data.phase === "completed" && !data.isDecision;
+  // The hint offers a chat, which an embedding or a decision model cannot hold.
+  const showCompletedHint =
+    data.phase === "completed" && !data.isDecision && !data.isEmbedding;
   const handleCompareInChat = async () => {
     setTrainingCompareHandoff(data.modelName, data.outputDir);
     await navigate({ to: "/chat" });
@@ -194,9 +196,9 @@ export function ProgressSection({
     !data.resumedLater &&
     data.artifactsAvailable !== false &&
     (data.phase === "completed" || data.phase === "stopped");
-  const canExportGguf = hasFinishedOutput && !data.isDecision;
+  const canExport = hasFinishedOutput && !data.isDecision;
   const canUseInDecisionApi = hasFinishedOutput && !!data.isDecision && isOwner;
-  const handleExportGguf = () => {
+  const handleExport = () => {
     if (!exportRunName) return;
     void navigate({ to: "/export", search: { run: exportRunName } });
   };
@@ -302,15 +304,19 @@ export function ProgressSection({
       className="shadow-border border border-border/60 bg-card/90 ring-0 backdrop-blur-sm"
       headerAction={
         <div className="flex items-center gap-2">
-          {canExportGguf && (
+          {canExport && (
             <Button
               size="sm"
               variant="outline"
               className="gap-1.5 text-xs"
-              onClick={handleExportGguf}
+              onClick={handleExport}
             >
               <HugeiconsIcon icon={FolderExportIcon} className="size-3.5" />
-              {t("studio.progress.exportGguf")}
+              {t(
+                data.isEmbedding
+                  ? "studio.training.exportModel"
+                  : "studio.progress.exportGguf",
+              )}
             </Button>
           )}
           {canUseInDecisionApi && (

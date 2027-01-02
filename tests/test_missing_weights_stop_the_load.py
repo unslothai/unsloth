@@ -407,3 +407,8 @@ def test_an_mlx_checkpoint_says_what_to_load(load_in_4bit, monkeypatch):
         check_and_disable_bitsandbytes_loading(
             config, load_in_4bit, False, model_name = "me/mlx-4bit"
         )
+
+
+def test_the_name_of_the_fp8_source_record_is_the_one_that_is_written():
+    from unsloth._fp8_adapter import FP8_SOURCE_FILE
+    assert mw._FP8_SOURCE_FILE == FP8_SOURCE_FILE

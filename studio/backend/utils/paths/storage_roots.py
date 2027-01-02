@@ -11,6 +11,7 @@ import ntpath
 import os
 import platform
 import re
+import sqlite3
 import stat as stat_module
 import sys
 import threading
@@ -1334,6 +1335,21 @@ def _refuse_network_share_dataset(raw: str) -> None:
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
 
+def linked_dataset(path: Path) -> Path | None:
+    if not is_owner_context() or not path.is_absolute():
+        return None
+    from storage.studio_db import list_linked_datasets
+
+    try:
+        linked = [row["path"] for row in list_linked_datasets()]
+        real = os.path.realpath(path)
+    except (OSError, sqlite3.Error):
+        return None
+    if any(is_path_within(real, root, allow_root = True) for root in linked):
+        return Path(real)
+    return None
+
+
 def resolve_dataset_path(path_value: str) -> Path:
     raw = str(path_value or "").strip()
     if "\x00" in raw:
@@ -1353,6 +1369,9 @@ def resolve_dataset_path(path_value: str) -> Path:
                 return require_within_account(candidate)
             except ValueError:
                 continue
+        linked = linked_dataset(path)
+        if linked is not None:
+            return linked
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
     parts = [part for part in Path(raw).parts if part not in ("", ".")]
