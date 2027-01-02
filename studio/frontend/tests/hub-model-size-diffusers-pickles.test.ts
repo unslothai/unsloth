@@ -175,3 +175,42 @@ test("confirmed SDXL checkpoints survive a reload for offline reopening", async 
   window.localStorage.setItem("unsloth.hub.sdxlCheckpoints", JSON.stringify({ "acme/x": [{ filename: "../a.safetensors" }, { filename: "a/../../b.safetensors" }] }));
   assert.deepEqual(rememberedSdxlCheckpoints("acme/x"), []);
 });
+
+test("an untagged repository reads the headers of its model files only, and no more than 40", async (t) => {
+  const { confirmedSdxlCheckpoints, headersToRead } = await import("../src/features/hub/lib/sdxl-checkpoints.ts");
+  const { installLocalStorageFake } = await import("./helpers/kit.ts");
+  installLocalStorageFake();
+  const listed = (files: [string, number | null][]) => ({
+    totalBytes: null, weightsBytes: null,
+    imageCheckpointCandidates: files.map(([filename, bytes]) => ({ filename, bytes })),
+  });
+  const info = listed([
+    ["split_files/diffusion_models/z_image_turbo_bf16.safetensors", 12e9],
+    ["split_files/diffusion_models/unknown_size.safetensors", null],
+    ["split_files/text_encoders/qwen_3_4b.safetensors", 8e9],
+    ["split_files/vae/ae.safetensors", 2e9],
+    ["split_files/loras/distill_patch_lora.safetensors", 2e9],
+    ["small.safetensors", 3e8],
+  ]);
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    calls.push(new URL(String(input), "http://localhost").searchParams.get("filename")!);
+    return Response.json(calls.at(-1)!.includes("z_image"));
+  });
+  const found = await confirmedSdxlCheckpoints("acme/packed", info, undefined, new AbortController().signal, true);
+  assert.deepEqual(calls, info.imageCheckpointCandidates.slice(0, 2).map((file) => file.filename));
+  assert.deepEqual(found, [info.imageCheckpointCandidates[0]]);
+
+  const many = listed([
+    ...Array.from({ length: 60 }, (_, i): [string, number] => [`Other/part_${i}.safetensors`, 5e9]),
+    ["diffusion_models/last.safetensors", 5e9],
+  ]);
+  assert.equal(headersToRead(many, true).length, 40);
+  assert.equal(headersToRead(many, true)[0].filename, "diffusion_models/last.safetensors");
+  assert.equal(headersToRead(many, false).length, 61);
+  calls.length = 0;
+  assert.deepEqual(
+    await confirmedSdxlCheckpoints("acme/other", many, undefined, new AbortController().signal, true), [],
+  );
+  assert.equal(calls.length, 12);
+});

@@ -99,7 +99,8 @@ export function SafetensorsDownloadCard({
   onRunPlanned,
   runPending = false,
   onChange,
-  assetRuntime,
+  assetRuntime: taggedRuntime,
+  untagged = false,
   checkMlxUpdate = false,
   loadId,
 }: {
@@ -126,6 +127,8 @@ export function SafetensorsDownloadCard({
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
+  /** The Hub does not say what the repository is for: the headers of its files do. */
+  untagged?: boolean;
   /** A downloaded MLX root checkpoint: offer Update when the Hub has newer weights. */
   checkMlxUpdate?: boolean;
   loadId?: string | null;
@@ -133,7 +136,7 @@ export function SafetensorsDownloadCard({
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
   const discoverCheckpoints =
-    assetRuntime === "images" &&
+    (taggedRuntime === "images" || untagged) &&
     !repoId.toLowerCase().startsWith("unsloth/") &&
     !groupForRepoId(repoId, IMAGE_CATALOG);
   const hfEndpoint = useHfEndpoint();
@@ -149,6 +152,7 @@ export function SafetensorsDownloadCard({
     : metadata?.key === sizeKey
       ? metadata.choices
       : remembered;
+  const assetRuntime = taggedRuntime ?? (choices?.length ? "images" : undefined);
   const job = useRepoDownload({
     kind: "model",
     repoId,
@@ -234,7 +238,7 @@ export function SafetensorsDownloadCard({
       .then(async (info) => {
         if (signal.aborted) return;
         const choices = discoverCheckpoints && info
-          ? await confirmedSdxlCheckpoints(repoId, info, hfToken || undefined, signal)
+          ? await confirmedSdxlCheckpoints(repoId, info, hfToken || undefined, signal, untagged)
           : undefined;
         if (signal.aborted) return;
         if (choices?.length) rememberSdxlCheckpoints(repoId, choices);
@@ -252,7 +256,7 @@ export function SafetensorsDownloadCard({
     return () => {
       controller.abort();
     };
-  }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints]);
+  }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints, untagged]);
 
   // The size of a planned model has them left out already.
   const shared = useSharedBytes(

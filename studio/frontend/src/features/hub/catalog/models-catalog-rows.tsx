@@ -59,6 +59,7 @@ import {
   useState,
 } from "react";
 import { missingPartsHint, missingPartsLabel, ownFileRowProblem } from "../lib/missing-parts";
+import { useHeaderPage } from "../lib/sdxl-checkpoints";
 import { paramLabelFromId } from "../lib/view-models";
 import { useArmBetweenPresses } from "../hooks/use-arm-between-presses";
 import type {
@@ -529,7 +530,8 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
           }),
     [isDataset, row.id, row.result, deviceType, vllmAvailable, vllmPlatform],
   );
-  const unsupported = support?.status === "unsupported" && !support?.supportedIn;
+  const headerPage = useHeaderPage(isDataset ? null : row.id);
+  const unsupported = support?.status === "unsupported" && !support?.supportedIn && !headerPage;
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const partialRepoId =
     row.isAvailableOnDevice && row.isPartialOnDevice
