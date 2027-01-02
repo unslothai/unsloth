@@ -45763,6 +45763,8 @@ from core.inference.tools import (
     _NEAR_PATH_SEGMENTS,
     _SNAPSHOT_SKIP_DIRS,
     _deeper_walk_skips_dir,
+    _is_app_data,
+    _is_app_file,
     _is_compiled,
     _servable_segment,
     _user_path_parts,
@@ -45820,6 +45822,9 @@ def _listing_walk(
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
         parent = f"{relative}/".replace(os.sep, "/") if relative else ""
+        if _is_app_data(parent[:-1], entries):
+            dirs[:] = []
+            continue
         dirs[:] = (
             []
             if depth >= limit - 1
@@ -45841,6 +45846,8 @@ def _listing_walk(
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
             if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
+                continue
+            if _is_app_file(parent[:-1], entry):
                 continue
             path = os.path.join(base, entry)
             try:
