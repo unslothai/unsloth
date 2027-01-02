@@ -4164,6 +4164,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "if (formatting_func if 'formatting_func' in locals() else None) is None:\n"
                 "    warn_unread_pictures(model, data_collator, train_dataset, "
                 "eval_dataset if 'eval_dataset' in locals() else None)\n"
+                "from unsloth.models._own_collator import plain_rows_collator\n"
+                "_plain_collator = plain_rows_collator(data_collator, args, __tokenizer)\n"
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
@@ -4291,6 +4293,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     # MoE CausalLMs cache router_aux_loss_coef at init; TRL >= 1.18 does not update it, so set the trainer's value.
     if trainer_file == "sft_trainer":
         RLTrainer_post += (
+            "if _plain_collator is not None:\n"
+            "    from unsloth.models._own_collator import keep_plain_rows_collator\n"
+            "    keep_plain_rows_collator(self, _plain_collator)\n"
             "if hasattr(self, 'aux_loss_enabled') and hasattr(getattr(self, 'model', None), 'modules'):\n"
             "    _trainer_coef = getattr(self, 'router_aux_loss_coef', None)\n"
             "    for _module in self.model.modules():\n"

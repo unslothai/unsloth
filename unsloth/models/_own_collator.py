@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 from collections.abc import Mapping
+from functools import wraps
 
 
 def is_own_collator(collator, base):
@@ -180,3 +181,72 @@ def loss_is_masked_later(
         )
 
     return any(masked(names) for names in (train, *evals))
+
+
+def _is_stock(collator):
+    from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
+    if isinstance(collator, DataCollatorForSeq2Seq):
+        return not is_own_collator(collator, DataCollatorForSeq2Seq)
+    return (
+        isinstance(collator, DataCollatorForLanguageModeling)
+        and not is_own_collator(collator, DataCollatorForLanguageModeling)
+        and not collator.mlm
+    )
+
+
+def plain_rows_collator(collator, args, tokenizer):
+    """For datasets without labels or masks: what a run with only such datasets would use."""
+    from transformers import DataCollatorForLanguageModeling
+
+    if not _is_stock(collator):
+        return None
+    if not hasattr(tokenizer, "pad") and hasattr(tokenizer, "tokenizer"):
+        tokenizer = tokenizer.tokenizer
+    elif isinstance(collator, DataCollatorForLanguageModeling):
+        return collator
+    return DataCollatorForLanguageModeling(
+        tokenizer, mlm = False, pad_to_multiple_of = getattr(args, "pad_to_multiple_of", None)
+    )
+
+
+def keep_plain_rows_collator(trainer, plain):
+    """One dataset with labels or masks changes the trainer's collator, so the others get theirs back: TRL's
+    takes padding that is already in `input_ids` for real tokens, and Seq2Seq makes no labels."""
+    from transformers import DataCollatorForLanguageModeling
+
+    from ._utils import _unsloth_dataset_column_names
+
+    masked = trainer.data_collator
+    if isinstance(masked, DataCollatorForLanguageModeling) or getattr(
+        masked, "padding_free", False
+    ):
+        return
+    others = {"labels", "completion_mask", "assistant_masks", "seq_lengths"}
+
+    def swap(original, split):
+        @wraps(original)
+        def get_dataloader(*args, **kwargs):
+            rows = (*args, *kwargs.values(), None)[0]
+            if rows is None:
+                rows = getattr(trainer, split, None)
+            elif isinstance(rows, str):
+                rows = trainer.eval_dataset[rows]
+            names = () if rows is None else _unsloth_dataset_column_names(rows)
+            # A collator set later, as by train_on_responses_only, wins.
+            if (
+                trainer.data_collator is not masked
+                or "input_ids" not in names
+                or others.intersection(names)
+            ):
+                return original(*args, **kwargs)
+            trainer.data_collator = plain
+            try:
+                return original(*args, **kwargs)
+            finally:
+                trainer.data_collator = masked
+
+        return get_dataloader
+
+    for split in ("train", "eval", "test"):
+        name = f"get_{split}_dataloader"
+        setattr(trainer, name, swap(getattr(trainer, name), f"{split}_dataset"))
