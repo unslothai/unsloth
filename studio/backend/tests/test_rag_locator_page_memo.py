@@ -124,3 +124,21 @@ def test_anchor_tokens_equal_the_full_normalized_prefix():
             raw = raw[1:-1]
         full = [t for t in (_norm_token(w) for w in raw) if t]
         assert _anchor_tokens(text, match) == full[:MAX_ANCHOR_WORDS]
+
+
+def test_repeated_pdf_passage_has_no_highlight(tmp_path):
+    repeated = "Review the standard operating procedure before starting."
+    unique = "The calibration report lists three sensor failures."
+    path = tmp_path / "repeated.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for y, text in [(100, repeated), (200, unique), (300, repeated)]:
+            page.insert_text((72, y), text)
+        doc.save(str(path))
+
+    pages, _ = parse_pdf_bytes(path.read_bytes())
+    chunks = chunk_pages(pages, max_tokens = 8, overlap = 0, count = lambda t: len(t.split()))
+    assert [chunk.text for chunk in chunks] == [repeated, unique, repeated]
+    regions = locators.pdf_regions_for_chunks(path, pages, chunks)
+    assert regions[1] and regions[1][0]["pageNumber"] == 1
+    assert regions[0] == regions[2] == []
