@@ -40,9 +40,43 @@ class _StandIn:
 
 
 class _Labelled(_StandIn):
-    __slots__ = ()
+    __slots__ = ("_completion_only",)
+
+    def __init__(
+        self,
+        own,
+        completion_only = False,
+    ):
+        super().__init__(own)
+        object.__setattr__(self, "_completion_only", completion_only)
+
+    def __reduce_ex__(self, protocol):
+        return type(self), (self._own, self._completion_only)
+
+    def _labels_from_masks(self, rows):
+        """Older TRL hands over masks and its own collator makes the labels. Newer TRL hands over labels."""
+        names = (
+            ("completion_mask", "assistant_masks")
+            if self._completion_only
+            else ("assistant_masks",)
+        )
+        made = []
+        for row in rows:
+            masks = [row[name] for name in names if row.get(name) is not None]
+            if masks and row.get("labels") is None:
+                ids, *masks = [
+                    x.tolist() if hasattr(x, "tolist") else x for x in (row["input_ids"], *masks)
+                ]
+                labels = [token if all(bits) else -100 for token, *bits in zip(ids, *masks)]
+                row = {**row, "labels": labels}
+            made.append(row)
+        return made
 
     def __call__(self, rows, *args, **kwargs):
+        if isinstance(rows, (list, tuple)) and all(
+            isinstance(row, Mapping) and "input_ids" in row for row in rows
+        ):
+            rows = self._labels_from_masks(rows)
         batch = self._own(rows, *args, **kwargs)
         if "input_ids" in batch and batch.get("labels") is None:
             if any(isinstance(row, Mapping) and row.get("labels") is not None for row in rows):
@@ -66,8 +100,20 @@ class _PaddingProcessor(_StandIn):
         return getattr(own if hasattr(own, name) else own.tokenizer, name)
 
 
-def labels_if_missing(collator):
-    return collator if type(collator) is _Labelled else _Labelled(collator)
+def labels_if_missing(
+    collator,
+    args = None,
+    train_columns = (),
+):
+    if type(collator) is _Labelled:
+        return collator
+    return _Labelled(collator, bool(_completion_only(args, train_columns)))
+
+
+def _completion_only(args, train_columns):
+    """As in TRL, the training rows decide for the evaluation too."""
+    wanted = getattr(args, "completion_only_loss", None)
+    return "prompt" in train_columns and "completion" in train_columns if wanted is None else wanted
 
 
 def let_processor_pad(collator):
@@ -97,9 +143,7 @@ def loss_is_masked_later(
     evals = [_unsloth_dataset_column_names(rows) for rows in evals if rows is not None]
     if "labels" in train or any({"image", "images"} & set(names) for names in (train, *evals)):
         return False
-    completion_only = getattr(args, "completion_only_loss", None)
-    if completion_only is None:  # as in TRL, the training rows decide for the evaluation too
-        completion_only = "prompt" in train and "completion" in train
+    completion_only = _completion_only(args, train)
     skips = bool((getattr(args, "dataset_kwargs", None) or {}).get("skip_prepare_dataset"))
 
     def masked(columns):

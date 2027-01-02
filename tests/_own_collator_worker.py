@@ -154,10 +154,23 @@ def _rows(kind, tokenizer):
     return _tokenized(tokenizer, **{name: True for name in kind.split()})
 
 
+class KeepsLabels(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        names = ("input_ids", "labels")
+        rows = [{name: row[name] for name in names if name in row} for row in features]
+        return super().__call__(rows, return_tensors)
+
+
 _BOTH = (True, True)
 
 
-@pytest.mark.parametrize("stock", [DataCollatorForSeq2Seq, DataCollatorForLanguageModeling])
+@pytest.mark.parametrize(
+    "used", [DataCollatorForSeq2Seq, DataCollatorForLanguageModeling, KeepsLabels]
+)
 @pytest.mark.parametrize(
     "train, evals, answers_only, config, batch_size",
     [
@@ -173,8 +186,8 @@ _BOTH = (True, True)
         ("text", "text", (False, False), {}, 2),
     ],
 )
-def test_a_stock_collator_never_trains_a_masked_prompt(
-    tmp_path, train, evals, answers_only, config, stock, batch_size
+def test_a_masked_prompt_is_never_trained(
+    tmp_path, train, evals, answers_only, config, used, batch_size
 ):
     from datasets import Dataset
     import trl
@@ -183,13 +196,13 @@ def test_a_stock_collator_never_trains_a_masked_prompt(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llama, "get_current_device", lambda: "cpu")
         model, tokenizer = _tiny_lora()
-        kwargs = {"mlm": False} if stock is DataCollatorForLanguageModeling else {}
+        kwargs = {"mlm": False} if used is DataCollatorForLanguageModeling else {}
         trainer = trl.SFTTrainer(
             model = model,
             processing_class = tokenizer,
             train_dataset = Dataset.from_list(_rows(train, tokenizer)),
             eval_dataset = Dataset.from_list(_rows(evals, tokenizer)),
-            data_collator = stock(tokenizer, **kwargs),
+            data_collator = used(tokenizer, **kwargs),
             args = trl.SFTConfig(
                 output_dir = str(tmp_path),
                 per_device_train_batch_size = batch_size,
@@ -220,7 +233,10 @@ def test_a_stock_collator_never_trains_a_masked_prompt(
                     assert (labels[mask == 0] == -100).all()
                     seen.add(tokens)
             assert seen == wanted.keys()
-        if answers_only == (False, False):  # these batches are as before
+        if used is not KeepsLabels and answers_only == (
+            False,
+            False,
+        ):  # these batches are as before
             assert type(trainer.data_collator) is DataCollatorForLanguageModeling
 
 

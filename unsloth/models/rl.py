@@ -4172,7 +4172,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    if is_own_collator(data_collator, DataCollatorForSeq2Seq):\n"
             + (
                 "        if 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
-                "            data_collator = labels_if_missing(data_collator)\n"
+                "            data_collator = labels_if_missing(data_collator, args, _unsloth_dataset_column_names(train_dataset))\n"
                 if trainer_file == "sft_trainer"
                 else "        pass\n"
             )
