@@ -565,7 +565,6 @@ def unsupported_pick_refusal(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> Optional[str]:
-    """Reads the header of a file that is not downloaded yet; an unreadable one fails open."""
     from .diffusion_content import (
         CHROMA_RADIANCE,
         FLUX1_FILL,

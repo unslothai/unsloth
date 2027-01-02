@@ -762,7 +762,6 @@ def test_an_unsupported_model_is_refused_before_its_download(tmp_path, monkeypat
     assert refusal("z-image", _Z_IMAGE) is None
     assert refusal("odd", ["some.weight"]) is None
     assert refusal("offline", _REFUSED, allow_network = False) is None
-    # stable-diffusion.cpp draws with a GGUF of these two
     for keys in (_TWIN_FLOW, _RADIANCE):
         assert (refusal("native", keys) is None) is (suffix == ".gguf")
 

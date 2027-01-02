@@ -248,7 +248,6 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
 
     if "double_blocks" in tops and "single_blocks" in tops and "vector_in" in tops:
         if "img_in.proj.weight" in s:
-            # FLUX.1 has img_in.weight; HunyuanVideo 1.0 cuts a clip into patches with a convolution.
             return _dit(
                 None, "a HunyuanVideo 1.0 video diffusion transformer (not supported)", "comfy"
             )
@@ -271,7 +270,6 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
         if "single_blocks" in tops:
             return _dit("hunyuanimage-2.1", "a HunyuanImage-2.1 diffusion transformer", "comfy")
         if _dim(s, "img_in.proj.weight", 1) == 98:
-            # The text-to-video files have 65 input channels; this one also takes the clip to sharpen.
             return _dit(None, "a HunyuanVideo-1.5 upscaler (not supported)", "comfy")
         if "cond_special_token_embedding" in tops:
             return _dit(None, "a Capybara video diffusion transformer (not supported)", "comfy")
@@ -326,7 +324,6 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
         if "endpoint_time_embedder" in tops:
             return _dit(None, "a HyperFlow-H3-Flash diffusion transformer (not supported)", "comfy")
         if "blocks.41.norm1.weight" in s and "blocks.42.norm1.weight" not in s:
-            # MiniMax-H3 has 50 blocks.
             return _dit(None, "a MiniMax-H3-Tiny diffusion transformer (not supported)", "comfy")
         return _dit(
             "minimax-h3",
@@ -537,7 +534,6 @@ def _is_tela_file(meta: Optional[dict]) -> bool:
     meta = meta or {}
     if str(meta.get("format") or "").startswith("tela_"):
         return True
-    # their NVFP4 files name no program, only its settings
     return str(meta.get("self_contained")).lower() == "true" and "svd_rank" in meta
 
 
@@ -558,7 +554,6 @@ def classify_tensors(
             return info
         return CheckpointInfo(ROLE_DIT, what = TELA_FILE, hint = TELA_HINT)
     if _whole_model_with_low_rank_parts(meta):
-        # its lora_up / lora_down tensors belong to the model itself
         shapes = {k: v for k, v in shapes.items() if not _LORA_RE.search(k)}
     keys = list(shapes)
     if any(_LORA_RE.search(k) for k in keys):
