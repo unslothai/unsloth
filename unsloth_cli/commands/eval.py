@@ -1257,6 +1257,7 @@ def evaluate(
             eval_kwargs.update(model = "vllm", model_args = model_args, batch_size = bs)
         else:
             from unsloth import FastLanguageModel
+            from unsloth_cli._shared_prompts import share_prompts
 
             if load_in_4bit and not _four_bit_runs_here():
                 typer.echo("Note: bitsandbytes is not installed, loading in full precision.")
@@ -1306,7 +1307,7 @@ def evaluate(
                     from peft import PeftModel
                     lmodel = PeftModel.from_pretrained(lmodel, model)
                 FastLanguageModel.for_inference(lmodel)
-                eval_kwargs["model"] = HFLM(
+                eval_kwargs["model"] = share_prompts(HFLM)(
                     pretrained = lmodel,
                     tokenizer = tokenizer,
                     batch_size = bs,
@@ -1383,6 +1384,12 @@ def evaluate(
         try:
             with _silence(engine_log) as ui:
                 from rich.status import Status
+                if backend == "unsloth":
+                    eval_kwargs["model"]._on_sharing_fallback = lambda reason: ui.print(
+                        f"Note: Using lm-eval without prompt sharing ({reason}).",
+                        markup = False,
+                        soft_wrap = True,
+                    )
                 with Status(f"Evaluating {', '.join(task_names)}…", console = ui, spinner = "dots"):
                     results = lm_eval.simple_evaluate(**eval_kwargs)
         except Exception:
