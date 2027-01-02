@@ -64,10 +64,11 @@ class _Labelled(_StandIn):
         for row in rows:
             masks = [row[name] for name in names if row.get(name) is not None]
             if masks and row.get("labels") is None:
-                ids, *masks = [
+                labels, *masks = [
                     x.tolist() if hasattr(x, "tolist") else x for x in (row["input_ids"], *masks)
                 ]
-                labels = [token if all(bits) else -100 for token, *bits in zip(ids, *masks)]
+                for mask in masks:
+                    labels = [token if bit else -100 for token, bit in zip(labels, mask)]
                 row = {**row, "labels": labels}
             made.append(row)
         return made
