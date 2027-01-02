@@ -209,3 +209,33 @@ def test_the_model_that_is_loading_is_not_loaded_a_second_time(studio):
     assert studio.run(scenario) == (200, 200)
     assert studio.drawn == {"one": B, "two": B}
     assert studio.loads == [A, B]
+
+
+def test_two_waiting_pictures_retry_together_without_deadlocking(studio):
+    async def scenario():
+        first = asyncio.ensure_future(studio.ask(A, "under way", 20))
+        assert await studio.until(studio.a_draws.is_set)
+        w1 = asyncio.ensure_future(studio.ask(A, "waiting 1"))
+        w2 = asyncio.ensure_future(studio.ask(A, "waiting 2"))
+        await asyncio.sleep(0.2)
+        studio.b_may_land.set()
+        await studio.load(B)
+        _, r1, r2 = await asyncio.gather(first, w1, w2)
+        return r1, r2
+
+    r1, r2 = studio.run(scenario)
+    assert [r1.status_code, r2.status_code] == [200, 200], [r1.text, r2.text]
+    assert studio.drawn["waiting 1"] == A
+    assert studio.drawn["waiting 2"] == A
+
+
+def test_switching_off_draws_on_the_loaded_model_without_switching(studio, monkeypatch):
+    monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: False)
+
+    async def scenario():
+        return await studio.ask(B, "off")
+
+    answer = studio.run(scenario)
+    assert answer.status_code == 200, answer.text
+    assert studio.drawn == {"off": A}
+    assert studio.loads == [A]

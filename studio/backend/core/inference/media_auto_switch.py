@@ -74,16 +74,43 @@ def _resident_answers_exactly(resident: dict[str, Any], name: str) -> bool:
     )
 
 
-def _resident_serves(owner: str, answers: Callable[[dict[str, Any]], bool]) -> bool:
-    """False while another image model is loading: a picture admitted now is cut short, or drawn by the new model."""
-    backend = backend_for(owner)
-    # Clips wait in their own queue. Read before the status, so a load that lands in between shows there.
-    loading = backend.loading_repo_ids() if owner == DIFFUSION else ()
-    status = backend.status()
+def _loading_matches_resident(
+    loading_state: Any, status: dict[str, Any], loading: tuple[str, ...]
+) -> bool:
+    if not loading:
+        return True
     resident = str(status.get("repo_id") or "")
-    return answers(status) and (
-        not loading or any(same_identity(resident, repo) for repo in loading)
-    )
+    # loading_repo_ids() includes companion/base/asset repos for the delete guard; index 0 is the target.
+    target = str(loading[0] or "")
+    if not resident or not target:
+        return False
+    resident_file = str(status.get("gguf_filename") or "").strip()
+    if loading_state is not None and getattr(loading_state, "error", None) is None:
+        if hasattr(loading_state, "gguf_filename"):
+            loading_file = str(getattr(loading_state, "gguf_filename") or "").strip()
+            if os.path.normcase(loading_file) != os.path.normcase(resident_file):
+                return False
+        elif resident_file or resident_is_gguf(status):
+            return False
+    if same_identity(resident, target):
+        return True
+    if (
+        not resident_is_gguf(status)
+        and status.get("model_kind") != "single_file"
+        and not resident_file
+    ):
+        from core.inference.diffusion_families import canonical_base
+        return same_identity(canonical_base(resident), canonical_base(target))
+    return False
+
+
+def _resident_serves(owner: str, answers: Callable[[dict[str, Any]], bool]) -> bool:
+    backend = backend_for(owner)
+    # Read loading before status() so a load finishing in between shows in status().
+    loading = tuple(backend.loading_repo_ids() or ()) if owner == DIFFUSION else ()
+    loading_state = getattr(backend, "_loading", None) if loading else None
+    status = backend.status()
+    return answers(status) and _loading_matches_resident(loading_state, status, loading)
 
 
 def resident_answers_media_request(
@@ -92,10 +119,15 @@ def resident_answers_media_request(
     if not isinstance(requested_model, str) or not requested_model.strip():
         return False
     name = requested_model.strip()
-    if _resident_answers_exactly(resident, _full_model_name(owner, name)):
+    full = _full_model_name(owner, name)
+    if _resident_answers_exactly(resident, name) or (
+        full != name and _resident_answers_exactly(resident, full)
+    ):
         return True
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
     pick = _resolve_pick(owner, name, task)
+    if pick is not None and owner == DIFFUSION:
+        pick = _retired_copy_as_base(pick)
     return pick is not None and satisfied_by(resident, name, pick)
 
 
@@ -406,7 +438,9 @@ async def _gated_start_load(
                     openai_errors = openai_errors,
                 )
             backend = backend_for(owner)
-            if satisfied_by(await asyncio.to_thread(backend.status), name, pick):
+            if await asyncio.to_thread(
+                _resident_serves, owner, lambda resident: satisfied_by(resident, name, pick)
+            ):
                 return True
             if not await drain(
                 owner,

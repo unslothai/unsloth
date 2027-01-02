@@ -66554,15 +66554,23 @@ async def _generate_openai_images(
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference import openai_image_edits
-    from core.inference.media_auto_switch import maybe_auto_switch_media_model
+    from core.inference.media_auto_switch import (
+        maybe_auto_switch_media_model,
+        resident_answers_media_request,
+    )
     from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
     from routes.gallery_write import require_gallery_available
+    from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
     from utils.paths.relocations import LocationUnavailable, save_failure
 
     want_b64 = body.response_format == "b64_json"
     if not want_b64:
         # A link leads to the gallery. Base64 is answered without it.
         await require_gallery_available("images")
+
+    switches = bool(
+        isinstance(body.model, str) and body.model.strip() and get_media_auto_switch_enabled()
+    )
 
     async def _switch_to_the_asked_model() -> None:
         await maybe_auto_switch_media_model(
@@ -66574,7 +66582,6 @@ async def _generate_openai_images(
             **({"edit": edit} if edit is not None else {}),
         )
 
-    # Before the loaded check: auto-switch may bring up the requested model.
     await _switch_to_the_asked_model()
     _note_image_account()
     generation_started = time.perf_counter()
@@ -66583,25 +66590,44 @@ async def _generate_openai_images(
     from core.inference.diffusion_memory import ImageActivationShortfallError
     from core.inference.diffusion_lora import LoraSelectionError
     from core.inference.diffusion_families import (
+        DIFFUSION_CANCELLED_MSG,
         DiffusionModelReplacedError,
         load_identity,
         load_lora_signature,
+        pin_checkpoint,
     )
 
-    # A model replacement can commit between status() and generate(): re-decide once.
+    def _model_replaced_error() -> HTTPException:
+        return HTTPException(
+            status_code = 503,
+            detail = openai_error_body(
+                "The image model was replaced while this request waited; retry with fresh parameters.",
+                status = 503,
+                param = "model",
+            ),
+        )
+
     result = None
     for attempt in range(2):
         if attempt:
-            # With auto-switch on, the model that took the place is not the one this request named.
-            await _switch_to_the_asked_model()
+            if switches:
+                await _switch_to_the_asked_model()
             backend = get_active_diffusion_engine()
         status = backend.status()
         if not status.get("loaded"):
+            if switches and attempt == 0:
+                continue
             raise HTTPException(
                 status_code = 503,
                 detail = _NO_IMAGE_MODEL_MSG,
                 headers = problem_headers("not_loaded", kind = "image"),
             )
+        if switches and not await asyncio.to_thread(
+            resident_answers_media_request, status, body.model, owner = DIFFUSION
+        ):
+            if attempt > 0:
+                raise _model_replaced_error()
+            continue
 
         if account_access.managed_account():
             await asyncio.to_thread(
@@ -66647,7 +66673,10 @@ async def _generate_openai_images(
         )
         reset_media_generation_progress("image")
         try:
-            with account_access.media_generation("diffusion"):
+            with (
+                account_access.media_generation("diffusion"),
+                pin_checkpoint(status.get("gguf_filename")) if switches else nullcontext(),
+            ):
                 if edit is None:
                     result = await _batched_openai_images(
                         backend,
@@ -66682,18 +66711,13 @@ async def _generate_openai_images(
             break
         except DiffusionModelReplacedError:
             if attempt > 0:
-                raise HTTPException(
-                    status_code = 503,
-                    detail = openai_error_body(
-                        "The image model was replaced while this request waited; retry with fresh parameters.",
-                        status = 503,
-                        param = "model",
-                    ),
-                )
+                raise _model_replaced_error()
             continue
         except Exception as exc:  # noqa: BLE001 (single boundary, sanitized envelope)
             # RuntimeError with the model unloaded means mid-call eviction: 503. Never leak raw messages.
             if isinstance(exc, RuntimeError) and not backend.is_loaded:
+                if switches and attempt == 0 and str(exc) != DIFFUSION_CANCELLED_MSG:
+                    continue
                 raise HTTPException(
                     status_code = 503,
                     detail = _NO_IMAGE_MODEL_MSG,
