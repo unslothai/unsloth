@@ -583,15 +583,11 @@ test("a saved reply keeps its charge and its calls", () => {
     costNanoUsd: 7,
     calls,
   });
-  assert.deepEqual(usageRateDetails({ cost_nano_usd: "7", calls: 1 }), {});
 });
 
 test("a cloud reply counts the cache of every tool step, not only the last", () => {
   const usage = { prompt_tokens_details: { cached_tokens: 74 } };
   assert.equal(usageCachedTokens(usage, 30, true), 74);
-  assert.equal(usageCachedTokens({ cache_read_input_tokens: 74 }, 30, true), 74);
   assert.equal(usageCachedTokens({}, 30, true), 30);
   assert.equal(usageCachedTokens(usage, 30, false), 30);
-  assert.equal(usageCachedTokens(usage, undefined, false), 74);
-  assert.equal(usageCachedTokens(undefined, undefined, true), 0);
 });

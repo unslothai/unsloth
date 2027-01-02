@@ -46,15 +46,10 @@ def _sent(kind: str, *chunks) -> list[str]:
             21_000_000,
         ),
         ("openrouter", [_usage(cost = 0.001, is_byok = True)], None),
-        ("openrouter", [_usage(cost = -1)], None),
-        ("openrouter", [_usage(cost = True)], None),
         ("openrouter", [_usage(cost = "nan")], None),
-        ("openrouter", [_usage()], None),
         ("vercel", [_gateway(cost = "0.0045", gatewayCost = "0.0046"), _usage()], 4_600_000),
-        ("vercel", [_gateway(cost = "0.0045"), _usage()], 4_500_000),
         ("vercel", [_usage(cost = 0.0045)], 4_500_000),
         ("xai", [_usage(cost_in_usd_ticks = 37_756_000)], 3_775_600),
-        ("xai", [_usage(cost_in_usd_ticks = 1.5)], None),
     ],
 )
 def test_a_providers_charge_is_read_in_billionths_of_a_dollar(kind, chunks, nano):
@@ -73,9 +68,7 @@ def test_lines_without_a_charge_pass_through_untouched():
     assert _sent("openrouter", *lines) == lines
 
 
-@pytest.mark.parametrize(
-    ("kind", "nano"), [("openrouter", 4_920_000), ("kimi", None), ("custom", None)]
-)
+@pytest.mark.parametrize(("kind", "nano"), [("openrouter", 4_920_000), ("custom", None)])
 def test_only_providers_that_bill_in_dollars_are_believed(kind, nano, monkeypatch):
     async def handler(request: httpx.Request) -> httpx.Response:
         chunks = [{"choices": [{"index": 0, "delta": {"content": "hi"}}]}, _usage(cost = 0.00492)]

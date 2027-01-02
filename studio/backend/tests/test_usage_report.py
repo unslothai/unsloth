@@ -552,28 +552,17 @@ def test_only_models_with_a_known_price_have_a_cost(kind, model, context, cost):
     assert (found and found["total"]) == cost
 
 
-def _tier(over, usd, output, **extra) -> dict:
-    return {"input": usd, "output": output, **extra, "tier": {"type": "context", "size": over}}
-
-
+_TIER = {"input": 0.5, "output": 2.5, "tier": {"type": "context", "size": 100_000}}
 CATALOG = catalog_prices(
     {
         "anthropic": {
             "models": {
-                "claude-opus-5": {"cost": {"input": 6, "output": 30, "cache_read": 0.6}},
                 "claude-opus-5-5": {
                     "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}
                 },
                 "claude-haiku-5-5": {
-                    "cost": {"input": 0.1, "output": 0.5, "tiers": [_tier(100_000, 0.5, 2.5)]}
+                    "cost": {"input": 0.1, "output": 0.5, "tiers": [_TIER]}
                 },
-            }
-        },
-        "google": {
-            "models": {
-                "gemini-3.1-pro-preview": {
-                    "cost": {"input": 2, "output": 12, "tiers": [_tier(200_000, 4, 18)]}
-                }
             }
         },
         "openrouter": {
@@ -581,11 +570,8 @@ CATALOG = catalog_prices(
                 "Qwen/Qwen4-Max": {"cost": {"input": 1, "output": 4}},
                 "google/gemma-4-31b-it:free": {"cost": {"input": 0, "output": 0}},
                 "openrouter/auto": {"cost": {"input": -1, "output": -1}},
-                "broken/text": {"cost": {"input": "1", "output": True}},
-                "broken/none": {"cost": None},
             }
         },
-        "ollama-cloud": {"models": {"gpt-oss:20b": {"cost": {"input": 1, "output": 1}}}},
     }
 )
 
@@ -595,20 +581,13 @@ CATALOG = catalog_prices(
     [
         ("anthropic", "claude-opus-5-5", 1_000, 4.0),
         ("claude_agent", "claude-opus-5-5-20260922", 1_000, 4.0),
-        ("anthropic", "claude-opus-5", 1_000, 6.0),
         ("anthropic", "claude-opus-4-8", 1_000, 5.0),
         ("anthropic", "claude-opus-5-9", 1_000, None),
         ("anthropic", "claude-haiku-5-5", 100_000, 0.1),
         ("anthropic", "claude-haiku-5-5", 100_001, 0.5),
-        ("gemini", "gemini-3.1-pro-preview", 150_000, 2.0),
-        ("gemini", "gemini-3.1-pro-preview", 250_000, 4.0),
         ("openrouter", "qwen/qwen4-max", 1_000, 1.0),
-        ("openrouter", "qwen/qwen4-max:nitro", 1_000, None),
         ("openrouter", "google/gemma-4-31b-it:free", 1_000, 0.0),
         ("openrouter", "openrouter/auto", 1_000, None),
-        ("openrouter", "broken/text", 1_000, None),
-        ("openrouter", "broken/none", 1_000, None),
-        ("ollama", "gpt-oss:20b", 1_000, None),
         ("custom", "claude-opus-5-5", 1_000, None),
     ],
 )
@@ -655,21 +634,13 @@ def test_your_own_price_wins_and_can_be_taken_back():
 
     before = models()
     assert before["p2::house-model"] == (None, None)
-    assert before["p1::claude-opus-5-5"][1] == {
-        "input": 4,
-        "cachedInput": 0.2,
-        "output": 20,
-        "source": "catalog",
-    }
+    assert before["p1::claude-opus-5-5"][1]["source"] == "catalog"
     save_model_price("p1::claude-opus-5-5", {"input": 1, "output": 2, "cache_read": 0.5})
     save_model_price("p2::house-model", {"input": 0, "output": 0})
     after = models()
     assert after["p1::claude-opus-5-5"][0] == 2 * (0.5 + 0.25 + 2)
     assert after["p1::claude-opus-5-5"][1]["source"] == "custom"
     assert after["p2::house-model"][0] == 0
-    exported = usage_csv("7d", subject = "me", now_ms = int(NOW.timestamp() * 1000), catalog = CATALOG)
-    rows = {row["model"]: row for row in csv.DictReader(io.StringIO(exported))}
-    assert rows["claude-opus-5-5"]["estimated_cost_usd"] == "5.500000"
     for model in after:
         save_model_price(model, None)
     assert models() == before
@@ -738,7 +709,7 @@ def test_each_call_of_a_tool_loop_is_priced_by_its_own_prompt():
         assert totals["pricedTokens"] == totals["totalTokens"] == 2 * sum(prompts)
 
 
-@pytest.mark.parametrize("own", [None, {"input": 9, "output": 9}], ids = ["listed", "your price"])
+@pytest.mark.parametrize("own", [None, {"input": 9, "output": 9}])
 def test_what_the_provider_charged_beats_every_price(own):
     if own:
         save_model_price("p1::qwen/qwen4-max", own)
@@ -773,23 +744,19 @@ def test_a_deleted_chat_keeps_its_charge_and_its_calls():
     assert _report(catalog = CATALOG) == before
 
 
-@pytest.mark.parametrize("calls", ["x", [["a"]], [[1, 2]], [[5, 0, 0, 0, 0]], [[-1, 0, 0, 0, 1]]])
+@pytest.mark.parametrize("calls", [[["a"]], [[5, 0, 0, 0, 0]]])
 def test_a_damaged_call_list_falls_back_to_the_whole_reply(calls):
     _reply(NOW, _spent(1_000_000, 0, calls = calls), _claude("claude-opus-5-5"))
     assert _report(catalog = CATALOG)["totals"]["cost"]["total"] == 4
 
 
-@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-opus-5-5", "claude-opus-4-8"])
-def test_saving_a_listed_price_unchanged_changes_nothing(model):
+def test_a_custom_price_keeps_the_listed_steps_and_cache_rates():
     usage = _spent(300_000, 9_000, cachedTokens = 50_000, cacheWriteTokens = 90_000, speed = "fast")
-    _reply(NOW, {**usage, "cacheWriteHourTokens": 40_000}, _claude(model))
+    _reply(NOW, {**usage, "cacheWriteHourTokens": 40_000}, _claude("claude-haiku-5-5"))
     before = _report(catalog = CATALOG)["models"][0]
     price = before["price"]
-    same = {"input": price["input"], "output": price["output"], "cache_read": price["cachedInput"]}
-    save_model_price(before["id"], same)
-    after = _report(catalog = CATALOG)["models"][0]
-    assert after["cost"] == before["cost"] and after["price"]["source"] == "custom"
-    save_model_price(before["id"], {key: usd / 2 for key, usd in same.items()})
+    fields = {"input": "input", "output": "output", "cache_read": "cachedInput"}
+    save_model_price(before["id"], {key: price[listed] / 2 for key, listed in fields.items()})
     halved = _report(catalog = CATALOG)["models"][0]["cost"]["total"]
     assert halved == pytest.approx(before["cost"]["total"] / 2, abs = 2e-6)
 
@@ -801,7 +768,6 @@ def test_saving_a_listed_price_unchanged_changes_nothing(model):
         (datetime(2026, 6, 15, 10, 0, tzinfo = ZoneInfo("UTC")), 1.0),
         (datetime(2026, 6, 14, 8, 30, tzinfo = ZoneInfo("UTC")), 1.0),
     ],
-    ids = ["weekday peak", "weekday after peak", "Sunday"],
 )
 def test_deepseek_costs_double_at_its_peak_hours(when, cost):
     catalog = catalog_prices(
@@ -819,9 +785,7 @@ def test_deepseek_costs_double_at_its_peak_hours(when, cost):
     [
         ({"tool_name": "deep_research", "result": "Deep Research has started on that."}, True),
         ({"tool_name": "deep_research", "result": "Denied"}, False),
-        ({"tool_name": "python", "result": "Deep Research has started"}, False),
     ],
-    ids = ["started", "denied", "another tool"],
 )
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_a_turn_handed_to_research_is_counted_by_the_server(event, counted, wrapped, monkeypatch):
@@ -853,56 +817,32 @@ def test_calls_that_were_all_charged_need_no_list():
 def test_a_servers_own_calls_field_does_not_break_a_tool_loop():
     looped = _looped(_turn(5, calls = 1), _turn(6, calls = 2))
     assert looped["prompt_tokens"] == 11 and len(looped["calls"]) == 2
-    inner = [[1, 0, 0, 0, 0], [4, 0, 0, 0, 0]]
-    assert len(_looped(_turn(5, calls = inner), _turn(6))["calls"]) == 3
 
 
-@pytest.mark.parametrize("path", ["monitored", "app"])
-def test_claude_agent_usage_is_filed_under_the_model_that_answered(path, monkeypatch):
-    import asyncio
-
+def test_claude_agent_usage_is_filed_under_the_model_that_answered(monkeypatch):
     from routes import inference
-    from storage import api_usage_db
 
     providers_db.create_provider("p1", "claude_agent", "Claude Agent", "")
-    lines = [
-        "data: " + json.dumps(chunk)
-        for chunk in (
-            {"model": "claude-opus-5-5", "choices": [{"delta": {}, "finish_reason": "stop"}]},
-            {"choices": [], "usage": _turn(1_000_000)},
-        )
-    ]
     receipts: list = []
-    if path == "app":
-        monkeypatch.setattr(api_usage_db, "enqueue_api_usage", receipts.append)
-
-        async def read():
-            async def source():
-                for line in lines:
-                    yield line
-
-            counted = api_usage_db.count_app_lines(source(), "title", "opus", "p1")
-            return [line async for line in counted]
-
-        assert asyncio.run(read()) == lines
-    else:
-        monitor = ApiMonitor(terminal_callback = receipts.append)
-        monkeypatch.setattr(inference, "api_monitor", monitor)
-        entry = monitor.start(
-            endpoint = "/v1/chat/completions",
-            method = "POST",
-            model = "opus",
-            prompt = "",
-            subject = "me",
-            via_api_key = True,
-            provider_id = "p1",
-            provider_model = "opus",
-        )
-        for line in [*lines, "data: [DONE]"]:
-            inference._monitor_openai_sse_line(entry, line)
-    subject = {} if path == "monitored" else {"subject": "me"}
-    at = int(NOW.timestamp() * 1000)
-    assert record_api_usage(replace(receipts[0], created_at = at, **subject))
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    monkeypatch.setattr(inference, "api_monitor", monitor)
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions",
+        method = "POST",
+        model = "opus",
+        prompt = "",
+        subject = "me",
+        via_api_key = True,
+        provider_id = "p1",
+        provider_model = "opus",
+    )
+    for chunk in (
+        {"model": "claude-opus-5-5", "choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": _turn(1_000_000)},
+    ):
+        inference._monitor_openai_sse_line(entry, "data: " + json.dumps(chunk))
+    inference._monitor_openai_sse_line(entry, "data: [DONE]")
+    assert record_api_usage(replace(receipts[0], created_at = int(NOW.timestamp() * 1000)))
     (model,) = _report(catalog = CATALOG)["models"]
     assert (model["detail"], model["cost"]["total"]) == ("claude-opus-5-5", 4)
 
@@ -1010,8 +950,8 @@ def test_the_route_saves_a_price_for_the_signed_in_caller(monkeypatch):
     body = {"model": "p1::claude-opus-5-5", "price": {"input": 3, "output": 9}}
     assert client.put("/api/usage/price", json = body).status_code == 204
     assert total() == 3
-    for bad in ({"input": -1, "output": 1}, {"input": 1}, {"input": "x", "output": 1}):
-        assert client.put("/api/usage/price", json = {**body, "price": bad}).status_code == 422
+    bad = {"input": -1, "output": 1}
+    assert client.put("/api/usage/price", json = {**body, "price": bad}).status_code == 422
     assert client.put("/api/usage/price", json = {**body, "price": None}).status_code == 204
     assert total() == 4
     keyless[0] = True

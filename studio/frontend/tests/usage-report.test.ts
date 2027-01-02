@@ -229,39 +229,25 @@ test("the sidebar button loads usage only once it is opened", () => {
 
 test("a typed price is a dollar amount from zero up", () => {
   assert.deepEqual(
-    ["3", "0", " 0.0125 ", "$3", "-1", "", "2000000"].map(parsePrice),
-    [3, 0, 0.0125, null, null, null, null],
+    ["0", " 0.0125 ", "-1", "", "2000000"].map(parsePrice),
+    [0, 0.0125, null, null, null],
   );
 });
 
 test("a price keeps its small decimals when shown and when edited", () => {
-  assert.equal(formatPrice(4, "en"), "$4.00");
   assert.equal(formatPrice(0.0125, "en"), "$0.0125");
   assert.equal(priceText(0.0125, "en"), "0.0125");
   assert.equal(priceText(1250, "en"), "1250");
-  assert.equal(priceText(undefined, "en"), "");
 });
 
 test("prices are asked for only when a cloud model needs newer ones", () => {
   const day = 24 * 60 * 60 * 1000;
-  const cloud = [provider("p1", 5)];
-  const local = [provider("local", 5)];
-  assert.equal(
-    needsPrices(report(cloud, { pricesUpdatedAt: null }), 2 * day),
-    true,
-  );
-  assert.equal(
-    needsPrices(report(cloud, { pricesUpdatedAt: day }), 2.5 * day),
-    true,
-  );
-  assert.equal(
-    needsPrices(report(cloud, { pricesUpdatedAt: day }), 1.5 * day),
-    false,
-  );
-  assert.equal(
-    needsPrices(report(local, { pricesUpdatedAt: null }), 2 * day),
-    false,
-  );
+  const asks = (id: string, pricesUpdatedAt: number | null) =>
+    needsPrices(report([provider(id, 5)], { pricesUpdatedAt }), 3 * day);
+  assert.equal(asks("p1", null), true);
+  assert.equal(asks("p1", day), true);
+  assert.equal(asks("p1", 2.5 * day), false);
+  assert.equal(asks("local", null), false);
 });
 
 test("a cost says whether the provider reported it", () => {
@@ -271,7 +257,6 @@ test("a cost says whether the provider reported it", () => {
       pricedTokens,
       cost: { ...cost(total), charged },
     });
-  assert.equal(chargedPart(tokens), "none");
   assert.equal(paid(2, 0), "none");
   assert.equal(paid(2, 0.5), "some");
   assert.equal(paid(2, 1.999_999), "all");

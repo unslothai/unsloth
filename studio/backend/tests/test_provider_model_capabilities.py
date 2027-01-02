@@ -597,7 +597,7 @@ def test_providers_that_list_their_own_models_take_none_from_the_catalog(
         assert _registry_models(name) == [], name
 
 
-@pytest.mark.parametrize("had", [{}, {"models": {}}], ids = ["model lists", "prices"])
+@pytest.mark.parametrize("had", [{}, {"models": {}}])
 def test_a_catalog_cached_before_a_field_existed_is_refetched(listed_catalog, tmp_path, had):
     (tmp_path / "model_catalog.json").write_text(
         json.dumps({"fetched_at": time.time(), "providers": {}, **had})
