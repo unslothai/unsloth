@@ -51,11 +51,15 @@ def _checked_masks(
     )
 
 
-def effective_labels(row: dict, completion_only_loss: bool | None = True) -> list:
+def effective_labels(
+    row: dict,
+    completion_only_loss: bool | None = True,
+    mlx: bool = False,
+) -> list:
     ids = list(row["input_ids"])
     labels = list(row["labels"]) if row.get("labels") is not None else list(ids)
     present = [c for c, v in row.items() if v is not None]
-    for name in _checked_masks(present, completion_only_loss):
+    for name in _checked_masks(present, completion_only_loss, mlx = mlx):
         labels = [t if m else -100 for t, m in zip(labels, row[name])]
     return labels
 
@@ -422,9 +426,10 @@ class AnswerMask:
         for name, rows in self.splits.items():
             if rows is None or _keeps_own_labels(rows):
                 continue
-            limit = None if hasattr(rows, "__len__") else _STREAMED_ROWS_TO_LOOK_AT
+            streamed = not hasattr(rows, "__len__")
+            limit = _STREAMED_ROWS_TO_LOOK_AT if streamed else None
             looked_at = itertools.islice(rows, limit)
-            if not any(self._has_answer(row, mask, trainer) for row in looked_at):
+            if not any(self._has_answer(row, mask, trainer, streamed) for row in looked_at):
                 which = "no row" if limit is None else f"none of the first {limit} rows"
                 raise ValueError(
                     f"'Train on completions' was skipped: {which} of the {name} dataset has an answer "
@@ -441,21 +446,23 @@ class AnswerMask:
         finally:
             trainer.eval_dataset = rows
 
-    def _has_answer(self, row, mask, trainer) -> bool:
+    def _has_answer(self, row, mask, trainer, streamed) -> bool:
+        trained = []
+        if row.get("input_ids") is not None:
+            trained.append((row["input_ids"], effective_labels(row, None, mlx = True)))
         text = row.get("text")
-        if isinstance(text, str) and text:
+        # A row with both trains its ids in a stream, and its text in a loaded dataset.
+        if isinstance(text, str) and text and not (trained and streamed):
             ids = getattr(trainer.tokenizer, "tokenizer", trainer.tokenizer).encode(text)
-            given = ids
-        elif row.get("input_ids") is not None:
-            # MLX does not apply a completion_mask unless it is told to.
-            ids, given = row["input_ids"], effective_labels(row, completion_only_loss = False)
-        else:
-            return True
-        whole = list(ids)
+            trained.append((ids, ids))
+        return all(self._trains(list(ids), given, mask) for ids, given in trained)
+
+    def _trains(self, whole, given, mask) -> bool:
         ids = whole[: self.max_seq_length]
         if len(ids) < 2:
             return False
         kept = [mask({"input_ids": [ids]})["labels"][0], given]
         if len(whole) > len(ids):
+            # An answer that lost its reasoning shows only in the whole chat.
             kept.append(mask({"input_ids": [whole]})["labels"][0])
         return any(-100 not in labels for labels in itertools.islice(zip(*kept), 1, None))

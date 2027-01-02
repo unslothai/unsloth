@@ -791,6 +791,19 @@ def test_only_the_mask_columns_that_mlx_applies_hide_an_answer():
         assert applied is masked and len(_warnings(events)) == (not masked)
 
 
+@pytest.mark.parametrize("trl_applies_it", [False, True])
+@needs_masking_helper
+def test_a_mask_beside_streamed_labels_counts_whatever_the_trl(monkeypatch, trl_applies_it):
+    import utils.datasets.pretokenized as pretokenized
+
+    monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: trl_applies_it)
+    rows = _tokenized(CHAT).add_column("labels", [list(CHAT)])
+    for mask, masked in (([1, 1, 1, 0, 0], False), ([0, 0, 0, 1, 1], True)):
+        evaluation = rows.add_column("assistant_masks", [mask]).to_iterable_dataset()
+        _, applied = _mask_tokenized(_tokenized(CHAT), evaluation, dataset_streaming = True)
+        assert applied is masked
+
+
 @needs_masking_helper
 def test_evaluation_rows_with_labels_are_kept_from_the_masker():
     from utils.datasets.pretokenized import AnswerMask
@@ -806,6 +819,28 @@ def test_evaluation_rows_with_labels_are_kept_from_the_masker():
         _tokenized(CHAT), labelled.to_iterable_dataset(), dataset_streaming = True
     )
     assert applied is False and "evaluation dataset" in _warnings(events)[0]
+
+
+@pytest.mark.parametrize(
+    "ids,text,loaded,streamed",
+    [(CHAT, PLAIN, False, True), (PLAIN, CHAT, False, False), (CHAT, CHAT, True, True)],
+)
+def test_a_row_with_text_and_token_ids_is_judged_by_what_trains(ids, text, loaded, streamed):
+    from utils.datasets.pretokenized import AnswerMask
+
+    encode = lambda value: [int(c) for c in value]  # noqa: E731
+    trainer = types.SimpleNamespace(
+        eval_dataset = None, tokenizer = types.SimpleNamespace(encode = encode)
+    )
+    rows = _tokenized(ids).add_column("text", ["".join(map(str, text))])
+    for dataset, masked in ((rows, loaded), (rows.to_iterable_dataset(), streamed)):
+        mask = AnswerMask(_mask_after_reply([]), dataset, None, 8)
+        if masked:
+            mask(trainer)
+        else:
+            with pytest.raises(ValueError, match = "has an answer"):
+                mask(trainer)
+        assert mask.started is masked
 
 
 @needs_masking_helper
