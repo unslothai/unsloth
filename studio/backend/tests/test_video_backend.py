@@ -1431,7 +1431,7 @@ def test_is_ltx23_checkpoint_safetensors(monkeypatch, tmp_path):
         "model.diffusion_model.transformer_blocks.0.scale_shift_table": (9, 4096),
     }
     safetensors = types.ModuleType("safetensors")
-    safetensors.safe_open = lambda path, framework = None: _FakeSafe(shapes)
+    safetensors.safe_open = lambda path, **_kw: _FakeSafe(shapes)
     monkeypatch.setitem(sys.modules, "safetensors", safetensors)
     path = tmp_path / "ltx23.safetensors"
     path.write_bytes(b"x")

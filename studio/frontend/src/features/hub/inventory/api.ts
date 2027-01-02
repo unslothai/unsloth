@@ -194,7 +194,7 @@ export type LocalDatasetInfo = {
   id: string;
   label: string;
   path: string;
-  source: "recipe" | "upload";
+  source: "recipe" | "upload" | "linked";
   rows?: number | null;
   updated_at?: number | null;
 };

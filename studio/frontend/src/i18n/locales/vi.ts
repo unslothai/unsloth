@@ -1427,6 +1427,7 @@ export const vi = {
     cancel: "Hủy",
     close: "Đóng",
     delete: "Xóa",
+    remove: "Xóa",
     discard: "Hủy bỏ",
     done: "Xong",
     error: "Lỗi",
@@ -6003,13 +6004,13 @@ export const vi = {
       streaming: {
         label: "Bật truyền trực tuyến",
         description:
-          "Truyền trực tuyến tập dữ liệu văn bản Hugging Face thay vì tải xuống.",
+          "Đọc tập dữ liệu văn bản từ Hugging Face hoặc tệp cục bộ trong khi huấn luyện, thay vì tải xuống hay chuẩn bị toàn bộ dữ liệu trước.",
         unavailable: "Không thể truyền trực tuyến. Để bật:",
         completionsUnavailable:
           "Không khả dụng khi đang bật truyền trực tuyến tập dữ liệu.",
         blockers: {
           source:
-            "Dùng tập dữ liệu Hugging Face (không phải tệp tải lên cục bộ hay nguồn S3).",
+            "Dùng tập dữ liệu Hugging Face hoặc cục bộ (không phải nguồn S3).",
           maxSteps:
             "Đặt Số bước tối đa > 0 — tập dữ liệu truyền trực tuyến không có độ dài xác định.",
           trainOnCompletions: "Tắt “Chỉ phần trả lời của trợ lý”.",
@@ -6052,6 +6053,17 @@ export const vi = {
       endPlaceholder: "Kết thúc",
       clear: "Xóa",
       dropFileOrClick: "Thả tệp hoặc nhấp để tải lên",
+      addLocalLabel: "Dùng tệp hoặc thư mục trên máy",
+      dropOrChoose: "Thả hoặc chọn tệp hay thư mục",
+      inPlaceDetails:
+        "Được dùng ngay tại chỗ, không sao chép và không giới hạn kích thước. PDF, DOCX và TXT không phải là bộ dữ liệu sẵn sàng để huấn luyện, hãy chuyển đổi chúng trong Learning Recipes trước.",
+      chooseFolder: "Chọn thư mục",
+      chooseTitle: "Chọn bộ dữ liệu",
+      chooseConfirm: "Chọn",
+      chooseEvalFile: "Chọn tệp đánh giá",
+      chooseLargeFile: "Chọn {file} tại đây để dùng mà không cần sao chép.",
+      datasetAdded: "Đã thêm bộ dữ liệu",
+      usedInPlace: "{file} được dùng ngay tại chỗ. Không có gì được sao chép.",
       uploadDetails: "Chi tiết tải lên",
       uploadDetailsTooltip:
         "Tối đa {limit} mỗi tệp. PDF, DOCX và TXT không phải tập dữ liệu sẵn sàng để huấn luyện, vì vậy hãy chuyển đổi chúng trong Learning Recipes trước.",

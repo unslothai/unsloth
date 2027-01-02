@@ -982,6 +982,16 @@ def test_the_pass_and_the_kernel_timing_never_run_together(engine, monkeypatch):
         defer._reset_for_tests()
 
 
+def test_a_full_card_leaves_the_work_to_the_first_picture(engine, monkeypatch):
+    import core.inference.diffusion as d
+
+    monkeypatch.setattr(d.rocm_card_room, "kernels_fit", lambda state: False)
+    assert engine.b.after_load_pass(engine.state) is False
+    assert engine.b.log == [] and not idle.running()
+    monkeypatch.undo()
+    assert engine.b.after_load_ready(engine.state) is True
+
+
 def test_a_users_image_makes_the_pass_needless(engine):
     engine.state.generation_count = 1
     assert engine.b.after_load_ready(engine.state) is None
@@ -991,6 +1001,7 @@ def test_a_users_image_makes_the_pass_needless(engine):
     "arch, engaged, facts, mode",
     [
         ("gfx1151", "int8", {}, "compile"),
+        ("gfx1100", "int8", {}, None),
         ("gfx1201", "int8", {}, None),
         ("gfx1151", None, {}, None),  # bf16 compiles from its third image
         ("gfx1151", "int8", {"compiled": False}, None),
@@ -1016,6 +1027,36 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE")
     monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
     assert tq.rdna_compiles_after_load(target, engaged) is False
+
+
+@pytest.mark.parametrize("arch", ["gfx1200"])
+@pytest.mark.parametrize(
+    "engaged, facts, mode",
+    [
+        ("int8", {}, "compile"),
+        ("int8", {"resident": False, "denoiser_resident": True}, "compile"),
+        ("int8", {"resident": False}, None),
+        ("fp8", {}, None),
+        (None, {}, None),
+        ("int8", {"compiled": False}, None),
+        ("int8", {"background": True}, None),
+    ],
+)
+def test_rx_9060_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, mode):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    facts = {"compiled": True, "resident": True, "background": False, **facts}
+    assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) == mode
+    if facts.get("denoiser_resident"):
+        for other in ("gfx1151", "gfx1201"):
+            monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None, a = other: a)
+            assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) is None
 
 
 @pytest.mark.parametrize(

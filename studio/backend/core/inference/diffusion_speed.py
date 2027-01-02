@@ -2173,7 +2173,8 @@ def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
-        return True
+        # gfx1151 decodes faster eagerly, and block sizes picked by timing let a fresh compile change the image.
+        return compile_config._rocm_gfx_arch() != "gfx1151"
     # H3's fused decoder never calls the blocks, so compiling them would be reported but never run.
     if getattr(getattr(pipe, "vae", None), "_unsloth_decode_blocks_bypassed", False):
         return False

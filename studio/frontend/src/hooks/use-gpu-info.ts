@@ -9,6 +9,7 @@ import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
 } from "@/lib/offload-fit-tiers";
+import { extraVramCards } from "../components/monitor-cards";
 import {
   type GpuIndexKind,
   type PinnableGpuContext,
@@ -76,6 +77,8 @@ export interface GpuInfo {
   loadDeviceSharedMemory: boolean;
   loadDeviceSharesHostMemory: boolean;
   deviceCount: number;
+  ggufOnlyCount?: number;
+  ggufOnlyVramGb?: number;
   cpuCore: number;
   cpuThread: number;
   systemRamAvailableGb: number;
@@ -243,7 +246,10 @@ function toGpuInfo(
   source: "gpu" | "inference_gpu" = "gpu",
 ): GpuInfo {
   const media = data && mediaAnswerOfPc(data.media_offers, data.slow_media_rows, mediaPcOf(data));
+  const ggufOnly = extraVramCards(data);
   const base = {
+    ggufOnlyCount: ggufOnly.length,
+    ggufOnlyVramGb: gpuMemoryTotalsGb(ggufOnly).total,
     backend: data?.device_backend ?? "",
     imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
