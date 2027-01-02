@@ -66,6 +66,11 @@ def _sent(backend, **fields):
         {"response_format": {"type": "json_object"}},
         {"grammar": 'root ::= "a"'},
         {"json_schema": {"type": "object"}},
+        {"tools": _TOOLS, "mirostat": 0},
+        {"tools": _TOOLS, "backend_sampling": False},
+        {"tools": _TOOLS, "n_probs": 0},
+        {"tools": _TOOLS, "logprobs": False},
+        {"tools": _TOOLS, "adaptive_target": None},
     ],
 )
 def test_the_slow_request_asks_for_matching(server, fields):
@@ -92,6 +97,10 @@ def test_the_slow_request_asks_for_matching(server, fields):
         {"grammar": 'root ::= "a"', "samplers": []},
         {"tools": _TOOLS, "mirostat": 2},
         {"tools": _TOOLS, "adaptive_target": 0.5},
+        {"tools": _TOOLS, "adaptive_target": 0},
+        {"tools": _TOOLS, "adaptive_decay": 0},
+        {"tools": _TOOLS, "backend_sampling": True},
+        {"tools": _TOOLS, "n_probs": 5},
         {"tools": _TOOLS, "logprobs": True},
     ],
 )

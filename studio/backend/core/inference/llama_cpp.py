@@ -1539,14 +1539,9 @@ _SAMPLER_CHOICE_FLAGS = frozenset(
         "--spec-draft-sampling",
     }
 )
-_SAMPLER_CHOICE_FIELDS = (
-    "mirostat",
-    "adaptive_target",
-    "adaptive_decay",
-    "backend_sampling",
-    "n_probs",
-    "logprobs",
-)
+# An empty list of samplers and an adaptive-p target of 0 are choices too.
+_SAMPLER_CHOICE_IF_PRESENT = ("samplers", "adaptive_target", "adaptive_decay")
+_SAMPLER_CHOICE_IF_ON = ("mirostat", "backend_sampling", "n_probs", "logprobs")
 
 
 def _request_draws_from_whole_vocab_under_grammar(payload: Mapping[str, Any], chat: bool) -> bool:
@@ -1558,9 +1553,8 @@ def _request_draws_from_whole_vocab_under_grammar(payload: Mapping[str, Any], ch
     temperature, top_k, top_p, min_p = values
     if temperature <= 0 or top_k > 0 or top_p < 1 or min_p > 0:
         return False
-    # An empty list of samplers is a choice too.
-    if payload.get("samplers") is not None or any(
-        payload.get(key) for key in _SAMPLER_CHOICE_FIELDS
+    if any(payload.get(key) is not None for key in _SAMPLER_CHOICE_IF_PRESENT) or any(
+        payload.get(key) for key in _SAMPLER_CHOICE_IF_ON
     ):
         return False
     if payload.get("grammar") or payload.get("json_schema") is not None:
