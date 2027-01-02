@@ -104,15 +104,16 @@ def test_a_second_card_does_not_cost_the_launch_of_the_best_one(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_the_projector_in_ram_keeps_less_room_but_not_none(tmp_path):
-    cell = CELL("cuda-linux", "iq3xxs", "v24", "ram")
+def test_a_24gb_laptop_keeps_the_projector_on_the_card(tmp_path):
+    """The encoder in RAM for a longer context was timed on desktop cards: the next test has its room."""
+    cell = CELL("cuda-linux", "iq3xxs", "v24", "laptop")
     laptop = {"cuda_card": ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0"), "total_mib": 24463}
-    profiles = {**H.PROFILES, "ram": {**laptop, "free_mib": 22500}}
+    profiles = {**H.PROFILES, "laptop": {**laptop, "free_mib": 22500}}
     plan = H.plan_variants(tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
     argv = plan[cell][0]["argv"]
-    assert "--no-mmproj-offload" in argv
-    # 180,480 with the usual 3% of the card free, 737 MiB.
-    assert int(H.flag(argv, "-c")) == 177920
+    assert "--no-mmproj-offload" not in argv
+    # 136,192 without the room for other programs.
+    assert int(H.flag(argv, "-c")) == 131072
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")

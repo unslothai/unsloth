@@ -312,6 +312,18 @@ def test_a_projector_that_costs_chats_stays_in_ram(tmp_path):
         "typed_two": {**card, "free_mib": 27_100, "extra_args": ["-np", "2"]},
         "kept": {**card, "free_mib": 26_500, "extra_args": ["--mmproj-offload"]},
         "little_ram": {**card, "free_mib": 26_500, "avail_mib": 3_000},
+        # Cards and systems it was not timed on.
+        "wsl2": {**card, "free_mib": 26_500, "wsl": True},
+        "laptop": {
+            **card,
+            "free_mib": 26_500,
+            "cuda_card": ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0"),
+        },
+        "shared_48gb": {
+            "cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+            "total_mib": 49_140,
+            "free_mib": 26_500,
+        },
     }
     cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|"
     cells = [cell + p for p in profiles]
@@ -399,6 +411,22 @@ def test_a_long_context_grows_on_timed_cards(tmp_path):
         },
         "wsl2": {**rtx5090, "free_mib": 31_600, "wsl": True},
         "little_ram": {**rtx5090, "free_mib": 31_600, "avail_mib": 3_000},
+        "laptop": {
+            "cuda_card": ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0"),
+            "total_mib": 24_463,
+            "free_mib": 23_800,
+        },
+        "shared_96gb": {
+            "cuda_card": ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
+            "total_mib": 97_887,
+            "free_mib": 31_600,
+        },
+        "inkling_windows": {**rtx3090, "free_mib": 23_300},
+        "inkling_a6000": {
+            "cuda_card": ("NVIDIA RTX A6000", "8.6"),
+            "total_mib": 49_140,
+            "free_mib": 23_300,
+        },
         "rtx5000ada": {
             "cuda_card": ("NVIDIA RTX 5000 Ada Generation", "8.9"),
             "total_mib": 32_760,
@@ -411,7 +439,8 @@ def test_a_long_context_grows_on_timed_cards(tmp_path):
             "free_mib": 23_300,
         },
     }
-    models = dict.fromkeys(("inkling", "inkling_rtx4090"), "inkling2_mini_q4kxl_dspark|v24")
+    inkling = [name for name in profiles if name.startswith("inkling")]
+    models = dict.fromkeys(inkling, "inkling2_mini_q4kxl_dspark|v24")
     ids = {
         name: f"cuda-{'win' if 'windows' in name else 'linux'}|{models.get(name, 'qwen4_35b_a3b_q4kxl|v32')}|g5|r64|{name}"
         for name in profiles

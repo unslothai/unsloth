@@ -2713,7 +2713,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             NV._query_cuda_device_info = lambda *x, **k: _r1 + [
                 ("00000000:02:00.0", False, int(_h2[1]) * MIB, _h2[0])
             ]
-            NV.get_cuda_free_mib = lambda *x, **k: [free, int(_h2[2])]
+            _cuda_free2 = PROFILES[cell["profile"]].get("cuda_free2_mib", int(_h2[2]))
+            NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free, _cuda_free2]
             NV.get_cuda_card_speeds = lambda *x, **k: {
                 i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
             }
