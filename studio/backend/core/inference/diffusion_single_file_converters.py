@@ -407,7 +407,6 @@ _IDEOGRAM_ATTENTION_RE = re.compile(r"^(layers\.\d+\.attention\.)(qkv|q|k|v|o)\.
 
 
 def ideogram_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> dict:
-    """Most files fuse q, k and v into equal thirds; some keep them apart as q / k / v."""
     converted: dict = {}
     for raw_key, value in (checkpoint or {}).items():
         key = _strip_prefix(raw_key)

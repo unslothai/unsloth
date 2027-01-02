@@ -69,7 +69,6 @@ def _verdict(key: tuple[str, str]) -> tuple[bool, Optional[str]]:
 def cached_family_verdict(
     repo_id: Optional[str], filename: Optional[str] = None
 ) -> tuple[bool, Optional[str]]:
-    """(True, family_or_None) once the header was read (or failed to parse); (False, None) when unread."""
     if not is_hub_id(repo_id) or not _is_single_file(filename):
         return False, None
     repo_id = str(repo_id).strip()

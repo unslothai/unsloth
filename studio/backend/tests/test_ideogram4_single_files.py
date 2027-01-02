@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 from .safetensors or GGUF files: its second (unconditional) model, tiny real loads and pictures."""
-
 import json
 import sys
 import time
@@ -20,7 +18,6 @@ from core.inference import diffusion_hub_evidence as evidence
 from core.inference import diffusion_ideogram4 as ide
 
 GB = 1000**3
-# Names and sizes of published repositories.
 PACKED = {
     f"diffusion_models/ideogram4_{part}{kind}.safetensors": int(size * GB)
     for part in ("", "unconditional_")
@@ -159,13 +156,11 @@ def test_the_download_counts_both_models_and_names_the_second(
         f"transformer/{weights}" not in files
         and "ideogram-4-text_encoder-FP8.safetensors" not in files
     )
-    # The model card shows the picked file plus the rest of required_bytes.
     assert plan["checkpoint_bytes"] == repos[repo][picked]
     assert plan["required_bytes"] == plan["total_bytes"]
     assert plan["total_bytes"] / GB == pytest.approx(total, abs = 0.1)
     if version == "4.6" and name:
         assert f"{Path(name).name} is not a file of Ideogram 4" in plan["incompatible_reason"]
-        # The load asks the same question after the file list and before the first download.
         backend, fetched = d.DiffusionBackend(), []
         monkeypatch.setattr(backend, "_prefetch_files", lambda *a, **k: fetched.append(a))
         monkeypatch.setattr(d, "assert_pick_is_not_speech", lambda *a, **k: None)
@@ -186,7 +181,6 @@ torch = pytest.importorskip("torch")
 
 
 def _leftover_marks(state: dict) -> dict:
-    """16-bit weights that still carry the marks of an fp8 file, as one published pair does."""
     out = dict(state)
     for key, value in state.items():
         if shared._in_block(key, value):
@@ -197,7 +191,6 @@ def _leftover_marks(state: dict) -> dict:
 
 @pytest.fixture(scope = "module")
 def tiny(tmp_path_factory):
-    """(base without DiT weights, one-file models, whole model); the two models have different weights."""
     import diffusers
     from safetensors.torch import save_file
     from test_diffusion_ideogram4_6 import (
@@ -552,32 +545,25 @@ def test_predownload_refuses_bad_second_file_with_zero_extra_hub_requests(monkey
         reason = d._second_file_refusal(fam, "someone/packed", first_name, second_name, None)
         return reason, calls
 
-    # Quantized first + plain second: refused before download with 2 total Hub header reads (not 3-4).
     reason, calls = run_hub_case(quant_tensors, plain_tensors)
     assert reason and "stored in different ways" in reason
     assert calls == [first_name, second_name]
 
-    # Quantized pair: accepted with 2 total Hub header reads.
     reason, calls = run_hub_case(quant_tensors, quant_tensors)
     assert reason is None and calls == [first_name, second_name]
 
-    # Foreign quantization on second file: refused before download.
     reason, _ = run_hub_case(plain_tensors, foreign_tensors)
     assert reason is not None
 
-    # Non-Ideogram second file (Flux): refused before download.
     reason, _ = run_hub_case(plain_tensors, flux_tensors)
     assert reason and "not a file of Ideogram 4" in reason
 
-    # Corrupt Hub header on second file: refused before download.
     reason, _ = run_hub_case(plain_tensors, SafetensorsParsingError("bad header"))
     assert reason and "not a file of Ideogram 4" in reason
 
-    # Network error on second file: fails open.
     reason, _ = run_hub_case(plain_tensors, OSError("network down"))
     assert reason is None
 
-    # Local mismatched precision: refused before load.
     from safetensors.torch import save_file
 
     plain_state = {k: torch.zeros(1, dtype = torch.bfloat16) for k in base_shapes}
@@ -619,7 +605,6 @@ def test_declared_gguf_bytes_and_ideogram46_uncond_invariance(monkeypatch, tmp_p
     )
     assert res_solo / GB == pytest.approx(5.8 * 1.05 + 9.29 + 16.5, abs = 0.2)
 
-    # Ideogram 4.6 files carrying "uncond" in their name are not treated as Ideogram 4 second files.
     g46 = shared._header_file(tmp_path / "ideogram4_6_uncond-Q4_0.gguf", "4.6")
     assert cc._ideogram_gguf_task(g46) == "text-to-image"
     info46 = shared.dc.classify_tensors(shared._header_shapes("4.6"))

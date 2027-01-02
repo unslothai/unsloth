@@ -740,7 +740,6 @@ _UNCONDITIONAL_RE = re.compile(r"(?:^|[-_. ])uncond(?:itional)?(?=[-_. ]|$)", re
 
 
 def _file_key(name: str) -> str:
-    """The name without the word "unconditional", folders and the kind of separator."""
     name = re.split(r"[/\\]+", str(name))[-1]
     return re.sub(r"[-_. ]+", "_", _UNCONDITIONAL_RE.sub("", name)).strip("_").lower()
 
@@ -755,7 +754,6 @@ def is_unconditional_file(name: Optional[str]) -> bool:
 
 
 def unconditional_file_for(filename: str, sizes: Mapping) -> Optional[str]:
-    """The second model that belongs to a picked file, out of the files beside it (name -> bytes)."""
     if is_unconditional_file(filename):
         return None
     suffix = os.path.splitext(filename)[1].lower()
@@ -789,7 +787,6 @@ def _scan_dir_sizes(entries: Any, suffix: str) -> dict[str, int]:
 
 
 def unconditional_path_for(path: Any, root_dir: Any = None) -> Optional[str]:
-    """The same choice on the disk: in a Hub snapshot, else beside the file (or under root_dir)."""
     path = Path(path)
     suffix = path.suffix.lower()
     root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
@@ -877,7 +874,6 @@ def load_ideogram4_pipeline(
     unconditional_transformer: Any = None,
     vae: Any = None,
 ):
-    """Ready components replace the repository's own; None loads its own."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     import diffusers

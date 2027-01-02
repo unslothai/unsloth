@@ -1290,7 +1290,6 @@ def _second_file(
     sizes: Optional[dict[str, int]],
     kind: str = "gguf",
 ) -> Optional[str]:
-    """Ideogram 4's other model, which _estimate_download_bytes lists beside the picked file."""
     if kind == "pipeline" or not gguf_filename:
         return None
     return next((n for n in sizes or () if n != gguf_filename and is_unconditional_file(n)), None)
@@ -2784,7 +2783,6 @@ def _modular_companions(fam: Any) -> Optional[tuple[str, ...]]:
     if is_anima_family(fam):
         return ANIMA_COMPONENTS
     if getattr(fam, "name", None) in IDEOGRAM_VERSIONS:
-        # The repository of 4.6 also holds magic_prompt_lora/ (2.9 GB), which no picture needs.
         return _explicit_pipeline_components(fam)
     return None
 
@@ -20106,7 +20104,6 @@ class DiffusionBackend:
 
     @staticmethod
     def _ideogram4_second_scan(path: str, first_scan: Any, kind: str) -> Any:
-        """The quantization marks of the unconditional file, None for a GGUF or plain weights."""
         if inspect_checkpoint(path).family != IDEOGRAM4_FAMILY_NAME:
             raise ValueError(_not_ideogram4(path))
         scan = (
@@ -20152,7 +20149,7 @@ class DiffusionBackend:
         check_cancelled()
         load, more = load_ideogram46_pipeline, {}
         if fam.name == IDEOGRAM4_FAMILY_NAME:
-            # With no second file the repository's own fp8 one is used at its stored size, as the memory plan counts it.
+            # No second file: the repository's own fp8 one, at the stored size the memory plan counts.
             load = load_ideogram4_pipeline
             more = {
                 "unconditional_transformer": second,
@@ -21927,7 +21924,6 @@ class DiffusionBackend:
         else:
             second_path, second_mib = None, 0
             if fam.name == IDEOGRAM4_FAMILY_NAME and single_file_path:
-                # Both models run in each step: count the second like the first, else the repository's stored one.
                 second_path = (
                     unconditional_path_for(
                         single_file_path,
@@ -22048,7 +22044,6 @@ class DiffusionBackend:
                         base_local_dir or fetch_base or base, None, local_files_only = True
                     )
                 ):
-                    # Stored as fp8, widened at load: the table's size, as for the whole repository.
                     table = family_bf16_components_gb(fam, fam.base_repo)
                     wide_mib = int(table[1] * (1000.0**3) / (1024.0 * 1024.0))
                     companion_mib += max(0, wide_mib - text_encoder_mib)

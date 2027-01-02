@@ -316,7 +316,6 @@ def has_comfy_quant_marks(
     *,
     plain_fp8: bool = False,
 ) -> bool:
-    """Header-only equivalent of scan_comfy_quant(...) is not None."""
     key_set = set(keys or ())
     raw_meta = metadata.get(QUANT_METADATA_KEY) if isinstance(metadata, dict) else None
     if raw_meta:
