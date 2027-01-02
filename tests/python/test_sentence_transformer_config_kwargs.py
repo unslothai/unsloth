@@ -186,3 +186,88 @@ def test_embedding_gemma2_text_only_is_force_float32():
     # Without towers, no gemma4 sub-config can match the family by accident.
     config = EmbeddingGemma2Config(vision_config = None, audio_config = None)
     assert _is_force_float32_config(config)
+
+
+def _save_sentence_model(tmp_path, config, model_class):
+    from sentence_transformers import SentenceTransformer
+    from sentence_transformers.models import Pooling, Transformer
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    base = tmp_path / "base"
+    model_class(config).save_pretrained(base)
+    vocab = {"[PAD]": 0, "[UNK]": 1, **{f"word{i}": i for i in range(2, 64)}}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token = "[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object = tokenizer, pad_token = "[PAD]", unk_token = "[UNK]", model_max_length = 32
+    ).save_pretrained(base)
+    SentenceTransformer(
+        modules = [Transformer(str(base)), Pooling(32)], device = "cpu"
+    ).save_pretrained(str(tmp_path / "sentence"))
+    return str(base), str(tmp_path / "sentence")
+
+
+def _set_saved_truncate_dim(path, truncate_dim):
+    # As sentence-transformers 6 saves it.
+    file = f"{path}/config_sentence_transformers.json"
+    with open(file, encoding = "utf8") as f:
+        saved = json.load(f)
+    with open(file, "w", encoding = "utf8") as f:
+        json.dump({**saved, "truncate_dim": truncate_dim}, f)
+
+
+@pytest.mark.parametrize("source", ["argument", "saved config"])
+def test_truncate_dim_reaches_a_decoder_embedding_model(tmp_path, monkeypatch, source):
+    from sentence_transformers import SentenceTransformer
+    from transformers import AutoModel, AutoTokenizer
+
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 48,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        pad_token_id = 0,
+    )
+    base, path = _save_sentence_model(tmp_path, config, AutoModel.from_config)
+    captured = {}
+
+    def fake_from_pretrained(*args, **kwargs):
+        captured.update(kwargs)
+        return AutoModel.from_pretrained(base), AutoTokenizer.from_pretrained(base)
+
+    monkeypatch.setattr(st_mod.FastModel, "from_pretrained", fake_from_pretrained)
+    load_kwargs, expected = {"local_files_only": True}, 16
+    if source == "argument":
+        load_kwargs["truncate_dim"] = 16
+    else:
+        _set_saved_truncate_dim(path, 16)
+        # None on sentence-transformers 5, which does not read the saved value.
+        expected = SentenceTransformer(path, device = "cpu").truncate_dim
+    model = FastSentenceTransformer.from_pretrained(path, **load_kwargs)
+    assert "truncate_dim" not in captured
+    assert model.truncate_dim == expected
+    assert model.encode(["word3 word4"]).shape == (1, expected or 32)
+
+
+def test_truncate_dim_reaches_an_encoder_embedding_model(tmp_path):
+    import torch
+    from transformers import BertModel
+
+    config = BertConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        intermediate_size = 48,
+    )
+    _, path = _save_sentence_model(tmp_path, config, BertModel)
+    model = FastSentenceTransformer.from_pretrained(
+        path, truncate_dim = 16, dtype = torch.float32, device_map = "cpu"
+    )
+    assert model.truncate_dim == 16
+    assert model.encode(["word3 word4"]).shape == (1, 16)
