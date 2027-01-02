@@ -1032,6 +1032,7 @@ def _inkling2_model(model) -> bool:
 
 
 def _shifted_targets_fault(forward) -> str:
+    """Returns "cut": the loss ignores shift_labels. "mean": num_items_in_batch too. "": fine, or unreadable."""
     import inspect
 
     try:
