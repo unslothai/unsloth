@@ -5685,9 +5685,8 @@ def _patch_base_reference_resume(cls):
         folder = os.path.join(resume_from_checkpoint, "ref")
         saved = os.path.isfile(os.path.join(folder, "adapter_config.json"))
         # With the marker, "ref/" is left from an older run in the same output_dir.
-        base = os.path.isfile(os.path.join(resume_from_checkpoint, BASE_REFERENCE_MARKER)) or (
-            was_base and not saved
-        )
+        marked = os.path.isfile(os.path.join(resume_from_checkpoint, BASE_REFERENCE_MARKER))
+        base = marked or (was_base and not saved)
         had_ref = "ref" in configs
         trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         added = saved and not had_ref and not base
@@ -5698,7 +5697,8 @@ def _patch_base_reference_resume(cls):
         if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
             before = _reference_digest(self.model)
         # The old ref's token tables would overwrite the model's, and another LoRA rank would stop the load.
-        self._unsloth_skip_old_ref = saved and base
+        # Transformers loads any folder with weights: skip it only when marked, else it may be the real reference.
+        self._unsloth_skip_old_ref = marked and os.path.isdir(folder)
         try:
             result = load(self, resume_from_checkpoint, model = model, **kwargs)
         finally:

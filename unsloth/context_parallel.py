@@ -1031,8 +1031,86 @@ def _inkling2_model(model) -> bool:
     )
 
 
+# Loss -> positional args it takes before size_average, reduction or the count.
+_MEAN_LOSSES = {"CrossEntropyLoss": 1, "cross_entropy": 3, "loss_function": 3}
+_MEAN_LOSS_KEYWORDS = frozenset(
+    "input target logits labels shift_labels vocab_size weight ignore_index label_smoothing".split()
+)
+
+
+def _takes_own_mean(source) -> bool:
+    import ast
+    import textwrap
+
+    def name(node):
+        return getattr(node, "attr", getattr(node, "id", None))
+
+    def reads_shift_labels(call):
+        return any(k.arg == "shift_labels" for k in call.keywords) or any(
+            "shift_labels" in (getattr(n, "id", None), getattr(n, "value", None))
+            for value in (*call.args, *call.keywords)
+            for n in ast.walk(value)
+        )
+
+    nodes = list(ast.walk(ast.parse(textwrap.dedent(source))))
+    parent = {child: n for n in nodes for child in ast.iter_child_nodes(n)}
+    calls = [n for n in nodes if isinstance(n, ast.Call)]
+    named = [n for n in nodes if name(n) in _MEAN_LOSSES]
+    takers = [c for c in calls if name(c.func) not in ("get", "pop") and reads_shift_labels(c)]
+    if len(named) != 1 or len(takers) != 1:
+        return False
+    maker, loss = parent[named[0]], takers[0]
+    if (
+        getattr(maker, "func", None) is not named[0]
+        or len(maker.args) > _MEAN_LOSSES[name(named[0])]
+        or any(isinstance(a, ast.Starred) for a in maker.args)
+        or not all(
+            k.arg in _MEAN_LOSS_KEYWORDS
+            or (k.arg == "reduction" and getattr(k.value, "value", None) == "mean")
+            for k in maker.keywords
+        )
+    ):
+        return False
+
+    def others(variable):
+        return [n for n in nodes if getattr(n, "id", None) == variable.id and n is not variable]
+
+    def kept_in(call):
+        up = parent[call]
+        target = up.targets[0] if isinstance(up, ast.Assign) and len(up.targets) == 1 else None
+        return target if isinstance(target, ast.Name) else None
+
+    if name(named[0]) != "CrossEntropyLoss":
+        if loss is not maker:
+            return False
+    elif loss.func is not maker:
+        module = kept_in(maker)
+        if module is None or others(module) != [loss.func]:
+            return False
+
+    def harmless(use):
+        up = parent[use]
+        if isinstance(up, ast.Assign):
+            return isinstance(up.value, ast.Constant)
+        if isinstance(up, ast.AugAssign):
+            return isinstance(up.op, ast.Add)
+        if isinstance(up, ast.Attribute):
+            return up.attr in ("device", "dtype")
+        # CausalLMOutput(loss = loss) is harmless; a helper that may rescale it is not
+        if isinstance(up, ast.keyword):
+            return (name(getattr(parent[up], "func", None)) or "")[:1].isupper()
+        return isinstance(use.ctx, ast.Load) and isinstance(
+            up, (ast.Tuple, ast.Return, ast.Compare)
+        )
+
+    if isinstance(parent[loss], ast.Return):
+        return True
+    result = kept_in(loss)
+    return result is not None and all(map(harmless, others(result)))
+
+
 def _shifted_targets_fault(forward) -> str:
-    """Returns "cut": the loss ignores shift_labels. "mean": num_items_in_batch too. "": fine, or unreadable."""
+    """Returns "cut": the loss ignores shift_labels. "mean": it ignores num_items_in_batch. "": fine, or unreadable."""
     import inspect
 
     try:
@@ -1047,16 +1125,41 @@ def _shifted_targets_fault(forward) -> str:
         or re.search(r"""['"]shift_labels['"]""", source)
         or re.search(r"loss_function\((?:[^()]|\([^()]*\))*\*\*", source)
     ):
-        return ""
+        try:
+            own = "num_items_in_batch" not in source and _takes_own_mean(source)
+        except SyntaxError:
+            return ""
+        return "mean" if own else ""
     return "cut" if "num_items_in_batch" in source else "mean"
+
+
+def _wrapper_reads_count(head) -> bool:
+    """A decorator in the model's own code can turn the mean into a share of num_items_in_batch."""
+    libraries = (
+        "trl",
+        "transformers",
+        "accelerate",
+        "peft",
+        "unsloth",
+        "unsloth_zoo",
+    )
+    return any(
+        "num_items_in_batch"
+        in fn.__code__.co_consts + fn.__code__.co_names + fn.__code__.co_varnames
+        for fn in _forward_functions(head)
+        if str(fn.__globals__.get("__name__")).partition(".")[0] not in libraries
+    )
 
 
 def _check_shifted_targets(model) -> None:
     from .models._utils import _head_forward, _loss_head
 
+    head = _loss_head(model)
     try:
-        fault = _shifted_targets_fault(_head_forward(_loss_head(model)))
+        fault = _shifted_targets_fault(_head_forward(head))
     except ValueError:
+        return
+    if fault == "mean" and _wrapper_reads_count(head):
         return
     if fault == "mean":
         raise NotImplementedError(

@@ -232,9 +232,12 @@ def test_the_ref_folder_of_an_older_run_is_not_the_reference(restart, tmp_path):
     assert _largest_change(whole, resumed) == 0.0
 
 
+@pytest.mark.parametrize("ref_config", [True, False])
 @pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
 @pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
-def test_the_token_tables_of_an_older_run_stay_out_of_the_model(trainer_name, restart, tmp_path):
+def test_the_token_tables_of_an_older_run_stay_out_of_the_model(
+    trainer_name, restart, ref_config, tmp_path
+):
     import torch
     from safetensors.torch import load_file
 
@@ -265,6 +268,8 @@ def test_the_token_tables_of_an_older_run_stay_out_of_the_model(trainer_name, re
     checkpoint = tmp_path / "run" / "checkpoint-2"
     old = load_file(str(checkpoint / "ref" / "adapter_model.safetensors"))
     assert any("embed_tokens" in k for k in old) and (checkpoint / MARKER).is_file()
+    if not ref_config:
+        (checkpoint / "ref" / "adapter_config.json").unlink()
     again, resumed = _run(
         trainer_name,
         tmp_path / "again",
@@ -277,6 +282,27 @@ def test_the_token_tables_of_an_older_run_stay_out_of_the_model(trainer_name, re
         assert torch.equal(before, after)
     assert first.logged == again.logged
     assert _largest_change(whole, resumed) == 0.0
+
+
+@pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
+@pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
+def test_a_real_reference_without_its_config_is_not_skipped(trainer_name, restart, tmp_path):
+    if not _uses_ref_copy(trainer_name):
+        pytest.skip(f"this TRL's {trainer_name} never copies the adapter")
+    _run(trainer_name, tmp_path / "start")
+    trained = str(tmp_path / "start" / "checkpoint-2")
+    _, whole = _run(trainer_name, tmp_path / "first", adapter = trained)
+    checkpoint = tmp_path / "first" / "checkpoint-2"
+    assert not (checkpoint / MARKER).exists()
+    (checkpoint / "ref" / "adapter_config.json").unlink()
+    resume = dict(resume = str(checkpoint))
+    if restart == "new_lora":
+        with pytest.raises(ValueError, match = "adapter_config.json"):
+            _run(trainer_name, tmp_path / "again", **resume)
+        return
+    again, resumed = _run(trainer_name, tmp_path / "again", adapter = str(checkpoint), **resume)
+    assert "ref" in again.model.peft_config
+    assert _largest_change(whole, resumed) <= 1e-5
 
 
 @pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])

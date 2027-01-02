@@ -182,6 +182,11 @@ def mean(self, input_ids = None, attention_mask = None, position_ids = None, lab
     logits = _run(self, input_ids, attention_mask, position_ids)
     loss = CrossEntropyLoss()(logits[:, :-1].flatten(0, 1), labels[:, 1:].flatten())
     return CausalLMOutputWithPast(loss = loss, logits = logits)
+
+def shifted_mean(self, input_ids = None, attention_mask = None, position_ids = None, labels = None, shift_labels = None, **kwargs):
+    logits = _run(self, input_ids, attention_mask, position_ids)
+    loss = CrossEntropyLoss()(logits.flatten(0, 1), shift_labels.flatten())
+    return CausalLMOutputWithPast(loss = loss, logits = logits)
 """
 
 
@@ -196,6 +201,37 @@ def _takes_shifted(
     )
 
 
+def _takes_shifted_and_count(
+    self,
+    logits,
+    labels = None,
+    shift_labels = None,
+    num_items_in_batch = None,
+):
+    reduction = "mean" if num_items_in_batch is None else "sum"
+    return torch.nn.functional.cross_entropy(logits, shift_labels, reduction = reduction)
+
+
+def _passes_all_on(
+    self,
+    logits,
+    labels = None,
+    shift_labels = None,
+    **kwargs,
+):
+    return self.loss_function(logits.view(-1, logits.size(len(logits.shape) - 1)), labels, **kwargs)
+
+
+def _sums(
+    self,
+    logits,
+    labels = None,
+    **kwargs,
+):
+    loss = torch.nn.functional.cross_entropy(logits, kwargs["shift_labels"], reduction = "sum")
+    return loss / self.tokens
+
+
 def _own_mean(
     self,
     logits,
@@ -207,11 +243,86 @@ def _own_mean(
 
 def test_which_losses_are_found():
     from unsloth.context_parallel import _shifted_targets_fault
-    found = [_shifted_targets_fault(f) for f in (_takes_shifted, _own_mean, print)]
-    assert found == ["", "mean", ""]
+
+    fine = (_takes_shifted_and_count, _passes_all_on, _sums, print)
+    assert [_shifted_targets_fault(f) for f in fine] == [""] * len(fine)
+    assert [_shifted_targets_fault(f) for f in (_takes_shifted, _own_mean)] == ["mean", "mean"]
 
 
-@pytest.mark.parametrize("form", ["cut", "mean"])
+CE = "CrossEntropyLoss()(logits, shift_labels)"
+TRAINS_CORRECTLY = {
+    "sum_by_position": "loss = F.cross_entropy(logits, shift_labels, None, None, -100, None, 'sum') / self.tokens",
+    "sum_by_position_class": "loss = CrossEntropyLoss(None, None, -100, None, 'sum')(logits, shift_labels) / self.tokens",
+    "size_average": "loss = CrossEntropyLoss(size_average = False)(logits, shift_labels) / self.tokens",
+    "star": "loss = F.cross_entropy(logits, shift_labels, *self.options) / self.tokens",
+    "count_by_position": "loss = self.loss_function(logits, labels, self.vocab_size, count)",
+    "own_criterion_and_aux": "loss = self.criterion(logits, shift_labels) + F.cross_entropy(logits, domains)",
+    "helper_and_mtp": "loss = self.token_loss(logits, shift_labels) + F.cross_entropy(logits, shift_labels)",
+    "partial": "ce = partial(F.cross_entropy, reduction = 'sum'); loss = ce(logits, shift_labels) / self.tokens",
+    "rescaled": f"loss = {CE} * self.here / self.tokens",
+    "rescaled_later": f"loss = {CE}; loss = loss * self.here / self.tokens",
+    "rescaled_in_place": f"loss = {CE}; loss *= self.here / self.tokens",
+    "rescaled_by_helper": f"loss = {CE}; loss = self.rescale(loss)",
+    "rescaled_by_keyword": f"loss = {CE}; loss = self.rescale(loss = loss)",
+    "rescaled_with_others": f"loss = {CE}; loss, logits = self.rescale(logits)",
+    "rescaled_sum": f"loss = {CE}; total = loss + aux; loss = total * self.here / self.tokens",
+    "gathered": f"shift_labels = gather(shift_labels); loss = {CE}",
+    "other_criterion": "ce = CrossEntropyLoss(); ce = self.focal or ce; loss = ce(logits, shift_labels)",
+}
+DOUBLED = {
+    "module": "ce = CrossEntropyLoss(ignore_index = -100); loss = ce(logits.view(-1), shift_labels.view(-1))",
+    "mean": "loss = F.cross_entropy(logits, shift_labels, reduction = 'mean')",
+    "loss_function": "loss = self.loss_function(logits, labels, self.vocab_size, shift_labels = shift_labels)",
+    "router": f"loss = {CE}; loss += self.coef * balance(logits).to(loss.device)",
+}
+
+
+def _forwards(folder, bodies):
+    lines = ["import functools", ""]
+    for name, body in bodies.items():
+        lines += [
+            f"def {name}(self, logits, labels = None, shift_labels = None, **kwargs):",
+            *(f"    {line}" for line in body.split("; ")),
+            "    return Output(loss = loss, logits = logits)",
+            "",
+        ]
+    lines += [
+        "def counted(forward):",
+        "    @functools.wraps(forward)",
+        "    def scaled(self, *args, num_items_in_batch = None, **kwargs):",
+        "        return forward(self, *args, **kwargs).loss * self.here / num_items_in_batch",
+        "    return scaled",
+    ]
+    path = folder / "written_losses.py"
+    path.write_text("\n".join(lines) + "\n", encoding = "utf-8")
+    spec = importlib.util.spec_from_file_location("written_losses", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_only_a_certain_mean_is_refused(tmp_path):
+    from unsloth.context_parallel import _shifted_targets_fault
+
+    module = _forwards(tmp_path, {**TRAINS_CORRECTLY, **DOUBLED})
+    answers = {
+        k: _shifted_targets_fault(getattr(module, k)) for k in {**TRAINS_CORRECTLY, **DOUBLED}
+    }
+    assert answers == {**dict.fromkeys(TRAINS_CORRECTLY, ""), **dict.fromkeys(DOUBLED, "mean")}
+
+
+def test_a_decorator_that_uses_the_count_is_accepted(tmp_path):
+    from unsloth.context_parallel import _check_shifted_targets
+
+    module = _forwards(tmp_path, {"forward": f"loss = {CE}"})
+    plain = type("OwnForCausalLM", (torch.nn.Module,), {"forward": module.forward})
+    with pytest.raises(NotImplementedError, match = "divides by num_items_in_batch"):
+        _check_shifted_targets(plain())
+    scaled = type("OwnForCausalLM", (torch.nn.Module,), {"forward": module.counted(module.forward)})
+    _check_shifted_targets(scaled())
+
+
+@pytest.mark.parametrize("form", ["cut", "mean", "shifted_mean"])
 def test_a_model_with_its_own_loss(tmp_path, monkeypatch, form):
     (tmp_path / "own_loss.py").write_text(OWN_LOSS, encoding = "utf-8")
     anchor = "trainer = Trainer(\n"
@@ -223,7 +334,7 @@ def test_a_model_with_its_own_loss(tmp_path, monkeypatch, form):
     )
     monkeypatch.setattr(shared, "RUN", shared.RUN.replace(anchor, put + anchor))
     path = shared.checkpoint("llama", str(tmp_path / "model"))
-    if form == "mean":  # each GPU would take its own mean: the sum of them is not the loss
+    if form != "cut":
         with pytest.raises(AssertionError, match = "divides by num_items_in_batch"):
             shared.train(str(tmp_path), "two", path, "cp=2", 2, trainer = "sft")
         return
