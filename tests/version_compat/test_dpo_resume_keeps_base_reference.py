@@ -117,7 +117,7 @@ def _tables(model):
 
 
 def _grown():
-    """More rows than the base config counts, as after an added pad token: PEFT saves both tables with each adapter."""
+    """Resized past the base config, so PEFT saves both token tables with each adapter."""
     model, tok = _load_plain()
     model.resize_token_embeddings(model.config.vocab_size + 8)
     return model, tok

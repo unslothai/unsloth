@@ -5681,7 +5681,7 @@ def _patch_base_reference_resume(cls):
         before = None
         if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
             before = _reference_digest(self.model)
-        # Its token tables would overwrite the model's, and another LoRA rank would stop the load.
+        # The old ref's token tables would overwrite the model's, and another LoRA rank would stop the load.
         self._unsloth_skip_old_ref = saved and base
         try:
             result = load(self, resume_from_checkpoint, model = model, **kwargs)

@@ -7835,7 +7835,7 @@ def patch_trainer_resume_converted_weights():
 
                 def load_adapter(model_id, adapter_name, *args, **kwargs):
                     if skip_old_ref and root_policy and adapter_name == "ref":
-                        loaded.add(adapter_name)  # seen, so the policy is still loaded below
+                        loaded.add(adapter_name)  # seen, so the root policy still loads below
                         return None
                     if adapter_name in bf16:
                         kwargs.setdefault("autocast_adapter_dtype", False)
