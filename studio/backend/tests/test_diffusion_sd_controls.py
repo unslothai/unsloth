@@ -380,6 +380,28 @@ def test_slerp_matches_webui_and_its_endpoints():
     assert torch.equal(slerp(0.25, low, low), low * 0.25 + low * 0.75)
 
 
+def test_slerp_stays_finite_on_degenerate_columns():
+    torch = pytest.importorskip("torch")
+    low = torch.tensor([[[1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 4.0, 0.0]]])
+    high = torch.tensor([[[1.0, 0.0, 2.0, -1.0], [0.0, 1.0, 2.0, 0.0], [0.0, 0.0, 8.0, 0.0]]])
+    out = slerp(0.5, low, high)
+    assert torch.isfinite(out).all()
+    assert torch.equal(out[0, :, 0], low[0, :, 0])
+    assert abs(out[0, :, 1].norm().item() - 1.0) < 1e-6
+    assert torch.allclose(out[0, :, 2], (low[0, :, 2] + high[0, :, 2]) / 2)
+    assert torch.allclose(out[0, :, 3], torch.zeros(3))
+
+
+def test_variation_noise_interpolates_zero_columns_linearly():
+    torch = pytest.importorskip("torch")
+    base = torch.tensor([[[[0.0, 2.0, 0.0, 1.0], [0.0, 2.0, 0.0, 0.0]]]])
+    variation = torch.tensor([[[[2.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 1.0]]]])
+    mixed = variation_noise(base, variation, 0.25)
+    assert torch.isfinite(mixed).all()
+    assert torch.equal(mixed[..., :3], (0.75 * base + 0.25 * variation)[..., :3])
+    assert mixed[..., 3].norm().item() == pytest.approx(1.0)
+
+
 def test_variation_noise_per_image_and_dtype():
     torch = pytest.importorskip("torch")
     g = torch.Generator().manual_seed(1)
