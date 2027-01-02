@@ -354,6 +354,14 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://mcp.clickup.com/mcp",
         "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
     ),
+    _work(
+        "atomicmail",
+        "Atomic Mail",
+        "Search email and read messages in a dedicated agent inbox.",
+        "https://mcp.atomicmail.ai/mcp",
+        "https://docs.atomicmail.ai/mcp-remote",
+        scopes = ("mail.read",),
+    ),
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}

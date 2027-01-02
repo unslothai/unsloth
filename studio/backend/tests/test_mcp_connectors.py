@@ -239,6 +239,17 @@ def test_google_needs_a_client_unless_the_operator_set_one(monkeypatch):
     assert not mcp_connectors.connector_oauth_kwargs({**row, "url": "https://example.com/mcp"})
 
 
+def test_atomic_mail_requests_only_read_access_for_its_hosted_inbox(studio):
+    entry = next(app for app in mcp_connectors.catalog() if app["id"] == "atomicmail")
+    assert entry["url"] == "https://mcp.atomicmail.ai/mcp"
+    assert entry["auth"] == "oauth"
+    assert not entry["needs_client"]
+    server_id = _create(entry["url"], connector_id = entry["id"])
+    assert _kwargs(server_id)["oauth_scopes"] == ["mail.read"]
+    row = mcp_servers_db.get_server(server_id)
+    assert not mcp_connectors.connector_oauth_kwargs({**row, "url": "https://example.com/mcp"})
+
+
 def test_callback_url_accepts_only_studio_addresses():
     proxied = "https://studio.example.com/proxy/8888/api/mcp/servers/oauth/callback"
     for value in (CALLBACK, proxied):

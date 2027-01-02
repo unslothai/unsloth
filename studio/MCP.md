@@ -152,6 +152,18 @@ login's old credentials are removed once the last legacy server at that URL has 
 or been removed. If the provider revokes access, choose **Sign in** again. Web sign-ins
 saved by earlier development builds may need a new sign-in.
 
+### Search an email inbox with Atomic Mail
+
+In **Settings → Apps, MCP & Skills → Apps**, choose **Atomic Mail** and sign in
+through the browser. Select a dedicated agent inbox. The [hosted MCP server](https://docs.atomicmail.ai/mcp-remote)
+supports client registration, so you don't need to create an OAuth app or paste an API key.
+Studio requests `mail.read` only.
+
+For example, after a test signup, ask in chat:
+
+> Search the test inbox for welcome emails from our staging app in the last ten minutes.
+> Did exactly one arrive? Report the subject and delivery time without opening links.
+
 ### Google Workspace
 
 Open **Settings → Apps, MCP & Skills → Google Workspace**. If your operator has supplied

@@ -7,6 +7,7 @@ for its artwork on the Studio origin.
 
 | Connector | Source |
 | --- | --- |
+| Atomic Mail | [Official outline mark](https://docs.atomicmail.ai/brand/mark-outline.svg), monochrome with dark mode inversion. |
 | Dropbox | [Dropbox logo kit](https://brand.dropbox.com/logo), `Logos/Dropbox/Glyph/Glyph_128.svg`. The file includes transparent padding. |
 | Discord | [Discord branding](https://discord.com/branding), `Discord-Symbol-Blurple.svg`. |
 | Gmail, Google Drive, Calendar, Sheets, Docs, Slides | 2026 icons from `www.gstatic.com/images/branding/productlogos/<product>_2026/v2/web/192px.svg` (Sheets: `sheets_2026q3/v1`), as used on workspace.google.com. |
