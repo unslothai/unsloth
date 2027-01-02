@@ -88,7 +88,7 @@ export function keptRunSettingsRequest(
   // Saving a standalone .gguf's filename quant would duplicate its record.
   const standalone = isStandaloneGgufPath(model.checkpoint);
   const ggufVariant = standalone ? undefined : (model.quant ?? undefined);
-  const repoId = cachedRepoConfigId(model.checkpoint, ggufVariant);
+  const repoId = cachedRepoConfigId(model.checkpoint, null);
   return {
     requestId,
     id: repoId ?? withoutNamedQuant(model.checkpoint, ggufVariant),

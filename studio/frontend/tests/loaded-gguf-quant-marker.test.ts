@@ -58,7 +58,7 @@ test("a loaded row is selected, picked and ejected by its checkpoint, not its la
 test("settings opened from a loaded row use the same key as other entry points", () => {
   assert.match(
     picker,
-    /const snapshotRepoId = cachedRepoConfigId\(checkpoint, quant\);[\s\S]*?\[snapshotRepoId, \{ \.\.\.selectMeta, source: "hub", loadId: checkpoint \}\]/,
+    /const snapshotRepoId = cachedRepoConfigId\(checkpoint, null\);[\s\S]*?\[snapshotRepoId, \{ \.\.\.selectMeta, source: "hub", loadId: checkpoint \}\]/,
   );
   assert.match(
     picker,

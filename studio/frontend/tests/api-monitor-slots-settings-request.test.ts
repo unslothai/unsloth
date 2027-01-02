@@ -196,6 +196,15 @@ test("a kept quant beside its repo's other quant saves under the repo, not its s
   assert.equal(request.meta.ggufVariant, "Q8_0");
 });
 
+test("a kept GGUF quant from an HF cache snapshot opens the repo's settings for that quant", () => {
+  const snapshot =
+    "/Users/me/.cache/huggingface/hub/models--unsloth--gemma-3-270m-it-GGUF/snapshots/abc123";
+  const request = keptRunSettingsRequest({ checkpoint: snapshot, quant: "Q4_K_M" }, "kept");
+  assert.equal(request.id, "unsloth/gemma-3-270m-it-GGUF");
+  assert.equal(request.meta.loadId, snapshot);
+  assert.equal(request.meta.ggufVariant, "Q4_K_M");
+});
+
 // The picker checks the target against Chat's checkpoint, so the gate must imply it.
 function pickerTakesLiveSettings(resident: ResidentRunTarget, monitorVariant: string | null): boolean {
   const request = runSettingsRequest(resident, "req");

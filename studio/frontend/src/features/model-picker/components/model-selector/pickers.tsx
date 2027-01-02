@@ -7523,7 +7523,7 @@ export function HubModelPicker({
       isGguf: Boolean(quant),
     };
     // Must match residentModelConfigTarget's settings keys.
-    const snapshotRepoId = cachedRepoConfigId(checkpoint, quant);
+    const snapshotRepoId = cachedRepoConfigId(checkpoint, null);
     const configureArgs: [string, ModelSelectorChangeMeta] = snapshotRepoId
       ? [snapshotRepoId, { ...selectMeta, source: "hub", loadId: checkpoint }]
       : [

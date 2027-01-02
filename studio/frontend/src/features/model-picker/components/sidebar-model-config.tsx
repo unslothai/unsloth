@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { memo, useMemo } from "react";
+import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { modelConfigInstanceKey } from "../model-config/config-signature";
 import {
+  adoptResidentSnapshotSettings,
   modelConfigTarget,
   residentModelConfigTarget,
   settingsKeyedPick,
@@ -26,6 +27,21 @@ interface SidebarModelConfigProps {
   loadedContextLength: number | null;
   loadedConfig: PerModelConfig;
   onReload: (config: PerModelConfig) => void;
+}
+
+// After commit, before paint: the page reads settings once on mount, so it waits for the move.
+function useSnapshotSettingsAdopted(
+  modelId: string,
+  ggufVariant: string | null | undefined,
+): boolean {
+  const adoptKey = `${modelId}\n${ggufVariant ?? ""}`;
+  const [adopted, setAdopted] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (adopted === adoptKey) return;
+    adoptResidentSnapshotSettings(modelId, ggufVariant);
+    setAdopted(adoptKey);
+  }, [adoptKey, adopted, modelId, ggufVariant]);
+  return adopted === adoptKey;
 }
 
 // The chat page re-renders on every event.
@@ -51,6 +67,7 @@ export const SidebarModelConfig = memo(function SidebarModelConfig({
       }),
     [modelId, ggufVariant, isGguf, isLora, nativeContextLength],
   );
+  if (!useSnapshotSettingsAdopted(modelId, target.ggufVariant)) return null;
 
   return (
     <ModelConfigPage
@@ -85,12 +102,14 @@ export const SidebarFailedLoadConfig = memo(function SidebarFailedLoadConfig({
   }, [id, meta, displayName]);
   // Resolving a bare repo snapshot would migrate records.
   const initialConfig = useMemo(() => {
-    if (cachedRepoConfigId(id, meta.ggufVariant)) {
+    if (cachedRepoConfigId(id, null)) {
       return null;
     }
     const resolved = resolveResidentInitialConfig(id, meta.ggufVariant ?? null);
     return resolved.remembered ? resolved.config : null;
   }, [id, meta.ggufVariant]);
+
+  if (!useSnapshotSettingsAdopted(id, meta.ggufVariant)) return null;
 
   return (
     <div className="flex flex-col gap-3">
