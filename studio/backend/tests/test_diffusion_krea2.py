@@ -283,9 +283,16 @@ def test_krea2_training_registry(dit_train_host):
         train_defaults,
     )
     from core.training.diffusion_dit_trainer import run_dit_lora_training
+    from core.training.diffusion_train_common import MPS_TRAINABLE_FAMILIES
+    from core.training.training import is_apple_silicon_training_platform
 
     assert "krea-2" in trainable_family_names()
-    assert get_trainer("krea-2") is run_dit_lora_training
+    # Apple Silicon dispatches allowlisted families to the MPS trainer; everywhere else, unchanged.
+    if is_apple_silicon_training_platform() and "krea-2" in MPS_TRAINABLE_FAMILIES:
+        from core.training.diffusion_mps_trainer import run_krea2_mps_lora_training
+        assert get_trainer("krea-2") is run_krea2_mps_lora_training
+    else:
+        assert get_trainer("krea-2") is run_dit_lora_training
     assert train_defaults("krea-2") == {
         "lora_rank": 32,
         "learning_rate": 3e-4,
@@ -294,7 +301,15 @@ def test_krea2_training_registry(dit_train_host):
     info = {i["name"]: i for i in family_train_infos()}["krea-2"]
     assert info["default_base"] == "krea/Krea-2-Raw"
     assert info["base_repos"] == ["krea/Krea-2-Raw", "krea/Krea-2-Turbo"]
-    assert info["supports_compile"] is True
+    # The MPS trainer has no torch.compile path; the CUDA DiT trainer does.
+    apple_mps = is_apple_silicon_training_platform() and "krea-2" in MPS_TRAINABLE_FAMILIES
+    assert info["supports_compile"] is (not apple_mps)
+    if apple_mps:
+        # The panel offers dense bf16 only on Apple Silicon, recommended over nf4.
+        assert info["precision_modes"] == ["bf16"]
+        assert info["recommended_precision"] == "bf16"
+        assert info["supports_block_swap"] is False
+        assert "30 GB" in info["vram_note"]
     assert info["deploy_base"] == "krea/Krea-2-Turbo"
     assert {i["name"]: i for i in family_train_infos()}["flux.1"]["deploy_base"] is None
 

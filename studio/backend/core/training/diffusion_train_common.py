@@ -383,7 +383,13 @@ def get_trainer(family: str) -> Callable[..., str]:
         from core.training.diffusion_lora_trainer import run_diffusion_lora_training
         return run_diffusion_lora_training
     if key in _DIT_TRAIN_FAMILIES:
+        from core.training.training import is_apple_silicon_training_platform
+
+        if is_apple_silicon_training_platform() and key in MPS_TRAINABLE_FAMILIES:
+            from core.training.diffusion_mps_trainer import run_krea2_mps_lora_training
+            return run_krea2_mps_lora_training
         from core.training.diffusion_dit_trainer import run_dit_lora_training
+
         return run_dit_lora_training
     # MiniMax-H3 denoises video and audio jointly, so it fits no _FamilySpec seam.
     if key == "minimax-h3":
@@ -599,6 +605,19 @@ _BASE_TRAIN_SPECS: dict[str, dict[str, Any]] = {
 _GATED_NOTE = "Gated: needs its license and your HF token."
 
 
+def _mps_family_vram_note(name: str) -> str:
+    spec = _FAMILY_TRAIN_SPECS.get(name) or {}
+    head = f"{spec['params']}, dense bf16 base." if spec.get("params") else "Dense bf16 base."
+    tail = [t for t in (spec.get("note"),) if t]
+    return " ".join(
+        [
+            f"{head} ~30 GB peak unified memory (512px, grad checkpointing); "
+            "no 4-bit (nf4) training on MPS.",
+            *tail,
+        ]
+    )
+
+
 def _family_vram_note(name: str, overrides: Optional[dict[str, Any]] = None) -> str:
     """For clients that predate the chip fields."""
     spec = _FAMILY_TRAIN_SPECS.get(name)
@@ -630,6 +649,34 @@ _DIT_TRAIN_FAMILIES = frozenset(
 )
 # Kept separate so the DiT-specific levers (compile, the shared sigma table) do not follow.
 _FLOW_TRAIN_FAMILIES = _DIT_TRAIN_FAMILIES | {"minimax-h3", "minimax-h3-image"}
+# DiT families with a validated Apple Silicon (torch/MPS) trainer; dropping a
+# family here disables its MPS path.
+MPS_TRAINABLE_FAMILIES = frozenset({"krea-2"})
+
+
+def _apple_mps_train_host() -> bool:
+    """Server-safe Apple Silicon + MPS check: platform and backend availability only.
+
+    No dtype probes here: they initialise MPS in the server process (the rule at
+    diffusion_device.diffusion_target_is_cpu). bf16 kernel probes belong to the
+    start-route preflight and the trainer child, which already run torch ops.
+    """
+    from core.training.training import is_apple_silicon_training_platform
+
+    if not is_apple_silicon_training_platform():
+        return False
+    try:
+        import torch
+        return bool(torch.backends.mps.is_available())
+    except Exception:  # noqa: BLE001 -- no torch / probe failure -> not an MPS host
+        return False
+
+
+def _mps_trainable(resolved_family: str) -> bool:
+    """An Apple Silicon host whose MPS backend can serve an allowlisted family."""
+    if (resolved_family or "").strip().lower() not in MPS_TRAINABLE_FAMILIES:
+        return False
+    return _apple_mps_train_host()
 
 
 def effective_mixed_precision(cfg: Any) -> str:
@@ -817,6 +864,12 @@ def bf16_unsupported_reason(resolved_family: str) -> Optional[str]:
         return None
     try:
         import torch
+
+        if _mps_trainable(resolved_family):
+            # Apple Silicon trains a dense bf16 base on MPS; the CUDA capability
+            # checks below do not apply. The fp32-fallback RAM floor is the
+            # preflight's job (it mirrors the trainer's own refusals).
+            return None
         if torch.cuda.is_available() and not flow_bf16_trainable():
             if dit_fp16_fallback(resolved_family):
                 return None
@@ -841,6 +894,7 @@ def dit_accelerator_missing_reason(resolved_family: str) -> Optional[str]:
         return None
     try:
         import torch
+
         def probe(owner: Any) -> bool:
             try:
                 fn = getattr(owner, "is_available", None)
@@ -848,6 +902,17 @@ def dit_accelerator_missing_reason(resolved_family: str) -> Optional[str]:
             except Exception:  # noqa: BLE001
                 return False
 
+        if _mps_trainable(resolved_family):
+            # The MPS trainer path is exempt from the CUDA/ROCm/XPU requirement.
+            return None
+        key = (resolved_family or "").strip().lower()
+        if key in MPS_TRAINABLE_FAMILIES:
+            from core.training.training import is_apple_silicon_training_platform
+            if is_apple_silicon_training_platform():
+                return (
+                    "Krea 2 LoRA training on Apple Silicon needs a working MPS backend; this "
+                    "PyTorch build reports none. Use a CUDA GPU, or a newer torch build."
+                )
         if probe(torch.cuda) or probe(getattr(torch, "xpu", None)):
             return None
     except Exception:  # noqa: BLE001 -- probe failure must not block a start
@@ -1004,6 +1069,49 @@ def make_lora_optimizer(
     return torch.optim.AdamW(params, lr = lr)
 
 
+def _mps_preflight_reason(fam: str, mode: str, cfg: Any) -> Optional[str]:
+    """Mirrors run_krea2_mps_lora_training's own refusals; keep both in sync."""
+    from core.training.diffusion_mps_trainer import (
+        _MPS_FP32_RAM_FLOOR_BYTES,
+        _MPS_RAM_FLOOR_BYTES,
+        _QUANT_BASE_PRECISIONS,
+    )
+
+    if mode in _QUANT_BASE_PRECISIONS:
+        return (
+            f"base_precision={mode!r} needs an NVIDIA/AMD/Intel GPU with bitsandbytes or torchao; "
+            "Apple Silicon trains a dense bf16 base. Use base_precision='bf16'."
+        )
+    if str(getattr(cfg, "mixed_precision", "") or "").strip().lower() == "fp16":
+        return (
+            "Krea 2 LoRA training on Apple Silicon requires bf16: fp16 overflows its fp32 RoPE / "
+            "embedder internals. Set mixed precision to bf16."
+        )
+    try:
+        import torch
+
+        from core.inference.diffusion_device import _mps_supports_bfloat16, _total_ram_bytes
+
+        total = _total_ram_bytes()
+        bf16_ok = _mps_supports_bfloat16(torch)
+    except Exception:  # noqa: BLE001 -- probe failure: the trainer child refuses with its own checks
+        return None
+    if bf16_ok:
+        if total is not None and total < _MPS_RAM_FLOOR_BYTES:
+            return (
+                "Krea 2 LoRA training on Apple Silicon peaks around 30 GB of unified memory "
+                "(bf16 base + activations at 512px); this Mac has "
+                f"{total // 2**30} GB. Use a machine with more RAM."
+            )
+    elif total is None or total < _MPS_FP32_RAM_FLOOR_BYTES:
+        return (
+            "This Mac's MPS backend does not support bfloat16, and the fp32 training fallback "
+            f"needs {_MPS_FP32_RAM_FLOOR_BYTES // 2**30} GB of RAM "
+            f"({'unknown' if total is None else str(total // 2**30) + ' GB'} detected)."
+        )
+    return None
+
+
 def training_precision_preflight_error(
     resolved_family: str,
     base_precision: str,
@@ -1018,6 +1126,10 @@ def training_precision_preflight_error(
         return reason
     fam = (resolved_family or "").strip().lower()
     mode = (base_precision or "").strip().lower()
+    if _mps_trainable(fam):
+        # The MPS trainer has its own gates (quantized bases, fp16, RAM floors);
+        # the CUDA/torchao checks below do not apply on Apple Silicon.
+        return _mps_preflight_reason(fam, mode, cfg)
     # The W8A8 int8 base computes in fp16 too, so it is allowed on cards without bf16.
     from core.training.diffusion_block_swap import int8_w8a8_for_run
 
@@ -1184,14 +1296,19 @@ def family_train_infos() -> list[dict[str, Any]]:
             if is_dit
             else None
         )
+        # On Apple Silicon the MPS trainer serves allowlisted families with a dense
+        # bf16 base; the compile and block-swap levers below are CUDA DiT trainer features.
+        apple_mps = is_dit and name in MPS_TRAINABLE_FAMILIES and _apple_mps_train_host()
         # H3 compiles under the auto rule without a panel control.
         supports_compile = (
-            bool(not dit_block)
+            bool(not dit_block and not apple_mps)
             and name in _DIT_TRAIN_FAMILIES
             and (not dit_fp16_fallback(name) or dit_fp16_compile_ok(name))
         )
         if not is_dit or dit_block:
             fam_modes: list[str] = []
+        elif apple_mps:
+            fam_modes = ["bf16"]
         else:
             modes = list(dit_modes)
             if rocm_dit_int8 and name in _DIT_TRAIN_FAMILIES:
@@ -1232,7 +1349,12 @@ def family_train_infos() -> list[dict[str, Any]]:
                 "base_repos": repos,
                 "defaults": train_defaults(name),
                 "step_guidance": step_guidance(name),
-                "vram_note": dit_block or _family_vram_note(name, default_facts),
+                "vram_note": dit_block
+                or (
+                    _mps_family_vram_note(name)
+                    if apple_mps
+                    else _family_vram_note(name, default_facts)
+                ),
                 # With a dit_block, vram_note carries the reason.
                 "params": "" if dit_block else spec.get("params", ""),
                 "qlora_vram_gb": None if dit_block else spec.get("qlora_vram_gb"),
@@ -1241,11 +1363,14 @@ def family_train_infos() -> list[dict[str, Any]]:
                 else bool(default_facts.get("gated", spec.get("gated", False))),
                 "note": "" if dit_block else default_facts.get("note", spec.get("note", "")),
                 "precision_modes": fam_modes,
-                "recommended_precision": "nf4" if (not is_dit or dit_block) else dit_recommended,
+                "recommended_precision": "nf4"
+                if (not is_dit or dit_block)
+                else ("bf16" if apple_mps else dit_recommended),
                 "supports_compile": supports_compile or name == "sdxl",
-                # Only the DiT trainer streams a bf16 base's blocks from host RAM.
+                # Only the CUDA DiT trainer streams a bf16 base's blocks from host RAM.
                 "supports_block_swap": bool(
                     name in _DIT_TRAIN_FAMILIES
+                    and not apple_mps
                     and "bf16" in fam_modes
                     and not dit_fp16_fallback(name)
                 ),
