@@ -549,5 +549,7 @@ def test_a_preset_records_a_self_sizing_load_s_pin_and_not_its_window():
     assert source.count("requestableContextLength(") == 3, source
     assert "loadedContextLength: store.loadedContextLength," in body, body
     assert "controlPin: snapshot.customContextLength," in body, body
-    assert re.search(r"capturedContextLength\(\{\n\s*isGguf,\n\s*controlPin:", body), body
+    # Without a pin only a fixed layer count of a GGUF keeps its window: preset-keeps-auto-context.test.ts.
+    call = re.search(r"capturedContextLength\(\{(.*?)\}\)", body, re.S)
+    assert call and re.search(r"fixedLayers:\s*isGguf && [^,]*\"manual\"", call[1]), body
     assert "maxSeqLength: isMlx ? null : normalizeMaxSeqLength(" in body, body
