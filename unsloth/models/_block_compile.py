@@ -9216,13 +9216,19 @@ def _note_idle_hooks(layers):
             if module is not layer and "_hf_hook" in module.__dict__
         ]
         device = outer.execution_device
-        # A part on another card hands its own parts inputs they still have to move.
-        if any(getattr(hook, "execution_device", None) != device for _, hook in inner):
+        # Unsloth shares the model's rotary module, which sits on the last card, with every attention.
+        rotary = getattr(getattr(layer, "self_attn", None), "rotary_emb", None)
+        # Any other part on another card hands its own parts inputs they still have to move.
+        if any(
+            getattr(hook, "execution_device", None) != device and module is not rotary
+            for module, hook in inner
+        ):
             continue
         idle = [
             (module, hook)
             for module, hook in inner
             if type(hook).__name__ == "AlignDevicesHook"
+            and hook.execution_device == device
             and not (hook.offload or hook.io_same_device or hook.no_grad)
             and _skipped_keys(outer) <= _skipped_keys(hook)
         ]

@@ -214,6 +214,49 @@ def test_a_layer_with_a_part_on_another_card_keeps_every_hook(frames, old_dynamo
     assert M._take_idle_hooks_out(layer) == []
 
 
+class _Rotary(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("inv_freq", torch.ones(4), persistent = False)
+
+
+def test_every_layer_of_both_cards_steps_aside_as_dispatch_model_hooks_it(
+    frames, old_dynamo, monkeypatch
+):
+    accelerate = pytest.importorskip("accelerate")
+    # The cards are only numbers here: nothing moves.
+    monkeypatch.setattr(hooks, "set_module_tensor_to_device", lambda *args, **kwargs: None)
+    model = _Model().train()
+    model.rotary_emb = _Rotary()
+    device_map = {"layers.0": 0, "layers.1": 1, "rotary_emb": 1}
+    accelerate.dispatch_model(model, device_map, skip_keys = "past_key_values")
+    for layer in model.layers:
+        layer.self_attn.rotary_emb = model.rotary_emb
+    _install(model)
+    for layer, card in zip(model.layers, (0, 1)):
+        assert layer._hf_hook.execution_device == card
+        before = _forwards(layer)
+        taken = M._take_idle_hooks_out(layer)
+        inside = _forwards(layer)
+        M._put_idle_hooks_back(taken)
+        aside = {name for name in before if inside[name] != before[name]} - {"self_attn.rotary_emb"}
+        assert aside == {"self_attn", "self_attn.proj", "norm"}
+        assert _forwards(layer) == before
+
+
+def test_a_shared_rotary_module_on_another_card_keeps_one_graph(frames, old_dynamo):
+    model = _split_model("past_key_values")
+    rotary = hooks.add_hook_to_module(_Rotary(), hooks.AlignDevicesHook())
+    rotary._hf_hook.execution_device = "cuda:1"
+    for layer in model.layers:
+        layer.self_attn.rotary_emb = rotary
+    _install(model)
+    for length in (12, 16, 9):
+        for layer in model.layers:
+            _plain_step(layer, 2, length)
+    assert frames.frame_count == 1
+
+
 def test_the_hooked_forwards_are_back_after_a_failed_call(frames, old_dynamo):
     model = _split_model("past_key_values")
     _install(model)
