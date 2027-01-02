@@ -74,6 +74,18 @@ def _resident_answers_exactly(resident: dict[str, Any], name: str) -> bool:
     )
 
 
+def _resident_serves(owner: str, answers: Callable[[dict[str, Any]], bool]) -> bool:
+    """False while another image model is loading: a picture admitted now is cut short, or drawn by the new model."""
+    backend = backend_for(owner)
+    # Clips wait in their own queue. Read before the status, so a load that lands in between shows there.
+    loading = backend.loading_repo_ids() if owner == DIFFUSION else ()
+    status = backend.status()
+    resident = str(status.get("repo_id") or "")
+    return answers(status) and (
+        not loading or any(same_identity(resident, repo) for repo in loading)
+    )
+
+
 def resident_answers_media_request(
     resident: dict[str, Any], requested_model: Optional[str], *, owner: str
 ) -> bool:
@@ -493,7 +505,9 @@ async def maybe_auto_switch_media_model(
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
     kind = "image" if owner == DIFFUSION else "video"
 
-    if _resident_answers_exactly(await asyncio.to_thread(backend_for(owner).status), name):
+    if await asyncio.to_thread(
+        _resident_serves, owner, lambda resident: _resident_answers_exactly(resident, name)
+    ):
         return
 
     pick = await bounded(
@@ -522,9 +536,10 @@ async def maybe_auto_switch_media_model(
     if owner == DIFFUSION:
         pick = _retired_copy_as_base(pick)
 
-    if edit is not None and satisfied_by(
-        await asyncio.to_thread(backend_for(owner).status), name, pick
-    ):
+    def satisfied(resident: dict[str, Any]) -> bool:
+        return satisfied_by(resident, name, pick)
+
+    if edit is not None and await asyncio.to_thread(_resident_serves, owner, satisfied):
         # Its own status says what it can do; the check below is about the engine a new load would get.
         return
     if edit is not None and (why := await asyncio.to_thread(edit.refusal, pick)):
@@ -544,7 +559,7 @@ async def maybe_auto_switch_media_model(
         )
 
     # Re-read: an idle unload can land during the index build.
-    if satisfied_by(await asyncio.to_thread(backend_for(owner).status), name, pick):
+    if await asyncio.to_thread(_resident_serves, owner, satisfied):
         return
 
     from core.inference.ensure_model import ensure_media_load
@@ -572,7 +587,7 @@ async def maybe_auto_switch_media_model(
         handed_over = False
         try:
             backend = backend_for(owner)
-            if satisfied_by(await asyncio.to_thread(backend.status), name, pick):
+            if await asyncio.to_thread(_resident_serves, owner, satisfied):
                 return
             await _require_local(
                 owner,

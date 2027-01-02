@@ -66563,15 +66563,19 @@ async def _generate_openai_images(
     if not want_b64:
         # A link leads to the gallery. Base64 is answered without it.
         await require_gallery_available("images")
+
+    async def _switch_to_the_asked_model() -> None:
+        await maybe_auto_switch_media_model(
+            body.model,
+            owner = DIFFUSION,
+            current_subject = current_subject,
+            openai_errors = True,
+            hf_token = hf_token,
+            **({"edit": edit} if edit is not None else {}),
+        )
+
     # Before the loaded check: auto-switch may bring up the requested model.
-    await maybe_auto_switch_media_model(
-        body.model,
-        owner = DIFFUSION,
-        current_subject = current_subject,
-        openai_errors = True,
-        hf_token = hf_token,
-        **({"edit": edit} if edit is not None else {}),
-    )
+    await _switch_to_the_asked_model()
     _note_image_account()
     generation_started = time.perf_counter()
 
@@ -66587,6 +66591,10 @@ async def _generate_openai_images(
     # A model replacement can commit between status() and generate(): re-decide once.
     result = None
     for attempt in range(2):
+        if attempt:
+            # With auto-switch on, the model that took the place is not the one this request named.
+            await _switch_to_the_asked_model()
+            backend = get_active_diffusion_engine()
         status = backend.status()
         if not status.get("loaded"):
             raise HTTPException(
