@@ -706,23 +706,7 @@ type Downloaded = Partial<Record<TranslateModelId, boolean>>;
 
 const ignore = () => undefined;
 
-/** The hidden chip only anchors the panel under the Translate menu, which is the trigger. */
-function OtherModelPicker({
-  open,
-  onOpenChange,
-  selection,
-  onPick,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  selection: { id: string; variant: string | null };
-  onPick: (id: string, meta: ModelSelectorChangeMeta) => void;
-}) {
-  const models = useChatRuntimeStore((s) => s.models);
-  const loras = useChatRuntimeStore((s) => s.loras);
-  const inventory = useDeviceInventorySources(["localModels"]);
-  const refreshLocalModels = inventory.refresh;
-  const localRows = inventory.localModels.rows;
+function useConnectedModels() {
   const providers = useExternalProvidersStore((s) => s.providers);
   const namesVersion = useModelDisplayNamesVersion();
   // biome-ignore lint/correctness/useExhaustiveDependencies: learned display names arrive by version.
@@ -753,6 +737,30 @@ function OtherModelPicker({
       })),
     [providers],
   );
+  return { externalModels, externalConnections };
+}
+
+/** The hidden chip only anchors the panel under the Translate menu, which is the trigger. */
+function OtherModelPicker({
+  open,
+  onOpenChange,
+  selection,
+  onPick,
+  externalModels,
+  externalConnections,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  selection: { id: string; variant: string | null };
+  onPick: (id: string, meta: ModelSelectorChangeMeta) => void;
+  externalModels: ComposerModelPickerSource["externalModels"];
+  externalConnections: ComposerModelPickerSource["externalConnections"];
+}) {
+  const models = useChatRuntimeStore((s) => s.models);
+  const loras = useChatRuntimeStore((s) => s.loras);
+  const inventory = useDeviceInventorySources(["localModels"]);
+  const refreshLocalModels = inventory.refresh;
+  const localRows = inventory.localModels.rows;
   const hiddenIds = useMemo(() => nonTextModelIds(localRows), [localRows]);
   const loraModels = useMemo<LoraModelOption[]>(
     () => [
@@ -878,11 +886,13 @@ const ModelMenu = memo(function ModelMenu({
   const inventory = useDeviceInventorySources(["localModels"]);
   const localRows = inventory.localModels.rows;
   const mine = useMemo(() => downloadedTranslateModels(localRows), [localRows]);
+  const { externalModels, externalConnections } = useConnectedModels();
+  const connected = externalModels.find((model) => model.id === custom?.id);
   const customMine =
     value === CUSTOM_TRANSLATE_MODEL && custom !== null
       ? (mine.find((model) => modelIdsMatch(model.id, custom.id)) ?? null)
       : null;
-  const customIsMine = customMine !== null;
+  const showCustom = custom && !customMine && !isExternalModelId(custom.id);
   const localModel =
     value === CUSTOM_TRANSLATE_MODEL
       ? custom && !isExternalModelId(custom.id)
@@ -946,11 +956,17 @@ const ModelMenu = memo(function ModelMenu({
     onPickCustom({ id: model.id, name: model.name, variant, sizeBytes });
   };
   const mineValue = (id: string) => `mine:${id}`;
-  const selectedValue = customMine ? mineValue(customMine.id) : value;
+  const selectedValue = customMine
+    ? mineValue(customMine.id)
+    : value === CUSTOM_TRANSLATE_MODEL && connected
+      ? connected.id
+      : value;
   const openPickerOnClose = useRef(false);
   const label =
     value === CUSTOM_TRANSLATE_MODEL
-      ? (custom?.name ?? "")
+      ? connected
+        ? `${connected.name} · ${connected.providerName}`
+        : (custom?.name ?? "")
       : (dedicatedTranslateModel(value)?.label ?? t("translate.model.chat"));
   const pick = (id: string, meta: ModelSelectorChangeMeta) => {
     pickSeq.current++;
@@ -973,10 +989,10 @@ const ModelMenu = memo(function ModelMenu({
       sizeBytes: meta.expectedBytes ?? null,
     });
   };
-  const customNote = custom
+  const customNote = showCustom
     ? [
         custom.variant,
-        !isExternalModelId(custom.id) && isLoaded(custom.id, custom.variant)
+        isLoaded(custom.id, custom.variant)
           ? t("translate.model.loaded")
           : formatModelBytes(custom.sizeBytes ?? 0),
       ]
@@ -988,6 +1004,8 @@ const ModelMenu = memo(function ModelMenu({
       <OtherModelPicker
         open={pickerOpen}
         onOpenChange={setPickerOpen}
+        externalModels={externalModels}
+        externalConnections={externalConnections}
         selection={{
           id:
             (value === CUSTOM_TRANSLATE_MODEL
@@ -1042,6 +1060,8 @@ const ModelMenu = memo(function ModelMenu({
               const picked = mine.find((model) => mineValue(model.id) === next);
               if (picked) {
                 void pickMine(picked);
+              } else if (isExternalModelId(next)) {
+                pick(next, { source: "external", isLora: false });
               } else if (isTranslateModelId(next)) {
                 pickSeq.current++;
                 onChange(next);
@@ -1080,7 +1100,7 @@ const ModelMenu = memo(function ModelMenu({
                 </span>
               </DropdownMenuRadioItem>
             ))}
-            {(mine.length > 0 || (custom && !customIsMine)) && (
+            {(mine.length > 0 || showCustom) && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel>
@@ -1122,7 +1142,7 @@ const ModelMenu = memo(function ModelMenu({
                 </span>
               </DropdownMenuRadioItem>
             ))}
-            {custom && !customIsMine && (
+            {showCustom && (
               <DropdownMenuRadioItem
                 value={CUSTOM_TRANSLATE_MODEL}
                 className="items-start"
@@ -1138,6 +1158,26 @@ const ModelMenu = memo(function ModelMenu({
                   )}
                 </span>
               </DropdownMenuRadioItem>
+            )}
+            {externalModels.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>
+                  {t("composerModelPicker.tabs.connected")}
+                </DropdownMenuLabel>
+                {externalModels.map((model) => (
+                  <DropdownMenuRadioItem key={model.id} value={model.id}>
+                    <span className="grid min-w-0 gap-0.5">
+                      <span className="truncate text-ui-13 font-medium text-foreground">
+                        {model.name}
+                      </span>
+                      <span className="truncate text-ui-12 leading-normal text-muted-foreground">
+                        {model.providerName}
+                      </span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </>
             )}
           </DropdownMenuRadioGroup>
           <DropdownMenuSeparator />
