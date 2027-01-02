@@ -25,8 +25,7 @@ let chimes = 0;
 let pendingWakes = 0;
 const previewVersion = { approval: 0, reply: 0 };
 let unlocked = false;
-let lastNotes: Notes | null = null;
-let lastStart = 0;
+let playing: { notes: Notes; firstEnded: Promise<void> } | null = null;
 
 type AudioContextConstructor = new () => AudioContext;
 
@@ -90,14 +89,15 @@ async function playChime(notes: Notes, stillWanted: () => boolean): Promise<void
       }
     }
     unlocked = true;
-    const chime = ++chimes;
     // Opposite patterns starting together sound like two identical chords.
-    // Leave room for the second note, without building a queue of previews.
-    const now = context.currentTime + 0.01;
-    const gap = lastNotes && lastNotes !== notes ? CHIME_NOTE_SECONDS : 0;
-    const start = Math.max(now, Math.min(lastStart + gap, now + CHIME_NOTE_SECONDS));
-    lastNotes = notes;
-    lastStart = start;
+    // Wait on the audio clock so a new run or a newer preview can still cancel
+    // the second pattern before any of its notes are scheduled.
+    while (playing && playing.notes !== notes) {
+      await playing.firstEnded;
+      if (!stillWanted()) return;
+    }
+    const chime = ++chimes;
+    const start = context.currentTime + 0.01;
     let last: OscillatorNode | null = null;
     for (const [frequency, offset] of notes) {
       const at = start + offset;
@@ -112,6 +112,15 @@ async function playChime(notes: Notes, stillWanted: () => boolean): Promise<void
       gain.connect(context.destination);
       oscillator.start(at);
       oscillator.stop(at + CHIME_NOTE_SECONDS + 0.05);
+      if (!last) {
+        const firstEnded = new Promise<void>((resolve) => {
+          oscillator.onended = () => {
+            if (chime === chimes) playing = null;
+            resolve();
+          };
+        });
+        playing = { notes, firstEnded };
+      }
       last = oscillator;
     }
     if (last) {

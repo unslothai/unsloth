@@ -42,7 +42,14 @@ type Control = {
 };
 
 /** Notes started, in order; `wake` holds the context's resume(). */
-type Audio = { starts: number[]; suspends: number; notes: number[]; wake: Promise<void>; waking: number };
+type Audio = {
+  firstNotes: (() => void)[];
+  starts: number[];
+  suspends: number;
+  notes: number[];
+  wake: Promise<void>;
+  waking: number;
+};
 
 function audioContextStub(audio: Audio) {
   return class {
@@ -51,14 +58,22 @@ function audioContextStub(audio: Audio) {
     destination = {};
     createOscillator() {
       const frequency = { value: 0 };
-      return {
+      const oscillator = {
         type: "",
         frequency,
-        onended: null,
+        onended: null as (() => void) | null,
         connect() {},
         start: (at: number) => { audio.starts.push(at); audio.notes.push(frequency.value); },
-        stop() {},
+        stop: (at: number) => {
+          if (audio.notes.length % 2 === 1) {
+            audio.firstNotes.push(() => {
+              this.currentTime = Math.max(this.currentTime, at);
+              oscillator.onended?.();
+            });
+          }
+        },
       };
+      return oscillator;
     }
     createGain() {
       return {
@@ -79,6 +94,12 @@ function audioContextStub(audio: Audio) {
 }
 
 let generation = 0;
+
+function loadChimes() {
+  return import(
+    new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
+  );
+}
 
 function memoryStorage(): Storage {
   const items = new Map<string, string>();
@@ -117,7 +138,7 @@ async function load(env: Env) {
   const created: { title: string; options?: NotificationOptions }[] = [];
   const storage = memoryStorage();
   define("localStorage", storage);
-  const audio: Audio = { starts: [], suspends: 0, notes: [], wake: Promise.resolve(), waking: 0 };
+  const audio: Audio = { firstNotes: [], starts: [], suspends: 0, notes: [], wake: Promise.resolve(), waking: 0 };
   const windowStub: Record<string, unknown> = {
     location: { protocol: tauri ? "tauri:" : "http:" },
     localStorage: storage,
@@ -498,9 +519,7 @@ test("turning on sound during a pending notification only plays the preview", as
   const { mod, audio, store } = await load({ ...ALERTS_OFF, enabled: true });
   mod.notifyReplyFinished();
   mock.timers.tick(1_000);
-  const chime = await import(
-    new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
-  );
+  const chime = await loadChimes();
   store.getState().setChimeWhenReplyFinishes(true);
   await chime.playReplyChime();
   assert.deepEqual(audio.notes, REPLY_CHIME);
@@ -531,9 +550,7 @@ for (const inFlight of [false, true]) {
     const { mod, audio, store, created } = await load({
       tauri: false, enabled: true, permission: "granted", chime: true,
     });
-    const chime = await import(
-      new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
-    );
+    const chime = await loadChimes();
     let wake = () => {};
     audio.wake = new Promise((resolve) => { wake = resolve; });
     mod.notifyReplyFinished();
@@ -626,9 +643,7 @@ test("the setting is a searchable switch in Chat settings that reverts when refu
 
 test("re-enabling reply sound during audio wake keeps only the latest preview", async () => {
   const { audio, store } = await load(ALERTS_OFF);
-  const chime = await import(
-    new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
-  );
+  const chime = await loadChimes();
   let wake = () => {};
   audio.wake = new Promise((resolve) => { wake = resolve; });
   const { setChimeWhenReplyFinishes } = store.getState();
@@ -642,18 +657,24 @@ test("re-enabling reply sound during audio wake keeps only the latest preview", 
   assert.deepEqual(audio.notes, REPLY_CHIME);
 });
 
+// Let wake callbacks run, then advance the first notes to their audio end events.
+async function finishPatterns(audio: Audio) {
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const end of audio.firstNotes.splice(0)) end();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
 for (const first of ["approval", "reply"]) {
   test(`both previews play during audio wake, ${first} first`, async () => {
     const { audio } = await load(ALERTS_OFF);
-    const chime = await import(
-      new URL(`../src/features/chat/utils/approval-chime.ts?bust=${generation}`, import.meta.url).href
-    );
+    const chime = await loadChimes();
     let wake = () => {};
     audio.wake = new Promise((resolve) => { wake = resolve; });
     const previews = first === "reply"
       ? [chime.playReplyChime(), chime.playApprovalChime()]
       : [chime.playApprovalChime(), chime.playReplyChime()];
     wake();
+    await finishPatterns(audio);
     await Promise.all(previews);
     const up = [880, 1318.51];
     assert.deepEqual(audio.notes, first === "reply" ? [...REPLY_CHIME, ...up] : [...up, ...REPLY_CHIME]);
@@ -680,7 +701,7 @@ for (const first of ["approval", "reply"]) {
       if (cancel === "reply" || cancel === "both") mod.cancelReplyFinishedNotification();
       if (cancel === "approval" || cancel === "both") waiting = false;
       wake();
-      await new Promise((resolve) => setImmediate(resolve));
+      await finishPatterns(audio);
       const up = waiting ? [880, 1318.51] : [];
       const down = cancel === "reply" || cancel === "both" ? [] : REPLY_CHIME;
       // Only alerts that remain eligible may play after the shared wake.
@@ -692,3 +713,60 @@ for (const first of ["approval", "reply"]) {
     });
   }
 }
+
+test("starting a run cancels a reply waiting for the approval pattern to finish", async () => {
+  const { mod, audio } = await load({ ...ALERTS_OFF, chime: true });
+  const chime = await loadChimes();
+  mod.notifyReplyFinished();
+  mock.timers.tick(mod.REPLY_SETTLE_MS - 50);
+  await chime.playApprovalChime();
+  mock.timers.tick(50);
+  mock.timers.tick(100);
+  mod.cancelReplyFinishedNotification();
+  await finishPatterns(audio);
+  assert.deepEqual(audio.notes, [880, 1318.51]);
+});
+
+test("an approval answered while the reply pattern plays stays silent", async () => {
+  const { audio } = await load(ALERTS_OFF);
+  const chime = await loadChimes();
+  await chime.playReplyChime();
+  let waiting = true;
+  const pending = chime.playApprovalChime(() => waiting);
+  waiting = false;
+  await finishPatterns(audio);
+  await pending;
+  assert.deepEqual(audio.notes, REPLY_CHIME);
+});
+
+test("repeating a preview during an opposite pattern only plays the latest preview", async () => {
+  const { audio } = await load(ALERTS_OFF);
+  const chime = await loadChimes();
+  await chime.playApprovalChime();
+  const first = chime.playReplyChime();
+  mock.timers.tick(100);
+  const next = chime.playReplyChime();
+  await finishPatterns(audio);
+  await Promise.all([first, next]);
+  assert.deepEqual(audio.notes, [880, 1318.51, ...REPLY_CHIME]);
+});
+
+test("a third alert cannot make opposite patterns sound together", async () => {
+  const { audio } = await load(ALERTS_OFF);
+  const chime = await loadChimes();
+  const pending = [
+    chime.playApprovalChime(() => true),
+    chime.playReplyChime(() => true),
+    chime.playApprovalChime(() => true),
+  ];
+  await finishPatterns(audio);
+  await Promise.all(pending);
+  assert.equal(audio.notes.length, 6);
+  for (let i = 0; i < 6; i += 2) {
+    for (let j = 0; j < i; j += 2) {
+      if (audio.notes[i] !== audio.notes[j]) {
+        assert.ok(Math.abs(audio.starts[i] - audio.starts[j]) > 0.12);
+      }
+    }
+  }
+});
