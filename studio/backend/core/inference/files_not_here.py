@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -64,7 +65,7 @@ def weights_missing(repos: Iterable[Optional[str]], components: Iterable[str]) -
     )
 
 
-def _weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> bool:
+def weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> bool:
     from .diffusion import _transformer_folder_complete
     return any(
         all(_has_weights(copy / name, _transformer_folder_complete) for name in components)
@@ -120,19 +121,61 @@ def copy_is_whole(
     return False if judged else None
 
 
+def full_encoders_here(repos: Iterable[Optional[str]]) -> bool:
+    from .diffusion_families import _json_dict, _local_pipeline_component_is_complete
+
+    def whole(copy: Path, name: str, spec: list) -> bool:
+        source = spec[2] if len(spec) > 2 and isinstance(spec[2], dict) else {}
+        folders = [copy / name]
+        if source.get("pretrained_model_name_or_path"):
+            other = _copies((source["pretrained_model_name_or_path"],))
+            folders += [folder / (source.get("subfolder") or "") for folder in other]
+        return any(_local_pipeline_component_is_complete(f, *spec[:2], False) for f in folders)
+
+    for copy in _copies(repos):
+        for index in ("model_index.json", "modular_model_index.json"):
+            encoders = {
+                name: spec
+                for name, spec in (_json_dict(copy / index) or {}).items()
+                if name.startswith("text_encoder") and isinstance(spec, list) and all(spec[:2])
+            }
+            if encoders and all(whole(copy, name, spec) for name, spec in encoders.items()):
+                return True
+    return False
+
+
 def fetch_denoiser_or_stop(
     fetch: Callable[[], Optional[Exception]],
     loaded: Callable[[], bool],
     repos: Iterable[Optional[str]],
     components: Iterable[str],
+    repo_id: str,
+    cancel: threading.Event,
 ) -> None:
-    """Retry a non-refused failure once, then raise, while a loaded model lacks the full weights: a load unloads it first."""
+    """Other failures are retried once, only while a model is loaded: a load unloads it first."""
     failed = fetch()
-    if failed is None or refused(failed) or not loaded() or _weights_here(repos, components):
+    if failed is None or refused(failed) or weights_here(repos, components):
         return
-    failed = fetch()
-    if failed is not None:
-        raise failed
+
+    def again() -> None:
+        failure = fetch()
+        if failure is not None:
+            raise failure
+
+    if hub_reachability.asks_again() and hub_reachability.download_unanswered(failed):
+        try:
+            return hub_reachability.until_answered(
+                again, cancel, hub_reachability.download_unanswered
+            )
+        except Exception as exc:
+            if cancel.is_set():
+                raise
+            if hub_reachability.download_unanswered(exc):
+                raise hub_reachability.HubSilentError(repo_id) from exc
+            if refused(exc):
+                return
+    if loaded():
+        again()
 
 
 def _has_weights(folder: Path, complete: Callable[[Path], bool]) -> bool:

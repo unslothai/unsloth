@@ -3118,3 +3118,219 @@ def test_a_folded_active_cache_copy_still_wins_when_loadable(tmp_path, monkeypat
 
     pick = mas.resolve_local_media_model(repo, task = mas.IMAGE_TASK)
     assert pick is not None and pick.model_path == str(active_snapshot)
+
+
+def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatch):
+    class _Backend:
+        def __init__(
+            self,
+            status,
+            loading = (),
+            loading_state = None,
+        ):
+            self._status = status
+            self._loading_ids = loading
+            self._loading = loading_state
+
+        def status(self):
+            return dict(self._status)
+
+        def loading_repo_ids(self):
+            return self._loading_ids
+
+    yes = lambda _s: True
+
+    base_status = {"loaded": True, "repo_id": "Tongyi-MAI/Z-Image-Turbo", "model_kind": "pipeline"}
+    gguf_loading = types.SimpleNamespace(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
+    )
+    b = _Backend(
+        base_status,
+        ("unsloth/Z-Image-Turbo-GGUF", "Tongyi-MAI/Z-Image-Turbo", "unsloth/Z-Image-Turbo"),
+        gguf_loading,
+    )
+    monkeypatch.setattr(mas, "backend_for", lambda _owner: b)
+    assert mas._resident_serves(arb.DIFFUSION, yes) is False
+    assert mas._resident_serves(arb.VIDEO, yes) is True
+
+    b._loading_ids = ("Tongyi-MAI/Z-Image-Turbo",)
+    b._loading = types.SimpleNamespace(
+        repo_id = "Tongyi-MAI/Z-Image-Turbo", gguf_filename = None, error = None
+    )
+    assert mas._resident_serves(arb.DIFFUSION, yes) is True
+    b._loading_ids = ("unsloth/Z-Image-Turbo", "Tongyi-MAI/Z-Image-Turbo")
+    b._loading = types.SimpleNamespace(
+        repo_id = "unsloth/Z-Image-Turbo", gguf_filename = None, error = None
+    )
+    assert mas._resident_serves(arb.DIFFUSION, yes) is True
+
+    gguf_status = {
+        "loaded": True,
+        "repo_id": "unsloth/Z-Image-Turbo-GGUF",
+        "model_kind": "gguf",
+        "gguf_filename": "z-Q4_K_M.gguf",
+    }
+    b = _Backend(
+        gguf_status,
+        ("unsloth/Z-Image-Turbo-GGUF", "Tongyi-MAI/Z-Image-Turbo"),
+        types.SimpleNamespace(
+            repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q8_0.gguf", error = None
+        ),
+    )
+    monkeypatch.setattr(mas, "backend_for", lambda _owner: b)
+    assert mas._resident_serves(arb.DIFFUSION, yes) is False
+    b._loading = types.SimpleNamespace(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
+    )
+    assert mas._resident_serves(arb.DIFFUSION, yes) is True
+    b._loading = types.SimpleNamespace(repo_id = "unsloth/Z-Image-Turbo-GGUF", error = None)
+    assert mas._resident_serves(arb.DIFFUSION, yes) is False
+
+
+def test_gated_start_load_does_not_skip_while_another_image_model_loads(monkeypatch):
+    class _Backend:
+        def status(self):
+            return {"loaded": True, "repo_id": "org/a"}
+
+        def loading_repo_ids(self):
+            return ("org/b",)
+
+        def generate_progress(self):
+            return {"active": False}
+
+    fake = _Backend()
+    monkeypatch.setattr(backends, "load_takes_the_gpu", lambda: False)
+    monkeypatch.setattr(backends, "backend_for", lambda _owner: fake)
+    monkeypatch.setattr(mas, "backend_for", lambda _owner: fake)
+    monkeypatch.setattr(mas, "satisfied_by", lambda status, name, pick: True)
+
+    pick = index.MediaModelPick("org/a", "/models/a", None, "pipeline")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            mas._gated_start_load(
+                arb.DIFFUSION,
+                "org/a",
+                pick,
+                "test-user",
+                [],
+                time.monotonic() + 0.05,
+                kind = "image",
+                openai_errors = True,
+                hf_token = None,
+                takes_the_gpu = False,
+            )
+        )
+    assert exc.value.status_code == 409
+
+
+def test_openai_images_route_verifies_resident_pins_checkpoint_and_leaves_off_unchanged(
+    monkeypatch,
+):
+    import core.inference.diffusion_engine_router as engine_router
+    import core.inference.image_gallery as gallery_module
+    from core.inference.diffusion_families import load_identity, require_pinned_checkpoint
+    from routes.inference import router
+
+    swapped_to: list[str] = []
+    drawn_with: list[tuple[str, Optional[str]]] = []
+    state = {"repo_id": "org/b", "gguf_filename": None, "calls": 0}
+
+    class _Backend:
+        is_loaded = True
+
+        def status(self):
+            state["calls"] += 1
+            return {
+                "loaded": True,
+                "repo_id": state["repo_id"],
+                "base_repo": None,
+                "family": "z-image",
+                "gguf_filename": state["gguf_filename"],
+            }
+
+        def generate(self, **kwargs):
+            loaded = load_identity(state["repo_id"], None, "z-image")
+            require_pinned_checkpoint(loaded, state["gguf_filename"])
+            drawn_with.append((state["repo_id"], state["gguf_filename"]))
+            return {"images": [object()], "seed": 1, "repo_id": state["repo_id"]}
+
+    backend = _Backend()
+    monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: backend)
+    monkeypatch.setattr(gallery_module, "save", lambda img, meta: {**meta, "id": "1", "url": "/1"})
+    monkeypatch.setattr(gallery_module, "image_b64", lambda _i: "QUJD")
+
+    monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: False)
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {"prompt": "p", "size": "256x256", "model": "org/a", "response_format": "b64_json"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert drawn_with == [("org/b", None)]
+    drawn_with.clear()
+
+    monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: True)
+
+    async def _switch_on_retry(requested_model, **kwargs):
+        swapped_to.append(requested_model)
+        if len(swapped_to) >= 2:
+            state["repo_id"] = requested_model
+
+    monkeypatch.setattr(mas, "maybe_auto_switch_media_model", _switch_on_retry)
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {"prompt": "p", "size": "256x256", "model": "org/a", "response_format": "b64_json"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert swapped_to == ["org/a", "org/a"]
+    assert drawn_with == [("org/a", None)]
+
+    swapped_to.clear()
+    drawn_with.clear()
+    state["repo_id"] = "org/b"
+
+    async def _always_raced(requested_model, **kwargs):
+        swapped_to.append(requested_model)
+        state["repo_id"] = "org/b"
+
+    monkeypatch.setattr(mas, "maybe_auto_switch_media_model", _always_raced)
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {"prompt": "p", "size": "256x256", "model": "org/a", "response_format": "b64_json"},
+    )
+    assert resp.status_code == 503, resp.text
+    assert drawn_with == []
+
+    swapped_to.clear()
+    state["repo_id"] = "org/z-gguf"
+    state["gguf_filename"] = "z-Q4_K_M.gguf"
+    swapped_once = False
+
+    monkeypatch.setattr(mas, "resident_answers_media_request", lambda s, m, *, owner: True)
+
+    async def _switch_quant(requested_model, **kwargs):
+        swapped_to.append(requested_model)
+        state["gguf_filename"] = "z-Q4_K_M.gguf"
+
+    monkeypatch.setattr(mas, "maybe_auto_switch_media_model", _switch_quant)
+    orig_generate = backend.generate
+
+    def _raced_generate(**kwargs):
+        nonlocal swapped_once
+        if not swapped_once:
+            swapped_once = True
+            state["gguf_filename"] = "z-Q8_0.gguf"
+        return orig_generate(**kwargs)
+
+    backend.generate = _raced_generate
+    resp = _client(router, "/v1").post(
+        "/v1/images/generations",
+        json = {
+            "prompt": "p",
+            "size": "256x256",
+            "model": "org/z-gguf:Q4_K_M",
+            "response_format": "b64_json",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert swapped_to == ["org/z-gguf:Q4_K_M", "org/z-gguf:Q4_K_M"]
+    assert drawn_with == [("org/z-gguf", "z-Q4_K_M.gguf")]

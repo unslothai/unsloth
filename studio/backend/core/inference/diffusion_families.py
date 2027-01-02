@@ -1519,6 +1519,12 @@ IDEOGRAM_VERSIONS = frozenset({IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME})
 LUMINA2_FAMILY_NAME = "lumina-2"
 
 
+# Empty this once the family is there: nothing else names the model.
+P_H3_IMAGE_NAMES: tuple[str, ...] = ("p-h3-image", "p-image-oss")
+_P_H3_IMAGE_REASON = (
+    "P-H3-Image (also P-Image-OSS) is an image model built on MiniMax-H3 with a text encoder and an image "
+    "decoder of its own, which Unsloth does not support yet."
+)
 _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
     (
         # Scoped to "-3" so a HunyuanImage 2.x is not excluded.
@@ -1529,12 +1535,18 @@ _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
 )
 
 
-def excluded_model_reason(repo_id: str) -> Optional[str]:
-    needle = model_identity(repo_id).lower()
+def _excluded_reason_for_needle(needle: str) -> Optional[str]:
     for token, reason in _EXCLUDED_MODELS:
         if _token_in_needle(token, needle):
             return reason
+    for token in P_H3_IMAGE_NAMES:
+        if _token_in_needle(token, needle):
+            return _P_H3_IMAGE_REASON
     return None
+
+
+def excluded_model_reason(repo_id: str) -> Optional[str]:
+    return _excluded_reason_for_needle(model_identity(repo_id).lower())
 
 
 # "layered" rejects a layered checkpoint only for families without a layered entry of their own.
@@ -1591,15 +1603,22 @@ _detect_family_memo_state: tuple[object, dict] = ((), {})
 
 def _detect_family_memo() -> dict:
     global _detect_family_memo_state
-    families, memo = _detect_family_memo_state
-    if families is not _FAMILIES:
+    state, memo = _detect_family_memo_state
+    if not (
+        isinstance(state, tuple)
+        and len(state) == 2
+        and state[0] is _FAMILIES
+        and state[1] is P_H3_IMAGE_NAMES
+    ):
         memo = {}
-        _detect_family_memo_state = (_FAMILIES, memo)
+        _detect_family_memo_state = ((_FAMILIES, P_H3_IMAGE_NAMES), memo)
     return memo
 
 
 def _detect_family_by_name(repo_id: str) -> Optional[DiffusionFamily]:
     needle = model_identity(repo_id).lower()
+    if _excluded_reason_for_needle(needle):
+        return None
     match = _best_family_match(needle)
     if match is not None:
         # Last path component only, so a parent folder named edit does not reject a file.
@@ -1737,7 +1756,7 @@ def _family_from_hub_evidence(
     segments = [seg for n in needles for seg in re.split(r"[/\\]+", n.lower()) if seg]
     if any(_token_in_needle(kw, seg) for kw in _EDIT_KEYWORDS for seg in segments):
         return None
-    if excluded_model_reason(repo_id):
+    if any(excluded_model_reason(n) for n in needles):
         return None
     from .diffusion_hub_evidence import cached_family
 

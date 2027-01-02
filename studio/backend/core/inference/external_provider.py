@@ -2141,7 +2141,13 @@ class _StallBoundStream(httpx.AsyncByteStream):
             yield chunk
 
     async def aclose(self):
-        await self.inner.aclose()
+        # A close error must not replace a finished answer, a cancellation or the read error.
+        with contextlib.suppress(Exception):
+            await self.inner.aclose()
+
+
+def _is_done_line(line: str) -> bool:
+    return line.startswith("data:") and line[5:].strip() == "[DONE]"
 
 
 class _StreamBounds:
@@ -2191,12 +2197,14 @@ class _StreamBounds:
         waiting = deadline is not None
         progress = -math.inf
         event = None
+        done = False
         try:
             while True:
                 if not waiting and self._body is not None:
                     # A single SSE line can take longer than the stall limit while bytes arrive.
                     self._body.stall_s = socket_timeout(self.stall_s)
                     async for line in lines:
+                        done = done or _is_done_line(line)
                         yield line
                     return
                 remaining = max(deadline - time.monotonic(), 0.0) if waiting else self.stall_s
@@ -2232,7 +2240,12 @@ class _StreamBounds:
                             if type(processed) in (int, float) and processed > progress:
                                 progress = processed
                                 deadline = start_first_token_wait(self.wait_s)
+                done = done or _is_done_line(line)
                 yield line
+        except httpx.TransportError:
+            # Some servers reset the socket right after [DONE]: the answer is whole.
+            if not done:
+                raise
         finally:
             if waiting:
                 finish_first_token_wait()
@@ -7205,12 +7218,17 @@ class ExternalProviderClient:
 
                     # The type may live only in the SSE `event:` field, not in the data object.
                     sse_event_name = ""
+                    response_completed = False
                     try:
                         while True:
                             try:
                                 line = await lines_gen.__anext__()
                             except StopAsyncIteration:
                                 break
+                            except httpx.TransportError:
+                                if response_completed:
+                                    break
+                                raise
                             if not line:
                                 # An event name ends at its blank line, else a stale response.failed fails later frames.
                                 sse_event_name = ""
@@ -7677,6 +7695,7 @@ class ExternalProviderClient:
                                 )
                                 if usage_line:
                                     yield usage_line
+                                response_completed = True
 
                             elif event_type in ("response.failed", "error"):
                                 # The outer route emits [DONE] during its cleanup.

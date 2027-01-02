@@ -1892,9 +1892,9 @@ def _cached_snapshot_current(repo_id: str, local: str, token: Optional[str]) -> 
         return None
     commit, name = parts[-2], parts[-1]
     blob = os.path.basename(os.path.realpath(local))
-    from .prequant_header_probe import hub_file_revision
+    from .prequant_header_probe import CACHED_TIMEOUT_SECONDS, hub_file_revision
 
-    current = hub_file_revision(repo_id, name, token = token)
+    current = hub_file_revision(repo_id, name, token = token, timeout_seconds = CACHED_TIMEOUT_SECONDS)
     if current is None or current == "missing":
         return None if current is None else False
     etag, hub_commit = current

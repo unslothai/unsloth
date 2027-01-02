@@ -3907,11 +3907,12 @@ def _with_embedding_resolve_budget(fn):
     def _wrapped(*args, **kwargs):
         if _EMBEDDING_RESOLVE_DEADLINE.get() is not None:
             return fn(*args, **kwargs)
+        from core.inference.model_cache_search import shared_snapshot_search_budget
         from core.rag.embeddings import st_load_proof_scope
 
         marker = _EMBEDDING_RESOLVE_DEADLINE.set(time.monotonic() + _GGUF_LIST_DEADLINE_S)
         try:
-            with st_load_proof_scope():
+            with st_load_proof_scope(), shared_snapshot_search_budget():
                 return fn(*args, **kwargs)
         finally:
             _EMBEDDING_RESOLVE_DEADLINE.reset(marker)
@@ -4017,23 +4018,9 @@ def _cached_embedding_gguf_size(repo: str) -> Optional[int]:
 
 
 def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
-    from pathlib import Path, PurePosixPath
     from core.rag.embed_llama_server import LlamaServerBackend
-    from utils.paths.path_utils import names_own_place
-
     try:
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
-        if snapshot is None or not files:
-            return False
-        for name in files:
-            path = PurePosixPath(name)
-            if (
-                names_own_place(name)
-                or ".." in path.parts
-                or not (snapshot / Path(*path.parts)).is_file()
-            ):
-                return False
-        return True
+        return LlamaServerBackend._snapshot_holding(repo, files) is not None
     except Exception:  # noqa: BLE001 - an unreadable cache is a miss
         return False
 
@@ -4041,6 +4028,7 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
 def _cached_embedding_gguf_family(model: str, repo: str) -> Optional[list[str]]:
     """The files the loader would open from disk, or None if it would download."""
     from pathlib import Path
+    from core.inference.model_cache_search import find_in_snapshots
     from core.rag.embed_llama_server import LlamaServerBackend
     from core.rag import config as rag_config
     from utils.models.model_config import colocated_split_shards
@@ -4060,16 +4048,19 @@ def _cached_embedding_gguf_family(model: str, repo: str) -> Optional[list[str]]:
         already_saved = model == rag_config.effective_embedding_model() and not (
             get_stored_download_pending(model)
         )
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
-        path = LlamaServerBackend._resolve_cached_gguf(
-            repo, require_variant = already_saved or strict
-        )
-        if snapshot is None or path is None:
-            return None
-        shards, complete = colocated_split_shards(Path(path))
-        if not complete or not shards:
-            return None
-        return [shard.relative_to(snapshot).as_posix() for shard in shards]
+
+        def family(snapshot: Path) -> Optional[list[str]]:
+            path = LlamaServerBackend._gguf_in_snapshot(
+                snapshot, repo, require_variant = already_saved or strict
+            )
+            if path is None:
+                return None
+            return [
+                shard.relative_to(snapshot).as_posix()
+                for shard in colocated_split_shards(Path(path))[0]
+            ] or None
+
+        return find_in_snapshots(repo, family)
     except Exception:  # noqa: BLE001 - an unreadable cache is a miss
         return None
 
@@ -4078,7 +4069,7 @@ def _cached_embedding_gguf_family_size(repo: str, files: list[str]) -> Optional[
     from pathlib import Path, PurePosixPath
     from core.rag.embed_llama_server import LlamaServerBackend
     try:
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
+        snapshot = LlamaServerBackend._snapshot_holding(repo, files)
         if snapshot is None:
             return None
         return (
@@ -4169,13 +4160,19 @@ def _cached_st_source(model: str):
         return None
 
 
-def _cached_st_weight_names(model: str) -> list[str]:
-    try:
-        from utils.utils import hf_cache_snapshot_dir
+def _offline_st_scan_target(model: str) -> str:
+    from utils.paths import is_local_path
+    from utils.security.file_security import is_scannable_cache_snapshot
 
-        snapshot = hf_cache_snapshot_dir(model)
-        if snapshot is None:
-            return []
+    source = None if is_local_path(model) else _cached_st_source(model)
+    # Security: the gate skips a path it cannot tie to a cached repo, so scan that one by name.
+    if source is None or not is_scannable_cache_snapshot(source[1]):
+        return model
+    return str(source[1])
+
+
+def _cached_st_weight_names(snapshot) -> list[str]:
+    try:
         return sorted(
             str(path.relative_to(snapshot))
             for path in snapshot.rglob("*")
@@ -4188,12 +4185,10 @@ def _cached_st_weight_names(model: str) -> list[str]:
 def _safetensors_plan(model: str, hf_token: Optional[str]) -> Optional[tuple[str, list[str]]]:
     if not _st_backend_available():
         return None
-    from utils.utils import cached_st_repo
-
     # Slashless names cache under sentence-transformers/.
-    cached_repo = cached_st_repo(model)
-    if cached_repo:
-        return (cached_repo, _cached_st_weight_names(cached_repo))
+    source = _cached_st_source(model)
+    if source is not None:
+        return (source[0], _cached_st_weight_names(source[1]))
     return _st_weight_source(model, hf_token)
 
 
@@ -4572,7 +4567,7 @@ def update_embedding_model(
                 )
             )
         if evaluate_file_security(
-            verify_target,
+            _offline_st_scan_target(verify_target) if local_only_load else verify_target,
             hf_token = scan_token,
             load_subdirs = load_subdirs,
             local_only_load = local_only_load,
@@ -4596,13 +4591,16 @@ def update_embedding_model(
         # GGUF-named llama-server repos rarely carry ST metadata, so skip that gate for them.
         gguf_named = destination_is_llama and rag_config._names_gguf(model)
         if not gguf_named and not is_embedding_model(verify_target, hf_token = hf_token):
-            from utils.utils import hf_cache_snapshot_is_loadable
+            from utils.utils import cached_st_source, hf_cache_snapshot_is_loadable
 
             # Require config + weights so a metadata-only cache still gets the forceable 409.
             offline_cached = (
                 local_only_load
                 and cache_reads_authorized(hf_token, repo_id = verify_target)
-                and hf_cache_snapshot_is_loadable(verify_target)
+                and (
+                    hf_cache_snapshot_is_loadable(verify_target)
+                    or cached_st_source(verify_target) is not None
+                )
             )
             if not offline_cached:
                 raise HTTPException(

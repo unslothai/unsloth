@@ -570,6 +570,7 @@ def test_the_pages_load_downloads_only_what_it_can_hold(
     monkeypatch.setattr(V.VideoBackend, "_plan_partials", lambda self, *a, **k: {})
     monkeypatch.setattr(V.VideoBackend, "_fetch_te_prequant", lambda self, *a, **k: ())
     monkeypatch.setattr(V.VideoBackend, "_predownload_base", lambda self, *a, **k: None)
+    monkeypatch.setattr(V.hub_reachability, "stop_if_silent", lambda: None)
     monkeypatch.setattr(
         V.VideoBackend, "load_pipeline", lambda self, **k: loaded.append(dm.apu_pool_is_card())
     )

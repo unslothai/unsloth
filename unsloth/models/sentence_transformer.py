@@ -3309,6 +3309,11 @@ class FastSentenceTransformer(FastModel):
             keep_rope_out_of_ddp(st_model)
             _apply_max_seq_length(st_model, max_seq_length)
             _mark_full_finetuning(st_model[0].auto_model, full_finetuning)
+            if full_finetuning:
+                from ..optimizers.bf16_stochastic_rounding import (
+                    patch_trainer_bf16_stochastic_rounding,
+                )
+                patch_trainer_bf16_stochastic_rounding(transformers.Trainer)
             st_model._compile_mode = compile_mode
             st_model._dtype = dtype
             st_model._load_in_4bit = load_in_4bit
@@ -3901,6 +3906,15 @@ def _patch_sentence_transformer_trainer():
 
         _original_init(self, *args, **kwargs)
         _check_live_placement(self)
+
+        from ..optimizers.bf16_stochastic_rounding import (
+            _unsloth_model,
+            patch_trainer_bf16_stochastic_rounding,
+        )
+
+        # The encoder path skips FastModel, which installs this patch for other models.
+        if _unsloth_model(getattr(self, "model", None)):
+            patch_trainer_bf16_stochastic_rounding(transformers.Trainer)
 
         # Read from the model: UNSLOTH_FORCE_FLOAT32 is process wide and the fast encoder route never resets it.
         from ._utils import _model_forced_float32

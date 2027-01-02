@@ -5250,6 +5250,10 @@ export const es419 = {
       fineTuneExport: "Usar los chats como datos de entrenamiento",
       fineTuneExportDescription:
         "Crea un conjunto de datos JSONL para ajuste fino a partir de tus chats. Cárgalo en Entrenar, refínalo en Recetas o expórtalo.",
+      fineTuneIncludes:
+        "Incluye el razonamiento, las llamadas a herramientas y sus resultados, pero no la lista de herramientas disponibles.",
+      fineTuneLimits:
+        "Muchos modelos conservan el razonamiento solo en la última respuesta de un chat. Los resultados largos de herramientas pueden superar la longitud de contexto y el resto se corta. Vista previa de tokens en Entrenar muestra qué se entrena.",
       fineTuneExportAction: "Exportar JSONL",
       fineTuneRunAction: "Ejecutar",
       fineTuneExportingAction: "Exportando...",

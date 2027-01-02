@@ -19,6 +19,12 @@ from core.rag import config, embeddings
 pytestmark = pytest.mark.usefixtures("torch_stand_in_where_missing")
 
 
+@pytest.fixture(autouse = True)
+def _only_the_test_cache(monkeypatch):
+    from core.inference import model_cache_search
+    monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *_: None)
+
+
 def _shared_setup_1(monkeypatch):
     observed = {}
 

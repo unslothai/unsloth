@@ -5194,6 +5194,10 @@ export const tr = {
       fineTuneExport: "Sohbetleri eğitim verisi olarak kullan",
       fineTuneExportDescription:
         "Sohbetlerinizden bir ince ayar JSONL veri kümesi oluşturun. Eğit sekmesinde yükleyin, Tarifler'de iyileştirin veya dışa aktarın.",
+      fineTuneIncludes:
+        "Akıl yürütmeyi, araç çağrılarını ve sonuçlarını içerir, ancak kullanılabilir araçların listesini içermez.",
+      fineTuneLimits:
+        "Birçok model akıl yürütmeyi yalnızca sohbetin son yanıtında tutar. Uzun araç sonuçları bağlam uzunluğunu aşabilir ve kalanı kesilir. Eğit sekmesindeki Tokenları önizle, neyin eğitildiğini gösterir.",
       fineTuneExportAction: "JSONL olarak dışa aktar",
       fineTuneRunAction: "Çalıştır",
       fineTuneExportingAction: "Dışa aktarılıyor...",

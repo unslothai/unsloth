@@ -4939,6 +4939,10 @@ export const en = {
       fineTuneExport: "Use chats as training data",
       fineTuneExportDescription:
         "Create a fine-tuning JSONL dataset from your chats. Load it in Train, refine in Recipes, or export it.",
+      fineTuneIncludes:
+        "Includes reasoning, tool calls and tool results, but not the list of available tools.",
+      fineTuneLimits:
+        "Many models keep reasoning only in the last answer of a chat. Long tool results can go past the context length, and the rest is cut. Preview tokens in Train shows what is trained.",
       fineTuneExportAction: "Export JSONL",
       fineTuneRunAction: "Run",
       fineTuneExportingAction: "Exporting...",

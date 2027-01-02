@@ -5195,6 +5195,10 @@ export const id = {
       fineTuneExport: "Gunakan chat sebagai data pelatihan",
       fineTuneExportDescription:
         "Buat dataset JSONL untuk fine-tuning dari chat Anda. Muat di Latih, sempurnakan di Resep, atau ekspor.",
+      fineTuneIncludes:
+        "Mencakup penalaran, panggilan alat, dan hasilnya, tetapi tidak daftar alat yang tersedia.",
+      fineTuneLimits:
+        "Banyak model hanya menyimpan penalaran di jawaban terakhir chat. Hasil alat yang panjang bisa melebihi panjang konteks, dan sisanya dipotong. Pratinjau token di Latih menunjukkan apa yang dilatih.",
       fineTuneExportAction: "Ekspor JSONL",
       fineTuneRunAction: "Jalankan",
       fineTuneExportingAction: "Mengekspor...",
