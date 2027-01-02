@@ -3803,6 +3803,7 @@ def _run_mlx_training(
             lambda message: _send("warning", message = message),
             mapping = config.get("custom_format_mapping"),
             sources = config.get("local_datasets"),
+            eval_sources = config.get("local_eval_datasets"),
             format_type = config["format_type"],
             resumes_older_run = resumes_ungraded_run(resume_from_checkpoint),
         )

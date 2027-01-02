@@ -4249,6 +4249,7 @@ class UnslothTrainer:
                     grpo = grpo,
                     mapping = custom_format_mapping,
                     sources = local_datasets,
+                    eval_sources = local_eval_datasets,
                     format_type = format_type,
                     resumes_older_run = resumes_ungraded_run,
                 )

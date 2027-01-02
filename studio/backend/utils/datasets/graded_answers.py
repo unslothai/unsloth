@@ -143,13 +143,10 @@ def evaluation_answer_column(columns: Iterable[str], trained: Optional[str], key
     return "answer" if key and "answer" in columns else trained
 
 
-def _trains_answers(dataset, column: str, mapping, sources, format_type) -> bool:
+def _trains_answers(dataset, column: str, mapping) -> bool:
     from .dataset_utils import _TO_CHATML
     from .format_detection import detect_custom_format_heuristic, detect_dataset_format
-    from .recipe_columns import run_mapping
 
-    if not mapping and format_type == "auto":
-        mapping = run_mapping(sources, dataset)
     if not mapping and detect_dataset_format(dataset)["format"] == "unknown":
         mapping = detect_custom_format_heuristic(dataset)
     roles = {name: _TO_CHATML.get(str(role)) for name, role in (mapping or {}).items()}
@@ -210,6 +207,7 @@ def keep_right_answers(
     grpo: Optional[dict] = None,
     mapping: Optional[dict] = None,
     sources: Optional[list] = None,
+    eval_sources: Optional[list] = None,
     format_type: str = "auto",
     resumes_older_run: bool = False,
 ):
@@ -227,12 +225,20 @@ def keep_right_answers(
             "rows from the dataset if the model must not learn their answers."
         )
 
-    def graded(rows):
+    def columns_of(
+        rows,
+        files,
+        trained = None,
+    ):
+        from .recipe_columns import run_mapping
+        return mapping or (run_mapping(files, rows, trained) if format_type == "auto" else None)
+
+    def graded(rows, chosen: Callable):
         column, sure, key = graded_answer_column(rows)
         if not column:
             return None, False, None
         if grpo is None:
-            reads = _trains_answers(rows, column, mapping, sources, format_type)
+            reads = _trains_answers(rows, column, chosen())
         else:
             reads = _prompt_of(rows, grpo) == "question" and (
                 grpo.get("answer_column") in (None, "", "answer") and _rewards_answers(grpo)
@@ -250,7 +256,7 @@ def keep_right_answers(
             rows = _right_rows(rows, split, found, kept_because, grpo is not None, warn)
         return rows, "answer" if compares and sure else None
 
-    found = graded(dataset)
+    found = graded(dataset, lambda: columns_of(dataset, sources))
     dataset, key = right(dataset, "training", found)
     if found[0] and not is_streaming_dataset(dataset) and not len(dataset):
         raise ValueError(
@@ -265,7 +271,10 @@ def keep_right_answers(
             and _is_filled(eval_dataset, key)
         ):
             return dataset, eval_dataset, (key, key)
-        found = graded(eval_dataset)
+        found = graded(
+            eval_dataset,
+            lambda: columns_of(eval_dataset, eval_sources, columns_of(dataset, sources)),
+        )
         eval_dataset, eval_key = right(eval_dataset, "evaluation", found)
         if found[0] and not is_streaming_dataset(eval_dataset) and not len(eval_dataset):
             warn(

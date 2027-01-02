@@ -384,6 +384,29 @@ def test_the_training_file_does_not_decide_what_the_evaluation_file_grades(load,
     assert not any("evaluation" in text for text in warnings)
 
 
+def test_each_file_is_read_with_its_own_recipe(monkeypatch):
+    from utils.datasets import recipe_columns
+    from utils.datasets.graded_answers import keep_right_answers
+
+    recipes = {
+        "answers": {"question": "user", "answer": "assistant"},
+        "replies": {"question": "user", "response": "assistant"},
+    }
+    monkeypatch.setattr(
+        recipe_columns,
+        "run_mapping",
+        lambda files, rows, trained = None: recipes.get(files and files[0]) or trained,
+    )
+    rows = Dataset.from_list([{**row, "response": "x"} for row in _wikiqa()])
+    for files, left in (
+        ((["answers"], ["replies"]), (2, 8)),
+        ((["replies"], ["answers"]), (8, 2)),
+        ((["answers"], None), (2, 2)),
+    ):
+        kept = keep_right_answers(rows, rows, print, sources = files[0], eval_sources = files[1])
+        assert tuple(map(len, kept[:2])) == left
+
+
 @pytest.mark.parametrize("options", [{}, {"dataset_streaming": True}], ids = ["file", "stream"])
 def test_fine_tuning_leaves_attempts_marked_as_wrong_out(load, options):
     train, _, (warning,) = load(_attempts(), **options)
