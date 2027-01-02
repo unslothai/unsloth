@@ -193,12 +193,13 @@ def test_a_list_does_not_open_a_file_kept_only_online(tmp_path, monkeypatch):
     assert header_facts(path).family == "minimax-h3"
 
 
-def test_an_h3_image_gguf_lists_as_an_image_model(monkeypatch):
+@pytest.mark.parametrize("arch", ["minimax_h3", "wan", "hyvid"])
+def test_an_h3_image_gguf_lists_as_an_image_model(monkeypatch, arch):
     monkeypatch.setattr(
         catalog_classification, "_family_buildable_for_listing", lambda *_a, **_k: True
     )
     hints = ("owner/MiniMax-H3-Image-GGUF", "MiniMax-H3-Image-Pruned-Q4_K_M.gguf")
-    assert catalog_classification._arch_to_task("minimax_h3", hints) == "text-to-image"
+    assert catalog_classification._arch_to_task(arch, hints) == "text-to-image"
 
 
 OPEN_NAMES = {
@@ -236,7 +237,7 @@ def video_routes(monkeypatch):
         return path.open("rb").read(max_bytes) if path else b""
 
     monkeypatch.setattr(diffusion_compat, "_read_gguf_header", read)
-    monkeypatch.setattr(diffusion_hub_evidence, "_VIDEO_GGUF_HEADERS", {})
+    monkeypatch.setattr(diffusion_hub_evidence, "_GGUF_HEADERS", {})
     monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -340,7 +341,7 @@ def test_no_header_is_read_for_our_own_files_or_another_model(video_routes):
     for repo, name in (
         ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va_pruned-Q4_K.gguf"),
         ("someone/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_0.gguf"),
-        ("someone/clips", "model.safetensors"),
+        ("Comfy-Org/MiniMax-H3", "minimax_h3_fl2va_pruned_bf16.safetensors"),
     ):
         prefetch_video_pick(repo, name, None, None)
     prefetch_video_pick("someone/clips", "x-Q4_0.gguf", None, None, allow_network = False)
@@ -358,3 +359,32 @@ def test_a_resident_file_with_an_open_name_serves_its_loaded_mode():
     for task in ("fl2va", "ref2va"):
         assert partition_matches({"h3_task": task}, pick("Minimax-H3-Singularity-Q3_K_M.gguf"))
     assert not partition_matches({"h3_task": "ref2va"}, pick("MiniMax-H3-FL2VA-Q4_0.gguf"))
+
+
+@pytest.mark.parametrize("where", ["folder", "hub"])
+def test_an_image_gguf_in_another_shape_is_refused_before_the_download(
+    tmp_path, video_routes, monkeypatch, where
+):
+    from core.inference import diffusion_engine_router as router
+    from core.inference import gguf_header_facts
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.diffusion_hub_evidence import prefetch_for_pick
+
+    monkeypatch.setattr(gguf_header_facts, "ENGINES_WITHOUT_TRUE_SHAPES", _ENGINES_WITHOUT)
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-982-0518b34-u12fa72a")
+    monkeypatch.setattr(router, "family_buildable_here", lambda *_a, **_k: True)
+    name = "MiniMax-H3-Image-Pruned-Q4_0.gguf"
+    image = {"video_patch_proj.weight": (96, 5376), "blocks.0.attn.qkv_proj.weight": (5376, 21504)}
+    _h3_gguf(tmp_path / name, "wan", image, _RESHAPED)
+    repo = str(tmp_path) if where == "folder" else "someone/MiniMax-H3-Image-GGUF"
+    if where == "hub":
+        video_routes.hub[(repo, name)] = tmp_path / name
+
+    def validate():
+        prefetch_for_pick(repo, name, None, None)
+        return DiffusionBackend().validate_load_request(repo, gguf_filename = name, model_kind = "gguf")
+
+    with pytest.raises(ValueError, match = "stores 1 of its tensors in another shape"):
+        validate()
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-982-0518b34-u0000000")
+    assert validate().name == "minimax-h3-image"

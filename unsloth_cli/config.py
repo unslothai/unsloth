@@ -266,6 +266,40 @@ def _build_schemas() -> None:
             _schemas_built = True
 
 
+def _load_yaml_config(text: str, path: Path):
+    import io
+
+    import yaml
+
+    class _ConfigLoader(yaml.SafeLoader):
+        def compose_mapping_node(self, anchor):
+            mapping = super().compose_mapping_node(anchor)
+            # Look at explicit keys before YAML expands merges, where overrides are valid.
+            seen = set()
+            for key, _ in mapping.value:
+                if not isinstance(key, yaml.ScalarNode) or key.tag != "tag:yaml.org,2002:str":
+                    continue
+                if key.value in seen:
+                    raise yaml.composer.ComposerError(
+                        "while reading a config mapping",
+                        mapping.start_mark,
+                        f"duplicate key {key.value!r}",
+                        key.start_mark,
+                    )
+                seen.add(key.value)
+            return mapping
+
+    try:
+        # A stream, not a string: PyYAML quotes source lines (tokens too) in errors for strings.
+        loader = _ConfigLoader(io.StringIO(text))
+        try:
+            return loader.get_single_data()
+        finally:
+            loader.dispose()
+    except yaml.YAMLError as error:
+        raise ConfigError(f"Could not parse config file: {path}\n  - {error}") from None
+
+
 def load_config(path: Optional[Path]) -> Config:
     """Load config from YAML/JSON file, or return defaults if no path given."""
     _build_schemas()
@@ -289,15 +323,21 @@ def load_config(path: Optional[Path]) -> Config:
         raise ConfigError(f"Could not read config file: {path}\n  - {error}") from None
 
     if path.suffix.lower() in {".yaml", ".yml"}:
-        import yaml
-        try:
-            data = yaml.safe_load(text)
-        except yaml.YAMLError as error:
-            raise ConfigError(f"Could not parse config file: {path}\n  - {error}") from None
+        data = _load_yaml_config(text, path)
     else:
         import json
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ConfigError(
+                        f"Could not parse config file: {path}\n  - duplicate key {key!r}"
+                    )
+                result[key] = value
+            return result
+
         try:
-            data = json.loads(text.strip() or "{}")
+            data = json.loads(text.strip() or "{}", object_pairs_hook = unique_object)
         except json.JSONDecodeError as error:
             hint = (
                 ""
