@@ -4592,14 +4592,18 @@ def _hub_files(
         allow_patterns = list(patterns),
         token = hf_token,
         cache_dir = cache_dir,
-        # Its first question has no timeout.
-        local_files_only = local_files_only or hub_reachability.hub_unreachable(),
+        local_files_only = local_files_only or _no_hub_now(),
         max_workers = 8,
         **pinned_revision_kwargs(repo_id),
     )
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("Cancelled")
     return Path(root)
+
+
+def _no_hub_now() -> bool:
+    """A load got no connection, so its files are here: huggingface_hub would wait minutes, or without end."""
+    return hub_reachability.asks_again() and hub_reachability.hub_unreachable()
 
 
 def dense_dit_cached(root: Path) -> bool:
@@ -6508,6 +6512,7 @@ def load_h3_image_text_encoder(
     fallback_check: Optional[Callable[[], None]] = None,
 ) -> tuple[Any, Optional[str]]:
     """Returns (encoder on host, scheme engaged); fallback_check runs before the bf16 fallback allocates."""
+    local_files_only = local_files_only or _no_hub_now()
     if scheme == "int8":
         from .video_minimax_h3_te import load_h3_quantized_text_encoder
 
