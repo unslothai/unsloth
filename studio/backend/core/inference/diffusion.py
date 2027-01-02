@@ -16845,6 +16845,10 @@ class DiffusionBackend:
                                             raise
                                         raise ValueError(_IDEOGRAM46_LAYERS_ABSENT) from exc
                                 if kind == "gguf":
+                                    if fam.name == IDEOGRAM46_FAMILY_NAME and any(
+                                        param.is_meta for param in transformer.parameters()
+                                    ):
+                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT)
                                     _dequantize_gguf_outside_linears(transformer, dtype, logger)
                             self._raise_if_load_cancelled(_load_token)
 
@@ -19872,8 +19876,6 @@ class DiffusionBackend:
         check_cancelled: Callable[[], None],
     ) -> Any:
         """A picked transformer with the encoder, decoder, tokenizer and scheduler of the makers' repository."""
-        if any(param.is_meta for param in transformer.parameters()):
-            raise ValueError(_IDEOGRAM46_LAYERS_ABSENT)
         text_encoder = None
         if target is not None:
             text_encoder = te_prequant_pipe_kwargs(
