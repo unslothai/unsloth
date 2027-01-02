@@ -1128,8 +1128,8 @@ def alloc_decode_buffers(
             (attn.paged_attention_V[:seq_len], V1),
         ):
             if src.device != dst.device:
-                # accelerate hands the prefill's cache back on the first card. Only its own card may touch `dst`
-                # (_decode_vmm.py), and a direct copy runs on the source's card.
+                # A split model gets the prefill back on its first card. A direct copy would run there, and only
+                # the card of `dst` may access it (cuMemSetAccess in _decode_vmm.py).
                 src = src.to(dst.device)
             src = src.permute(2, 0, 1, 3)
             if not (
