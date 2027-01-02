@@ -563,7 +563,6 @@ def test_evaluation_needs_scores_exactly_when_the_training_has_them(
         ({"label": [0.0, 2.5, 5.0]}, {"score": [1.0, 4.8, 0.0]}, True),
         ({"score": [0.1, 0.9, 0.5]}, {"label": [0.2, 0.7, 1.0]}, True),
         ({"scores": [0.1, 0.9, 0.5]}, {"labels": [0, 1, 1]}, True),
-        # The loss would divide these by the highest training score.
         ({"label": [0.0, 2.5, 5.0]}, {"score": [0.2, 0.96, 0.0]}, False),
         ({"score": [0.1, 0.9, 0.5]}, {"label": [0.0, 2.5, 5.0]}, False),
         ({"label": [0.0, 2.5, 5.0]}, {"score": [0.0, 48.0, 100.0]}, False),
@@ -572,7 +571,7 @@ def test_evaluation_needs_scores_exactly_when_the_training_has_them(
         ({"label": [-1.0, 0.3, 1.0]}, {"score": [0.2, 0.7, 0.9]}, True),
         # A cosine similarity in 32 bits can be just above 1.
         ({"label": [0.1, 1.0000001192092896, 0.5]}, {"score": [0.2, 0.7, 0.9]}, True),
-        # Class numbers are no scores.
+        # Integer labels outside -1 to 1 are class numbers, not scores.
         ({"score": [0.1, 0.9, 0.5]}, {"label": [0, 1, 2]}, False),
     ],
 )
