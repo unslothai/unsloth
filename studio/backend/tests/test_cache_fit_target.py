@@ -151,17 +151,20 @@ def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
 def test_one_nemochonk_chat_on_16gb_keeps_its_context_where_the_card_lends(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(L, "_is_wsl", lambda: False)
-    base = ("nemochonk", [(0, 15700)], 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
+    total = {0: 16303}
+    base = ("nemochonk", [(0, 15700)], total, 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
     assert L._nemochonk_card16_lends(*base)
     for at, other in (
         (0, "qwen4exp"),
         (1, [(0, 12000)]),
         (1, [(0, 24000)]),
         (1, [(0, 15700), (1, 15700)]),
-        (2, 32768),
-        (3, "Nemo-UD-Q4_K_XL.gguf"),
-        (4, "mtp-Nemo-BF16.gguf"),
-        (4, None),
+        (2, {0: 24564}),
+        (2, {0: 32607}),
+        (3, 32768),
+        (4, "Nemo-UD-Q4_K_XL.gguf"),
+        (5, "mtp-Nemo-BF16.gguf"),
+        (5, None),
     ):
         assert not L._nemochonk_card16_lends(*base[:at], other, *base[at + 1 :]), other
 

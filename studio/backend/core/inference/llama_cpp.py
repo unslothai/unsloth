@@ -20488,6 +20488,7 @@ def _nemochonk_plan_again(
 def _nemochonk_card16_lends(
     architecture: Optional[str],
     detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
     ctx: Optional[int],
     model_path: Optional[str],
     drafter_path: Optional[str],
@@ -20498,6 +20499,8 @@ def _nemochonk_card16_lends(
         and not _is_wsl()
         and len(detected_gpus or ()) == 1
         and _FREE_MIB_16_HELD_AND_FREE[0] < detected_gpus[0][1] <= _FREE_MIB_16_HELD_AND_FREE[1]
+        # A larger card with as much left does not get the reserve this was timed with.
+        and ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= _KV_LEND_FREE_MIB_16[1]
         and (ctx or 0) >= 2 * _KV_LEND_CELLS
         and "ud-iq2_xxs" in _model_file_name(model_path)
         and "q8_0" in _model_file_name(drafter_path)
@@ -46818,6 +46821,7 @@ class LlamaCppBackend:
         model_path: Optional[str],
         drafter_path: Optional[str],
         detected_gpus,
+        total_by_idx: Optional[Mapping[int, float]],
         file_bytes: float,
     ) -> bool:
         if (
@@ -46827,6 +46831,7 @@ class LlamaCppBackend:
             or not _nemochonk_card16_lends(
                 getattr(self, "_architecture", None),
                 detected_gpus,
+                total_by_idx,
                 2 * _KV_LEND_CELLS,
                 model_path,
                 drafter_path,
@@ -55939,7 +55944,16 @@ class LlamaCppBackend:
                 _qwen4_16gb_can_lend_fast,
                 _qwen4_16gb_can_lend_fast_f16,
                 _qwen4_16gb_can_lend_slow,
+            )
+        if _arch in _NEMOCHONK_ARCHS and (
+            card_mib > _KV_LEND_FREE_MIB_16[1]
+            or _pin_backend() == "cuda"
+            and "Laptop" in (_pin_cuda_name() or "")
+        ):
+            larger += (
+                _nemochonk_lends_16gb,
                 _nemochonk_prompts_lend_16gb,
+                _nemochonk_draft_head_16gb,
             )
         if _prompt_room_by_hand() and _pin_cuda_sm() == 89:
             # Newer on an RTX 4090 than on RTX 50 cards, and timed with Studio's own room only.
@@ -60232,7 +60246,12 @@ class LlamaCppBackend:
                     self._nemochonk_rocm_cache = _nemochonk_rocm_cache_is_auto(
                         intent, os.environ
                     ) and self._nemochonk_rocm_cache_fits(
-                        binary, model_path, _mtp_draft_for_budget, _detected_gpus, gguf_size
+                        binary,
+                        model_path,
+                        _mtp_draft_for_budget,
+                        _detected_gpus,
+                        total_by_idx,
+                        gguf_size,
                     )
                     # Whether a separate drafter launches, read before CPU nulling; extras owning --spec-type bypass mtp_draft_path.
                     _separate_draft_launches = bool(_mtp_draft_for_budget)
@@ -66811,9 +66830,14 @@ class LlamaCppBackend:
                         and _nemochonk_card16_lends(
                             getattr(self, "_architecture", None),
                             _detected_gpus,
+                            total_by_idx,
                             effective_ctx,
                             model_path,
                             _mtp_draft_for_budget,
+                        )
+                        and not (
+                            self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and "Laptop" in (self._cuda_card_name(_detected_gpus[0][0]) or "")
                         )
                         and not self._nemochonk_card16_room_by_user(extra_args)
                         and not getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
