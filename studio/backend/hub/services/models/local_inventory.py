@@ -214,9 +214,11 @@ def is_loadable_model_dir(path: Path) -> bool:
     return _is_diffusers_pipeline_dir(path) or _has_immediate_model_weight(path)
 
 
-def nested_scan_roots(folder_path: Path) -> list[Path]:
+def nested_scan_roots(folder_path: Path, *, skip_model_dirs: bool = True) -> list[Path]:
     """Loose GGUFs beside sub-folders are not one model."""
-    if _is_model_directory_for_scan(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES):
+    if skip_model_dirs and _is_model_directory_for_scan(
+        folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES
+    ):
         return []
     roots: list[Path] = []
     visited = 0
@@ -244,7 +246,7 @@ def nested_scan_roots(folder_path: Path) -> list[Path]:
                     except OSError:
                         continue
                     child = Path(entry.path)
-                    if not is_loadable_model_dir(child):
+                    if not skip_model_dirs or not is_loadable_model_dir(child):
                         children.append(child)
         except OSError:
             continue

@@ -287,11 +287,21 @@ def _scan_folder_roots() -> list[Path]:
     except Exception:  # noqa: BLE001 -- discovery never fails on the scan-folder table
         folders = []
     roots: list[Path] = []
-    for path in (
-        cache.hub_cache,
-        cache.cache_home,
-        *(folder.get("path") or "" for folder in folders),
+    seen_roots: set[Path] = set()
+
+    def _add(paths) -> None:
+        for p in paths:
+            if p not in seen_roots:
+                seen_roots.add(p)
+                roots.append(p)
+
+    for path, recursive in (
+        (cache.hub_cache, False),
+        (cache.cache_home, False),
+        *((folder.get("path") or "", bool(folder.get("recursive"))) for folder in folders),
     ):
+        if not path:
+            continue
         root = Path(path)
         if not _is_dir(root):
             continue
@@ -302,9 +312,11 @@ def _scan_folder_roots() -> list[Path]:
         subdirs = sorted(
             c for c in children if not c.name.startswith((".", *_HUB_REPO_PREFIXES)) and _is_dir(c)
         )
-        roots.append(root)
-        roots.extend(subdirs[:_MAX_SCAN_FOLDER_SUBDIRS])
-        roots.extend(comfy_lora_scan_roots(root))
+        _add((root, *subdirs[:_MAX_SCAN_FOLDER_SUBDIRS]))
+        if recursive:
+            from hub.services.models.local_inventory import nested_scan_roots
+            _add(nested_scan_roots(root, skip_model_dirs = False))
+        _add(comfy_lora_scan_roots(root))
     return roots
 
 
