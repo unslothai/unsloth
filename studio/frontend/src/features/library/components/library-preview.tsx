@@ -13,6 +13,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ArtifactHtmlFrame } from "@/features/chat";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
+import {
+  buildMediaViewerMeta,
+  formatMediaTimestamp,
+  getLibraryItemMetadata,
+} from "@/lib/media-metadata";
 import { toast } from "@/lib/toast";
 import { useBlocker } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
@@ -582,19 +587,31 @@ export function LibraryPreview({
     onOpenChange(false);
   }
 
-  const meta = item
-    ? [
-        item.threadId
-          ? t("library.preview.fromChat")
-          : t(
-              modelLabelKey(item) ??
-                (item.source === "generated" ? "library.toolbar.generated" : "library.toolbar.uploaded"),
-            ),
-        item.threadId ? item.threadTitle : null,
-        formatSize(item.sizeBytes, locale, t),
-        formatCardTime(item.updatedAt, locale),
-      ].filter(Boolean)
-    : [];
+  const metaText = useMemo(() => {
+    if (!item) return "";
+    const baseParts = [
+      item.threadId
+        ? t("library.preview.fromChat")
+        : t(
+            modelLabelKey(item) ??
+              (item.source === "generated" ? "library.toolbar.generated" : "library.toolbar.uploaded"),
+          ),
+      item.threadId ? item.threadTitle : null,
+      formatSize(item.sizeBytes, locale, t),
+    ];
+    if (item.source === "generated" && (item.media || item.audio)) {
+      const itemMeta = getLibraryItemMetadata(item);
+      const hasTimestamp = Boolean(formatMediaTimestamp(itemMeta.createdAt, locale));
+      return buildMediaViewerMeta(
+        hasTimestamp ? baseParts : [...baseParts, formatCardTime(item.updatedAt, locale)],
+        itemMeta.model,
+        hasTimestamp ? itemMeta.createdAt : null,
+        itemMeta.quant,
+        locale,
+      );
+    }
+    return [...baseParts, formatCardTime(item.updatedAt, locale)].filter(Boolean).join(" · ");
+  }, [item, locale, t]);
   const download = item && isFileItem(item) ? () => void saveThen(() => onDownload(item)) : undefined;
   const media = (body === "image" || body === "video") && !mediaFailed;
   const [variant, setVariant] = useState<"card" | "lightbox">("card");
@@ -626,7 +643,7 @@ export function LibraryPreview({
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
       onRename={item ? (name) => onRename(item, name) : undefined}
-      meta={meta.join(" · ")}
+      meta={metaText}
       mark={
         item?.unfinished ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") } : undefined
       }

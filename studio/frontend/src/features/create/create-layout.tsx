@@ -15,6 +15,7 @@ import {
   SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
+  Tag01Icon,
   ZapIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -349,6 +350,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setOrigin,
     stacked,
     setStacked,
+    showMetadata,
+    setShowMetadata,
     fullWidth,
     setFullWidth,
     rounded,
@@ -403,8 +406,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       filters={kinds.filters}
       flat={tab}
       onFilter={kinds.onFilter as (value: string) => void}
-      toggles={
-        !tab && kind === "images"
+      toggles={[
+        ...(!tab && kind === "images"
           ? [
               {
                 label: "Group edits",
@@ -413,8 +416,14 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
                 onChange: setStacked,
               },
             ]
-          : []
-      }
+          : []),
+        {
+          label: "Show metadata",
+          icon: Tag01Icon,
+          checked: showMetadata,
+          onChange: setShowMetadata,
+        },
+      ]}
       onOpenArchive={
         tab
           ? undefined

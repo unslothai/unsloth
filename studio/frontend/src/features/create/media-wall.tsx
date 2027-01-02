@@ -31,6 +31,7 @@ import {
   TileDot,
   TileTick,
 } from "@/components/gallery-strip-parts";
+import { MediaMetadataOverlay } from "@/components/media-metadata-badge";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -59,10 +60,15 @@ import { useLibraryThumbnail } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 import { canJoin, joinItems } from "@/features/video/join-clips";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
 import { type GalleryKind, subscribeGalleryChanged } from "@/lib/gallery-flags";
+import {
+  formatMediaModelName,
+  formatMediaTimestamp,
+  getLibraryItemMetadata,
+} from "@/lib/media-metadata";
 import {
   NO_SELECTION,
   extended,
@@ -383,6 +389,8 @@ const WallTile = memo(function WallTile({
   menuItems?: (item: LibraryItem) => ReactNode;
 }) {
   const t = useT();
+  const locale = useLocale();
+  const showMetadata = useCreateView((s) => s.showMetadata);
   const media = wallMedia(item.id);
   const sound = media === "audio";
   const { url, failed } = useLibraryThumbnail(item, !(sound || large));
@@ -395,6 +403,8 @@ const WallTile = memo(function WallTile({
   const seconds = media === "video" ? item.media?.durationS : null;
   const action = tileAction(item);
   const tabIndex = stop ? undefined : -1;
+  const itemMeta = getLibraryItemMetadata(item);
+  const hasFoot = Boolean(seconds) || versions > 1;
   const open = (
     <button
       type="button"
@@ -421,6 +431,24 @@ const WallTile = memo(function WallTile({
     />
   );
   const plays = large && media === "video";
+  const metadataOverlay = !sound ? (
+    <MediaMetadataOverlay
+      model={itemMeta.model}
+      quant={itemMeta.quant}
+      createdAt={itemMeta.createdAt}
+      locale={locale}
+      visible={showMetadata}
+      className={
+        plays
+          ? "top-2.5 left-1/2 z-10 -translate-x-1/2 max-w-[min(24rem,calc(100%-10rem))]"
+          : large
+            ? "bottom-3 left-3 z-10 max-w-[min(28rem,calc(100%-1.5rem))]"
+            : hasFoot
+              ? "bottom-10 left-2.5 z-10 max-w-[calc(100%-1.25rem)]"
+              : "bottom-2.5 left-2.5 z-10 max-w-[calc(100%-3.25rem)]"
+      }
+    />
+  ) : null;
   const star = (
     <TileButton
       tabIndex={tabIndex}
@@ -466,7 +494,9 @@ const WallTile = memo(function WallTile({
     >
       <div className="absolute inset-0 overflow-hidden rounded-[var(--tile-corner,14px)] bg-muted">
         {large && <SingleMedia item={item} />}
-        {sound && !large && <SoundTile item={item} />}
+        {sound && !large && (
+          <SoundTile item={item} showMetadata={showMetadata} locale={locale} />
+        )}
         {url && (
           <img
             src={url}
@@ -485,6 +515,7 @@ const WallTile = memo(function WallTile({
         {media === "video" && hovered && !large && <HoverClip item={item} />}
       </div>
       {!plays && open}
+      {metadataOverlay}
       {picking ? (
         <>
           <TileTick ticked={ticked} />
@@ -584,12 +615,20 @@ const WallTile = memo(function WallTile({
   );
 });
 
-function SoundTile({ item }: { item: LibraryItem }) {
+function SoundTile({
+  item,
+  showMetadata,
+  locale,
+}: { item: LibraryItem; showMetadata: boolean; locale: string }) {
   const items = useLibraryStore((s) => s.items);
   const all = useMemo(() => members(item, items), [item, items]);
   const playback = usePlaybackOf(item.id);
   const [box, sound] = useSeenSound(item);
   const length = item.audio?.durationS ?? item.media?.durationS ?? sound?.seconds ?? null;
+  const meta = getLibraryItemMetadata(item);
+  const modelLabel = formatMediaModelName(meta.model, meta.quant);
+  const timeLabel = formatMediaTimestamp(meta.createdAt, locale);
+  const hasMetadata = showMetadata && Boolean(modelLabel || timeLabel);
   return (
     <span ref={box} className="absolute inset-0 block text-white">
       <ClipArt item={item} size="fill" plain={true} />
@@ -603,11 +642,38 @@ function SoundTile({ item }: { item: LibraryItem }) {
         name={recordTitle(item)}
         className="absolute! inset-x-4 top-[38%] -translate-y-1/2 [&>div:first-child]:opacity-55!"
       />
-      <span className="absolute inset-x-0 bottom-0 grid h-17 content-center pl-16.5 pr-10 text-left">
+      <span
+        className={cn(
+          "absolute inset-x-0 bottom-0 grid content-center pl-16.5 pr-10 text-left",
+          hasMetadata ? "h-20" : "h-17",
+        )}
+      >
         <span className="truncate text-ui-14 font-medium leading-5">{recordTitle(item)}</span>
         <span className="truncate text-ui-12 leading-4 tabular-nums text-white/80">
           {[recordKind(item, all), length && clockText(length)].filter(Boolean).join(" · ")}
         </span>
+        {hasMetadata && (
+          <span
+            data-testid="media-metadata-overlay"
+            className="flex min-w-0 items-center gap-1 text-ui-11 leading-4 text-white/75"
+          >
+            {modelLabel && (
+              <span className="min-w-0 truncate" title={meta.model || modelLabel}>
+                {modelLabel}
+              </span>
+            )}
+            {modelLabel && timeLabel && (
+              <span aria-hidden="true" className="shrink-0">
+                ·
+              </span>
+            )}
+            {timeLabel && (
+              <span className="shrink-0 tabular-nums" title={timeLabel}>
+                {timeLabel}
+              </span>
+            )}
+          </span>
+        )}
       </span>
     </span>
   );

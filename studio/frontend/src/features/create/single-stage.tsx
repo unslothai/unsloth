@@ -25,12 +25,17 @@ import {
   useLibraryPreviewUrl,
   useLibraryThumbnail,
 } from "@/features/library/hooks";
+import { useLocale } from "@/i18n";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import {
   GALLERY_CLIP_DRAG_TYPE,
   GALLERY_ITEM_DRAG_TYPE,
   useStripReorder,
 } from "@/hooks/use-strip-reorder";
+import {
+  buildMediaMetadataLine,
+  getLibraryItemMetadata,
+} from "@/lib/media-metadata";
 import { neighbour } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
@@ -142,12 +147,14 @@ export function SingleMedia({ item }: { item: LibraryItem }) {
 function StripButton({
   id,
   name,
+  tooltip,
   current,
   onPick,
   children,
 }: {
   id: string;
   name: string;
+  tooltip?: string;
   current: boolean;
   onPick: (id: string) => void;
   children: ReactNode;
@@ -158,7 +165,7 @@ function StripButton({
       aria-label={name}
       aria-pressed={current}
       data-current={current || undefined}
-      title={name}
+      title={tooltip || name}
       onClick={() => onPick(id)}
       className={cn(thumbClass(current), "cursor-pointer")}
     >
@@ -182,13 +189,24 @@ const StripItem = memo(function StripItem({
   className?: string;
   cue?: ReactNode;
 }) {
+  const locale = useLocale();
   const { ref, url } = useNearThumbnail<HTMLSpanElement>(item);
   const tile = tileProps?.(item.id) ?? { draggable: true, "data-drag-id": item.id };
+  const name = wallName(item) || item.name;
+  const meta = getLibraryItemMetadata(item);
+  const metaLine = buildMediaMetadataLine(
+    meta.model,
+    meta.createdAt,
+    meta.quant,
+    locale,
+  );
+  const tooltip = [name, metaLine].filter(Boolean).join(" · ");
   return (
     <ItemStripTile item={item} tile={tile} className={className}>
       <StripButton
         id={item.id}
-        name={wallName(item) || item.name}
+        name={name}
+        tooltip={tooltip}
         current={current}
         onPick={onPick}
       >

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { LibraryItem } from "../src/features/library/api.ts";
 import { formatDate } from "../src/lib/intl-cache.ts";
+import * as mediaMetadata from "../src/lib/media-metadata.ts";
 import * as selection from "../src/lib/strip-selection.ts";
 import { TIME_ZONE_STORAGE_KEY, displayDay } from "../src/lib/time-format.ts";
 import { type Props, jsxRuntime, open, react } from "./helpers/component-view.ts";
@@ -72,6 +73,7 @@ function list(found: LibraryItem[]) {
     "@/hooks/use-steady-actions": load("hooks/use-steady-actions.ts", {}),
     "@/i18n": { useLocale: () => "en", useT: () => String },
     "@/lib/intl-cache": { formatDate },
+    "@/lib/media-metadata": mediaMetadata,
     "@/lib/strip-selection": selection,
     "@/lib/time-format": { displayDay, useTimeFormat: () => settings.clock, useTimeZone: () => settings.zone },
     "@/lib/utils": { cn: () => "" },

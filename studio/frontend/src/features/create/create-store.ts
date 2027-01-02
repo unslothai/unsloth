@@ -41,6 +41,8 @@ interface CreateView {
   setFavoriteKind: (kind: WallMedia | null) => void;
   stacked: boolean;
   setStacked: (stacked: boolean) => void;
+  showMetadata: boolean;
+  setShowMetadata: (showMetadata: boolean) => void;
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
   rounded: boolean;
@@ -125,6 +127,8 @@ export const useCreateView = create<CreateView>()(
       setFavoriteKind: (favoriteKind) => set({ favoriteKind }),
       stacked: true,
       setStacked: (stacked) => set({ stacked }),
+      showMetadata: true,
+      setShowMetadata: (showMetadata) => set({ showMetadata }),
       fullWidth: false,
       setFullWidth: (fullWidth) => set({ fullWidth }),
       rounded: true,
@@ -179,6 +183,7 @@ export const useCreateView = create<CreateView>()(
         panelOpen,
         advancedOpen,
         stacked,
+        showMetadata,
         fullWidth,
         toolMenu,
         audioToolMenu,
@@ -190,6 +195,7 @@ export const useCreateView = create<CreateView>()(
         panelOpen,
         advancedOpen,
         stacked,
+        showMetadata,
         fullWidth,
         toolMenu,
         audioToolMenu,

@@ -104,6 +104,9 @@ def _items_for_caller(items: list[dict], via_api_key: bool) -> list[dict]:
         made_with = (item.get("audio") or {}).get("model")
         if isinstance(made_with, str) and os.path.isabs(made_with):
             item["audio"] = {**item["audio"], "model": cache_reference(made_with)}
+        media_model = (item.get("media") or {}).get("model")
+        if isinstance(media_model, str) and os.path.isabs(media_model):
+            item["media"] = {**item["media"], "model": cache_reference(media_model)}
         shown.append(item)
     return redact_inventory_host_paths(shown, via_api_key = via_api_key)
 
