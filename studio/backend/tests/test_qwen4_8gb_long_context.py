@@ -51,13 +51,16 @@ LONGER = {
     "q8": _card(kv = "q8_0"),
     "ubatch": _card(n_ubatch = 1024),
 }
-SAME = {
-    "less_free": _card(free = 7100),
+# These get half of it: test_qwen4_8gb_64k_context.py.
+HALF = {
     "rtx30": _card("NVIDIA GeForce RTX 3070", "8.6", total = 8192, width = 16, gen = 4),
     "x8": _card(gen = 4),
     "x4": _card(width = 4),
     "less_ram": _card(avail_mib = 45000),
     "mapped": _card(avail_mib = 27500),
+}
+SAME = {
+    "less_free": _card(free = 7100),
     "two": _card(n_parallel = 2),
     "short": _card(ctx = 32768),
     "middle": _card(ctx = 65536),
@@ -116,7 +119,8 @@ OFF = (
 def plans(tmp_path_factory):
     H.needs_fork()
     profiles = {
-        k: dict(v) for k, v in {**LONGER, **SAME, **OWN_LEND, "typed": _card(ctx = 131072)}.items()
+        k: dict(v)
+        for k, v in {**LONGER, **HALF, **SAME, **OWN_LEND, "typed": _card(ctx = 131072)}.items()
     }
     gen = {k: v.pop("gen", 5) for k, v in profiles.items()}
     ids = {k: CELL.format("linux", "q4kxl", gen[k], k) for k in profiles}
@@ -141,7 +145,15 @@ def test_the_context_is_four_times_as_long_and_the_rest_stays(plans, name):
     assert on[0]["env_added"] == {**off[0]["env_added"], **LENDS}
 
 
-@pytest.mark.parametrize("name", [*SAME, "win", "iq3"])
+@pytest.mark.parametrize("name", [*HALF, "win"])
+def test_other_8gb_launches_double_it(plans, name):
+    on, off = plans[0][name]
+    assert (H.flag(off[2], "-c"), H.flag(on[2], "-c")) == ("32768", "65536")
+    # Windows keeps more free too: test_qwen4_8gb_64k_context.py.
+    assert name == "win" or _other_ctx(on[2]) == _other_ctx(off[2])
+
+
+@pytest.mark.parametrize("name", [*SAME, "iq3"])
 def test_every_other_launch_stays(plans, name):
     on, off = plans[0][name]
     assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
@@ -166,3 +178,27 @@ def test_a_switch_or_an_own_value_keeps_the_shorter_context(plans):
     for env, other in zip(OFF[1:], plans[1]):
         assert H.flag(other[2], "-c") == "32768" and "LLAMA_KV_LEND" not in other[0]["env_added"]
         assert other[2] == off[2] or env == {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "off"}
+
+
+ROOM_BY_HAND = (
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "GGML_CUDA_GRAPH_RESERVE_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+)
+
+
+def test_an_own_prompt_room_keeps_the_launch_from_before(tmp_path):
+    H.needs_fork()
+    profiles = {"auto8": _card(), "typed8": _card(ctx = 131072)}
+    for card in profiles.values():
+        card.pop("gen", None)
+    ids = [CELL.format("linux", "q4kxl", 5, name) for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    runs = [(ids, {name: "300", **off}, release) for name in ROOM_BY_HAND for off in ({}, OFF[0])]
+    plans = H.plan_variants(tmp_path, runs, profiles)
+    for i, name in enumerate(ROOM_BY_HAND):
+        for cell in ids:
+            on, off = (plans[2 * i + k][cell] for k in (0, 1))
+            assert on[2] == off[2], (name, cell)
+            assert on[0]["env_added"] == off[0]["env_added"], (name, cell)
+            assert "LLAMA_KV_LEND" not in on[0]["env_added"], (name, cell)

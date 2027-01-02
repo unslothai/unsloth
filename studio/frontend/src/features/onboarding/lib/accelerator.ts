@@ -16,6 +16,7 @@ export type InferenceGpu = {
   name: string;
   dedicatedMemoryTotalGb: number;
   deviceCount: number;
+  ggufOnlyCount?: number;
   unifiedMemory: boolean;
 };
 
@@ -41,7 +42,7 @@ export function onboardingAccelerator(
   ) {
     return {
       gpuName: torchName,
-      gpuCount: hardware.gpus.length,
+      gpuCount: hardware.gpus.length + (inference.ggufOnlyCount ?? 0),
       vramGb: hardware.vramTotalGb ?? primary?.vramTotalGb ?? null,
       unifiedMemory: appleSilicon || primary?.unifiedMemory === true,
     };

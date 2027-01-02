@@ -415,6 +415,12 @@ def test_resident_groups_leave_before_an_encode_that_has_no_room():
         assert not r.moves
         r.before_encode(3_072)
     assert r.moves == [("release", 3_072 + _DECODE_SLACK_MIB - 100)]
+    part = _Recorder(kind = tr.KIND_GROUPS)
+    part.streamed, part.released_mib, part.resident_mib = True, 2_600, lambda: 2_000
+    part.release = lambda _why, short_mib = None: part.moves.append(("release", short_mib))
+    with _live(free_mib = 100):
+        part.before_encode(3_072)
+    assert part.moves == r.moves
     plain = _Recorder(kind = tr.KIND_PLAIN)
     with _live(free_mib = 100):
         assert plain.before_encode(3_072) is None and not plain.moves

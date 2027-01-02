@@ -466,3 +466,60 @@ def test_a_child_streams_when_its_script_passes_offload_layers_none(clean, choic
         auto._STATE.update(choice = choice, offload = pending, offload_pending = pending)
         assert auto.resolve_for_load(lambda **k: None, (), kwargs) == choice
         assert kwargs.get("offload_layers") == want
+
+
+def _lora_model(experts, rank = 16):
+    import torch
+    class Lora(torch.nn.Module):
+        peft_config = {"default": None}
+
+        def named_parameters(self, *args, **kwargs):
+            for layer in range(48):
+                for name, side in (
+                    ("q_proj", 4096),
+                    ("k_proj", 512),
+                    ("v_proj", 512),
+                    ("o_proj", 4096),
+                ):
+                    at = f"base_model.model.model.layers.{layer}.self_attn.{name}"
+                    for leaf, shape in (("lora_A", (rank, 2048)), ("lora_B", (side, rank))):
+                        yield (
+                            f"{at}.{leaf}.default.weight",
+                            torch.nn.Parameter(torch.empty(shape, device = "meta")),
+                        )
+                if experts:
+                    for i in range(6):
+                        yield (
+                            f"base_model.model.model.layers.{layer}.mlp.experts.lora_{i}.default.weight",
+                            torch.nn.Parameter(torch.empty(128, rank, 1408, device = "meta")),
+                        )
+
+        def parameters(self, *args, **kwargs):
+            return (p for _, p in self.named_parameters())
+
+    return Lora()
+
+
+@pytest.mark.parametrize(
+    "experts, rank, says", [(False, "0", True), (True, "0", False), (False, "1", False)]
+)
+def test_the_trainer_says_when_ep_would_have_fit_the_real_lora(clean, capsys, experts, rank, says):
+    mp, _, auto = clean
+    _ep_env(mp, auto, QWEN, budget_gib = 14.5)
+    mp.setenv("RANK", "0")
+    loader = lambda model_name, load_in_4bit = True, **kwargs: None
+    assert auto.resolve_for_load(loader, (QWEN,), {"load_in_4bit": True}) == "fsdp2"
+    at_load = capsys.readouterr().out
+    assert (
+        "ep=2 would still need" in at_load and "would train this model faster" not in at_load
+    ), at_load
+    args = types.SimpleNamespace(optim = "adamw_8bit", optim_args = None)
+    model = _lora_model(experts)
+    mp.setenv("RANK", rank)
+    assert auto.resolve_for_trainer(model, args) == "fsdp2"
+    said = capsys.readouterr().out
+    assert ('UNSLOTH_PARALLEL="ep=2"' in said) is says, said
+    if says:
+        assert "13.4M LoRA parameters, none of them on the experts" in said, said
+    auto.resolve_for_trainer(model, args)
+    assert capsys.readouterr().out == ""

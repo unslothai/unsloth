@@ -9,6 +9,7 @@ import contextlib
 import os
 import sys
 import types
+from functools import partial
 from itertools import islice
 
 # Off on Linux so forked map() workers cannot deadlock.
@@ -75,7 +76,11 @@ from core.training.low_precision import (
     low_precision_module_counts,
     write_base_precision_note,
 )
-from utils.audio_tokens import _reset_english_only_whisper_prefix
+from utils.audio_tokens import (
+    _reset_english_only_whisper_prefix,
+    whisper_language_and_task,
+    whisper_language_and_task_of_run,
+)
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
@@ -165,6 +170,7 @@ from .preference import (
     build_preference_dataset,
     fit_rows_with_tools,
     is_preference_log,
+    long_prompt_warning,
     method_label,
     preference_config_kwargs,
     preference_metrics_from_logs,
@@ -372,8 +378,7 @@ _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
 def _save_whole_processor(trainer, processor):
-    """A full checkpoint has no base model to take its tokenizer from. As `processing_class` it would make
-    Trainer rewrite the special tokens in the model's config."""
+    """Not processing_class: Trainer would rewrite config special tokens."""
     save = trainer._save
 
     def save_with_processor(output_dir = None, state_dict = None):
@@ -849,6 +854,7 @@ class UnslothTrainer:
         self._model_accepts_audio_input = False
         self._reads_media = False
         self._audio_type = None
+        self._whisper_prefix = ("English", "transcribe")
         self._name_speaker_zero = False
         self.diffusion_lm_profile = None
         self.gguf_file = None
@@ -1030,6 +1036,7 @@ class UnslothTrainer:
         local_files_only: bool = False,
         model_revision: Optional[str] = None,
         load_in_4bit: bool = True,
+        resume_from_checkpoint: Optional[str] = None,
     ) -> None:
         """Loads no weights, so it can run before load_and_format_dataset() without VRAM contention."""
         self.model_name = model_name
@@ -1103,17 +1110,27 @@ class UnslothTrainer:
         # CPU-only load: Whisper needs AutoProcessor, others AutoTokenizer (CSM loads its own inline).
         def _load_tokenizer_for_detected_type():
             if self._audio_type == "whisper":
-                from transformers import AutoProcessor
-                self.tokenizer = AutoProcessor.from_pretrained(
-                    lookup_name,
-                    # Labels are encoded before load_model: match FastModel's English/transcribe prefix.
-                    language = "English",
-                    task = "transcribe",
-                    trust_remote_code = trust_remote_code,
-                    token = hf_token,
-                    local_files_only = local_files_only,
-                    revision = model_revision,
+                from transformers import AutoProcessor, GenerationConfig
+
+                hub = dict(
+                    token = hf_token, local_files_only = local_files_only, revision = model_revision
                 )
+                load_processor = partial(
+                    AutoProcessor.from_pretrained,
+                    lookup_name,
+                    trust_remote_code = trust_remote_code,
+                    **hub,
+                )
+                if resume_from_checkpoint:
+                    self._whisper_prefix = whisper_language_and_task_of_run(resume_from_checkpoint)
+                else:
+                    self._whisper_prefix = whisper_language_and_task(
+                        load_processor(),
+                        partial(GenerationConfig.from_pretrained, lookup_name, **hub),
+                    )
+                # Labels are encoded before load_model: match FastModel's prefix (CrisperWhisper keeps it).
+                language, task = self._whisper_prefix
+                self.tokenizer = load_processor(language = language, task = task)
                 _reset_english_only_whisper_prefix(self.tokenizer)
             else:
                 self.tokenizer = _load_adapter_aware_tokenizer(
@@ -1135,7 +1152,7 @@ class UnslothTrainer:
                     f"{model_name} has no tokenizer files at revision {model_revision}, the revision of "
                     "its cached copy. Delete the cached model and retry to use the latest revision."
                 )
-            self.tokenizer = with_loader_repairs(self.tokenizer)
+            self.tokenizer = with_loader_repairs(self.tokenizer, lookup_name)
 
         # Probe and tokenizer load are separate reads; a transient 5xx may affect only one.
         def _retry_audio_detection() -> bool:
@@ -2186,7 +2203,9 @@ class UnslothTrainer:
             elif self._audio_type == "whisper":
                 from unsloth import FastModel
                 from transformers import WhisperForConditionalGeneration
+                from transformers.models.whisper.tokenization_whisper import TO_LANGUAGE_CODE
 
+                language, task = self._whisper_prefix
                 self.model, self.tokenizer = FastModel.from_pretrained(
                     model_name = lookup_name,
                     dtype = _auto_dtype,
@@ -2194,8 +2213,8 @@ class UnslothTrainer:
                     device_map = device_map,
                     full_finetuning = full_finetuning,
                     auto_model = WhisperForConditionalGeneration,
-                    whisper_language = "English",
-                    whisper_task = "transcribe",
+                    whisper_language = language,
+                    whisper_task = task,
                     token = hf_token,
                     trust_remote_code = trust_remote_code,
                     revision = model_revision,
@@ -2204,8 +2223,10 @@ class UnslothTrainer:
                     on_model_resolved = on_model_resolved,
                 )
                 if not _reset_english_only_whisper_prefix(self.tokenizer):
-                    self.model.generation_config.language = "<|en|>"
-                    self.model.generation_config.task = "transcribe"
+                    self.model.generation_config.language = (
+                        f"<|{TO_LANGUAGE_CODE[language.lower()]}|>"
+                    )
+                    self.model.generation_config.task = task
                     self.model.generation_config.forced_decoder_ids = None
                 self.model.config.suppress_tokens = []
                 logger.info("Loaded Whisper audio model (FastModel)")
@@ -3705,6 +3726,13 @@ class UnslothTrainer:
             return "parquet"
         raise ValueError(f"Unsupported dataset format: {files[0]}")
 
+    @staticmethod
+    def _stream_local(saved, files: list[str]):
+        from utils.datasets.local_stream import stream_local_files, stream_saved_dataset
+        if saved is not None:
+            return stream_saved_dataset(saved)
+        return stream_local_files(UnslothTrainer._loader_for_files(files), files)
+
     def load_and_format_dataset(
         self,
         dataset_source: Optional[str],
@@ -3815,6 +3843,31 @@ class UnslothTrainer:
                 raw_text_column.setdefault(split_name, result.source_column)
                 return result.dataset
 
+            def _slice_stream(stream):
+                if dataset_slice_start is not None and dataset_slice_start > 0:
+                    stream = stream.skip(dataset_slice_start)
+
+                if dataset_slice_end is not None:
+                    slice_start = dataset_slice_start or 0
+                    take_count = dataset_slice_end - slice_start + 1
+                    if take_count <= 0:
+                        raise ValueError(
+                            "Train Split End must be greater than or equal to Train Split Start."
+                        )
+                    stream = stream.take(take_count)
+                    logger.warning(
+                        f"Streaming slice requested up to {take_count} rows "
+                        f"[{slice_start}, {dataset_slice_end}]; actual yield "
+                        f"may be smaller if the dataset has fewer rows."
+                    )
+                    if take_count == 1:
+                        logger.warning(
+                            "Dataset slice resolves to a single row "
+                            f"(start == end == {slice_start}); training on 1 "
+                            "sample is likely unintended."
+                        )
+                return stream
+
             # S3 datasets download to a local temp dir, then use the local-file path below.
             if s3_config and not local_datasets:
                 from core.training.s3_dataset import prepare_s3_dataset_download
@@ -3834,11 +3887,16 @@ class UnslothTrainer:
                 # Use Arrow-backed load_dataset(): an in-memory Dataset.from_list() has no cache and forces num_proc=1.
                 saved = self._load_saved_dataset(local_datasets)
                 all_files = [] if saved is not None else self._resolve_local_files(local_datasets)
-                if saved is not None:
+                if dataset_streaming:
+                    self._update_progress(status_message = "Streaming local files...")
+                    dataset = _slice_stream(self._stream_local(saved, all_files))
+                    pictures = own_pictures(all_files)
+                    logger.info("Loaded local files in streaming mode\n")
+                elif saved is not None:
                     dataset = saved
                     logger.info(f"Loaded {len(dataset)} samples from a saved dataset folder\n")
 
-                if all_files:
+                if all_files and not dataset_streaming:
                     loader = self._loader_for_files(all_files)
                     dataset = load_dataset(
                         loader,
@@ -3865,13 +3923,22 @@ class UnslothTrainer:
                         if eval_saved is not None
                         else self._resolve_local_files(local_eval_datasets, EVAL_SPLITS)
                     )
-                    if eval_saved is not None:
+                    if dataset_streaming:
+                        eval_dataset = self._stream_local(eval_saved, eval_all_files).take(
+                            STREAMING_EVAL_MAX_SAMPLES
+                        )
+                        eval_pictures = own_pictures(eval_all_files)
+                        has_separate_eval_source = True
+                        logger.info(
+                            f"Streaming local eval files, up to {STREAMING_EVAL_MAX_SAMPLES} samples\n"
+                        )
+                    elif eval_saved is not None:
                         eval_dataset = eval_saved
                         has_separate_eval_source = True
                         logger.info(
                             f"Loaded {len(eval_dataset)} eval samples from a saved dataset folder\n"
                         )
-                    if eval_all_files:
+                    if eval_all_files and not dataset_streaming:
                         eval_loader = self._loader_for_files(eval_all_files)
                         eval_dataset = load_dataset(
                             eval_loader,
@@ -3899,30 +3966,7 @@ class UnslothTrainer:
                     self._update_progress(status_message = f"Streaming dataset: {dataset_source}...")
                     dataset = load_dataset(**load_kwargs, streaming = True)
 
-                    if dataset_slice_start is not None and dataset_slice_start > 0:
-                        dataset = dataset.skip(dataset_slice_start)
-
-                    if dataset_slice_end is not None:
-                        slice_start = dataset_slice_start or 0
-                        take_count = dataset_slice_end - slice_start + 1
-                        if take_count <= 0:
-                            raise ValueError(
-                                "Train Split End must be greater than or equal to Train Split Start."
-                            )
-                        dataset = dataset.take(take_count)
-                        # take(N) yields at most N -- a shorter source silently gives fewer rows.
-                        logger.warning(
-                            f"Streaming slice requested up to {take_count} rows "
-                            f"[{slice_start}, {dataset_slice_end}]; actual yield "
-                            f"may be smaller if the dataset has fewer rows."
-                        )
-                        if take_count == 1:
-                            # start == end is valid but yields a single training row, almost always user error.
-                            logger.warning(
-                                "Dataset slice resolves to a single row "
-                                f"(start == end == {slice_start}); training on 1 "
-                                "sample is likely unintended."
-                            )
+                    dataset = _slice_stream(dataset)
 
                     logger.info(
                         f"Loaded Hugging Face dataset in streaming mode: {dataset_source}\n"
@@ -5087,8 +5131,7 @@ class UnslothTrainer:
                     trainer_kwargs["eval_dataset"] = eval_dataset
 
                 self.trainer = Seq2SeqTrainer(**trainer_kwargs)
-                if getattr(self, "_full_finetuning", False):
-                    _save_whole_processor(self.trainer, self.tokenizer)
+                _save_whole_processor(self.trainer, self.tokenizer)
                 _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
@@ -6203,6 +6246,11 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
+            warning = long_prompt_warning(
+                len(train_dataset), self.trainer.train_dataset, config_args
+            )
+            if warning:
+                self._record_warning(warning)
             # The trainer's own rows: TRL drops those whose prompt fills max_length.
             total_steps = total_preference_steps(
                 len(self.trainer.train_dataset),

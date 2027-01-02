@@ -139,6 +139,18 @@ def pytest_runtest_teardown(item, nextitem):
     sys.path[:] = [p for p in sys.path if p in before]
 
 
+_DYNAMO_RULES = [None]
+
+
+@pytest.fixture(autouse = True)
+def _dynamo_rules_come_from_the_real_torch():
+    """Built under a mocked torch function, the rules keep the mock as a torch op for every later test."""
+    rules = getattr(sys.modules.get("torch._dynamo.trace_rules"), "get_torch_obj_rule_map", None)
+    if hasattr(rules, "cache_clear") and rules() is not _DYNAMO_RULES[0]:
+        rules.cache_clear()
+        _DYNAMO_RULES[0] = rules()
+
+
 @pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
     from installer_venv_root import contain_installer_venv_root

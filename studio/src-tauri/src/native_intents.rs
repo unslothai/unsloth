@@ -6,11 +6,12 @@ use crate::native_backend_lease::{
 };
 use crate::native_path_policy::{
     classify_artifact_path, classify_native_attachment_path, classify_native_dataset_path,
-    classify_native_document_folder, classify_native_model_path, has_transport_stream_extension,
-    is_audio_only_3gp, is_binary_office_template, is_binary_property_list, is_binary_tracker_mod,
-    is_binary_vobsub, is_compiled_fortran_mod, is_mpeg_transport_stream, is_network_path,
-    is_text_attachment_name, office_template_mime_type, reveal_target, ClassifiedPath,
-    NativeArtifactKind,
+    classify_native_document_folder, classify_native_model_path, has_extension,
+    has_transport_stream_extension, is_audio_only_3gp, is_binary_office_template,
+    is_binary_property_list, is_binary_tracker_mod, is_binary_vobsub, is_compiled_fortran_mod,
+    is_mpeg_transport_stream, is_network_path, is_text_attachment_name, office_template_mime_type,
+    reveal_target, ClassifiedPath, NativeArtifactKind, TRAINING_DATASET_EXTS,
+    TRAINING_DOCUMENT_EXTS,
 };
 use crate::process::BackendState;
 use serde::Serialize;
@@ -191,7 +192,9 @@ impl NativeIntakeState {
         source_kind: NativePathSourceKind,
     ) -> Result<NativeIntent, String> {
         let classified = classify_native_dataset_path(path.as_ref())?;
-        if !self.was_recently_dropped(&classified.canonical_path)? {
+        if source_kind != NativePathSourceKind::Dialog
+            && !self.was_recently_dropped(&classified.canonical_path)?
+        {
             return Err("Datasets must come from a file dropped on the window.".to_string());
         }
         self.register_classified_path(classified, source_kind, NativePathValidationPolicy::Dataset)
@@ -453,6 +456,62 @@ pub async fn pick_native_model(
     state
         .register_model_path(path, NativePathSourceKind::Dialog)
         .map(Some)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeDatasetPick {
+    name: String,
+    intent: Option<NativeIntent>,
+}
+
+#[tauri::command]
+pub async fn pick_native_dataset(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: tauri::State<'_, NativeIntakeState>,
+    folder: bool,
+) -> Result<Option<NativeDatasetPick>, String> {
+    ensure_main_window(&webview)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let picked = move |path| {
+        let _ = tx.send(path);
+    };
+    let dialog = app.dialog().file();
+    if folder {
+        dialog
+            .set_title("Choose a dataset folder")
+            .pick_folder(picked);
+    } else {
+        dialog
+            .set_title("Choose a dataset")
+            .add_filter(
+                "Datasets and documents",
+                &[TRAINING_DATASET_EXTS, TRAINING_DOCUMENT_EXTS].concat(),
+            )
+            .pick_file(picked);
+    }
+    let Some(file_path) = rx.await.map_err(|_| "Dialog closed".to_string())? else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|_| "Only local datasets are supported.".to_string())?;
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let document = path.is_file()
+        && TRAINING_DOCUMENT_EXTS
+            .iter()
+            .any(|ext| has_extension(&path, ext));
+    let intent = if document {
+        None
+    } else {
+        Some(state.register_dataset_path(path, NativePathSourceKind::Dialog)?)
+    };
+    Ok(Some(NativeDatasetPick { name, intent }))
 }
 
 #[tauri::command]
@@ -1375,6 +1434,20 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.contains("does not allow"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_dataset_registers_from_a_drop_or_a_dialog_only() {
+        let state = new_native_intake_state();
+        let path = temp_path("dataset").with_extension("jsonl");
+        fs::write(&path, b"{}\n").unwrap();
+        assert!(state
+            .register_dataset_path(&path, NativePathSourceKind::Drop)
+            .is_err());
+        assert!(state
+            .register_dataset_path(&path, NativePathSourceKind::Dialog)
+            .is_ok());
         let _ = fs::remove_file(path);
     }
 

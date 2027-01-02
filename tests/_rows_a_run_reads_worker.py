@@ -871,6 +871,69 @@ def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change
         _loaded.clear()
 
 
+@pytest.mark.parametrize(
+    "change", ["newline", "zoo", "zoo's chat stops", "switch", "found in the template"]
+)
+def test_a_change_that_masks_other_rows_searches_again(monkeypatch, tmp_path, change):
+    import unsloth_zoo.chat_stops as stops
+    import unsloth_zoo.dataset_utils as zoo
+
+    texts = [_text(i) for i in range(ROWS)]
+    texts[150] = texts[150].replace("\n\n### Answer:\n", "\n### Answer:\n")
+    rows = _dataset().remove_columns("text").add_column("text", texts)
+    searched, _ = _count(monkeypatch)
+    for run in range(2):
+        if change == "newline":
+            monkeypatch.setitem(PARTS, "response_part", "\n" * (run + 1) + "### Answer:\n")
+        elif run and change.startswith("zoo"):
+            module = zoo if change == "zoo" else stops
+            newer = tmp_path / "newer.py"
+            newer.write_bytes(
+                Path(module.__file__).read_bytes() + b"\n# a repair of the same version\n"
+            )
+            monkeypatch.setattr(module, "__file__", str(newer))
+        elif run and change == "switch":
+            monkeypatch.setenv("UNSLOTH_TRAIN_GPT_OSS_REASONING", "0")
+        elif run and change == "found in the template":
+            found = tuple(PARTS.values())
+            monkeypatch.setattr(zoo, "get_chat_template_parts", lambda *args, **kwargs: found)
+            monkeypatch.setattr(sys.modules[__name__], "PARTS", {})
+        dataset = _from_disk(monkeypatch, tmp_path, None if run else rows)
+        ours, theirs = (
+            _trainer(monkeypatch, tmp_path, every, dataset = dataset) for every in (False, True)
+        )
+        searched.clear()
+        assert _same(_batches(ours), _batches(theirs))
+        assert len(ours.train_dataset) == len(theirs.train_dataset)
+        assert _kind(ours) == "RowsOnRequest" and searched
+
+
+@pytest.mark.parametrize("file", [None, "packages.zip/unsloth_zoo/dataset_utils.py"])
+def test_masking_code_that_cannot_be_read_prepares_every_row(monkeypatch, tmp_path, file):
+    import unsloth_zoo.dataset_utils as zoo
+
+    monkeypatch.setattr(zoo, "__file__", file and str(tmp_path / file))
+    rows = {"dataset": _dataset(LOST), "eval_dataset": {"some": _dataset({1}, 20)}}
+    ours, theirs = _both(monkeypatch, tmp_path, **rows)
+    assert _kind(ours) == "Dataset" and ours.train_dataset[:] == theirs.train_dataset[:]
+    assert ours.eval_dataset["some"][:] == theirs.eval_dataset["some"][:]
+
+
+@pytest.mark.parametrize("ties, limit", [(100, 80), (200, 80), (200, 66)])
+def test_the_longest_row_among_many_of_its_length(monkeypatch, tmp_path, ties, limit):
+    from datasets import Dataset
+
+    texts = ["hi"] * ROWS
+    texts[:ties] = ["<s>" + "1" * 63 + "</s>"] * ties
+    texts[1235] = "1" * 64
+    rows = Dataset.from_dict({"text": texts})
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = rows, mask = False, max_length = limit)
+    planned = ours.train_dataset._unsloth_token_lengths().max()
+    exact = max(map(len, theirs.train_dataset["input_ids"]))
+    assert _kind(ours) == "RowsOnRequest" and exact == min(67, limit)
+    assert exact <= planned <= min(exact + 8, limit)
+
+
 def test_a_cache_folder_that_cannot_be_written(monkeypatch, tmp_path):
     import datasets.arrow_dataset
 
@@ -896,6 +959,46 @@ def test_a_second_training_prepares_nothing(monkeypatch, tmp_path):
     searched.clear(), prepared.clear()
     assert _same(first, _batches(trainer))
     assert not searched and not prepared
+
+
+def _bytes_and(*merges):
+    """A tokenizer of bytes and these merges."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    pieces = [*sorted(pre_tokenizers.ByteLevel.alphabet()), *map("".join, merges)]
+    backend = Tokenizer(models.BPE({piece: i for i, piece in enumerate(pieces)}, list(merges)))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False)
+    backend.decoder = decoders.ByteLevel()
+    return PreTrainedTokenizerFast(
+        tokenizer_object = backend, bos_token = "<s>", eos_token = "</s>", pad_token = "</s>"
+    )
+
+
+@pytest.mark.parametrize(
+    "space, past_the_word", [("", False), (" ", False), ("\n", False), ("", True)]
+)
+def test_a_marker_in_one_token_with_the_first_word(monkeypatch, tmp_path, space, past_the_word):
+    """As in "### Response:YES" with Llama 3: no token begins with ":Y", so one letter of the answer tells nothing."""
+    from datasets import Dataset
+
+    marker = {"": ":", " ": "\u0120", "\n": "\u010a"}[space]
+    merges = [("Y", "E"), ("YE", "S"), (marker, "YES")]
+    if past_the_word:  # as SuperBPE does
+        merges[2:] = [("YES", "\u0120"), (marker, "YES\u0120")]
+    monkeypatch.setitem(_loaded, "tokenizer", _bytes_and(*merges))
+    monkeypatch.setitem(PARTS, "response_part", "\n### Answer:" + space)
+    lost = range(200, ROWS, 9)
+    texts = [
+        f"### Question:\n{i}?\n### Answer:{space}{'YES' if i in lost else 'Yes'} it is"
+        for i in range(ROWS)
+    ]
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    assert len(ours.train_dataset) == len(theirs.train_dataset) < ROWS
+    assert _same(_batches(ours, 40), _batches(theirs, 40))
 
 
 @pytest.mark.parametrize("case", ["token", "token in a longer one", "single word"])
@@ -930,3 +1033,67 @@ def test_a_marker_after_a_token(monkeypatch, tmp_path, case):
         assert len(kept) == len(theirs.train_dataset) < ROWS
     finally:
         _loaded.clear()
+
+
+@pytest.mark.parametrize("case", ["second turn", "third turn", "marker in the system turn"])
+def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, case):
+    from datasets import Dataset
+
+    monkeypatch.setitem(_loaded, "tokenizer", _bytes_and())
+    question, answer = PARTS["instruction_part"], PARTS["response_part"]
+    texts = [f"{question}sum {i}{answer}it is {i}" for i in range(ROWS)]
+    empty = f"{question}What is the next question on file?{answer}"
+    more = {
+        "second turn": f"{question}next?{answer}five",
+        "third turn": f"{question}a{answer}{question}b{answer}five",
+        "marker in the system turn": f"{question}What is the next question on this file?{answer}five",
+    }[case]
+    if case == "marker in the system turn":
+        empty = f"Write it after{answer}"
+    lost = range(200, ROWS, 9)
+    for i in lost:
+        texts[i] = empty + more
+    texts[150] = f"{question}a{answer}{question}b{answer}c"
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    assert _same(_batches(ours, 40), _batches(theirs, 40))
+    kept = ours.train_dataset._preparation.rows_to_train_on()
+    assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
+    assert 150 in kept
+
+
+@pytest.mark.parametrize(
+    "question, answer, turns",
+    [
+        (
+            "### Question:\n",
+            "\n### Answer:\n",
+            ["a", "", "What is the next question on this file?"],
+        ),
+        ("\nUser:", "\nAssistant:", ["a", "What is the next one on this list?", "And which one?"]),
+    ],
+    ids = ["empty question", "two empty answers"],
+)
+def test_a_later_empty_answer_does_not_keep_the_row(monkeypatch, tmp_path, question, answer, turns):
+    from datasets import Dataset
+    from tokenizers import pre_tokenizers
+
+    tokenizer = _bytes_and(("\u010a", "\u010a"))
+    # As GPT-2 does: two newlines are one token at the end of a text, but not before a word.
+    tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+    monkeypatch.setitem(_loaded, "tokenizer", tokenizer)
+    monkeypatch.setitem(PARTS, "instruction_part", question)
+    monkeypatch.setitem(PARTS, "response_part", answer)
+    texts = [f"{question}sum {i}{answer}it is {i}" for i in range(ROWS)]
+    lost = range(200, ROWS, 9)
+    for i in lost:
+        texts[i] = "".join(question + turn + answer for turn in turns) + "five"
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    kept = ours.train_dataset._preparation.rows_to_train_on()
+    assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
+    assert _same(_batches(ours, 40), _batches(theirs, 40))

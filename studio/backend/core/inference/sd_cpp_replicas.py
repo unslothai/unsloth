@@ -853,19 +853,33 @@ class ReplicaPool:
             self._owner._stop_server(lane.server)
 
     def _price_lane(self, lane: _Lane, host_room: Optional[int]) -> ReplicaPrice:
+        from .sd_cpp_backend import _cuda_resident, _cuda_resident_flags
         from .sd_cpp_multigpu import card_limit_mib
-        diffusion, encoders, vae = model_sizes(self.state.files)
+
+        state = self.state
+        # As at load: without --offload-to-cpu every weight goes on the card, and a game may be using it now.
+        if _cuda_resident(state) and not _cuda_resident_flags(
+            ("--offload-to-cpu", *state.offload_flags),
+            state.files,
+            state.server.binary,
+            state.family.name,
+            lane.ordinal,
+        ):
+            return ReplicaPrice(
+                lane.ordinal, False, reason = f"cuda:{lane.ordinal} has no room for the whole model"
+            )
+        diffusion, encoders, vae = model_sizes(state.files)
         return price_replica(
             ordinal = lane.ordinal,
             # The load's own budget, as in its server's --max-vram: the slider may have moved since.
             limit_mib = card_limit_mib(
-                lane.ordinal, capped = True, fraction = getattr(self.state, "vram_fraction", None)
+                lane.ordinal, capped = True, fraction = getattr(state, "vram_fraction", None)
             ),
             diffusion_mib = diffusion,
             text_encoder_mib = encoders,
             vae_mib = vae,
             host_room_mib = host_room,
-            weights_in_ram = "--offload-to-cpu" in (getattr(self.state, "offload_flags", None) or ()),
+            weights_in_ram = "--offload-to-cpu" in (getattr(state, "offload_flags", None) or ()),
         )
 
     def publish_server(self, lane: _Lane, server: Any) -> bool:
