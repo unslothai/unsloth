@@ -22108,6 +22108,21 @@ def _nemochonk_iq2_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# The joined kernels of a writing step; the first one's row also sets the others.
+_NEMOCHONK_STEP_KERNELS_SWITCH = "UNSLOTH_NEMOCHONK_STEP_KERNELS"
+_NEMOCHONK_STEP_KERNELS = (
+    "GGML_CUDA_HC_STREAMS",
+    "GGML_CUDA_SOFTCAP_RELU_SQR",
+    "GGML_CUDA_GDP_INPUTS",
+    "GGML_CUDA_GDP_OUTPUT",
+    "GGML_CUDA_GDP_CONCAT",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "LLAMA_NEMOCHONK_PENDING_FIRST",
+)
+# Older llama.cpp builds read some of these, but have no such kernels for NemoChonk.
+_NEMOCHONK_STEP_KERNEL_MARKERS = tuple(name.encode() for name in _NEMOCHONK_STEP_KERNELS[1:5])
+
+
 def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
     model, draft = (
@@ -25044,6 +25059,14 @@ def _prompt_free_floor_argv(
         env.get(k) == "1" and k not in os.environ for k in _QWEN4_SPILL_READERS
     ):
         rows = (*rows, _QWEN4_SPILL_ROOM)
+
+    def _other_sm(row: _PromptFreeFloor) -> bool:
+        return row.name == _FLASHNEXT_QUANT and sm is not None and sm() not in row.cuda_sms
+
+    if (
+        switch == "on"
+    ):  # also for cards without a row of their own, which the card's own row goes before
+        rows = sorted(rows, key = _other_sm)
     for row in rows:
         if (
             row.fit_target
@@ -25057,7 +25080,7 @@ def _prompt_free_floor_argv(
             and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
             # Only these rows have another target per card generation.
-            and (row.name != _FLASHNEXT_QUANT or sm is None or sm() in row.cuda_sms)
+            and (switch == "on" or not _other_sm(row))
         ):
             out = list(cmd)
             flags = ("--fit-target", "-fitt")
@@ -26509,6 +26532,39 @@ _PIN_OPT_INS = (
         free_mib = _NEMOCHONK_LEND_FREE_MIB_32,
         cuda_sms = frozenset({120}),
     ),
+    *(
+        _PinOptIn(
+            _NEMOCHONK_STEP_KERNELS[0],
+            _NEMOCHONK_STEP_KERNELS_SWITCH,
+            _GGML_GPU_LIB_GLOBS["cuda"],
+            _NEMOCHONK_ARCHS,
+            when = when,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            sets = tuple((name, "1") for name in (*_NEMOCHONK_STEP_KERNELS[1:], *more)),
+            markers = _NEMOCHONK_STEP_KERNEL_MARKERS,
+            free_mib = free_mib,
+            cuda_sms = frozenset({sm}),
+            cuda_name = card,
+            measured_card_only = True,
+        )
+        for card, sm, free_mib, when, more in (
+            (
+                "NVIDIA GeForce RTX 4090",
+                89,
+                _KV_LEND_FREE_MIB_24,
+                _nemochonk_draft_head_24gb,
+                ("GGML_CUDA_MOE_MISS_STREAM",),
+            ),
+            (
+                "NVIDIA GeForce RTX 5090",
+                120,
+                _WHOLE_ON_32GB_FREE_MIB,
+                _nemochonk_iq2_on_gpu,
+                # No gain on the RTX 4090.
+                ("GGML_CUDA_JOIN_PROMPTS",),
+            ),
+        )
+    ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
@@ -27496,6 +27552,21 @@ _PIN_OPT_INS = (
                 (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
             ),
         )
+    ),
+    _PinOptIn(
+        _NEMOCHONK_STEP_KERNELS[0],
+        _NEMOCHONK_STEP_KERNELS_SWITCH,
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _nemochonk_iq2_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = _WHOLE_ON_32GB_FREE_MIB,
+        hip_archs = frozenset({"gfx1201"}),
+        # A row above hands over GGML_CUDA_GET_ROWS_JOIN.
+        sets = tuple((name, "1") for name in _NEMOCHONK_STEP_KERNELS[1:5]),
+        markers = _NEMOCHONK_STEP_KERNEL_MARKERS,
     ),
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
@@ -55673,6 +55744,12 @@ class LlamaCppBackend:
                 _nemochonk_gives_back_24gb,
             )
             rows = tuple(r for r in rows if r.when not in untimed)
+        if (
+            getattr(self, "_set_by_hand", False)
+            and _moe_switch(_NEMOCHONK_STEP_KERNELS_SWITCH) != "on"
+        ):
+            # Only timed as Auto plans the launch.
+            rows = tuple(r for r in rows if r.switch != _NEMOCHONK_STEP_KERNELS_SWITCH)
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
         if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_room_by_user(user_args):
             lent = (
@@ -58176,6 +58253,9 @@ class LlamaCppBackend:
                     or self._gpu_oom_headroom_mib(intent)
                 )
                 for own in ({"n_ubatch": _MOE_SPILL_N_UBATCH, "n_parallel": 1}, {"n_parallel": 2})
+            )
+            self._set_by_hand = self._architecture in _NEMOCHONK_ARCHS and launch_set_by_hand(
+                intent, os.environ, beside = (_NEMOCHONK_STEP_KERNELS_SWITCH,)
             )
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
