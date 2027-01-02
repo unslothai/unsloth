@@ -326,10 +326,13 @@ import {
 import {
   answeringCheckpoint,
   buildTitleRequest,
-  fallbackTitleFromUserText,
   requestTitle,
   titleCheckpoint,
 } from "./utils/chat-title";
+import {
+  shortTitleFromUserText,
+  toTitleCaseTitle,
+} from "./utils/title-case";
 import { noteMessagesStored, syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import {
   ImageInputUnavailableError,
@@ -2448,17 +2451,19 @@ function createStudioDbAdapter(
     );
     const defaultTitle = "New Chat";
 
-    async function persistTitle(title: string): Promise<void> {
+    async function persistTitle(title: string): Promise<string> {
+      const cased = toTitleCaseTitle(title);
       await ensureStoredChatThread(remoteId, thread);
-      await updateStoredChatThread(remoteId, { title });
-      if (!pairId) return;
+      await updateStoredChatThread(remoteId, { title: cased });
+      if (!pairId) return cased;
       const paired = (await listStoredChatThreads({ pairId })).find(
         (t) => t.id !== remoteId,
       );
       if (paired) {
         await ensureStoredChatThread(paired.id, paired);
-        await updateStoredChatThread(paired.id, { title });
+        await updateStoredChatThread(paired.id, { title: cased });
       }
+      return cased;
     }
 
     if (!thread) {
@@ -2482,15 +2487,17 @@ function createStudioDbAdapter(
           );
     const asked = titleTextOf(firstUser);
     const userText = asked || defaultTitle;
-    const fallbackTitle = asked ? fallbackTitleFromUserText(asked) : thread.title || defaultTitle;
     const assistantText = extractTextParts(firstAssistant);
     const answeredWith = answeringCheckpoint(
       firstAssistant?.metadata?.custom,
     );
 
     if (!autoTitle) {
-      await persistTitle(fallbackTitle);
-      return fallbackTitle;
+      const title = shortTitleFromUserText(userText);
+      const current = (await getStoredChatThread(remoteId).catch(() => undefined))?.title;
+      if (current && current !== thread.title) return current;
+      await persistTitle(title);
+      return title;
     }
 
     const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
@@ -2528,7 +2535,7 @@ function createStudioDbAdapter(
           ),
           userText,
           assistantText,
-        })) || fallbackTitle;
+        })) || shortTitleFromUserText(userText);
 
       const current = (await getStoredChatThread(remoteId).catch(() => undefined))?.title;
       if (current && current !== thread.title) return current;
