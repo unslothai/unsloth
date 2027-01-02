@@ -605,7 +605,7 @@ def comfy_resident_mib(
 
     def _names(key: str, shape: Any) -> list:
         # Loader names lack the prefix: with it, "diffusion_model" would match the excluded "_mod".
-        names = [key.removeprefix("model.diffusion_model.")]
+        names = [without_container_prefix(key)]
         if key_map is not None:
             try:
                 names = [k for k, _rows in key_map(key, tuple(shape or ()))] or names

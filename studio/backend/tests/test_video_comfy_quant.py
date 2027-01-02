@@ -1014,6 +1014,29 @@ def test_resident_mib_excludes_by_the_converted_name(tmp_path):
     )  # time_embed.timestep_embedder.linear_1 is excluded, so it is priced at bf16
 
 
+@pytest.mark.parametrize("prefix", ["model.diffusion_model.", "diffusion_model."])
+def test_resident_mib_is_the_same_with_a_container_prefix(tmp_path, prefix):
+    from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
+
+    def price(name):
+        tensors = {
+            f"{name}.weight": torch.zeros(1024, 1024, dtype = torch.int8),
+            f"{name}.weight_scale": torch.ones(1024, 1),
+            f"{name}.comfy_quant": _conf(format = "int8_tensorwise"),
+        }
+        path = _save(tmp_path / "h3.safetensors", tensors)
+        return cq.comfy_resident_mib(
+            path,
+            keep_int8 = True,
+            keep_fp8 = False,
+            exclude_tokens = exclude_tokens_for_scheme("int8", "minimax-h3"),
+        )
+
+    plain = price("blocks.0.attn.out_proj")
+    assert price(prefix + "blocks.0.attn.out_proj") == plain
+    assert price(prefix + "blocks.0.adaln_proj.linear") > plain
+
+
 def test_offload_only_int8_is_priced_dense_for_a_resident_plan(monkeypatch, tmp_path):
     rows = cols = 1024
     tensors = {
