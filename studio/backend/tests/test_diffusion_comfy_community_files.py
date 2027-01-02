@@ -634,6 +634,14 @@ def test_headers_of_models_that_share_layers_with_a_supported_one():
     assert family({**_shapes(_FLUX1), "img_in.weight": [3072, 64]})[0] == "flux.1"
     first_hunyuan = {**_shapes(_FLUX1), "img_in.proj.weight": [3072, 16, 1, 2, 2]}
     assert family(first_hunyuan)[0] is None and "HunyuanVideo 1.0" in family(first_hunyuan)[1]
+    flux_layers = ["transformer_blocks.0.x", "single_transformer_blocks.0.x", "time_text_embed.x"]
+    flux_layers = _shapes([*flux_layers, "context_embedder.x"])
+    assert family({**flux_layers, "x_embedder.weight": [3072, 64]})[0] == "flux.1"
+    frame_pack = family({**flux_layers, "x_embedder.proj.weight": [3072, 16, 1, 2, 2]})
+    assert frame_pack[0] is None and "HunyuanVideo 1.0" in frame_pack[1]
+    refiner = _shapes(["double_blocks.0.x", "single_blocks.0.x", "time_r_in.x"])
+    refiner = family({**refiner, "img_in.proj.weight": [3328, 128, 1, 1, 1]})
+    assert refiner[0] is None and "HunyuanImage-2.1 refiner" in refiner[1]
     clip = {**_shapes(_HUNYUAN15), "img_in.proj.weight": [2048, 65, 1, 1, 1]}
     assert family(clip)[0] == "hunyuanvideo-1.5"
     upscaler = {**_shapes(_HUNYUAN15), "img_in.proj.weight": [2048, 98, 1, 1, 1]}
@@ -686,3 +694,79 @@ def test_a_whole_model_with_low_rank_parts_is_not_called_a_lora():
     assert (svdquant.role, svdquant.family) == (ROLE_DIT, "flux.1")
     assert classify_tensors(flux, {}).role == ROLE_LORA
     assert classify_tensors(low_rank, {"ss_network_dim": "32"}).role == ROLE_LORA
+
+
+_TWIN_FLOW = [
+    "noise_refiner.0.x",
+    "context_refiner.0.x",
+    "layers.0.x",
+    "x_pad_token",
+    "t_embedder_2.x",
+]
+
+
+def _hub_safetensors(monkeypatch, keys) -> None:
+    from types import SimpleNamespace
+
+    import huggingface_hub
+
+    tensors = {key: SimpleNamespace(dtype = "BF16", shape = [1]) for key in keys}
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "parse_safetensors_file_metadata",
+        lambda *a, **k: SimpleNamespace(metadata = {}, tensors = tensors),
+    )
+
+
+def _hub_gguf(monkeypatch, keys, folder) -> None:
+    import numpy as np
+
+    from core.inference import diffusion_compat
+
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(folder / "x.gguf"), "lumina2")
+    for key in keys:
+        writer.add_tensor(key, np.zeros((1,), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    header = (folder / "x.gguf").read_bytes()
+    monkeypatch.setattr(diffusion_compat, "_read_gguf_header", lambda *a, **k: header)
+
+
+@pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
+def test_an_unsupported_model_is_refused_before_its_download(tmp_path, monkeypatch, suffix):
+    from core.inference import diffusion_compat
+
+    monkeypatch.setattr(diffusion_compat, "_local_gguf_path", lambda *a: None)
+
+    def refusal(
+        name,
+        keys,
+        allow_network = True,
+    ):
+        if suffix == ".gguf":
+            _hub_gguf(monkeypatch, keys, tmp_path)
+        else:
+            _hub_safetensors(monkeypatch, keys)
+        try:
+            diffusion_compat.assert_pick_is_not_speech("o/r", name + suffix, None, allow_network)
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    assert "TwinFlow Z-Image" in refusal("twin", _TWIN_FLOW)
+    assert refusal("z-image", _TWIN_FLOW[:-1]) is None
+    assert refusal("odd", ["some.weight"]) is None
+    assert refusal("offline", _TWIN_FLOW, allow_network = False) is None
+
+
+def test_an_unsupported_model_already_in_the_hub_cache_is_refused(tmp_path, monkeypatch):
+    from core.inference import diffusion_compat
+
+    path = tmp_path / "twin.safetensors"
+    save_file({key: torch.zeros(1) for key in _TWIN_FLOW}, str(path))
+    monkeypatch.setattr(diffusion_compat, "_local_gguf_path", lambda *a: str(path))
+    with pytest.raises(ValueError, match = "TwinFlow Z-Image"):
+        diffusion_compat.assert_pick_is_not_speech("o/r", path.name, None, False)

@@ -269,22 +269,21 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
             }
         )
 
+    if {"double_blocks", "single_blocks"} <= tops and _dim(s, "img_in.proj.weight", 1) == 128:
+        return _dit(None, "a HunyuanImage-2.1 refiner (not supported)", "comfy")
+
     if "byt5_in" in tops and "double_blocks" in tops:
         if "single_blocks" in tops:
             return _dit("hunyuanimage-2.1", "a HunyuanImage-2.1 diffusion transformer", "comfy")
         if _dim(s, "img_in.proj.weight", 1) == 98:
             # The text-to-video files have 65 input channels; this one also takes the clip to sharpen.
-            return _dit(
-                None,
-                "a HunyuanVideo-1.5 1080p upscaler, not a text-to-video model (not supported)",
-                "comfy",
-            )
+            return _dit(None, "a HunyuanVideo-1.5 upscaler (not supported)", "comfy")
         if "cond_special_token_embedding" in tops:
             return _dit(None, "a Capybara video diffusion transformer (not supported)", "comfy")
         return _dit("hunyuanvideo-1.5", "a HunyuanVideo-1.5 diffusion transformer", "comfy")
 
     if tops == {"redux_down", "redux_up"}:
-        return _dit(None, "a FLUX.1 Redux adapter, not a whole model (not supported)", "comfy")
+        return _dit(None, "a FLUX.1 Redux adapter (not supported)", "comfy")
 
     if "double_stream_blocks" in tops and "single_stream_blocks" in tops:
         return _dit("hidream-i1", "a HiDream-I1 diffusion transformer", "comfy")
@@ -436,6 +435,10 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         "x_embedder",
         "context_embedder",
     } <= tops and ("time_text_embed" in tops):
+        if "x_embedder.proj.weight" in s:
+            return _dit(
+                None, "a HunyuanVideo 1.0 video diffusion transformer (not supported)", "diffusers"
+            )
         in_ch = _dim(s, "x_embedder.weight", 1)
         if in_ch not in (None, 64):
             return _dit(
@@ -706,6 +709,12 @@ def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional
     return None
 
 
+def unsupported_model_refusal(info: CheckpointInfo, name: str) -> Optional[str]:
+    if info.role != ROLE_DIT or info.family:
+        return None
+    return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
+
+
 def refusal_for(path: str, page: str) -> Optional[str]:
     """Why ``path`` cannot be this page's diffusion model (non-DiT, or other page's DiT), else None."""
     info = inspect_checkpoint(path)
@@ -722,9 +731,10 @@ def refusal_for(path: str, page: str) -> Optional[str]:
             f"model. In a ComfyUI layout it belongs in {kind}; pick the diffusion model file "
             f"(diffusion_models/, unet/ or checkpoints/) instead."
         )
-    if info.role == ROLE_DIT and not info.family:
-        return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
-    if info.role == ROLE_DIT and info.family and info.page and info.page != page:
+    unsupported = unsupported_model_refusal(info, name)
+    if unsupported:
+        return unsupported
+    if info.role == ROLE_DIT and info.page and info.page != page:
         other = "Video" if info.page == PAGE_VIDEO else "Image"
         return f"'{name}' is {info.what} ({info.family}); load it from the {other} page."
     return None
