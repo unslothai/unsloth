@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { adoptCurrentDraft } from "../utils/composer-draft.ts";
 import { persist } from "zustand/middleware";
+import { accountTransitionPending } from "../../../lib/account-transition.ts";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 import { isTauri } from "../../../lib/api-base.ts";
 import {
@@ -70,6 +71,12 @@ export interface ChatPreferencesState {
   setAutoScrollWhileGenerating: (value: boolean) => void;
   notifyWhenReplyFinishes: boolean;
   setNotifyWhenReplyFinishes: (value: boolean) => void;
+  /** System notification when a tool or the browser agent waits on Allow / Deny in the background. */
+  notifyWhenApprovalNeeded: boolean;
+  setNotifyWhenApprovalNeeded: (value: boolean) => void;
+  /** Chime when a tool or the browser agent waits on Allow / Deny, in view or not. */
+  chimeWhenApprovalNeeded: boolean;
+  setChimeWhenApprovalNeeded: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
   /** New chat composer height, 0 (top) to 100 (bottom). */
@@ -104,6 +111,15 @@ function normalisePastedTextMinChars(value: unknown): number {
   )
     ? (value as number)
     : PASTED_TEXT_DEFAULT_MIN_CHARS;
+}
+
+/** A tab from before these settings saves without them: missing is not off. */
+function approvalAlert(
+  key: "notifyWhenApprovalNeeded" | "chimeWhenApprovalNeeded",
+  saved: Partial<ChatPreferencesState> | undefined,
+  current: ChatPreferencesState,
+): boolean {
+  return saved && !(key in saved) ? current[key] : saved?.[key] === true;
 }
 
 export const useChatPreferencesStore = create<ChatPreferencesState>()(
@@ -160,6 +176,12 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       notifyWhenReplyFinishes: false,
       setNotifyWhenReplyFinishes: (notifyWhenReplyFinishes) =>
         set({ notifyWhenReplyFinishes }),
+      notifyWhenApprovalNeeded: false,
+      setNotifyWhenApprovalNeeded: (notifyWhenApprovalNeeded) =>
+        set({ notifyWhenApprovalNeeded }),
+      chimeWhenApprovalNeeded: false,
+      setChimeWhenApprovalNeeded: (chimeWhenApprovalNeeded) =>
+        set({ chimeWhenApprovalNeeded }),
       filesPanelCollapsed: false,
       setFilesPanelCollapsed: (filesPanelCollapsed) =>
         set({ filesPanelCollapsed }),
@@ -223,6 +245,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           autoScrollWhileGenerating: saved?.autoScrollWhileGenerating ?? true,
           notifyWhenReplyFinishes: saved?.notifyWhenReplyFinishes === true,
+          notifyWhenApprovalNeeded: approvalAlert("notifyWhenApprovalNeeded", saved, current),
+          chimeWhenApprovalNeeded: approvalAlert("chimeWhenApprovalNeeded", saved, current),
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
@@ -239,6 +263,16 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
 );
 
 syncAcrossWindows(useChatPreferencesStore);
+// Put back what such a tab left out, or a reload forgets it. Not during an account switch: that is another user's.
+// Without browser storage there is no `persist`.
+useChatPreferencesStore.persist?.onFinishHydration((state) => {
+  if (!(state.notifyWhenApprovalNeeded || state.chimeWhenApprovalNeeded)) return;
+  const { name = "", storage } = useChatPreferencesStore.persist.getOptions();
+  const stored = storage?.getItem(name) as { state?: object } | null | undefined;
+  if (stored?.state && !("chimeWhenApprovalNeeded" in stored.state) && !accountTransitionPending()) {
+    useChatPreferencesStore.setState({});
+  }
+});
 // Not in the setter: another window's switch rehydrates, which skips setters.
 useChatPreferencesStore.subscribe((state, prev) => {
   if (state.shareComposerDraft && !prev.shareComposerDraft) adoptCurrentDraft();
