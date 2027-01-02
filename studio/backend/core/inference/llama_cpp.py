@@ -73352,8 +73352,8 @@ class LlamaCppBackend:
                         in _PICKED_DRAFTER_MODES
                         # A model that lacks the picked drafter keeps its own notice.
                         and {
-                            "dspark": intent.dspark_draft_path,
-                            "dflash": intent.dflash_draft_path,
+                            "dspark": dspark_draft_path,
+                            "dflash": dflash_draft_path,
                         }.get(_canonicalize_spec_mode(intent.speculative_type), True)
                         and self._architecture is not None
                         and (self._n_experts or 0) <= 1

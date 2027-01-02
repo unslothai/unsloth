@@ -63,8 +63,9 @@ BESIDE = {
     "_wsl": {"wsl": True},
     "_one": {"gpu_ids": [0]},
 }
+HUB = {"_hub": {"from_hub": True}}
 OOM = {"_oom": {"gpu_oom_restarts": 1, "gpu_oom_named": 1}}
-EXTRAS = {**BY_HAND, **BESIDE, **OOM}
+EXTRAS = {**BY_HAND, **BESIDE, **OOM, **HUB}
 
 
 def _profiles(*cids):
@@ -130,6 +131,19 @@ def test_the_named_context_holds_both(tmp_path):
         )[0].values()
         assert limit >= 0.8 * int(cid.split("_")[-2])
         assert _facts(argv)[:3] == (str(limit), "off", "-1") and "draft" in _facts(argv)[3], summ
+
+
+@linux_only
+def test_a_model_from_the_hub_plans_like_the_file(tmp_path):
+    hub = [
+        _cell(QWEN, "mtp", 163840, 24100, "cuda-linux", extra = "_hub"),
+        _cell(MUSE, "dflash", 786432, 24100, "cuda-linux", extra = "_hub"),
+    ]
+    files = [cid.removesuffix("_hub") for cid in hub]
+    plans = H.plan_variants(tmp_path, [(hub + files, {})], profiles = _profiles(*hub, *files))[0]
+    for cid, file in zip(hub, files):
+        assert _facts(plans[cid][2])[1:] == ("off", "-1", None), (cid, plans[cid][1])
+        assert _facts(plans[cid][2]) == _facts(plans[file][2])
 
 
 @linux_only
