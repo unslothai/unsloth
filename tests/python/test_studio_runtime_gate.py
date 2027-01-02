@@ -533,3 +533,86 @@ def test_custom_root_runtime_gate_blocks_another_thread(tmp_path):
     assert observed == ["blocked"]
     assert kernel32.ReleaseMutex(holder)
     assert kernel32.CloseHandle(holder)
+
+
+@pytest.fixture
+def server_record(tmp_path):
+    from studio.backend.utils.pid_records import linux_process_identity, process_create_time
+
+    process = subprocess.Popen([sys.executable, "-c", "input()"], stdin = subprocess.PIPE)
+    record = tmp_path / "studio-9988.pid"
+    started = process_create_time(process.pid)
+    identity = linux_process_identity(process.pid) or ""
+    record.write_text(f"{process.pid}\n{started!r}\n127.0.0.1\n{identity}\n")
+    yield process, record
+    if process.poll() is None:
+        process.communicate(b"\n")
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows looks at the processes instead")
+def test_an_update_does_not_replace_a_running_server(tmp_path, monkeypatch, capsys, server_record):
+    from unsloth_cli.commands import studio
+
+    calls = []
+    monkeypatch.setattr(studio, "STUDIO_HOME", tmp_path)
+    monkeypatch.setattr(studio, "_DOCKER_IMAGE_FILE", tmp_path / "no-image")
+    monkeypatch.setattr(studio, "_run_setup_script", lambda **_kwargs: calls.append("setup"))
+    monkeypatch.setattr(studio, "_refresh_desktop_shortcuts", lambda **_kwargs: None)
+    monkeypatch.setattr(studio._studio_stage, "is_staging", lambda: False)
+    monkeypatch.setattr(gate, "consume_runtime_gate_handoff", lambda: False)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+
+    def update():
+        studio.update(local = False, package = "unsloth", verbose = False, verify = False, stage = False)
+
+    process, record = server_record
+    with pytest.raises(studio.typer.Exit) as refused:
+        update()
+    assert refused.value.exit_code == 1 and not calls
+    with pytest.raises(studio.typer.Exit):
+        studio.setup(verbose = False)
+    starting = record.rename(tmp_path / f"studio-starting-{process.pid}.marker")
+    with pytest.raises(studio.typer.Exit):
+        update()
+    starting.rename(record)
+    good = record.read_text()
+    record.write_text("\n".join(good.splitlines()[:3]) + "\n")
+    with monkeypatch.context() as without_psutil:
+        without_psutil.setattr(studio, "process_create_time", lambda _pid: None)
+        with pytest.raises(studio.typer.Exit):
+            update()
+    assert not calls
+    assert "unsloth studio stop" in capsys.readouterr().err
+
+    record.write_text(f"{process.pid}\n1.0\n\n{'linux:old-boot:11' if 'linux:' in good else ''}\n")
+    update()
+    record.write_text(good)
+    process.communicate(b"\n")
+    update()
+    assert calls == ["setup", "setup"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "install.ps1 looks at the processes instead")
+def test_the_installer_finds_a_running_server(tmp_path, server_record):
+    installer = (Path(__file__).resolve().parents[2] / "install.sh").read_text(encoding = "utf-8")
+    start = installer.index("_running_studio_server() {")
+    function = installer[start : installer.index("\n}\n", start) + 3]
+
+    def found():
+        script = f'set -e\nSTUDIO_HOME="$1"\n{function}\n_running_studio_server || echo none\n'
+        command = ["sh", "-c", script, "sh", str(tmp_path)]
+        return subprocess.run(command, capture_output = True, text = True).stdout.strip()
+
+    process, record = server_record
+    assert found() == str(process.pid)
+    good = record.read_text()
+    record.write_text(f"{process.pid}\n1.0\n\n{'linux:old-boot:11' if 'linux:' in good else ''}\n")
+    assert found() == "none"
+    record.write_text("\n".join(good.splitlines()[:3]) + "\n")
+    assert found() == str(process.pid)
+    starting = record.rename(tmp_path / f"studio-starting-{process.pid}.marker")
+    assert found() == str(process.pid)
+    starting.rename(record)
+    record.write_text(good)
+    process.communicate(b"\n")
+    assert found() == "none"

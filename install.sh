@@ -1253,6 +1253,36 @@ _prune_stale_studio_venv_rollbacks() {
     done
 }
 
+_running_studio_server() {
+    for _rs_record in "$STUDIO_HOME"/studio-*.pid "$STUDIO_HOME"/studio-starting-*.marker; do
+        [ -f "$_rs_record" ] || continue
+        _rs_pid=$(sed -n 1p "$_rs_record" 2>/dev/null | tr -d '[:space:]')
+        case "$_rs_pid" in ''|*[!0-9]*) continue ;; esac
+        _rs_identity=$(sed -n 4p "$_rs_record" 2>/dev/null | tr -d '[:space:]')
+        case "$_rs_identity" in
+            linux:*)
+                _rs_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+                _rs_ticks=$(sed 's/.*) //' "/proc/$_rs_pid/stat" 2>/dev/null | awk '{ print $20 }')
+                [ "$_rs_identity" = "linux:$_rs_boot:$_rs_ticks" ] || continue
+                ;;
+            *)
+                # macOS, and releases before the identity line, record the start in seconds.
+                _rs_recorded=$(sed -n 2p "$_rs_record" 2>/dev/null | cut -d. -f1)
+                case "$_rs_recorded" in ''|*[!0-9]*) continue ;; esac
+                _rs_start=$(LC_ALL=C ps -o lstart= -p "$_rs_pid" 2>/dev/null) || continue
+                [ -n "$_rs_start" ] || continue
+                _rs_actual=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$_rs_start" +%s 2>/dev/null) \
+                    || _rs_actual=$(LC_ALL=C date -d "$_rs_start" +%s 2>/dev/null) || continue
+                _rs_apart=$((_rs_actual - _rs_recorded))
+                [ "$_rs_apart" -ge -2 ] && [ "$_rs_apart" -le 2 ] || continue
+                ;;
+        esac
+        printf '%s\n' "$_rs_pid"
+        return 0
+    done
+    return 1
+}
+
 _commit_studio_venv_replacement() {
     # First and alone, because a signal can land between any two statements.
     _STUDIO_INSTALL_COMMITTED=true
@@ -4104,6 +4134,20 @@ _MIGRATED=false
 _PREV_TORCH_VER=""
 _EXISTING_INSTALL=false
 _PREV_PACKAGE_VERSION=""
+
+_waited=0
+while _live_pid=$(_running_studio_server); do
+    if [ "$TAURI_MODE" = true ] && [ "$_waited" -lt 20 ]; then
+        _waited=$((_waited + 1))
+        sleep 1
+        continue
+    fi
+    tauri_log "ERROR" "Unsloth is still running (PID $_live_pid). Stop it, then try again."
+    echo "ERROR: Unsloth is running (PID $_live_pid), so it was not updated." >&2
+    echo "       Finish training and downloads, then stop it: unsloth studio stop" >&2
+    echo "       If it runs as a service, stop the service instead. Then run the installer again." >&2
+    exit 1
+done
 
 if [ -x "$VENV_DIR/bin/python" ] || _dir_has_entries "$VENV_DIR"; then
     # why: matching guard to the .venv branch below: never nuke a user-chosen dir lacking Unsloth sentinels.
