@@ -1559,6 +1559,7 @@ NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"
 
 
 def _noise_counts_our_padding(trainer):
+    """NEFTune divides its noise by the width of a batch. True where the width before padding cannot reach the step."""
     from ..trainer import _dispatches_batches, _is_streaming_dataset
 
     args = trainer.args
@@ -1593,6 +1594,7 @@ def _with_noise_of_rows(training_step):
 
 
 def _keep_noise_of_rows(trainer):
+    """Graph padding must not weaken the NEFTune noise of a training step."""
     owner = next(c for c in type(trainer).__mro__ if "training_step" in vars(c))
     if not getattr(owner.training_step, "_unsloth_keeps_noise", False):
         owner.training_step = _with_noise_of_rows(owner.training_step)
