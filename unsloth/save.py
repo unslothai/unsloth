@@ -6503,7 +6503,6 @@ def _torchao_gather_options(model, arguments):
 
 
 def _shard_bytes(max_shard_size):
-    """Bytes of "5GB", "1.5gb", "1TB", "5GiB", "123" or an integer; None and 0 are the default of 5 GB."""
     if isinstance(max_shard_size, str):
         found = re.fullmatch(
             r"(\d+(?:\.\d+)?)\s*(?:([KMGT])(I?)B)?", max_shard_size.strip(), flags = re.IGNORECASE
@@ -6519,7 +6518,7 @@ def _shard_bytes(max_shard_size):
 
 
 def _quantized_shard_bytes(merge_kwargs):
-    """Read before the merge, so that a typo does not fail after it. The merge streams only if told "5GB"."""
+    """The merge streams only if told "5GB"."""
     size = _shard_bytes(merge_kwargs.get("max_shard_size"))
     merge_kwargs["max_shard_size"] = "5GB" if size == 5 * 10**9 else size
     return size

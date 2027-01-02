@@ -15,7 +15,6 @@ transformers = pytest.importorskip("transformers")
 
 ROOT = Path(__file__).resolve().parents[1] / "unsloth"
 LIMIT = 30_000
-# In a new process, as a user does it, with nothing of Unsloth in it.
 RELOAD = """
 import sys, torch, transformers
 logits = []
@@ -56,7 +55,6 @@ def _tokenizer():
 
 
 def _files(folder):
-    """{file name: bytes of its tensors}. The size limit does not count the header."""
     sizes, names = {}, {}
     for path in Path(folder).glob("*model*"):
         if path.suffix == ".safetensors":
@@ -77,7 +75,6 @@ def _files(folder):
 
 
 def _bytes(tensor):
-    # A TorchAO tensor gives the size it would have without quantization.
     if type(tensor) in (torch.Tensor, torch.nn.Parameter):
         return tensor.nbytes
     return sum(_bytes(getattr(tensor, name)) for name in tensor.__tensor_flatten__()[0])
@@ -163,7 +160,6 @@ def test_the_limit_reaches_the_4bit_merge(tmp_path, monkeypatch, real_save, meth
     real_save.unsloth_generic_save(
         model, None, str(tmp_path / "out"), save_method = method, max_shard_size = "3MB"
     )
-    # A 16-bit merge keeps the files of the base model.
     assert seen == [3 * 10**6 if new_zoo and "4bit" in method else None]
 
 
