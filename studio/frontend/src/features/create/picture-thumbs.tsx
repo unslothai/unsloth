@@ -8,6 +8,7 @@ import {
   memo,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -181,6 +182,8 @@ interface PictureStripProps {
   active: boolean;
   current: string | null;
   examples: readonly WallExample[];
+  /** The pictures that the page has loaded. The strip fetches the library again when one is not in it yet. */
+  made: readonly { id: string }[];
   /** A tile shown first, after the upload tile, such as the run in progress. */
   lead?: ReactNode;
   onFile: (file: File) => void;
@@ -209,6 +212,7 @@ const RestingStrip = memo(function RestingStrip({
   active,
   current,
   examples,
+  made,
   onFile,
   onPick,
   onExample,
@@ -256,6 +260,19 @@ const RestingStrip = memo(function RestingStrip({
   useEffect(() => {
     if (unlisted) void refresh();
   }, [unlisted, refresh]);
+  // The last picture of a batch arrives with the answer of the run, while the stage shows the first one.
+  const items = useLibraryStore((s) => s.items);
+  const missing = useMemo(() => {
+    if (!active || !ready) return "";
+    const listed = new Set(items.map(({ id }) => id));
+    return made
+      .filter(({ id }) => !listed.has(`image:${id}`))
+      .map(({ id }) => id)
+      .join(" ");
+  }, [active, ready, items, made]);
+  useEffect(() => {
+    if (missing) void refresh();
+  }, [missing, refresh]);
   useEffect(() => {
     if (active && current)
       ref.current

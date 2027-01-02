@@ -8782,6 +8782,7 @@ export function ImagesPage({
                 }
                 lead={runTile}
                 examples={IMAGE_EXAMPLES}
+                made={images}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readSource(file, workOn)}
                 onPick={pickStripItem}
