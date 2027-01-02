@@ -566,7 +566,14 @@ def unsupported_pick_refusal(
     allow_network: bool = True,
 ) -> Optional[str]:
     """Reads the header of a file that is not downloaded yet; an unreadable one fails open."""
-    from .diffusion_content import classify_tensors, inspect_checkpoint, unsupported_model_refusal
+    from .diffusion_content import (
+        CHROMA_RADIANCE,
+        FLUX1_FILL,
+        WAN_OF_ANOTHER_SIZE,
+        classify_tensors,
+        inspect_checkpoint,
+        unsupported_model_refusal,
+    )
 
     low = str(filename or "").lower()
     if not repo_id or not low.endswith((".safetensors", ".gguf")):
@@ -579,10 +586,15 @@ def unsupported_pick_refusal(
     elif low.endswith(".gguf"):
         header = _shared_gguf_header(repo_id, filename, normalize_token(hf_token), None)
         tensors = _gguf_header_tensors(header) or []
-        info = classify_tensors({str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors})
+        shapes = {str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors}
+        info = classify_tensors(shapes, gguf = True)
     else:
         tensors, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, True)
         info = classify_tensors({k: list(shape) for k, (_, shape) in tensors.items()}, metadata)
+    if info.what == WAN_OF_ANOTHER_SIZE:
+        return None  # a size not seen before is no other model: the load decides
+    if low.endswith(".gguf") and info.what in (CHROMA_RADIANCE, FLUX1_FILL):
+        return None  # stable-diffusion.cpp runs these
     return unsupported_model_refusal(info, os.path.basename(str(filename)))
 
 

@@ -696,13 +696,15 @@ def test_a_whole_model_with_low_rank_parts_is_not_called_a_lora():
     assert classify_tensors(low_rank, {"ss_network_dim": "32"}).role == ROLE_LORA
 
 
-_TWIN_FLOW = [
-    "noise_refiner.0.x",
-    "context_refiner.0.x",
-    "layers.0.x",
-    "x_pad_token",
-    "t_embedder_2.x",
+_Z_IMAGE = ["noise_refiner.0.x", "context_refiner.0.x", "layers.0.x", "x_pad_token"]
+_TWIN_FLOW = [*_Z_IMAGE, "t_embedder_2.x"]
+_RADIANCE = [
+    "distilled_guidance_layer.x",
+    "double_blocks.0.x",
+    "single_blocks.0.x",
+    "nerf_blocks.0.x",
 ]
+_REFUSED = [*_FLUX1, "img_in.proj.weight"]
 
 
 def _hub_safetensors(monkeypatch, keys) -> None:
@@ -756,10 +758,29 @@ def test_an_unsupported_model_is_refused_before_its_download(tmp_path, monkeypat
             return str(exc)
         return None
 
-    assert "TwinFlow Z-Image" in refusal("twin", _TWIN_FLOW)
-    assert refusal("z-image", _TWIN_FLOW[:-1]) is None
+    assert "HunyuanVideo 1.0" in refusal("hunyuan", _REFUSED)
+    assert refusal("z-image", _Z_IMAGE) is None
     assert refusal("odd", ["some.weight"]) is None
-    assert refusal("offline", _TWIN_FLOW, allow_network = False) is None
+    assert refusal("offline", _REFUSED, allow_network = False) is None
+    # stable-diffusion.cpp draws with a GGUF of these two
+    for keys in (_TWIN_FLOW, _RADIANCE):
+        assert (refusal("native", keys) is None) is (suffix == ".gguf")
+
+
+def test_a_local_twinflow_gguf_is_still_a_z_image_model(tmp_path, monkeypatch):
+    from core.inference.diffusion_content import inspect_checkpoint, refusal_for
+
+    _hub_gguf(monkeypatch, _TWIN_FLOW, tmp_path)
+    assert inspect_checkpoint(str(tmp_path / "x.gguf")).family == "z-image"
+    assert refusal_for(str(tmp_path / "x.gguf"), "image") is None
+
+
+def test_a_wan_model_of_another_size_is_left_to_the_load(monkeypatch):
+    from core.inference import diffusion_compat
+
+    monkeypatch.setattr(diffusion_compat, "_local_gguf_path", lambda *a: None)
+    _hub_safetensors(monkeypatch, ["patch_embedding.weight", "blocks.0.x", "head.head.weight"])
+    assert diffusion_compat.unsupported_pick_refusal("o/r", "wan.safetensors") is None
 
 
 def test_an_unsupported_model_already_in_the_hub_cache_is_refused(tmp_path, monkeypatch):

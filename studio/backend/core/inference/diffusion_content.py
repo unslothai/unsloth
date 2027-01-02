@@ -64,6 +64,9 @@ class CheckpointInfo:
     hint: str = ""
 
 
+CHROMA_RADIANCE = "a Chroma1-Radiance (pixel-space) diffusion transformer (not supported)"
+FLUX1_FILL = "a FLUX.1 Fill/Depth/Canny-style diffusion transformer (not supported)"
+WAN_OF_ANOTHER_SIZE = "a Wan diffusion transformer of an unsupported size"
 TELA_FILE = "a model file made for the program tela, in a format of its own"
 TELA_HINT = "Pick an INT8, FP8, W4A8 or W4A4 ConvRot file of this model instead."
 
@@ -214,7 +217,7 @@ def _dit(family: Optional[str], what: str, layout: str) -> CheckpointInfo:
     return CheckpointInfo(ROLE_DIT, family, family_page(family), what, layout)
 
 
-def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
+def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[CheckpointInfo]:
     """Most specific signature first."""
     keys = s.keys()
     tops = _tops(keys)
@@ -240,11 +243,7 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     ):
         layout = "diffusers" if "transformer_blocks" in tops else "comfy"
         if any(t.startswith("nerf") for t in tops):
-            return _dit(
-                None,
-                "a Chroma1-Radiance (pixel-space) diffusion transformer (not supported)",
-                layout,
-            )
+            return _dit(None, CHROMA_RADIANCE, layout)
         return _dit("chroma", "a Chroma diffusion transformer", layout)
 
     if "double_blocks" in tops and "single_blocks" in tops and "vector_in" in tops:
@@ -255,11 +254,7 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
             )
         in_ch = _dim(s, "img_in.weight", 1)
         if in_ch not in (None, 64):
-            return _dit(
-                None,
-                "a FLUX.1 Fill/Depth/Canny-style diffusion transformer (not supported)",
-                "comfy",
-            )
+            return _dit(None, FLUX1_FILL, "comfy")
         info = _dit("flux.1", "a FLUX.1 diffusion transformer", "comfy")
         # schnell is the only FLUX.1 without guidance_in
         return CheckpointInfo(
@@ -290,7 +285,8 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
 
     if "noise_refiner" in tops and "context_refiner" in tops and "layers" in tops:
         if "cap_pad_token" in tops or "all_x_embedder" in tops or "x_pad_token" in tops:
-            if "t_embedder_2" in tops:
+            # stable-diffusion.cpp draws with a TwinFlow GGUF as with any Z-Image one.
+            if "t_embedder_2" in tops and not gguf:
                 return _dit(
                     None, "a TwinFlow Z-Image diffusion transformer (not supported)", "diffusers"
                 )
@@ -399,7 +395,7 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
                 "a Wan image-to-video diffusion transformer (not supported yet: image-to-video is coming)",
                 layout,
             )
-        return _dit(None, "a Wan diffusion transformer of an unsupported size", layout)
+        return _dit(None, WAN_OF_ANOTHER_SIZE, layout)
 
     if (
         "transformer_blocks" in tops
@@ -441,11 +437,7 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
             )
         in_ch = _dim(s, "x_embedder.weight", 1)
         if in_ch not in (None, 64):
-            return _dit(
-                None,
-                "a FLUX.1 Fill/Depth/Canny-style diffusion transformer (not supported)",
-                "diffusers",
-            )
+            return _dit(None, FLUX1_FILL, "diffusers")
         info = _dit("flux.1", "a FLUX.1 diffusion transformer", "diffusers")
         guided = _any(keys, r"^time_text_embed\.guidance_embedder\.")
         return CheckpointInfo(
@@ -553,7 +545,11 @@ def _whole_model_with_low_rank_parts(meta: Optional[dict]) -> bool:
     return "svdquant" in str((meta or {}).get("quantization_config") or "").lower()
 
 
-def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) -> CheckpointInfo:
+def classify_tensors(
+    shapes: dict[str, list[int]],
+    meta: Optional[dict] = None,
+    gguf: bool = False,
+) -> CheckpointInfo:
     if not shapes:
         return CheckpointInfo(ROLE_UNKNOWN, what = "an empty or unreadable checkpoint")
     if _is_tela_file(meta):
@@ -592,7 +588,7 @@ def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) 
         sub = _strip(shapes, prefix)
         if not sub:
             continue
-        info = _match_dit(sub)
+        info = _match_dit(sub, gguf)
         if info is not None:
             layout = "gguf" if arch else ("checkpoint" if bundled else info.layout)
             return CheckpointInfo(
@@ -660,7 +656,7 @@ def inspect_checkpoint(path: str) -> CheckpointInfo:
         except (OSError, ValueError, TypeError, struct.error, MemoryError, RecursionError):
             parsed = None
         info = (
-            classify_tensors(*parsed)
+            classify_tensors(*parsed, gguf = reader is _read_gguf_header)
             if parsed
             else CheckpointInfo(ROLE_UNKNOWN, what = "an unreadable checkpoint header")
         )
