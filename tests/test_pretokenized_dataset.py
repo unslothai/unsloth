@@ -171,6 +171,53 @@ def test_cache_is_reused_and_invalidated_on_change(tmp_path):
     assert changed["input_ids"][:] == [[7, 8, 9]]
 
 
+@pytest.mark.parametrize("replace_tokens", [True, False], ids = ["tokens", "offsets"])
+def test_cache_invalidated_on_atomic_replacement(tmp_path, replace_tokens):
+    tokens_path, offsets_path = _write(tmp_path, [[1, 2], [3, 4]], "uint16")
+    assert _load(tmp_path, tokens_path, offsets_path)["input_ids"][:] == [[1, 2], [3, 4]]
+
+    path = tokens_path if replace_tokens else offsets_path
+    old = path.stat()
+    replacement = path.with_suffix(".tmp.npy")
+    if replace_tokens:
+        np.array([5, 6, 7, 8], dtype = np.uint16).tofile(replacement)
+        expected = [[5, 6], [7, 8]]
+    else:
+        np.save(replacement, np.array([0, 1, 4], dtype = np.int64))
+        expected = [[1], [2, 3, 4]]
+    os.utime(replacement, ns = (old.st_atime_ns, old.st_mtime_ns))
+    os.replace(replacement, path)
+    new = path.stat()
+    assert new.st_size == old.st_size
+    assert new.st_mtime_ns == old.st_mtime_ns
+    assert new.st_ino != old.st_ino
+
+    cold = _load(tmp_path, tokens_path, offsets_path, cache_dir = tmp_path / "cold")
+    assert cold["input_ids"][:] == expected
+    assert _load(tmp_path, tokens_path, offsets_path)["input_ids"][:] == expected
+
+
+@pytest.mark.parametrize("stage", ["_load_offsets", "_write_arrow"])
+def test_cache_rejects_source_changes_during_load(tmp_path, monkeypatch, stage):
+    tokens_path, offsets_path = _write(tmp_path, [[1, 2], [3, 4]], "uint16")
+    cache = tmp_path / "cache"
+    if stage == "_load_offsets":
+        _load(tmp_path, tokens_path, offsets_path)
+    existing = sorted(cache.rglob("*.arrow*"))
+    original = getattr(pretok, stage)
+    replacement = tmp_path / "replacement.bin"
+    np.array([5, 6, 7, 8], dtype = np.uint16).tofile(replacement)
+
+    def replace_during_load(*args, **kwargs):
+        os.replace(replacement, tokens_path)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pretok._module, stage, replace_during_load)
+    with pytest.raises(RuntimeError, match = "pretokenized files changed"):
+        _load(tmp_path, tokens_path, offsets_path)
+    assert sorted(cache.rglob("*.arrow*")) == existing
+
+
 def test_concurrent_conversion_keeps_the_finished_file(tmp_path, monkeypatch):
     # Windows: replacing a file another process has mapped raises PermissionError.
     import shutil

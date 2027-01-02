@@ -84,11 +84,16 @@ def _resolve_dtype(tokens_path, file_size, offsets, dtype):
     return dtype
 
 
-def _cache_key(tokens_path, offsets_path, dtype, skip_empty_documents):
+def _file_identity(path):
+    path = os.path.realpath(path)
+    stat = os.stat(path)
+    return (path, stat.st_size, stat.st_mtime_ns, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
+
+
+def _cache_key(tokens_identity, offsets_identity, dtype, skip_empty_documents):
     parts = {"version": _FORMAT_VERSION, "dtype": dtype, "skip_empty": bool(skip_empty_documents)}
-    for name, path in (("tokens", tokens_path), ("offsets", offsets_path)):
-        stat = os.stat(path)
-        parts[name] = [os.path.realpath(path), stat.st_size, stat.st_mtime_ns]
+    parts["tokens"] = tokens_identity
+    parts["offsets"] = offsets_identity
     return hashlib.sha256(json.dumps(parts, sort_keys = True).encode()).hexdigest()[:32]
 
 
@@ -199,6 +204,17 @@ def load_pretokenized_dataset(
         if not os.path.isfile(path):
             raise FileNotFoundError(f"Unsloth: pretokenized file `{path}` does not exist.")
 
+    tokens_identity = _file_identity(tokens_path)
+    offsets_identity = _file_identity(offsets_path)
+
+    def check_identity():
+        if tokens_identity != _file_identity(tokens_path) or offsets_identity != _file_identity(
+            offsets_path
+        ):
+            raise RuntimeError(
+                "Unsloth: pretokenized files changed while loading; retry with stable files."
+            )
+
     offsets = _load_offsets(offsets_path)
     dtype = _resolve_dtype(
         tokens_path, os.path.getsize(tokens_path), offsets, _normalize_dtype(dtype)
@@ -207,7 +223,8 @@ def load_pretokenized_dataset(
     cache_dir = os.path.abspath(
         os.fspath(cache_dir) if cache_dir is not None else _default_cache_dir()
     )
-    key = _cache_key(tokens_path, offsets_path, dtype, skip_empty_documents)
+    check_identity()
+    key = _cache_key(tokens_identity, offsets_identity, dtype, skip_empty_documents)
     out_dir = os.path.join(cache_dir, key)
     out_path = os.path.join(out_dir, "input_ids.arrow")
     if not os.path.isfile(out_path):
@@ -217,6 +234,7 @@ def load_pretokenized_dataset(
         os.close(fd)
         try:
             _write_arrow(tokens_path, offsets, dtype, tmp_path, skip_empty_documents, chunk_tokens)
+            check_identity()
             try:
                 os.replace(tmp_path, out_path)
             except PermissionError:
