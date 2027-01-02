@@ -2172,13 +2172,14 @@ def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     vae = getattr(pipe, "vae", None)
     if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
+    raw = os.environ.get(COMPILE_VAE_ENV, "").strip().lower()
     if _denoiser_unet(pipe) is not None:
-        # gfx1151 decodes faster eagerly, and block sizes picked by timing let a fresh compile change the image.
-        return compile_config._rocm_gfx_arch() != "gfx1151"
+        # A Radeon decodes SDXL in under 1 s uncompiled; the compile adds 21 to 28 s to one image and saves at most
+        # 0.05 s on later ones (gfx1151, gfx1200). On gfx1151 a fresh compile can also change the image.
+        return compile_config._rocm_gfx_arch() is None or raw in _VAE_TRUE_TOKENS
     # H3's fused decoder never calls the blocks, so compiling them would be reported but never run.
     if getattr(getattr(pipe, "vae", None), "_unsloth_decode_blocks_bypassed", False):
         return False
-    raw = os.environ.get(COMPILE_VAE_ENV, "").strip().lower()
     if raw in _VAE_FALSE_TOKENS:
         return False
     if raw in _VAE_TRUE_TOKENS:
