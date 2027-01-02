@@ -44,6 +44,11 @@ def _header(names):
     return {n: {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]} for n in names}
 
 
+@pytest.fixture(autouse = True)
+def _no_hub_to_ask_for_the_encoder(monkeypatch):
+    monkeypatch.setattr(V.hub_reachability, "stop_if_silent", lambda: None)
+
+
 @pytest.fixture
 def card(monkeypatch):
     torch = pytest.importorskip("torch")
