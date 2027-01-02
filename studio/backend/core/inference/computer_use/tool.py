@@ -175,8 +175,13 @@ def _near(point: tuple, other: Optional[tuple]) -> bool:
 
 
 def _same_window(front: FrontWindow, other: FrontWindow) -> bool:
-    if front.handle and other.handle:
-        return front.handle == other.handle
+    if front.handle or other.handle:
+        same_app = (
+            front.app_id == other.app_id
+            if (front.app_id or other.app_id)
+            else front.app == other.app
+        )
+        return front.handle == other.handle and front.pid == other.pid and same_app
     return (front.app, front.app_id, front.pid) == (other.app, other.app_id, other.pid)
 
 
@@ -224,7 +229,6 @@ class _Run:
         # Counted before the call was authorised, so a switch-off while it waited ends it too.
         self.halts = halts
         self.notes: list[str] = []
-        # The window the user was asked about, until something has been done.
         self.asked = asked
         self._look_at_pointer()
 
@@ -301,10 +305,14 @@ class _Run:
     def _return_to_asked(self) -> None:
         """Clicking Allow put Unsloth in front: the window the question was about comes back."""
         asked = self.asked
-        if asked is None or _same_window(self.backend.front_window(), asked):
+        if asked is None or self._stopped() or policy.blocked_window(asked):
+            return
+        front = self.backend.front_window()
+        if _same_window(front, asked) or policy.is_security_prompt(front):
             return
         try:
-            self._post(self.backend.bring_forward, asked)
+            if self._post(self.backend.bring_forward, asked) is False:
+                return
         except BackendError:
             return
         end = time.monotonic() + _RETURN_MAX_S
@@ -331,9 +339,8 @@ class _Run:
                 "Unsloth's own window is in front, so the keys would go into this chat. Click "
                 "the window you mean first, or use open_app."
             )
-        if self.asked and not self.done and action["op"] in ("type", "key"):
-            # The user said yes to the other window.
-            if (front.app, front.app_id) != (self.asked.app, self.asked.app_id):
+        if self.asked and action["op"] in ("type", "key"):
+            if not _same_window(front, self.asked):
                 raise _Halt(
                     "another window came to the front while the user was asked. Look again first."
                 )
@@ -636,6 +643,8 @@ class _Run:
                 break
             done.append(describe(action))
             self.done += 1
+            if action["op"] in ("click", "drag", "open_app"):
+                self.asked = None
             if action["op"] in INPUT_OPS or action["op"] in ("open_app", "wait"):
                 acted = True
             if action["op"] in INPUT_OPS or action["op"] in ("open_app", "wait", "screenshot"):

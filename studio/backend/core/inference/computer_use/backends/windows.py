@@ -511,8 +511,7 @@ class WindowsBackend(Backend):
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         owner = pid.value
-        path, _model = self._program(owner)
-        model = ""
+        path, model = self._program(owner)
         if ntpath.basename(path).lower() == _FRAME_HOST:
             # Unnamed if it can't be told: the host's name would stand for every Store app.
             owner = self._framed_process(hwnd, owner) or owner
@@ -678,16 +677,19 @@ class WindowsBackend(Backend):
         root = self._user32.GetAncestor(hwnd, _GA_ROOT) if hwnd else None
         return self._window(root) if root else None
 
-    def bring_forward(self, window: FrontWindow) -> None:
+    def bring_forward(self, window: FrontWindow) -> bool:
         hwnd = window.handle
-        # Windows hands a closed window's number out again.
-        if not hwnd or self._window(hwnd).pid != window.pid:
-            return
+        if not hwnd or window.pid <= 0 or not self._user32.IsWindowVisible(hwnd):
+            return False
+        current = self._window(hwnd)
+        if current.pid != window.pid or (window.app_id and current.app_id != window.app_id):
+            return False
         if self._user32.IsIconic(hwnd):
             self._user32.ShowWindowAsync(hwnd, _SW_RESTORE)
         # Only the process behind the latest input may do this, so an empty mouse move goes first.
         self._send(self._mouse_input(0))
         self._user32.SetForegroundWindow(hwnd)
+        return True
 
     def _cloaked(self, hwnd: Any) -> bool:
         """A suspended Store app or one on another virtual desktop is "visible" but not shown."""

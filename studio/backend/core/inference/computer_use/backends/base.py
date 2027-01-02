@@ -130,8 +130,9 @@ class Backend:
         """(identity, bounds), topmost first; None if they can't be listed."""
         return None
 
-    def bring_forward(self, window: FrontWindow) -> None:
-        """Ask for this window to be in front again; the caller looks whether it is."""
+    def bring_forward(self, window: FrontWindow) -> bool:
+        """Ask for this window to be in front again; False if it cannot be raised."""
+        return False
 
     def resolve_app(self, name: str) -> str:
         return name

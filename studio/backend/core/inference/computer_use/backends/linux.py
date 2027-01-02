@@ -844,12 +844,20 @@ class LinuxBackend(Backend):
             handle = window,
         )
 
-    def bring_forward(self, window: FrontWindow) -> None:
+    def bring_forward(self, window: FrontWindow) -> bool:
         """As a taskbar asks the window manager for it; without one nothing covers the window."""
-        if self._problem or not window.handle:
-            return
+        if self._problem or not window.handle or (not window.pid and not window.app_id):
+            return False
         with self._lock:
             x11, display = self._x11, self._display
+            attributes = _WindowAttributes()
+            if not x11.XGetWindowAttributes(display, window.handle, ctypes.byref(attributes)):
+                return False
+            current = self._describe(window.handle)
+            if (window.pid and current.pid != window.pid) or (
+                window.app_id and current.app_id != window.app_id
+            ):
+                return False
             event = _ClientMessage(
                 type = _CLIENT_MESSAGE,
                 display = display,
@@ -861,6 +869,7 @@ class LinuxBackend(Backend):
             root = x11.XDefaultRootWindow(display)
             x11.XSendEvent(display, root, 0, _TO_WINDOW_MANAGER, ctypes.byref(event))
             x11.XSync(display, 0)
+            return True
 
     def _entries(self) -> list[tuple[str, str, str, str, str]]:
         now = time.monotonic()

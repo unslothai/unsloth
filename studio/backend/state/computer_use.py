@@ -80,6 +80,7 @@ def is_granted(key: Key) -> bool:
         if time.monotonic() - found.used > GRANT_IDLE_S:
             found.granted = False
             found.apps.clear()
+            found.asked = None
             return False
         return True
 
@@ -103,6 +104,7 @@ def revoke(key: Key) -> None:
             found.granted = False
             found.apps.clear()
             found.frame = None
+            found.asked = None
 
 
 def stop(key: Key) -> None:
@@ -162,6 +164,7 @@ def revoke_account(account_id: str) -> int:
             if account != (account_id or ""):
                 continue
             found.stopped = found.stopped or "switch"
+            found.asked = None
             if found.granted:
                 found.granted = False
                 found.apps.clear()

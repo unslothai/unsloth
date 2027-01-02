@@ -172,6 +172,25 @@ def test_x11_finds_the_window_under_a_point_in_front_or_behind(xvfb):
             (200, 0, 400, 300),
             (0, 0, 400, 300),
         ]
+        assert backend.bring_forward(behind) is True
+        assert (
+            backend.bring_forward(
+                FrontWindow(app = "Notes", app_id = "notes", pid = behind.pid, handle = behind.handle)
+            )
+            is False
+        )
+        assert (
+            backend.bring_forward(
+                FrontWindow(app = "Mail", app_id = "mail", pid = 999999, handle = behind.handle)
+            )
+            is False
+        )
+        assert (
+            backend.bring_forward(
+                FrontWindow(app = "Mail", app_id = "mail", pid = behind.pid, handle = 0xFFFFFF)
+            )
+            is False
+        )
     finally:
         x11.XCloseDisplay(display)
 

@@ -1149,6 +1149,89 @@ def test_a_question_asked_over_unsloth_brings_no_window_back(desktop):
     assert done(desktop) == []
 
 
+def test_after_allow_chained_wait_still_blocks_typing_into_another_window(desktop, monkeypatch):
+    look()
+    chain = {"action": "wait", "seconds": 0.01, "then": [{"action": "type", "text": "secret"}]}
+    asked_about(desktop, chain)
+    desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "To: Bob", pid = 11)
+    monkeypatch.setattr(desktop, "bring_forward", lambda window: False)
+    refused = run(chain, approved = True)
+    assert refused.startswith("Error:") and "another window came to the front" in refused
+    assert done(desktop) == []
+    assert "mail" not in state.session(state.session_key(SESSION)).apps
+
+
+def test_after_allow_blocks_typing_into_another_window_of_the_same_app(desktop, monkeypatch):
+    look()
+    first = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Scratch", pid = 7, handle = 101, bounds = virtual.WINDOW
+    )
+    second = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Passwords", pid = 7, handle = 102, bounds = virtual.WINDOW
+    )
+    recycled = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Other", pid = 8, handle = 101, bounds = virtual.WINDOW
+    )
+    typing = {"action": "type", "text": "secret"}
+    monkeypatch.setattr(desktop, "bring_forward", lambda window: False)
+    for wrong in (second, recycled, FrontWindow(app = "Notes", app_id = "notes.exe", pid = 7)):
+        asked_about(desktop, typing, window = first)
+        desktop.front = wrong
+        refused = run(typing, approved = True)
+        assert refused.startswith("Error:") and "another window came to the front" in refused
+        assert done(desktop) == []
+
+
+def test_after_allow_key_chain_stops_if_focus_moves_to_another_window(desktop, monkeypatch):
+    look()
+    chain = {"action": "key", "keys": "alt+tab", "then": [{"action": "type", "text": "secret"}]}
+    asked_about(desktop, chain)
+    original_key = desktop.key
+
+    def switch_on_key(mods, key):
+        original_key(mods, key)
+        desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "Inbox", pid = 11)
+
+    monkeypatch.setattr(desktop, "key", switch_on_key)
+    refused = run(chain, approved = True)
+    assert refused.startswith("Error:") and "another window came to the front" in refused
+    assert ("type", "secret") not in done(desktop)
+    assert "mail" not in state.session(state.session_key(SESSION)).apps
+
+
+def test_after_allow_click_then_type_still_works_and_security_prompt_is_never_covered(
+    desktop, monkeypatch
+):
+    desktop.front = CALCULATOR
+    look()
+    chain = {"action": "click", **at(*FIELD), "then": [{"action": "type", "text": "42"}]}
+    asked_about(desktop, chain)
+    assert run(chain, approved = True).startswith("Done:")
+    assert desktop.text == "42"
+
+    asked_about(desktop, {"action": "type", "text": "secret"})
+    desktop.front = FrontWindow(app = "SecurityAgent", app_id = "com.apple.SecurityAgent", pid = 99)
+    refused = run({"action": "type", "text": "secret"}, approved = True)
+    assert "security prompt" in refused
+    assert done(desktop) == []
+
+
+def test_failed_call_asks_and_revoke_clear_saved_asked_window(desktop, monkeypatch):
+    asked_about(desktop, {"action": "type", "text": "x"})
+    key = state.session_key(SESSION)
+    assert state.session(key).asked == CALCULATOR
+    state.revoke(key)
+    assert state.session(key).asked is None
+
+    asked_about(desktop, {"action": "type", "text": "x"})
+    assert state.session(key).asked == CALCULATOR
+    monkeypatch.setattr(
+        desktop, "front_window", lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    assert policy.call_asks({"action": "type", "text": "x"}, SESSION) == {"risks": [], "apps": []}
+    assert state.session(key).asked is None
+
+
 @pytest.mark.parametrize("title", ["Unsloth Docs - Chrome", "My Unslothed Notes"])
 def test_other_windows_are_not_mistaken_for_unsloth(title):
     assert not policy.is_own_window(FrontWindow(app = "Chrome", title = title))
