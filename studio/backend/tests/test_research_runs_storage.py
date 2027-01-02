@@ -2281,6 +2281,35 @@ def test_auto_scrape_retrieves_page_chunks_into_synthesis_evidence(research_home
     assert "BETA_PAGE_BODY" in synthesis_prompts[0]
 
 
+def test_auto_scrape_uses_snippets_while_embedder_download_is_pending(research_home, monkeypatch):
+    from core.rag import embeddings, web_rank
+
+    _create(budgets = _SCRAPE_BUDGETS)
+    backend_calls = []
+
+    def pending_backend(model_name):
+        backend_calls.append(model_name)
+        raise embeddings.EmbeddingModelDownloadRequiredError(
+            embeddings.download_required_message(model_name)
+        )
+
+    def fake_tool(name, arguments, *args, **kwargs):
+        return "SCRAPED_PAGE_BODY" if arguments.get("url") else _two_source_search()
+
+    monkeypatch.setattr(web_rank.rag_db, "RAG_AVAILABLE", True)
+    monkeypatch.setattr(embeddings, "_get_backend", pending_backend)
+    completed, synthesis_prompts = _run_search_then_finish(
+        monkeypatch, fake_tool, retrieve = web_rank.retrieve_web_chunks
+    )
+
+    assert backend_calls
+    assert completed["status"] == "completed"
+    assert synthesis_prompts
+    assert "alpha snippet." in synthesis_prompts[0]
+    assert "beta snippet." in synthesis_prompts[0]
+    assert "SCRAPED_PAGE_BODY" not in synthesis_prompts[0]
+
+
 def test_synthesis_audit_precedes_the_report(research_home, monkeypatch):
     _create(budgets = _SCRAPE_BUDGETS)
 
