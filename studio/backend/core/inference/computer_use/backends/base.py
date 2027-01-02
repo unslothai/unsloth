@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 _OWN_INPUT_SLACK_S = 0.5
@@ -38,6 +38,7 @@ class FrontWindow:
     title: str = ""
     pid: int = 0
     bounds: Optional[tuple[float, float, float, float]] = None
+    handle: int = field(default = 0, compare = False)
 
     def contains(self, x: float, y: float) -> bool:
         if self.bounds is None:
@@ -127,6 +128,9 @@ class Backend:
     def window_stack(self) -> Optional[list[tuple[Any, tuple[float, float, float, float]]]]:
         """(identity, bounds), topmost first; None if they can't be listed."""
         return None
+
+    def bring_forward(self, window: FrontWindow) -> bool:
+        return False
 
     def resolve_app(self, name: str) -> str:
         return name

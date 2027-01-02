@@ -43,6 +43,10 @@ _WS_EX_TRANSPARENT = 0x00000020
 _WS_EX_LAYERED = 0x00080000
 _CLICK_THROUGH = _WS_EX_LAYERED | _WS_EX_TRANSPARENT
 _DWMWA_CLOAKED = 14
+_SW_RESTORE = 9
+# Store apps show inside a window of this program; the app itself is a child window of it.
+_FRAME_HOST = "applicationframehost.exe"
+_FRAMED_CLASS = "Windows.UI.Core.CoreWindow"
 _PLACE_SLACK = 1.5
 _RESOLVE_TTL_S = 60.0
 _START_INDEX_TTL_S = 600.0
@@ -178,6 +182,10 @@ class WindowsBackend(Backend):
         )
         self._window_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         user32.EnumWindows.argtypes = [self._window_proc, wintypes.LPARAM]
+        user32.EnumChildWindows.argtypes = [wintypes.HWND, self._window_proc, wintypes.LPARAM]
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
         user32.IsIconic.argtypes = [wintypes.HWND]
         user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -208,6 +216,9 @@ class WindowsBackend(Backend):
             wintypes.LPWSTR,
             ctypes.POINTER(wintypes.DWORD),
         ]
+        kernel32.GetApplicationUserModelId.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR,
+        ]  # fmt: skip
         kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
         self._advapi32 = advapi32 = ctypes.WinDLL("advapi32", use_last_error = True)
         advapi32.OpenProcessToken.argtypes = [
@@ -499,22 +510,20 @@ class WindowsBackend(Backend):
             has_rect = bool(user32.GetWindowRect(hwnd, ctypes.byref(rect)))
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        exe = shown = ""
-        handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if handle:
-            try:
-                path = ctypes.create_unicode_buffer(1024)
-                size = wintypes.DWORD(len(path))
-                if self._kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
-                    exe = os.path.basename(path.value)
-                    shown = self._app_name(path.value)
-            finally:
-                self._kernel32.CloseHandle(handle)
+        owner = pid.value
+        path, model = self._program(owner)
+        if ntpath.basename(path).lower() == _FRAME_HOST:
+            # Unnamed if it can't be told: the host's name would stand for every Store app.
+            owner = self._framed_process(hwnd, owner) or owner
+            path, model = self._program(owner) if owner != pid.value else ("", "")
+        exe = ntpath.basename(path)
+        shown = self._app_name(path, model) if path else ""
         return FrontWindow(
             app = shown or (exe.rsplit(".", 1)[0] if exe else ""),
             app_id = exe.lower(),
             title = title.value,
-            pid = pid.value,
+            pid = owner,
+            handle = int(hwnd or 0),
             bounds = (
                 (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
                 if has_rect
@@ -522,8 +531,38 @@ class WindowsBackend(Backend):
             ),
         )
 
+    def _program(self, pid: int) -> tuple[str, str]:
+        handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return "", ""
+        try:
+            path, model = (ctypes.create_unicode_buffer(1024) for _ in range(2))
+            size, length = wintypes.DWORD(len(path)), wintypes.UINT(len(model))
+            if not self._kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                return "", ""
+            packaged = not self._kernel32.GetApplicationUserModelId(
+                handle, ctypes.byref(length), model
+            )
+            return path.value, model.value if packaged else ""
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+    def _framed_process(self, hwnd: Any, host: int) -> int:
+        user32, found = self._user32, []
+        name = ctypes.create_unicode_buffer(64)
+
+        def visit(child, _data):
+            pid = wintypes.DWORD(0)
+            user32.GetClassNameW(child, name, len(name))
+            user32.GetWindowThreadProcessId(child, ctypes.byref(pid))
+            if name.value == _FRAMED_CLASS and pid.value not in (0, host):
+                found.append(pid.value)
+            return not found
+
+        user32.EnumChildWindows(hwnd, self._window_proc(visit), 0)
+        return found[0] if found else 0
+
     def _start_names(self, wait: bool = True) -> dict[str, str]:
-        """Start menu names by executable, read in background; the last list serves meanwhile, `wait` awaits the first."""
         with self._start_lock:
             cached = self._start_index
             if cached is not None and time.monotonic() - cached[0] < _START_INDEX_TTL_S:
@@ -554,17 +593,26 @@ class WindowsBackend(Backend):
             name, _tab, app_id = line.partition("\t")
             exe = app_id.strip().replace("/", "\\").rsplit("\\", 1)[-1].lower()
             name = name.strip()
-            if name and exe.endswith(".exe") and len(name) < len(names.get(exe, name + " ")):
+            if (
+                name
+                and (exe.endswith(".exe") or "!" in exe)
+                and len(name) < len(names.get(exe, name + " "))
+            ):
                 names[exe] = name
         if not names and self._start_index is not None:
             names = self._start_index[1]
         self._start_index = (time.monotonic(), names)
 
-    def _app_name(self, path: str) -> str:
+    def _app_name(
+        self,
+        path: str,
+        model: str = "",
+    ) -> str:
         """The Start menu's name, as open_app uses, so blocking or allowing one name covers both."""
         # A listed app may be known by its Start menu name alone, so a list waits for the names.
         names = self._start_names(wait = self._start_index is None and self._apps_listed())
-        return names.get(ntpath.basename(path).lower()) or self._description(path)
+        known = names.get(model.lower()) if model else None
+        return known or names.get(ntpath.basename(path).lower()) or self._description(path)
 
     @staticmethod
     def _apps_listed() -> bool:
@@ -625,6 +673,20 @@ class WindowsBackend(Backend):
             hwnd = self._user32.WindowFromPoint(wintypes.POINT(int(round(x)), int(round(y))))
         root = self._user32.GetAncestor(hwnd, _GA_ROOT) if hwnd else None
         return self._window(root) if root else None
+
+    def bring_forward(self, window: FrontWindow) -> bool:
+        hwnd = window.handle
+        if not hwnd or window.pid <= 0 or not self._user32.IsWindowVisible(hwnd):
+            return False
+        current = self._window(hwnd)
+        if current.pid != window.pid or (window.app_id and current.app_id != window.app_id):
+            return False
+        if self._user32.IsIconic(hwnd):
+            self._user32.ShowWindowAsync(hwnd, _SW_RESTORE)
+        # Only the process behind the latest input may do this, so an empty mouse input goes first.
+        self._send(self._mouse_input(0))
+        self._user32.SetForegroundWindow(hwnd)
+        return True
 
     def _cloaked(self, hwnd: Any) -> bool:
         """A suspended Store app or one on another virtual desktop is "visible" but not shown."""

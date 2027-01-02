@@ -3,6 +3,7 @@
 
 """Computer use below the tool: keyboard layouts, monitors, pointer placement and window lookups."""
 
+import dataclasses
 import ctypes
 import functools
 import os
@@ -503,6 +504,114 @@ def test_windows_names_a_window_without_waiting_for_the_start_menu(start_menu):
     assert len(start_menu.runs) == 1
 
 
+CALCULATOR_ID = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+SYSTEM_APPS = r"C:\Windows\SystemApps"
+
+
+def _framed(backend, app_pid):
+    programs = {
+        4: (r"C:\Windows\System32\ApplicationFrameHost.exe", ""),
+        7: (SYSTEM_APPS + r"\CalculatorApp.exe", CALCULATOR_ID),
+        8: (SYSTEM_APPS + r"\SystemSettings.exe", "windows.immersivecontrolpanel_cw5n1h2txyewy!x"),
+    }
+
+    def owner(_hwnd, pid):
+        pid._obj.value = 4
+
+    backend._user32 = types.SimpleNamespace(
+        GetWindowTextW = lambda *_args: 0,
+        GetWindowRect = lambda *_args: 1,
+        GetWindowThreadProcessId = owner,
+    )
+    backend._program = programs.__getitem__
+    backend._framed_process = lambda _hwnd, _host: app_pid
+    return backend._window(77)
+
+
+def test_windows_names_a_store_app_and_not_the_frame_around_it(start_menu):
+    backend = start_menu.backend
+    backend._start_index = (time.monotonic(), {CALCULATOR_ID.lower(): "Calculator"})
+    shown = _framed(backend, 7)
+    assert (shown.app, shown.app_id, shown.pid) == ("Calculator", "calculatorapp.exe", 7)
+    assert shown.handle == 77
+    start_menu.lists["blocked_apps"] = ["Calculator"]
+    assert policy.blocked_window(shown) == "Calculator"
+    assert policy.asks_every_time(*dataclasses.astuple(_framed(backend, 8))[:2])
+    unknown = _framed(backend, 0)
+    assert (unknown.app, unknown.app_id) == ("", "")
+
+
+def test_windows_lists_store_apps_by_their_id(start_menu):
+    backend = start_menu.backend
+    listing = f"Calculator\t{CALCULATOR_ID}\nA web page\thttps://example.com\n"
+    backend._powershell = lambda *_args: types.SimpleNamespace(returncode = 0, stdout = listing)
+    assert backend._start_names() == {CALCULATOR_ID.lower(): "Calculator"}
+
+
+def test_windows_names_packaged_non_frame_app_by_start_menu_id(start_menu):
+    backend = start_menu.backend
+    terminal_id = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"
+    backend._start_index = (time.monotonic(), {terminal_id.lower(): "Terminal"})
+
+    def owner(_hwnd, pid):
+        pid._obj.value = 12
+
+    backend._user32 = types.SimpleNamespace(
+        GetWindowTextW = lambda *_args: 0,
+        GetWindowRect = lambda *_args: 1,
+        GetWindowThreadProcessId = owner,
+    )
+    backend._program = lambda _pid: (
+        r"C:\Program Files\WindowsApps\WindowsTerminal.exe",
+        terminal_id,
+    )
+    shown = backend._window(88)
+    assert (shown.app, shown.app_id, shown.pid, shown.handle) == (
+        "Terminal",
+        "windowsterminal.exe",
+        12,
+        88,
+    )
+
+
+def test_windows_bring_forward_rejects_hidden_closed_or_mismatched_windows(start_menu):
+    backend = start_menu.backend
+    calls = []
+    state = {
+        "visible": 1,
+        "iconic": 0,
+        "current": FrontWindow(app = "Notes", app_id = "notes.exe", pid = 7, handle = 77),
+    }
+    backend._user32 = types.SimpleNamespace(
+        IsWindowVisible = lambda _hwnd: state["visible"],
+        IsIconic = lambda _hwnd: state["iconic"],
+        ShowWindowAsync = lambda hwnd, cmd: calls.append(("restore", hwnd, cmd)),
+        SetForegroundWindow = lambda hwnd: calls.append(("front", hwnd)) or 1,
+    )
+    backend._window = lambda _hwnd: state["current"]
+    backend._send = lambda *_args: calls.append(("send",))
+    backend._mouse_input = lambda *_args: None
+
+    target = FrontWindow(app = "Notes", app_id = "notes.exe", pid = 7, handle = 77)
+    assert (
+        backend.bring_forward(FrontWindow(app = "Notes", app_id = "notes.exe", pid = 0, handle = 77))
+        is False
+    )
+    state["visible"] = 0
+    assert backend.bring_forward(target) is False
+    state["visible"] = 1
+    state["current"] = FrontWindow(app = "Mail", app_id = "mail.exe", pid = 7, handle = 77)
+    assert backend.bring_forward(target) is False
+    state["current"] = FrontWindow(app = "Notes", app_id = "notes.exe", pid = 8, handle = 77)
+    assert backend.bring_forward(target) is False
+    assert calls == []
+
+    state["current"] = target
+    state["iconic"] = 1
+    assert backend.bring_forward(target) is True
+    assert calls == [("restore", 77, win_mod._SW_RESTORE), ("send",), ("front", 77)]
+
+
 def test_windows_keeps_the_old_start_menu_names_while_it_reads_new_ones(start_menu):
     backend = start_menu.backend
     stale = time.monotonic() - win_mod._START_INDEX_TTL_S - 1
@@ -715,3 +824,58 @@ def test_macos_reads_the_real_layout():
     layout = object.__new__(MacBackend)._key_layout()
     assert layout["plain"] and layout["command"]
     assert all(0 <= code <= 50 for code, _shifted in layout["plain"].values())
+
+
+def test_macos_brings_a_running_app_forward_and_never_starts_a_closed_one(monkeypatch):
+    from core.inference.computer_use.backends import FrontWindow, macos
+
+    backend, opened = object.__new__(macos.MacBackend), []
+    monkeypatch.setattr(macos.subprocess, "run", lambda args, **_k: opened.append(args))
+    monkeypatch.setattr(macos.os, "kill", lambda pid, signal: None)
+    window = FrontWindow(app = "TextEdit", app_id = "com.apple.TextEdit", pid = 7)
+    assert backend.bring_forward(window) is True
+    assert opened == [["/usr/bin/open", "-b", "com.apple.TextEdit"]]
+
+    def gone(pid, signal):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(macos.os, "kill", gone)
+    assert backend.bring_forward(window) is False
+    assert len(opened) == 1
+
+
+def test_macos_front_window_records_handle_and_bring_forward_checks_window_exists(monkeypatch):
+    from core.inference.computer_use.backends import FrontWindow, macos
+
+    backend, opened = object.__new__(macos.MacBackend), []
+    live = FrontWindow(app = "TextEdit", title = "Doc", pid = 7, bounds = (0, 0, 500, 400), handle = 42)
+    other = FrontWindow(app = "TextEdit", title = "Other", pid = 7, bounds = (0, 0, 500, 400), handle = 99)
+    seen_on_screen = []
+
+    def fake_windows(on_screen = True):
+        seen_on_screen.append(on_screen)
+        return [(0, 42, live)] if on_screen else list(all_windows)
+
+    all_windows = [(0, 42, live)]
+    backend._windows = fake_windows
+    backend._front_app = lambda: ("TextEdit", "com.apple.TextEdit", 7)
+    front = backend.front_window()
+    assert front.handle == 42
+
+    monkeypatch.setattr(macos.subprocess, "run", lambda args, **_k: opened.append(args))
+    monkeypatch.setattr(macos.os, "kill", lambda pid, signal: None)
+    assert backend.bring_forward(front) is True
+    assert seen_on_screen[-1] is False
+    assert len(opened) == 1
+
+    all_windows[:] = [(0, 99, other)]
+    assert backend.bring_forward(front) is False
+    assert len(opened) == 1
+
+
+def test_wayland_bring_forward_returns_false():
+    from core.inference.computer_use.backends import FrontWindow
+    from core.inference.computer_use.backends.wayland import WaylandBackend
+
+    backend = object.__new__(WaylandBackend)
+    assert backend.bring_forward(FrontWindow(app = "Notes", app_id = "notes", pid = 5, handle = 9)) is False

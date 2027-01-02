@@ -1078,6 +1078,184 @@ def test_unsloths_own_window_is_out_of_reach(desktop, title):
     assert run({"action": "click", **at(900, 300)}, approved = True).startswith("Done:")
 
 
+CALCULATOR = FrontWindow(
+    app = "Calculator", app_id = "calculatorapp.exe", title = "Calculator", pid = 7, bounds = virtual.WINDOW
+)
+OWN = FrontWindow(
+    app = "Unsloth", app_id = "unsloth.exe", title = "Unsloth", pid = 9, bounds = (0, 0, 1280, 800)
+)
+
+
+def asked_about(
+    desktop,
+    call,
+    window = CALCULATOR,
+):
+    desktop.front = window
+    asks = policy.call_asks(call, SESSION)
+    desktop.behind, desktop.front = [window], OWN
+    desktop.events.clear()
+    return asks
+
+
+def done(desktop):
+    return [event[:2] for event in desktop.events if event[0] != "move"]
+
+
+def test_after_allow_the_window_the_question_was_about_comes_back(desktop):
+    look()
+    typing = {"action": "type", "text": "47*23="}
+    assert asked_about(desktop, typing)["apps"] == ["Calculator"]
+    assert run(typing, approved = True).startswith("Done:")
+    assert done(desktop) == [("bring_forward", "Calculator"), ("type", "47*23=")]
+    desktop.front = OWN
+    assert "own window" in run(typing)
+    desktop.front = CALCULATOR
+    assert not policy.needs_confirmation(typing, SESSION)
+
+
+def test_after_allow_a_click_reaches_the_window_unsloth_covers(desktop):
+    desktop.front = CALCULATOR
+    look()
+    click = {"action": "click", **at(*BUTTON)}
+    assert asked_about(desktop, click)["apps"] == ["Calculator"]
+    assert run(click, approved = True).startswith("Done:")
+    assert desktop.presses == 1
+
+
+def test_after_allow_nothing_is_typed_into_a_window_the_user_was_not_asked_about(
+    desktop, monkeypatch
+):
+    look()
+    typing = {"action": "type", "text": "secret"}
+    asked_about(desktop, typing)
+    desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "To: Bob", pid = 11)
+    monkeypatch.setattr(desktop, "bring_forward", lambda window: None)
+    monkeypatch.setattr(computer_use.tool, "_RETURN_MAX_S", 0.0)
+    refused = run(typing, approved = True)
+    assert refused.startswith("Error:") and "another window came to the front" in refused
+    assert done(desktop) == []
+
+
+def test_a_question_asked_over_unsloth_brings_no_window_back(desktop):
+    look()
+    typing = {"action": "type", "text": "x"}
+    asked_about(desktop, typing)
+    policy.call_asks(typing, SESSION)
+    assert "own window" in run(typing, approved = True)
+    assert done(desktop) == []
+
+
+def test_after_allow_chained_wait_still_blocks_typing_into_another_window(desktop, monkeypatch):
+    look()
+    chain = {"action": "wait", "seconds": 0.01, "then": [{"action": "type", "text": "secret"}]}
+    asked_about(desktop, chain)
+    desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "To: Bob", pid = 11)
+    monkeypatch.setattr(desktop, "bring_forward", lambda window: False)
+    refused = run(chain, approved = True)
+    assert refused.startswith("Error:") and "another window came to the front" in refused
+    assert done(desktop) == []
+    assert "mail" not in state.session(state.session_key(SESSION)).apps
+
+
+def test_after_allow_blocks_typing_into_another_window_of_the_same_app(desktop, monkeypatch):
+    look()
+    first = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Scratch", pid = 7, handle = 101, bounds = virtual.WINDOW
+    )
+    second = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Passwords", pid = 7, handle = 102, bounds = virtual.WINDOW
+    )
+    recycled = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Other", pid = 8, handle = 101, bounds = virtual.WINDOW
+    )
+    typing = {"action": "type", "text": "secret"}
+    monkeypatch.setattr(desktop, "bring_forward", lambda window: False)
+    for wrong in (second, recycled, FrontWindow(app = "Notes", app_id = "notes.exe", pid = 7)):
+        asked_about(desktop, typing, window = first)
+        desktop.front = wrong
+        refused = run(typing, approved = True)
+        assert refused.startswith("Error:") and "another window came to the front" in refused
+        assert done(desktop) == []
+
+
+def test_after_allow_ctrl_s_then_type_types_into_the_save_as_dialog(desktop, monkeypatch):
+    look()
+    doc = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Doc", pid = 7, handle = 101, bounds = virtual.WINDOW
+    )
+    save_as = FrontWindow(
+        app = "Notes", app_id = "notes.exe", title = "Save As", pid = 7, handle = 102, bounds = virtual.WINDOW
+    )
+    chain = {"action": "key", "keys": "ctrl+s", "then": [{"action": "type", "text": "name.txt"}]}
+    asked_about(desktop, chain, window = doc)
+    original_key = desktop.key
+
+    def open_dialog(mods, key):
+        original_key(mods, key)
+        desktop.front = save_as
+
+    monkeypatch.setattr(desktop, "key", open_dialog)
+    assert run(chain, approved = True).startswith("Done:")
+    assert ("type", "name.txt") in done(desktop)
+
+    multi = {"action": "key", "keys": "ctrl+s enter"}
+    asked_about(desktop, multi, window = doc)
+    assert run(multi, approved = True).startswith("Done:")
+    assert [event for event in done(desktop) if event[0] == "key"] == [
+        ("key", ("ctrl",)),
+        ("key", ()),
+    ]
+
+
+def test_after_allow_key_chain_continues_when_its_own_key_switches_window(desktop, monkeypatch):
+    look()
+    chain = {"action": "key", "keys": "alt+tab", "then": [{"action": "type", "text": "hello"}]}
+    asked_about(desktop, chain)
+    original_key = desktop.key
+
+    def switch_on_key(mods, key):
+        original_key(mods, key)
+        desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "Inbox", pid = 11)
+
+    monkeypatch.setattr(desktop, "key", switch_on_key)
+    assert run(chain, approved = True).startswith("Done:")
+    assert ("type", "hello") in done(desktop)
+
+
+def test_after_allow_click_then_type_still_works_and_security_prompt_is_never_covered(
+    desktop, monkeypatch
+):
+    desktop.front = CALCULATOR
+    look()
+    chain = {"action": "click", **at(*FIELD), "then": [{"action": "type", "text": "42"}]}
+    asked_about(desktop, chain)
+    assert run(chain, approved = True).startswith("Done:")
+    assert desktop.text == "42"
+
+    asked_about(desktop, {"action": "type", "text": "secret"})
+    desktop.front = FrontWindow(app = "SecurityAgent", app_id = "com.apple.SecurityAgent", pid = 99)
+    refused = run({"action": "type", "text": "secret"}, approved = True)
+    assert "security prompt" in refused
+    assert done(desktop) == []
+
+
+def test_failed_call_asks_and_revoke_clear_saved_asked_window(desktop, monkeypatch):
+    asked_about(desktop, {"action": "type", "text": "x"})
+    key = state.session_key(SESSION)
+    assert state.session(key).asked == CALCULATOR
+    state.revoke(key)
+    assert state.session(key).asked is None
+
+    asked_about(desktop, {"action": "type", "text": "x"})
+    assert state.session(key).asked == CALCULATOR
+    monkeypatch.setattr(
+        desktop, "front_window", lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    assert policy.call_asks({"action": "type", "text": "x"}, SESSION) == {"risks": [], "apps": []}
+    assert state.session(key).asked is None
+
+
 @pytest.mark.parametrize("title", ["Unsloth Docs - Chrome", "My Unslothed Notes"])
 def test_other_windows_are_not_mistaken_for_unsloth(title):
     assert not policy.is_own_window(FrontWindow(app = "Chrome", title = title))

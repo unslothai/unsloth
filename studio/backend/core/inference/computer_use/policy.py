@@ -533,10 +533,12 @@ def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
     except ValueError:
         return {"risks": [], "apps": []}
     try:
-        backend = get_backend()
-        front = backend.front_window()
         key = state.session_key(session_id)
         session = state.session(key)
+        session.asked = None
+        backend = get_backend()
+        front = backend.front_window()
+        session.asked = front if front.app and not is_own_window(front) else None
         used = _targets(actions, session, backend, front)
         found = risks(actions, front, tuple(_distinct(used)))
         if any(not window.app for window in used):

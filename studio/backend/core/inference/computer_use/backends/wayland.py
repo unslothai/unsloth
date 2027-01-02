@@ -402,3 +402,6 @@ class WaylandBackend(LinuxBackend):
 
     def window_stack(self) -> None:
         return None
+
+    def bring_forward(self, window: FrontWindow) -> bool:
+        return False

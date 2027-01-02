@@ -34,6 +34,7 @@ _OPEN_APP_MAX_S = 3.0
 # As a share of the picture's longer side: a click this close to the last one aimed at the same thing.
 _SAME_SPOT = 0.03
 _TYPE_CHUNK = 40
+_RETURN_MAX_S = 1.5
 _SECURITY_PROMPT = (
     "an operating system security prompt is there, and only the user can answer it. Ask the "
     "user to deal with it."
@@ -173,6 +174,17 @@ def _near(point: tuple, other: Optional[tuple]) -> bool:
     return other is not None and max(abs(a - b) for a, b in zip(point, other)) <= _CORNER
 
 
+def _same_window(front: FrontWindow, other: FrontWindow) -> bool:
+    if front.handle or other.handle:
+        same_app = (
+            front.app_id == other.app_id
+            if (front.app_id or other.app_id)
+            else front.app == other.app
+        )
+        return front.handle == other.handle and front.pid == other.pid and same_app
+    return (front.app, front.app_id, front.pid) == (other.app, other.app_id, other.pid)
+
+
 class _UserBack(Exception):
     """A scheduled run's user came back: the whole call answers with policy.USER_IS_BACK."""
 
@@ -196,6 +208,7 @@ class _Run:
         cancel_event: Any,
         allowed: bool,
         halts: int,
+        asked: Optional[FrontWindow] = None,
     ) -> None:
         from state import computer_use as state
 
@@ -216,6 +229,7 @@ class _Run:
         # Counted before the call was authorised, so a switch-off while it waited ends it too.
         self.halts = halts
         self.notes: list[str] = []
+        self.asked = asked
         self._look_at_pointer()
 
     def _look_at_pointer(self) -> Optional[tuple]:
@@ -288,6 +302,25 @@ class _Run:
                     "control, so computer use has stopped. Do not try again; tell the user."
                 )
 
+    def _return_to_asked(self) -> None:
+        asked = self.asked
+        if asked is None or self._stopped() or policy.blocked_window(asked):
+            return
+        front = self.backend.front_window()
+        if _same_window(front, asked) or policy.is_security_prompt(front):
+            return
+        try:
+            if self._post(self.backend.bring_forward, asked) is False:
+                return
+        except BackendError:
+            return
+        end = time.monotonic() + _RETURN_MAX_S
+        while time.monotonic() < end and self._sleep(0.1):
+            if _same_window(self.backend.front_window(), asked):
+                # Its opening animation would read as a changed screen.
+                self._sleep(0.3)
+                return
+
     def _front(self, action: dict) -> FrontWindow:
         self._failsafe()
         front = self.backend.front_window()
@@ -305,6 +338,11 @@ class _Run:
                 "Unsloth's own window is in front, so the keys would go into this chat. Click "
                 "the window you mean first, or use open_app."
             )
+        if self.asked and action["op"] in ("type", "key"):
+            if not _same_window(front, self.asked):
+                raise _Halt(
+                    "another window came to the front while the user was asked. Look again first."
+                )
         return front
 
     def _image_point(self, frame: screen.Frame, x: float, y: float) -> tuple[float, float]:
@@ -565,6 +603,7 @@ class _Run:
                 for mods, key in action["chords"]:
                     self._use(self._front(action))
                     self._post(backend.key, mods, key)
+                    self.asked = None
                 if self._stopped():
                     break
 
@@ -580,6 +619,8 @@ class _Run:
         failed: Optional[str] = None
         failed_at = len(self.actions)
         acted = False
+        if self.actions[0]["op"] != "open_app":
+            self._return_to_asked()
         for index, action in enumerate(self.actions):
             if self._stopped():
                 failed, failed_at = "it was stopped.", index
@@ -602,6 +643,8 @@ class _Run:
                 break
             done.append(describe(action))
             self.done += 1
+            if action["op"] in ("click", "drag", "open_app", "key", "type"):
+                self.asked = None
             if action["op"] in INPUT_OPS or action["op"] in ("open_app", "wait"):
                 acted = True
             if action["op"] in INPUT_OPS or action["op"] in ("open_app", "wait", "screenshot"):
@@ -725,6 +768,8 @@ def execute_computer_tool(
         return f"Error: {policy.USER_IS_BACK}"
     key = state.session_key(session_id)
     halts = state.halts(key[0])
+    session = state.session(key)
+    asked, session.asked = session.asked if approved else None, None
     if state.is_stopped(key) and not approved:
         # Full access asks nothing, so without this the model could carry on after the stop.
         return (
@@ -757,7 +802,7 @@ def execute_computer_tool(
                 state.halts(key[0]) != halts or (cancel_event is not None and cancel_event.is_set())
             )
             try:
-                return _Run(backend, key, actions, cancel_event, allowed, halts).result()
+                return _Run(backend, key, actions, cancel_event, allowed, halts, asked).result()
             finally:
                 backend.cancelled = None
     except _UserBack:

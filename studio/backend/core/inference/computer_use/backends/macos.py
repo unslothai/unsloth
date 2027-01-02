@@ -436,12 +436,10 @@ class MacBackend(Backend):
             return -1
         return number.value
 
-    def _windows(self) -> list[tuple[int, int, FrontWindow]]:
-        """On-screen windows, topmost first, as (level, window number, window)."""
+    def _windows(self, on_screen: bool = True) -> list[tuple[int, int, FrontWindow]]:
         found: list[tuple[int, int, FrontWindow]] = []
-        windows = self._lib.CGWindowListCopyWindowInfo(
-            _WINDOW_LIST_ON_SCREEN | _WINDOW_LIST_NO_DESKTOP, 0
-        )
+        options = _WINDOW_LIST_NO_DESKTOP | (_WINDOW_LIST_ON_SCREEN if on_screen else 0)
+        windows = self._lib.CGWindowListCopyWindowInfo(options, 0)
         if not windows:
             return found
         try:
@@ -455,16 +453,18 @@ class MacBackend(Backend):
                     box, ctypes.byref(rect)
                 ):
                     bounds = (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height)
+                number = self._cf_int(get("kCGWindowNumber"))
                 found.append(
                     (
                         self._cf_int(get("kCGWindowLayer")),
-                        self._cf_int(get("kCGWindowNumber")),
+                        number,
                         FrontWindow(
                             app = self._cf_text(get("kCGWindowOwnerName")),
                             # Empty without the Screen Recording grant.
                             title = self._cf_text(get("kCGWindowName")),
                             pid = max(0, self._cf_int(get("kCGWindowOwnerPID"))),
                             bounds = bounds,
+                            handle = max(0, number),
                         ),
                     )
                 )
@@ -474,7 +474,7 @@ class MacBackend(Backend):
 
     def front_window(self) -> FrontWindow:
         app, bundle, pid = self._front_app()
-        for layer, _number, window in self._windows():
+        for layer, number, window in self._windows():
             if layer == 0 and (not pid or window.pid == pid):
                 return FrontWindow(
                     app = app or window.app,
@@ -482,6 +482,7 @@ class MacBackend(Backend):
                     title = window.title,
                     pid = pid or window.pid,
                     bounds = window.bounds,
+                    handle = max(0, number),
                 )
         return FrontWindow(app = app, app_id = bundle, pid = pid)
 
@@ -519,6 +520,7 @@ class MacBackend(Backend):
             title,
             window.pid,
             window.bounds,
+            window.handle,
         )
 
     def window_at(self, x: float, y: float) -> Optional[FrontWindow]:
@@ -556,6 +558,36 @@ class MacBackend(Backend):
                     return FrontWindow()
                 return window
         return None
+
+    def _has_window(self, handle: int, pid: int) -> bool:
+        return any(
+            layer == 0 and number == handle and window.pid == pid
+            for layer, number, window in self._windows(on_screen = False)
+        )
+
+    def bring_forward(self, window: FrontWindow) -> bool:
+        if not window.app_id or window.pid <= 0:
+            return False
+        try:
+            os.kill(window.pid, 0)
+        except ProcessLookupError:
+            return False  # `open` would start it again
+        except PermissionError:
+            pass
+        if window.handle and not self._has_window(window.handle, window.pid):
+            return False
+        try:
+            done = subprocess.run(
+                ["/usr/bin/open", "-b", window.app_id],
+                check = False,
+                timeout = 10,
+                stdin = subprocess.DEVNULL,
+                stdout = subprocess.DEVNULL,
+                stderr = subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise BackendError("the window could not be brought back.") from exc
+        return getattr(done, "returncode", 0) == 0
 
     def open_app(self, name: str) -> str:
         # A bare name is looked up among installed applications; a path would run any bundle.

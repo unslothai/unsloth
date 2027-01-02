@@ -34,6 +34,9 @@ _KEYSYM_NAMES = {
 }  # fmt: skip
 _UNICODE_KEYSYM = 0x01000000
 _ANY_PROPERTY_TYPE = 0
+_CLIENT_MESSAGE = 33
+_FROM_PAGER = 2
+_TO_WINDOW_MANAGER = (1 << 19) | (1 << 20)
 # Clients re-read the keyboard map lazily; typing straight after a change lands the old symbol.
 _REMAP_SETTLE_S = 0.03
 # A busy app reads the map only when it gets to the key, so a borrowed key keeps its symbol a while.
@@ -81,6 +84,21 @@ class _ScreenSaverInfo(ctypes.Structure):
         ("til_or_since", ctypes.c_ulong),
         ("idle", ctypes.c_ulong),
         ("event_mask", ctypes.c_ulong),
+    ]
+
+
+class _ClientMessage(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", ctypes.c_long * 5),
+        # XEvent is a union of 24 longs, and Xlib copies all of it.
+        ("pad", ctypes.c_long * 12),
     ]
 
 
@@ -214,6 +232,7 @@ class LinuxBackend(Backend):
         sig(x11, "XDisplayHeight", cint, ref, cint)
         sig(x11, "XFlush", cint, ref)
         sig(x11, "XSync", cint, ref, cint)
+        sig(x11, "XSendEvent", cint, ref, ulong, cint, ctypes.c_long, pointer(_ClientMessage))
         sig(x11, "XFree", cint, ref)
         sig(x11, "XStringToKeysym", ulong, ctypes.c_char_p)
         sig(x11, "XKeysymToKeycode", ctypes.c_ubyte, ref, ulong)
@@ -821,7 +840,34 @@ class LinuxBackend(Backend):
             title = title.decode("utf-8", "replace"),
             pid = pid,
             bounds = bounds,
+            handle = window,
         )
+
+    def bring_forward(self, window: FrontWindow) -> bool:
+        if self._problem or not window.handle or (not window.pid and not window.app_id):
+            return False
+        with self._lock:
+            x11, display = self._x11, self._display
+            attributes = _WindowAttributes()
+            if not x11.XGetWindowAttributes(display, window.handle, ctypes.byref(attributes)):
+                return False
+            current = self._describe(window.handle)
+            if (window.pid and current.pid != window.pid) or (
+                window.app_id and current.app_id != window.app_id
+            ):
+                return False
+            event = _ClientMessage(
+                type = _CLIENT_MESSAGE,
+                display = display,
+                window = window.handle,
+                message_type = x11.XInternAtom(display, b"_NET_ACTIVE_WINDOW", 0),
+                format = 32,
+            )
+            event.data[0] = _FROM_PAGER
+            root = x11.XDefaultRootWindow(display)
+            x11.XSendEvent(display, root, 0, _TO_WINDOW_MANAGER, ctypes.byref(event))
+            x11.XSync(display, 0)
+            return True
 
     def _entries(self) -> list[tuple[str, str, str, str, str]]:
         now = time.monotonic()
