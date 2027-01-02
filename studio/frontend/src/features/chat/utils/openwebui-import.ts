@@ -129,14 +129,18 @@ function parseJsonLoose(value: string | undefined): unknown {
 
 function toolArgs(value: unknown): Dict {
   if (isDict(value)) return value;
-  if (typeof value === "string" && value) return { arguments: value };
-  return {};
+  if (typeof value !== "string" || !value) return {};
+  // Open WebUI writes json.dumps(arguments) of a string that is JSON already.
+  const inner = parseJsonLoose(value);
+  return isDict(inner) ? inner : { arguments: value };
 }
 
 function detailsBody(body: string, stripQuoteMarkers = false): string {
   const withoutSummary = body.replace(/<summary>[\s\S]*?<\/summary>/i, "");
   if (!stripQuoteMarkers) return withoutSummary.trim();
-  return withoutSummary
+  // Open WebUI 0.6.35 and later escape the whole quote; before that it is written as is.
+  const quote = /^\s*&gt;/.test(withoutSummary) ? unescapeHtml(withoutSummary) : withoutSummary;
+  return quote
     .split("\n")
     .map((line) => line.replace(/^\s*>\s?/, ""))
     .join("\n")
