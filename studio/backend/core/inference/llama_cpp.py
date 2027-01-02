@@ -7347,6 +7347,60 @@ _WHOLE_MOE_CTX_CUT_MIB = 512
 _WHOLE_MOE_CTX_PLAN = threading.local()
 
 
+class _LessCard(NamedTuple):
+    """Free MiB (first to last) where Auto's launch for `as_free_mib` is better: a longer context, written no slower."""
+
+    arch: str
+    file: str
+    total_mib: tuple[int, int]
+    free_mib: tuple[int, int]
+    as_free_mib: int
+    cuda_sms: tuple[int, ...]
+
+
+_LESS_CARD_SWITCH = "UNSLOTH_LONGER_CTX_WITH_LESS_CARD"
+# The whole model left 33,536 to 98,304 tokens and no drafter. With DSpark and 154,880 tokens an RTX 5080 and an
+# RTX 4070 Ti SUPER write 1.11x to 1.32x as fast and read prompts at 0.56x to 0.68x.
+# Linux only: not measured on a Windows PC.
+_LESS_CARD_ROWS = (
+    _LessCard("inkling2", "ud-q3_k_xl", (16000, 16384), (14701, 16384), 14700, (89, 120)),
+)
+# PCIe 4.0 x8. On PCIe 3.0 x8 writing was 0.89x to 1.25x and prompts 0.3x to 0.6x.
+_LESS_CARD_MIN_LINK_GBPS = 15.7
+
+
+def _less_card_cut_mib(
+    arch: Optional[str],
+    model_path: Optional[str],
+    free_mib: int,
+    total_mib: Optional[float],
+    card: Optional[str],
+    cuda_sm: Optional[int],
+    link_gbps: Optional[float],
+) -> int:
+    """MiB of the card that Auto leaves out of its plan, 0 = none."""
+    if (
+        not _env_switch(os.environ, _LESS_CARD_SWITCH, True)
+        or not _x86_64_linux()
+        or _is_wsl()
+        or not (card or "").startswith("NVIDIA GeForce RTX")
+        or "Laptop" in (card or "")
+        or (link_gbps or 0.0) < _LESS_CARD_MIN_LINK_GBPS
+    ):
+        return 0
+    name = _model_file_name(model_path)
+    for row in _LESS_CARD_ROWS:
+        if (
+            (arch or "").startswith(row.arch)
+            and row.file in name
+            and cuda_sm in row.cuda_sms
+            and row.total_mib[0] <= (total_mib or 0) <= row.total_mib[1]
+            and row.free_mib[0] <= free_mib <= row.free_mib[1]
+        ):
+            return free_mib - row.as_free_mib
+    return 0
+
+
 class _WholeMoeCtxPlan(Exception):
     """Plan again with less of the card, where a whole model leaves a short context; `off` starts `today`."""
 
@@ -7354,25 +7408,32 @@ class _WholeMoeCtxPlan(Exception):
         self,
         today: _one_card.Plan,
         off: bool = False,
+        cut_mib: int = _WHOLE_MOE_CTX_CUT_MIB,
+        floor: int = _WHOLE_MOE_CTX_FLOOR,
     ):
         super().__init__(today, off)
         self.today = today
         self.off = off
+        self.cut_mib = 0 if off else cut_mib
+        self.floor = floor
         self.kept = False
-
-    @property
-    def cut_mib(self) -> int:
-        return 0 if self.off else _WHOLE_MOE_CTX_CUT_MIB
 
     def settle(self, plan: _one_card.Plan, cached: bool) -> None:
         if not self.off and (
             not cached
-            or plan.ctx < _WHOLE_MOE_CTX_FLOOR
+            or plan.ctx < self.floor
             or plan.full_kv < self.today.full_kv
             or plan.drafter < self.today.drafter
         ):
             raise _WholeMoeCtxPlan(self.today, off = True)
         self.kept = not self.off
+        if self.kept:
+            logger.info(
+                "Auto: planned with %d MiB less of the card: %d tokens of context instead of %d.",
+                self.cut_mib,
+                plan.ctx,
+                self.today.ctx,
+            )
 
 
 def _plan_again_below_whole_moe(load: Callable):
@@ -9998,6 +10059,41 @@ def _windows_prompt_floor(
         return None
     floor = _LM_GROW_FLOOR_MIB + hidden
     return floor, floor + room
+
+
+_MOE_PROMPT_FLOOR_ENV = "UNSLOTH_MOE_PROMPT_FLOOR"
+# The masks of two prompt pieces grow with the chat, 32 to 48 MiB per 4096 tokens. llama.cpp let them take all but 128 MiB.
+_MOE_PROMPT_FLOOR_MIB = 304
+
+
+def _moe_prompt_floor(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    extra_args: Optional[Iterable[str]],
+) -> Optional[int]:
+    """MiB that prompt groups leave free on an NVIDIA card under Linux: Gemma 4 26B and Qwen3.5 35B."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    if (
+        sys.platform == "win32"
+        or _is_wsl()
+        or not (
+            arch in _GEMMA4_ARCHS
+            or arch == _QWEN35_MOE_ARCH
+            and model.startswith("qwen3.5-35b-a3b-")
+        )
+        or _moe_switch(_MOE_PROMPT_FLOOR_ENV) == "off"
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+        or _LM_POOL_ENV in env
+        or any(name in os.environ for name in (_LM_GROW_FLOOR_ENV, _LM_LEND_RETRY_ENV))
+        or _LM_GROW_FLOOR_ENV in env
+        or str(env.get("LLAMA_MOE_LAYER_MAJOR") or "") == "0"
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or not _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
+    ):
+        return None
+    return _MOE_PROMPT_FLOOR_MIB
 
 
 def _windows_cuda_others_mib(device_free_mib: int) -> Optional[int]:
@@ -26336,23 +26432,31 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({120}),  # RTX 40 was not measured under Windows
     ),
     # Linux, RTX 5080 beside a desktop: writing 1.1x to 1.2x, prompts 1.06x to 1.48x with the larger reserve.
-    _PinOptIn(
-        "LLAMA_KV_LEND",
-        "UNSLOTH_KV_LEND",
-        _LLAMA_LIB_GLOBS,
-        _INKLING2_ARCHS,
-        when = _inkling2_16gb_linux_lends,
-        value = str(_INKLING2_16GB_LEND_CELLS),
-        free_mib = _FREE_MIB_16_HELD,
-        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
-        sets = (
-            *(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
-            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_CELLS)),
-        ),
-        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
-        cuda_sms = frozenset({120}),
-        measured_card_only = True,
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    *(
+        _PinOptIn(
+            "LLAMA_KV_LEND",
+            "UNSLOTH_KV_LEND",
+            _LLAMA_LIB_GLOBS,
+            _INKLING2_ARCHS,
+            when = _inkling2_16gb_linux_lends,
+            value = str(_INKLING2_16GB_LEND_CELLS),
+            free_mib = free_mib,
+            drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+            sets = (
+                *(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
+                ("LLAMA_KV_LEND_STEP", str(_KV_LEND_CELLS)),
+            ),
+            markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+            cuda_sms = frozenset({sm}),
+            measured_card_only = True,
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for sm, free_mib in (
+            (120, _FREE_MIB_16_HELD),
+            # A nearly empty RTX 40 is planned with 14,700 MiB (_LESS_CARD_ROWS). RTX 4070 Ti SUPER, against no lending:
+            # writing 0.99x to 1.20x, prompts 1.13x to 1.30x. Not measured with less free.
+            (89, (_LESS_CARD_ROWS[0].as_free_mib - 1, _FREE_MIB_16_HELD[1])),
+        )
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -73258,6 +73362,33 @@ class LlamaCppBackend:
                         and _env_switch(os.environ, "UNSLOTH_NEMOCHONK_CTX_FLOOR", True)
                     ):
                         raise _WholeMoeCtxPlan(_this_plan)
+                    elif (
+                        _autos_launch
+                        and not explicit_ctx
+                        and not tensor_parallel
+                        and len(_detected_gpus or ()) == 1
+                        and not _shared_gpu_ids
+                        and not _within_commit
+                        and _commit_cut() is None
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and _lib_reads_env(
+                            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND_KEEP"
+                        )
+                        and (
+                            _less_card_cut := _less_card_cut_mib(
+                                self._architecture,
+                                model_path,
+                                _detected_gpus[0][1],
+                                total_by_idx.get(_detected_gpus[0][0]),
+                                self._cuda_card_name(_detected_gpus[0][0]),
+                                self._single_cuda_gpu_sm(_detected_gpus[0][0]),
+                                self._planned_gpus_host_link(_detected_gpus),
+                            )
+                        )
+                    ):
+                        raise _WholeMoeCtxPlan(
+                            _this_plan, cut_mib = _less_card_cut, floor = _this_plan.ctx + 1
+                        )
                     if _one_card_plan is not None:
                         _one_card_plan.settle(
                             None
@@ -78859,6 +78990,25 @@ class LlamaCppBackend:
                                     _floor_mib - _LM_GROW_FLOOR_MIB,
                                     _WINDOWS_PROMPT_FLOOR_ENV,
                                 )
+                            _moe_floor = (
+                                None
+                                if self._as_auto_fit_target is not None
+                                or len(_child_gpu_physical_ids or _detected_gpus or ()) != 1
+                                or self._mtp_draft_gpu_backend(_spawn_argv[0]) != "cuda"
+                                else _moe_prompt_floor(
+                                    _spawn_argv,
+                                    _attempt_env,
+                                    getattr(self, "_architecture", None),
+                                    extra_args,
+                                )
+                            )
+                            if _moe_floor:
+                                # A floor set by hand turns llama.cpp's second try with freed memory off.
+                                _attempt_env = {
+                                    **_attempt_env,
+                                    _LM_GROW_FLOOR_ENV: str(_moe_floor),
+                                    _LM_LEND_RETRY_ENV: "1",
+                                }
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
