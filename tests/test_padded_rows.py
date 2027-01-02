@@ -36,6 +36,7 @@ def test_sft_does_not_train_the_padding_of_rows_padded_before():
         timeout = 900,
     )
     output = done.stdout + done.stderr
-    assert done.returncode == 0, output[-6000:]
+    # 5: an older unsloth_zoo skips the whole file.
+    assert done.returncode in (0, 5), output[-6000:]
     if not re.search(r"\b[1-9]\d* passed", output):
         pytest.skip(reason = output[-500:])
