@@ -38,7 +38,6 @@ const ESTIMATE_CACHE_LIMIT = 32;
 const estimateCache = new Map<string, MemoryEstimate>();
 
 if (typeof window !== "undefined") {
-  // A loaded model's estimate shows how this account runs it.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => estimateCache.clear());
 }
 

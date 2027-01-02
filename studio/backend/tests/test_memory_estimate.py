@@ -1334,7 +1334,6 @@ class TestEstimateMemoryRoute:
         batches = (2048, 2048),
         spec = None,
     ):
-        """A healthy server for `path`, with every layer on card 1."""
         live = ri.LlamaCppBackend(manages_processes = False)
         live._process = SimpleNamespace(poll = lambda: None)
         live._healthy = True
@@ -1352,7 +1351,6 @@ class TestEstimateMemoryRoute:
         return live
 
     def test_a_loaded_model_is_priced_at_the_sizes_it_runs(self, monkeypatch, gqa_gguf):
-        # `-b 131072` runs, though no load request may ask for it.
         live = self._running(monkeypatch, gqa_gguf, ctx = 8192, batches = (131072, 1024))
         live._effective_parallel_slots = 2
         live._effective_context_length = 4096
@@ -1361,7 +1359,6 @@ class TestEstimateMemoryRoute:
         runs = dict(n_ctx = 8192, n_parallel = 2, n_ubatch = 1024, cache_type_kv = "q8_0")
         loaded = _estimate(**asked, loaded = True)
         assert loaded == _estimate(model_path = "org/model", **runs)
-        # Without the flag, or once it stopped, the settings are priced as a load.
         as_a_load = _estimate(**asked)
         assert as_a_load.n_ctx == 4096 and as_a_load.cache_type_kv != "q8_0"
         live._healthy = False
@@ -1371,7 +1368,6 @@ class TestEstimateMemoryRoute:
         base = self._running(monkeypatch, gqa_gguf, ctx = 8192)
         adapter = self._running(monkeypatch, gqa_gguf, ctx = 2048)
         adapter._gguf_lora_path = str(tmp_path / "adapter.gguf")
-        # Both run the base's file, side by side.
         monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: base)
         monkeypatch.setattr(ri.model_slots, "visible", lambda: [SimpleNamespace(llama = adapter)])
         assert _estimate(model_path = "org/model", loaded = True).n_ctx == 8192
@@ -1410,14 +1406,11 @@ class TestEstimateMemoryRoute:
         running = price()
         assert running.compute_bytes < mask / 4 and running.kv_on_gpu
         assert price(loaded = False).compute_bytes > mask
-        # Without its own micro-batch the drafter runs at the target's.
         live._launched_argv = ["llama-server"]
         assert price().drafter_runtime_bytes > running.drafter_runtime_bytes
-        # A launch that crashed with flash attention on runs without it.
         live._flash_attn_enabled = False
         assert price().compute_bytes > 2 * mask
         live._flash_attn_enabled = True
-        # A retry that moved the KV cache to RAM brings the full mask back.
         live._launched_argv = ["llama-server", "--no-kv-offload"]
         in_ram = price()
         assert in_ram.compute_bytes >= mask and not in_ram.kv_on_gpu

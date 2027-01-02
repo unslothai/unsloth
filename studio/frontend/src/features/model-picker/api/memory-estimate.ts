@@ -64,7 +64,6 @@ export type MlxOffloadablePart = "ple" | "experts";
 
 export interface MemoryEstimateRequest {
   modelPath: string;
-  /** The settings of the GGUF running now: price what its launch settled on. */
   loaded?: boolean;
   ggufVariant?: string | null;
   engramPrecision?: string | null;

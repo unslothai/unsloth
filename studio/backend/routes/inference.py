@@ -16571,19 +16571,13 @@ _GGUF_RUNTIME_UNKNOWN = _GgufRuntimeBytes(0, 0, False, 0, None, 1)
 
 
 class _ResidentGguf(NamedTuple):
-    """What the running llama-server's launch settled and no load request can say."""
-
-    # The settings in the names EstimateMemoryRequest uses.
     settings: dict[str, Any]
     rows_ids: Any
     compact: bool
-    # The one card holding every layer, else empty: a CPU attention layer brings the full mask back.
     cards: tuple[int, ...]
-    # Off too when the launch crashed with it on.
     flash_attn: bool
     # A retry can move the KV cache to RAM without changing the requested extras.
     kv_on_gpu: bool
-    # None: the target's.
     draft_ubatch: Optional[int]
 
 
@@ -16600,7 +16594,6 @@ def _resident_gguf(gguf_path: str, lora_path: Optional[str]) -> Optional[_Reside
             for b in backends
             if b.is_loaded
             and not b.is_diffusion
-            # An adapter runs on its base's file, which may be loaded beside it.
             and (b.gguf_path, b._gguf_lora_path) == (gguf_path, lora_path)
         ),
         None,
@@ -16616,7 +16609,6 @@ def _resident_gguf(gguf_path: str, lora_path: Optional[str]) -> Optional[_Reside
         "cache_type_kv": backend.effective_cache_type_kv or backend.cache_type_kv,
     }
     if (backend.requested_spec_mode or "auto") == "auto":
-        # Auto picks a drafter, or none, from the VRAM free at launch.
         running = {"draft-mtp": "mtp", "draft-dflash": "dflash", "draft-dspark": "dspark"}
         running.update(dict.fromkeys((None, *backend._NGRAM_SPECULATIVE_TYPES), "off"))
         settings["speculative_type"] = running.get(backend.speculative_type)
@@ -16628,7 +16620,6 @@ def _resident_gguf(gguf_path: str, lora_path: Optional[str]) -> Optional[_Reside
         cards = ()
     draft_ubatch = _draft_n_ubatch(argv, _child_spec_env(backend.requested_extra_args))
     if draft_ubatch and backend.effective_n_batch:
-        # llama.cpp caps it at the batch, which may come from the environment.
         draft_ubatch = min(draft_ubatch, backend.effective_n_batch)
     return _ResidentGguf(
         settings = {name: value for name, value in settings.items() if value is not None},
