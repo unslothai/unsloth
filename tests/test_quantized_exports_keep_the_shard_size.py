@@ -95,15 +95,20 @@ def _reloads_alike(one, other):
 
 
 @pytest.fixture
-def save(monkeypatch):
-    import unsloth.save as save
+def real_save():
+    pytest.importorskip("unsloth_zoo")
+    import unsloth.save
+    return unsloth.save
 
+
+@pytest.fixture
+def save(monkeypatch, real_save):
     def merge(model, tokenizer, save_directory, **kwargs):
         model.save_pretrained(save_directory)
         tokenizer.save_pretrained(save_directory)
 
-    monkeypatch.setattr(save, "unsloth_generic_save", merge)
-    return save
+    monkeypatch.setattr(real_save, "unsloth_generic_save", merge)
+    return real_save
 
 
 @pytest.mark.parametrize("kind", ["fp8", "int8"])
@@ -136,9 +141,8 @@ def test_torchao_export(tmp_path, save, kind):
 
 @pytest.mark.parametrize("method", ["merged_4bit_forced", "merged_16bit"])
 @pytest.mark.parametrize("new_zoo", [True, False])
-def test_the_limit_reaches_the_4bit_merge(tmp_path, monkeypatch, method, new_zoo):
+def test_the_limit_reaches_the_4bit_merge(tmp_path, monkeypatch, real_save, method, new_zoo):
     peft = pytest.importorskip("peft")
-    import unsloth.save as save
     from unsloth_zoo import saving_utils
 
     seen = []
@@ -156,16 +160,15 @@ def test_the_limit_reaches_the_4bit_merge(tmp_path, monkeypatch, method, new_zoo
 
     monkeypatch.setattr(saving_utils, "merge_and_overwrite_lora", merge if new_zoo else older)
     model = peft.get_peft_model(_model(), peft.LoraConfig(target_modules = ["q_proj"]))
-    save.unsloth_generic_save(
+    real_save.unsloth_generic_save(
         model, None, str(tmp_path / "out"), save_method = method, max_shard_size = "3MB"
     )
     # A 16-bit merge keeps the files of the base model.
     assert seen == [3 * 10**6 if new_zoo and "4bit" in method else None]
 
 
-def test_sizes():
-    from unsloth.save import _shard_bytes
-
+def test_sizes(real_save):
+    _shard_bytes = real_save._shard_bytes
     want = {
         "3MB": 3e6,
         "1.5 gb": 1.5e9,
