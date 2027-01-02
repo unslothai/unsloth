@@ -2409,6 +2409,8 @@ def test_a_run_names_the_prompts_trl_cut():
     assert warn(4, rows, config).startswith("The start of 2 of 4 prompts is cut off")
     assert warn(1, rows.select([0]), config) is None  # the rows in use, not the whole table
     assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), {"max_length": 16}) is None
+    assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), config) is None
+    assert warn(4, rows.to_iterable_dataset(), config) is None
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):

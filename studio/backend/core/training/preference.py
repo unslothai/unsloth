@@ -787,6 +787,8 @@ def fit_rows_with_tools(
 
 def long_prompt_warning(given: int, dataset, config: dict) -> Optional[str]:
     """What TRL did to the prompts that are too long; it says nothing itself. `dataset` is the trainer's own."""
+    if not hasattr(dataset, "__len__"):  # streamed
+        return None
     dropped = given - len(dataset)
     if dropped > 0:  # TRL 1.x
         return (
@@ -807,7 +809,7 @@ def long_prompt_warning(given: int, dataset, config: dict) -> Optional[str]:
         return None
     return (
         f"The start of {cut:,} of {given:,} prompts is cut off: they are longer than the {limit:,} tokens kept "
-        "for a prompt. Raise the context length to train on whole prompts."
+        "for a prompt. Raise the context length, or max_prompt_length if you set it, to train on whole prompts."
     )
 
 
