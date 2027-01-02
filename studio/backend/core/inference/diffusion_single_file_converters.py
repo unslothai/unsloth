@@ -403,16 +403,16 @@ def _cat_rows(first: Any, second: Any) -> Any:
     return out
 
 
-_IDEOGRAM46_ATTENTION_RE = re.compile(r"^(layers\.\d+\.attention\.)(qkv|q|k|v|o)\.weight$")
+_IDEOGRAM_ATTENTION_RE = re.compile(r"^(layers\.\d+\.attention\.)(qkv|q|k|v|o)\.weight$")
 
 
-def ideogram46_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> dict:
+def ideogram_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> dict:
     converted: dict = {}
     for raw_key, value in (checkpoint or {}).items():
         key = _strip_prefix(raw_key)
         if key.endswith(".comfy_attention.config"):
             continue
-        match = _IDEOGRAM46_ATTENTION_RE.match(key)
+        match = _IDEOGRAM_ATTENTION_RE.match(key)
         if match is None:
             converted[key] = value
             continue
@@ -432,7 +432,8 @@ CONVERTERS: dict = {
     "Krea2Transformer2DModel": krea2_checkpoint_to_diffusers,
     "MOSSImageTransformer": moss_image_checkpoint_to_diffusers,
     "HunyuanImageTransformer2DModel": hunyuanimage_checkpoint_to_diffusers,
-    "Ideogram46Transformer2DModel": ideogram46_checkpoint_to_diffusers,
+    "Ideogram4Transformer2DModel": ideogram_checkpoint_to_diffusers,
+    "Ideogram46Transformer2DModel": ideogram_checkpoint_to_diffusers,
 }
 
 
