@@ -267,6 +267,8 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     if "byt5_in" in tops and "double_blocks" in tops:
         if "single_blocks" in tops:
             return _dit("hunyuanimage-2.1", "a HunyuanImage-2.1 diffusion transformer", "comfy")
+        if _dim(s, "img_in.proj.weight", 1) == 98:
+            return _dit(None, "a HunyuanVideo-1.5 video upscaler (not supported)", "comfy")
         return _dit("hunyuanvideo-1.5", "a HunyuanVideo-1.5 diffusion transformer", "comfy")
 
     if "double_stream_blocks" in tops and "single_stream_blocks" in tops:
@@ -317,6 +319,8 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         or "av_cross_attn_audio_scale_shift" in tops
         or "audio_caption_projection" in tops
     ):
+        if not tops & {"patchify_proj", "proj_in"}:
+            return _dit(None, "the audio half of an LTX-2 transformer (not supported)", "comfy")
         if is_ltx25_dit_keys(keys):
             # Its own family: the LTX-2 assembly cannot build this DiT (no FFN bias), so the name never routes it there.
             return CheckpointInfo(
@@ -350,6 +354,8 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
             width, in_ch = bias[0], pe[0] // bias[0]
         if any(k.startswith(("vace_", "motion_encoder", "face_")) for k in tops):
             return _dit(None, "a Wan VACE/Animate diffusion transformer (not supported)", layout)
+        if "audio_model" in tops:
+            return _dit(None, "an Ovi audio-video diffusion transformer (not supported)", layout)
         if in_ch == 48 and width == 3072:
             return _dit("wan2.2-ti2v-5b", "a Wan2.2 TI2V-5B diffusion transformer", layout)
         if in_ch == 16 and width == 5120:

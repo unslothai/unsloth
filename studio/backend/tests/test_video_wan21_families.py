@@ -112,6 +112,12 @@ def test_detection_table(identifier, expected):
         ("alibaba-pai/Wan2.1-Fun-1.3B-InP", _VARIANT),
         ("alibaba-pai/Wan2.1-Fun-V1.1-14B-Control", _VARIANT),
         ("/models/Wan2.1-VACE-14B-diffusers/", _VARIANT),
+        ("FlashVSR/Wan2_1-T2V-1_3B_FlashVSR_fp32.safetensors", _VARIANT),
+        ("FlowRVS/wan21_1.3b_flow_rvs_bf16.safetensors", _VARIANT),
+        ("hunyuanvideo1.5_720p_sr_distilled_fp16.safetensors", "upscaler"),
+        ("hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-1080p_sr_distilled", "upscaler"),
+        ("TI2V/Ovi/Wan2_2-5B-Ovi_960x960_fp8_e4m3fn_scaled_KJ.safetensors", "Ovi checkpoint"),
+        ("DeepBeepMeep/LTX-2/dramabox-dit-v1_bf16.safetensors", "audio half"),
         ("FastVideo/FastWan2.1-T2V-14B-Diffusers", _FASTWAN),
         ("FastVideo/FastWan-QAD-1.3B", _FASTWAN),
     ],
@@ -139,6 +145,8 @@ def test_supported_names_carry_no_refusal(identifier, expected):
         ("/data/flf2v/Wan2.1-T2V-1.3B-Diffusers/", "wan2.1-t2v-1.3b"),
         ("/home/fastwan/models/Wan2.1-T2V-1.3B-Diffusers", "wan2.1-t2v-1.3b"),
         ("fastwanderers/Wan2.1-T2V-14B-Diffusers", "wan2.1-t2v-14b"),
+        ("sr/hunyuanvideo1.5_480p_t2v_fp16.safetensors", "hunyuanvideo-1.5"),
+        ("ovi/Wan2_2-TI2V-5B_fp8_e4m3fn.safetensors", "wan2.2-ti2v-5b"),
     ],
 )
 def test_conditioning_markers_outside_the_model_name_do_not_refuse(identifier, expected):

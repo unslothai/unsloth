@@ -203,6 +203,36 @@ def test_header_classification(rel):
         assert info.family in known
 
 
+def test_a_model_built_from_a_video_model_is_not_taken_for_it():
+    """An upscaler, an audio-video pair and an audio half keep the layer names of the model they come from."""
+
+    def real(family, key):
+        return next(
+            r["shapes"]
+            for r in _FIXTURE.values()
+            if r["expect_family"] == family and key in _bare(r)
+        )
+
+    def family(shapes):
+        info = dc.classify_tensors(shapes, {})
+        assert info.role == dc.ROLE_DIT
+        return info.family
+
+    def _bare(row):
+        return {k.removeprefix("model.diffusion_model.") for k in row["shapes"]}
+
+    hunyuan = real("hunyuanvideo-1.5", "img_in.proj.weight")
+    assert family(hunyuan) == "hunyuanvideo-1.5"
+    assert family({**hunyuan, "img_in.proj.weight": [2048, 98, 1, 1, 1]}) is None
+    wan = real("wan2.2-ti2v-5b", "head.head.weight")
+    assert family(wan) == "wan2.2-ti2v-5b"
+    assert family({**wan, "audio_model.head.head.weight": [20, 3072]}) is None
+    ltx = real("ltx-2", "audio_adaln_single.linear.weight")
+    assert family(ltx) == "ltx-2"
+    audio = {k: v for k, v in ltx.items() if "patchify_proj" not in k or "audio_" in k}
+    assert len(audio) < len(ltx) and family(audio) is None
+
+
 def test_fixture_covers_every_single_file_family_in_both_layouts():
     comfy = {r["expect_family"] for r in _AUDIT.values() if r["expect_role"] == dc.ROLE_DIT}
     diffusers = {r["expect_family"] for r in _DIFFUSERS.values()}

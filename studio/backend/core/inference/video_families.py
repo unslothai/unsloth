@@ -1026,14 +1026,29 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
     ),
     (
         r"(?:^|[/\\])(?=[^/\\]*" + _WAN21_TOKEN + r")(?=[^/\\]*(?:(?<![a-z0-9])"
-        r"(?:vace|magref|phantom|multitalk|infinitetalk|controlnet|recammaster)|"
+        r"(?:vace|magref|phantom|multitalk|infinitetalk|controlnet|recammaster|flashvsr|flow-?rvs)|"
         + _WAN21_TOKEN
         + r"-fun)"
         r"(?![a-z0-9]))[^/\\]*[/\\]*$",
         "This is a Wan2.1 conditioning variant (VACE, Fun, MAGREF, Phantom, talking-head, "
-        "ControlNet or ReCamMaster). Its transformer takes extra control inputs the text-to-video "
+        "ControlNet, ReCamMaster, FlashVSR or FlowRVS). Its transformer takes extra control inputs the text-to-video "
         "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
         "checkpoint instead.",
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*hunyuan-?video-?1[-.]5)(?=[^/\\]*(?<![a-z0-9])sr(?![a-z0-9]))[^/\\]*[/\\]*$",
+        "This is a HunyuanVideo-1.5 upscaler. It makes a finished clip larger and cannot make one from text, so "
+        "Unsloth cannot run it. Load a HunyuanVideo-1.5 text-to-video checkpoint (t2v) instead.",
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*wan)(?=[^/\\]*(?<![a-z0-9])ovi(?![a-z0-9]))[^/\\]*[/\\]*$",
+        "This is an Ovi checkpoint, a pair of a video and an audio model. Unsloth would run only its video half. "
+        "Load Wan-AI/Wan2.2-TI2V-5B-Diffusers, or MiniMaxAI/MiniMax-H3 for video with sound.",
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])dramabox(?![a-z0-9]))[^/\\]*[/\\]*$",
+        "DramaBox is only the audio half of an LTX-2.3 transformer, so it cannot make a video. Load an LTX-2.3 "
+        "checkpoint such as Lightricks/LTX-2.3 instead.",
     ),
     (
         r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
