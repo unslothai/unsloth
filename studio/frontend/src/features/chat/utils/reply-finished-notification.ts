@@ -15,7 +15,7 @@ export const REPLY_SETTLE_MS = 3_000;
 
 let sequence = 0;
 let pending: ReturnType<typeof setTimeout> | null = null;
-// Moves on with each run that starts or ends, so a chime still waking the audio can tell it is late.
+// Moves on with each run that starts or ends, so an alert still on its way can tell it is late.
 let round = 0;
 
 function browserNotificationApi(): typeof Notification | null {
@@ -60,20 +60,18 @@ export function notifyReplyFinished(): void {
   const chimeWanted = () =>
     finished === round &&
     useChatPreferencesStore.getState().chimeWhenReplyFinishes;
+  const notificationWanted = () =>
+    finished === round &&
+    useChatPreferencesStore.getState().notifyWhenReplyFinishes &&
+    windowIsInBackground();
   pending = setTimeout(() => {
     pending = null;
     if (chimeWanted()) void playReplyChime(chimeWanted);
-    if (notify) sendReplyFinished();
+    if (notify && notificationWanted()) sendReplyFinished(notificationWanted);
   }, REPLY_SETTLE_MS);
 }
 
-function sendReplyFinished(): void {
-  if (
-    !useChatPreferencesStore.getState().notifyWhenReplyFinishes ||
-    !windowIsInBackground()
-  ) {
-    return;
-  }
+function sendReplyFinished(stillWanted: () => boolean): void {
   sequence += 1;
   const title = translate("notifications.replyFinished");
   const body = translate("notifications.replyFinishedBody");
@@ -83,6 +81,7 @@ function sendReplyFinished(): void {
       title,
       body,
       requestPermission: false,
+      stillWanted,
     }).catch(() => undefined);
     return;
   }

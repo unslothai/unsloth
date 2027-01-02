@@ -493,6 +493,18 @@ test("replies finishing together chime once, and turning the switch off in the w
   assert.equal(audio.notes.length, 2);
 });
 
+test("a notification still loading is dropped once its switch is off or a new run starts", async () => {
+  for (const stop of ["switch", "run"]) {
+    const { mod, control, store } = await load({ ...ALERTS_OFF, enabled: true });
+    mod.notifyReplyFinished();
+    mock.timers.tick(mod.REPLY_SETTLE_MS);
+    if (stop === "switch") store.setState({ notifyWhenReplyFinishes: false });
+    else mod.cancelReplyFinishedNotification();
+    await settle();
+    assert.equal(control.sent.length, 0, stop);
+  }
+});
+
 test("the sound is a searchable switch under the reply notification that previews itself", async () => {
   const tab = readSrc("features/settings/tabs/chat-tab.tsx");
   const at = tab.indexOf('label={t("settings.chat.replyChime")}');
