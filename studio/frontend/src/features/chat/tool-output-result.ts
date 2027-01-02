@@ -7,7 +7,6 @@ const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
 
 // Backend _truncate's middle cut.
 const OMITTED_GAP = "\n... [output omitted] ...\n";
-// Numbered copies of omitted lines stand in that gap, for the model.
 const OMITTED_MATCHES = "Lines of it about the request:\n";
 
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;

@@ -181,7 +181,6 @@ def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) 
     terms_of = _Terms().of
 
     def held(text: str) -> set:
-        # Line by line, or the end of one and the start of the next read as a pair.
         lines = [terms_of(line) for line in text.split("\n")]
         return {word for line in lines for word in line}.union(
             pair for line in lines for pair in zip(line, line[1:])
