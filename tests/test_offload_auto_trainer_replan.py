@@ -206,6 +206,9 @@ class _Layer:
     def modules(self):
         return [self, self.base]
 
+    def parameters(self):
+        return []
+
 
 class _Model:
     config = None

@@ -136,6 +136,40 @@ def test_the_scales_go_to_the_card_that_runs_the_layers_in_ram(head, rest, want)
     assert card == (torch.device(want) if want else None)
 
 
+@pytest.mark.parametrize("missing", [None, "input_layernorm.weight", "self_attn.q_proj.weight"])
+def test_two_cards_load_a_checkpoint_without_one_ordinary_weight(tmp_path, monkeypatch, missing):
+    """transformers makes that weight itself, after the layer's last loaded one: nothing had marked the layer as waiting."""
+    from accelerate.utils import modeling
+    from safetensors.torch import load_file, save_file
+
+    monkeypatch.setenv(pel.PACKED_EXPERTS_ENV, "1")
+    assert pel.install_packed_expert_loading()
+    _write_checkpoint(str(tmp_path), "nvfp4")
+    if missing is not None:
+        path = str(tmp_path / "model.safetensors")
+        weights = {k: v.clone() for k, v in load_file(path).items()}
+        del weights[f"model.layers.1.{missing}"]
+        save_file(weights, path, metadata = {"format": "pt"})
+    # cpu:0 and cpu:1 stand for two cards; torch calls both "cpu".
+    same = modeling.check_device_same
+    monkeypatch.setattr(
+        modeling, "check_device_same", lambda a, b: a.type == b.type == "cpu" or same(a, b)
+    )
+    places = {
+        "model.embed_tokens": "cpu:0",
+        "model.layers.0": "cpu:0",
+        "model.layers.1": "cpu:1",
+        "model.norm": "cpu:1",
+        "lm_head": "cpu:1",
+    }
+    with begin_block_swap_load([1], places) as state:
+        model = transformers.AutoModelForCausalLM.from_pretrained(
+            str(tmp_path), dtype = torch.bfloat16, device_map = places
+        )
+    assert state.done == {1}
+    assert all(p.device.type == "cpu" for p in model.parameters())
+
+
 def test_without_a_host_load_nothing_changes(tmp_path):
     _write_checkpoint(str(tmp_path), "nvfp4")
     get_device = mu.get_device

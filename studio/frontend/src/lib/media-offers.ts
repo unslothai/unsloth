@@ -11,6 +11,8 @@ export interface ModelOffers {
   needsCard: boolean;
   fullIn8Bits: boolean;
   weighEngines: boolean;
+  /** A video model whose only build needs more RAM than this PC has. */
+  refused: boolean;
 }
 
 export type MediaOffers = Readonly<Record<string, ModelOffers>>;
@@ -26,13 +28,14 @@ export function normalizeMediaOffers(raw: unknown): MediaOffers | null {
   const known = read.get(text);
   if (known) return known;
   const offers: Record<string, ModelOffers> = {};
-  for (const row of raw as { offers?: unknown; needs_card?: unknown; full_in_8_bits?: unknown; weigh_engines?: unknown; models?: unknown }[]) {
+  for (const row of raw as { offers?: unknown; needs_card?: unknown; full_in_8_bits?: unknown; weigh_engines?: unknown; refused?: unknown; models?: unknown }[]) {
     if (!Array.isArray(row?.offers) || !Array.isArray(row.models)) continue;
     const model: ModelOffers = {
       offers: row.offers.filter((kind): kind is OfferKind => KINDS.includes(kind)),
       needsCard: row.needs_card === true,
       fullIn8Bits: row.full_in_8_bits === true,
       weighEngines: row.weigh_engines === true,
+      refused: row.refused === true,
     };
     for (const id of row.models) if (typeof id === "string") offers[id.trim().toLowerCase()] = model;
   }

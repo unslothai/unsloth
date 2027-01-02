@@ -678,6 +678,225 @@ def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
     assert here(first, second, third) == [False, True, True]
 
 
+@pytest.fixture
+def transcribed(monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(
+        seconds,
+        freq = 300.0,
+        copy = True,
+    ):
+        clock[0] += 10
+        recording = _save(encode("wav", "pcm_s16le", 48000, "stereo", seconds, freq))["id"]
+        source = audio_inputs.resolve_source({"input_id": recording})
+        working = audio_inputs.prepared_path(source, 16000) if copy else None
+        if working:
+            os.utime(working, (clock[0], clock[0]))
+        clock[0] += 10
+        audio_inputs.hold(recording, True)
+        return source.path, working
+
+    save.clock = clock
+    return save
+
+
+def _bytes(*paths):
+    return sum(path.stat().st_size for path in paths)
+
+
+def test_a_saved_recording_stays_when_only_a_working_copy_is_too_much(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    memo, _ = transcribed(0.1, 500.0, copy = False)
+    cap = _bytes(first, second, second_copy, memo)
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and memo.exists()
+    assert not first_copy.exists() and second_copy.exists()
+    source = audio_inputs.resolve_source({"input_id": first.stem})
+    assert audio_inputs.prepared_path(source, 16000) == first_copy and first_copy.is_file()
+
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second, memo)) == 0
+    assert first.exists() and second.exists() and not second_copy.exists()
+
+
+def test_recordings_that_do_not_fit_by_themselves_still_lose_the_oldest(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second) - 1) == 1
+    assert not first.exists() and not first_copy.exists()
+    assert second.exists() and second_copy.exists(), "no copy is given up for nothing"
+
+
+def test_making_room_never_costs_a_smaller_recording_that_fits(transcribed):
+    small, _ = transcribed(0.25, 300.0, copy = False)
+    big, _ = transcribed(1.0, 400.0)
+    newest, _ = transcribed(0.5, 500.0, copy = False)
+    assert audio_inputs.sweep(byte_cap = _bytes(newest, big)) == 1
+    assert small.exists() and newest.exists() and not big.exists()
+
+
+def test_a_working_copy_that_a_run_reads_is_not_taken(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    clock = transcribed.clock
+    clock[0] += 60
+    os.utime(first_copy, (clock[0], clock[0]))
+    clock[0] += 60
+    cap = _bytes(first, second) + 1000
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and first_copy.exists() and second.exists()
+    assert not second_copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and not first_copy.exists() and second.exists()
+
+
+def test_a_copy_that_a_run_reads_costs_no_other_recording(transcribed):
+    first, _ = transcribed(0.5, 300.0, copy = False)
+    second, copy = transcribed(0.5, 400.0)
+    clock = transcribed.clock
+    clock[0] += 60
+    os.utime(copy, (clock[0], clock[0]))
+    cap = _bytes(first, second)
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and not copy.exists()
+
+
+def test_a_working_copy_that_windows_will_not_delete_costs_no_recording(transcribed, monkeypatch):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    real = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == first_copy:
+            raise PermissionError("The process cannot access the file")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second, second_copy)) == 0
+    assert first.exists() and first_copy.exists() and second.exists()
+    assert not second_copy.exists()
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_the_first_of_two_runs_to_finish_leaves_the_copy_to_the_other(monkeypatch, together):
+    recording = _save(encode("wav", "pcm_s16le", 48000, "stereo", 0.5))["id"]
+    source = audio_inputs.resolve_source({"input_id": recording})
+    real = audio_inputs.transcode
+    inner = []
+
+    def transcode(*args, **kwargs):
+        if together and not inner:
+            inner.append(True)
+            audio_inputs.prepared_path(source, 16000)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audio_inputs, "transcode", transcode)
+    copy = audio_inputs.prepared_path(source, 16000)
+    if not together:
+        assert audio_inputs.prepared_path(source, 16000) == copy
+    clock = [time.time() + 10]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    audio_inputs.hold(recording, True)
+    cap = _bytes(source.path)
+    audio_inputs.sweep(byte_cap = cap)
+    assert copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    audio_inputs.sweep(byte_cap = cap)
+    assert not copy.exists() and source.path.exists()
+    assert copy not in audio_inputs._SHARED | audio_inputs._MAKING
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_the_same_file_uploaded_again_does_not_end_a_run(monkeypatch, kept):
+    data = encode("wav", "pcm_s16le", 48000, "stereo", 0.5)
+    clock = [time.time() - 30]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    recording = _save(data)["id"]
+    if kept:
+        audio_inputs.hold(recording, True)
+    source = audio_inputs.resolve_source({"input_id": recording})
+    copy = audio_inputs.prepared_path(source, 16000)
+    clock[0] += 60
+    assert _save(data)["id"] == recording
+    if not kept:
+        audio_inputs.prepared_path(source, 16000)
+        audio_inputs.hold(recording, True)
+    audio_inputs.sweep(byte_cap = _bytes(source.path))
+    assert source.path.exists() and copy.exists()
+
+
+def test_working_copies_go_before_an_upload_without_a_transcript(transcribed):
+    clock = transcribed.clock
+    uploads = []
+    for freq in (600.0, 700.0):
+        made = _save(encode("wav", "pcm_s16le", 16000, "mono", 0.5, freq))["id"]
+        uploads.append(audio_inputs.input_path(made))
+    recording, copy = transcribed(0.5)
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = _bytes(recording, *uploads)) == 0
+    assert recording.exists() and all(path.exists() for path in uploads)
+    assert not copy.exists()
+
+
+def test_the_short_voice_copy_of_a_recording_is_not_dropped_for_room(transcribed):
+    recording, copy = transcribed(0.5)
+    voice = recording.with_name(f"{recording.stem}.voice.wav")
+    voice.write_bytes(b"v" * 100)
+    old = transcribed.clock[0] - 60
+    os.utime(voice, (old, old))
+    audio_inputs.sweep(byte_cap = _bytes(recording))
+    assert recording.exists() and voice.exists() and not copy.exists()
+
+
+def test_a_clock_that_jumps_back_does_not_take_the_copy_of_a_run(transcribed):
+    recording, copy = transcribed(0.5)
+    clock = transcribed.clock
+    clock[0] -= 2 * 60 * 60
+    os.utime(copy, (clock[0] - 5, clock[0] - 5))
+    audio_inputs.sweep(byte_cap = _bytes(recording))
+    assert recording.exists() and copy.exists()
+
+
+def test_a_copy_that_another_studio_just_deleted_is_made_again(transcribed, monkeypatch):
+    recording, copy = transcribed(0.5)
+    source = audio_inputs.resolve_source({"input_id": recording.stem})
+    real = os.utime
+
+    def utime(path, *args, **kwargs):
+        if path == copy:
+            monkeypatch.setattr(os, "utime", real)
+            copy.unlink()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", utime)
+    assert audio_inputs.prepared_path(source, 16000) == copy and copy.is_file()
+
+
+def test_the_sweep_reads_each_working_copy_from_the_disk_once(monkeypatch):
+    directory = audio_inputs.inputs_dir()
+    now = time.time()
+    for i in range(6):
+        input_id = f"{i:032x}"
+        (directory / f"{input_id}.wav").write_bytes(b"w" * 10)
+        copy = directory / f"{input_id}.16000.mono.wav"
+        copy.write_bytes(b"d" * 10)
+        os.utime(copy, (now - 20, now - 20))
+        _sidecar_for(directory, input_id, now - 10)
+        audio_inputs.hold(input_id, True)
+    reads = []
+    real = audio_inputs._stat
+    monkeypatch.setattr(audio_inputs, "_stat", lambda p: reads.append(p) or real(p))
+    assert audio_inputs.sweep(byte_cap = 60) == 0
+    assert len(reads) == len(set(reads)) == 6
+    assert len(list(directory.glob("*.wav"))) == 6
+
+
 def test_a_kept_recording_lets_go_of_its_working_copy_after_a_day(monkeypatch):
     clock = [time.time()]
     monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])

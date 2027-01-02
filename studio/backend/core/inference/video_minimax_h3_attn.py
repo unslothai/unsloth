@@ -1109,9 +1109,9 @@ def strided_sage_count(transformer: Any) -> int:
 
 def shared_qkv_count(transformer: Any) -> int:
     from .diffusion_int8_gemm import (
-        _swapped_rec,
         cuda_native_rotated,
         cuda_native_shared_rotq_on,
+        joined_rec,
         rdna_native_rotated,
     )
 
@@ -1127,7 +1127,7 @@ def shared_qkv_count(transformer: Any) -> int:
         ):
             count += 1
             continue
-        recs = [None if p is None else _swapped_rec(p) for p in parts]
+        recs = [None if p is None else joined_rec(p) for p in parts]
         if all(r is not None and r[2] for r in recs) and len({(r[0], r[1]) for r in recs}) == 1:
             count += 1
     return count

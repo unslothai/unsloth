@@ -79,6 +79,7 @@ STAYS = {
     "no_one_pass": (3, _card(env = {"UNSLOTH_MOE_PROMPT_ONE_PASS": "0"})),
     "no_misses": (3, _card(env = {"UNSLOTH_MOE_CPU_MISS": "0"})),
     "limit_by_hand": (3, _card(env = {"LLAMA_MOE_CPU_LIMIT": "2"})),
+    "typed_threads": (3, _card(extra_args = ["--threads", "14"])),
     "typed_pictures": (3, _card(extra_args = ["--image-max-tokens", "2048"])),
     "typed_cache_ram": (3, _card(extra_args = ["--cache-ram", "4096"])),
     "panel_context": (3, _card(ctx = 32_768)),
@@ -91,6 +92,7 @@ STAYS = {
         for name, value in (
             *LENT.items(),
             *KEPT.items(),
+            ("LLAMA_ARG_THREADS", "14"),
             ("LLAMA_ARG_CTX_SIZE", "65536"),
             ("LLAMA_ARG_N_PARALLEL", "2"),
             ("LLAMA_ARG_SPEC_TYPE", "none"),
@@ -100,6 +102,21 @@ STAYS = {
         )
     },
 }
+
+PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
+# The same launch, but the processor computes missing experts as before.
+NO_WORKERS = {
+    "eight_cores": LENDS["eight_cores"],
+    "ten_cores": (3, _card() | {"cpus": 20, "phys": 10}),
+    "workers_off": (3, _card(env = {"UNSLOTH_MOE_CPU_POOL": "off"})),
+    # Workers set by hand stay as they are, and so does the launch around them.
+    "pool_0": (3, _card(env = {"LLAMA_MOE_CPU_POOL": "0"})),
+    "pool_1": (3, _card(env = {"LLAMA_MOE_CPU_POOL": "1"})),
+    "pool_of_4": (3, _card(env = {"LLAMA_MOE_CPU_POOL_THREADS": "4"})),
+    "pool_of_8": (3, _card(env = {"LLAMA_MOE_CPU_POOL_THREADS": "8"})),
+}
+LENDS |= NO_WORKERS
+LENDS["threads_as_auto"] = (3, _card(extra_args = ["--threads", "16"]))
 
 
 @pytest.fixture(scope = "module")
@@ -123,6 +140,13 @@ def test_the_drafter_and_lent_chat_memory_behind_a_slow_link(plans, name):
     env, argv = plans[name]
     for key, value in {**LENT, **KEPT}.items():
         assert env.get(key) == value, key
+    workers = {"LLAMA_MOE_CPU_POOL": "1", "LLAMA_MOE_CPU_POOL_THREADS": "8"}
+    if name in NO_WORKERS:
+        by_hand = NO_WORKERS[name][1].get("env", {})
+        workers = {k: by_hand[k] for k in workers if k in by_hand}
+    assert {
+        k: v for k, v in env.items() if k.startswith("LLAMA_MOE_CPU_POOL") and k != PROMOTE
+    } == (workers)
     assert "LLAMA_MOE_CPU_LIMIT" not in env
     for flag, value in (
         ("--fit-target", "736"),
@@ -140,6 +164,7 @@ def test_the_drafter_and_lent_chat_memory_behind_a_slow_link(plans, name):
 def test_launches_that_were_not_timed_stay(plans, name):
     env, argv = plans[name]
     assert "--cpu-moe" not in argv and "-ot" not in argv
+    assert "LLAMA_MOE_CPU_POOL" not in env
     assert name.endswith("REPLY_ROOM") or "LLAMA_KV_LEND_REPLY_ROOM" not in env
     if name == "typed_target":
         assert H.flag(argv, "--fit-target") == "608"
