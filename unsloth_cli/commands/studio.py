@@ -3358,7 +3358,6 @@ def _pid_is_studio_server(pid: int, created_times: "Sequence[RecordedStart]" = (
 
 
 def _running_studio_server() -> "int | None":
-    """Only a recorded start that matches counts: a record outlives its server, and a PID is reused."""
     for path in sorted(STUDIO_HOME.glob(PID_FILE_GLOB)):
         record = _read_pid_record(path)
         if record is None or record[0] == os.getpid() or not _pid_alive(record[0]):
@@ -3375,13 +3374,10 @@ def _running_studio_server() -> "int | None":
 
 
 def _refuse_update_while_studio_runs() -> None:
-    """A server imports files as it needs them, so it would go on with parts of both versions.
-
-    Windows: ensure_managed_environment_is_idle() has looked at the processes already."""
+    """Refuse while a server runs, which would mix file versions. Windows: the idle check covers it."""
     if sys.platform == "win32":
         return
     from_desktop = os.environ.get("UNSLOTH_TAURI_UPDATE") == "1"
-    # The desktop app goes on when the port is free, and the server may still be cleaning up.
     deadline = time.monotonic() + (20 if from_desktop else 0)
     while (pid := _running_studio_server()) is not None and time.monotonic() < deadline:
         time.sleep(0.25)

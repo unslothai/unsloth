@@ -1253,8 +1253,7 @@ _prune_stale_studio_venv_rollbacks() {
     done
 }
 
-# The PID of a running server of this folder. A record of a process that has ended, or whose number
-# another process has now, does not count.
+# Skip records whose process has ended or whose PID has since been reused.
 _running_studio_server() {
     for _rs_record in "$STUDIO_HOME"/studio-*.pid "$STUDIO_HOME"/studio-starting-*.marker; do
         [ -f "$_rs_record" ] || continue
@@ -4140,12 +4139,10 @@ _PREV_PACKAGE_VERSION=""
 _waited=0
 while _live_pid=$(_running_studio_server); do
     if [ "$TAURI_MODE" = true ] && [ "$_waited" -lt 20 ]; then
-        # The desktop app goes on when the port is free, and the server may still be cleaning up.
         _waited=$((_waited + 1))
         sleep 1
         continue
     fi
-    # A server imports files as it needs them, so it would go on with parts of both versions.
     tauri_log "ERROR" "Unsloth is still running (PID $_live_pid). Stop it, then try again."
     echo "ERROR: Unsloth is running (PID $_live_pid), so it was not updated." >&2
     echo "       Finish training and downloads, then stop it: unsloth studio stop" >&2

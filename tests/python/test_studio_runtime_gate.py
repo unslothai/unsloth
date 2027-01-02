@@ -537,7 +537,6 @@ def test_custom_root_runtime_gate_blocks_another_thread(tmp_path):
 
 @pytest.fixture
 def server_record(tmp_path):
-    """The record of a live process, as a server writes it."""
     from studio.backend.utils.pid_records import linux_process_identity, process_create_time
 
     process = subprocess.Popen([sys.executable, "-c", "input()"], stdin = subprocess.PIPE)
@@ -575,11 +574,9 @@ def test_an_update_does_not_replace_a_running_server(tmp_path, monkeypatch, caps
     assert not calls
     assert "unsloth studio stop" in capsys.readouterr().err
 
-    # Another process has the number of a server that is gone.
     good = record.read_text()
     record.write_text(f"{process.pid}\n1.0\n\n{'linux:old-boot:11' if 'linux:' in good else ''}\n")
     update()
-    # The server has ended, and its record has stayed.
     record.write_text(good)
     process.communicate(b"\n")
     update()
@@ -602,7 +599,6 @@ def test_the_installer_finds_a_running_server(tmp_path, server_record):
     good = record.read_text()
     record.write_text(f"{process.pid}\n1.0\n\n{'linux:old-boot:11' if 'linux:' in good else ''}\n")
     assert found() == "none"
-    # Releases before the identity line wrote the start time alone.
     record.write_text("\n".join(good.splitlines()[:3]) + "\n")
     assert found() == str(process.pid)
     starting = record.rename(tmp_path / f"studio-starting-{process.pid}.marker")
