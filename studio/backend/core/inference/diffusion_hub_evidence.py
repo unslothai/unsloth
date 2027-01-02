@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advisory Hub single-file header evidence (SDXL, Ideogram 4 or 4.6); call prefetch_for_pick only for user requests."""
+"""Advisory Hub single-file header evidence; call prefetch_for_pick only for user requests."""
 
 from __future__ import annotations
 

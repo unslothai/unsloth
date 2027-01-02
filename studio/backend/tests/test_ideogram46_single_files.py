@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4.6 from one .safetensors or GGUF file: tiny real models through the real load and a real picture."""
-
 import json
 import struct
 import sys
@@ -22,7 +20,6 @@ SPLIT = ("q", "k", "v", "o")
 
 
 def _header_shapes(version: str, parts = FUSED) -> dict:
-    """The layer names of the published files, one block."""
     shapes = {
         "adaln_proj.weight": [512, 4608],
         "embed_image_indicator.weight": [2, 4608],
@@ -44,7 +41,6 @@ def _header_shapes(version: str, parts = FUSED) -> dict:
 
 
 def _header_file(path: Path, version: str) -> Path:
-    """A sparse file: the real header, no weights on the disk."""
     path.parent.mkdir(parents = True, exist_ok = True)
     shapes = _header_shapes(version)
     if path.suffix == ".gguf":
@@ -287,8 +283,6 @@ def test_the_download_is_the_picked_file_and_the_parts_a_picture_needs(monkeypat
     assert not any(name.startswith("transformer/diffusion") for name in files)
 
 
-# ---- tiny real models -------------------------------------------------------------------------------------------
-
 torch = pytest.importorskip("torch")
 
 
@@ -339,7 +333,6 @@ def _int8_convrot(state: dict) -> dict:
 
 
 def _fp8_scaled(state: dict) -> dict:
-    """One scale per layer, and the layers outside the blocks too."""
     out = {}
     for key, value in state.items():
         if value.ndim != 2 or "indicator" in key:
@@ -370,7 +363,6 @@ def _write_gguf(path: Path, state: dict, kind: str) -> None:
 
 @pytest.fixture(scope = "module")
 def tiny(tmp_path_factory):
-    """(base folder without transformer weights, folder of one-file transformers, folder of the whole model)."""
     from safetensors.torch import save_file
     from test_diffusion_ideogram4_6 import (
         _require_diffusers,
@@ -518,7 +510,6 @@ def test_a_file_with_wrong_layers_is_refused_in_words(tiny, tmp_path, damage, me
 
 
 def test_a_text_encoder_file_from_another_program_is_used(tiny, reference, tmp_path):
-    """Its base has no encoder weights, so the load works only with the picked file."""
     import shutil
 
     import numpy as np

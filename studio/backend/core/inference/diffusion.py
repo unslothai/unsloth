@@ -3171,8 +3171,7 @@ def _family_default_ids(
             fam.base_repo,
         )
     if getattr(fam, "name", None) in (MINIMAX_H3_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
-        # H3-Image: its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
-        # Ideogram 4.6: "ideogram" alone in a name means 4, which takes 20 steps and guidance 7.
+        # Family id only, not file or folder names: H3's steps are fixed by its checkpoint, and "ideogram" alone reads as 4.
         return (fam.name,)
     if getattr(fam, "name", None) == "flux.2-klein" and named_base(filename):
         return ("flux.2-klein-base",)
@@ -27350,7 +27349,6 @@ def _only_native_engine() -> bool:
 def _names_another_ideogram(fam: DiffusionFamily, repo: Optional[str]) -> bool:
     if getattr(fam, "name", None) != IDEOGRAM46_FAMILY_NAME or not (repo or "").strip():
         return False
-    # A folder can have any name, so its model_index.json decides.
     named = detect_family_by_pipeline_index(repo) if _is_local_path(repo) else detect_family(repo)
     return named is not None and named.name == IDEOGRAM4_FAMILY_NAME
 
@@ -27368,7 +27366,7 @@ def _resolve_base_repo(
     if not base:
         tag = _hf_base_model(repo_id, hf_token)
         if tag and _names_another_ideogram(fam, tag):
-            # A card for files of both versions: their VAEs normalise the picture differently.
+            # A card naming Ideogram 4 would lend its VAE, which normalises pictures differently.
             tag = ""
         if tag and _is_trusted_diffusion_repo(tag):
             base = canonical_base(tag)

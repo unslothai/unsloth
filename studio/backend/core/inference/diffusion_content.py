@@ -295,7 +295,6 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         return _dit("moss-image", "a MOSS-Image diffusion transformer", "comfy")
 
     if {"embed_image_indicator", "llm_cond_proj", "adaln_proj", "layers"} <= tops:
-        # Same layers in both; only 4.6 has the projection for reference pictures.
         newer = "ref_latent_proj" in tops
         return _dit(
             "ideogram-4.6" if newer else "ideogram-4",

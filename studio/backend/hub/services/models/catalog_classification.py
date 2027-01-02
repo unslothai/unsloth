@@ -281,7 +281,6 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
 
 
 def _ideogram_gguf_task(path: str | Path) -> Optional[str]:
-    """Names mix 4 and 4.6 up, so the header decides, as it does for the load."""
     from core.inference.diffusion_content import inspect_checkpoint
     from core.inference.diffusion_families import (
         IDEOGRAM_VERSIONS,

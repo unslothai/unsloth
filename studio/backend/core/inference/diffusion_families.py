@@ -1515,7 +1515,6 @@ def trainable_family_names() -> tuple[str, ...]:
 
 
 IDEOGRAM4_FAMILY_NAME = "ideogram-4"
-# Their files differ only in the header, not reliably in the repository's name.
 IDEOGRAM_VERSIONS = frozenset({IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME})
 
 LUMINA2_FAMILY_NAME = "lumina-2"
@@ -1713,7 +1712,6 @@ def _ideogram_version(
     filename: Optional[str],
     requested: bool = False,
 ) -> Optional[DiffusionFamily]:
-    """One repository can hold files of 4 and 4.6: the header decides, also over a requested version, else the name."""
     if fam is None or not filename or fam.name not in IDEOGRAM_VERSIONS:
         return fam
     from .diffusion_content import inspect_checkpoint, local_pick_file
