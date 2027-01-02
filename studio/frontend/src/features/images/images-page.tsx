@@ -2815,7 +2815,8 @@ export function ImagesPage({
       // The LoRAs are not kept, so neither are their steps.
       return held && loras.length > 0 ? withModelDefaults(kept, held.shown, held.model) : kept;
     },
-    [imagePresetParams, loras, ownSize.width, ownSize.height],
+    // A pick changes the held recipe, not always the fields.
+    [imagePresetParams, loras, ownSize.width, ownSize.height, pendingModelDefaults],
   );
   const imagePresets = useMediaGenerationPresets({
     deferRecipeSave,

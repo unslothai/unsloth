@@ -244,6 +244,8 @@ test("the Images page applies the loaded family recipe only to an untouched fall
   assert.match(ready, /picked = pickDefaults\.current \?\? DEFAULT_GEN/);
   assert.match(ready, /loadedRecipe \? withModelDefaults\(held\.model, picked, loadedRecipe\) : held\.model/);
   assert.match(src, /pickDefaults\.current = saved \? null : recommended/);
+  const kept = src.slice(src.indexOf("const keptParams = useMemo("), src.indexOf("const imagePresets = useMediaGenerationPresets("));
+  assert.match(kept, /\[[^\]]*pendingModelDefaults\]/, "a pick that leaves the fields alone still updates the stored recipe");
 });
 
 test("a renamed file whose header names its model gets that model's steps", () => {
