@@ -3907,6 +3907,15 @@ def _patch_sentence_transformer_trainer():
         _original_init(self, *args, **kwargs)
         _check_live_placement(self)
 
+        from ..optimizers.bf16_stochastic_rounding import (
+            _unsloth_model,
+            patch_trainer_bf16_stochastic_rounding,
+        )
+
+        # The encoder path loads without FastModel, which installs this for every other model.
+        if _unsloth_model(getattr(self, "model", None)):
+            patch_trainer_bf16_stochastic_rounding(transformers.Trainer)
+
         # Read from the model: UNSLOTH_FORCE_FLOAT32 is process wide and the fast encoder route never resets it.
         from ._utils import _model_forced_float32
 

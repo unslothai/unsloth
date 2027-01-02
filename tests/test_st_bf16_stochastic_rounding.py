@@ -48,7 +48,12 @@ def load(request, tmp_path, monkeypatch):
     )
     name = _encoder(tmp_path) if request.param == "encoder" else DECODER
 
-    def load(full_finetuning = True, dtype = torch.bfloat16):
+    def load(
+        full_finetuning = True,
+        dtype = torch.bfloat16,
+        lora = None,
+        **peft_kwargs,
+    ):
         model = FastSentenceTransformer.from_pretrained(
             name,
             max_seq_length = 32,
@@ -57,11 +62,11 @@ def load(request, tmp_path, monkeypatch):
             full_finetuning = full_finetuning,
         )
         assert getattr(model, "_unsloth_fast_encoder", False) == (request.param == "encoder")
-        if full_finetuning:
+        if lora is False or (lora is None and full_finetuning):
             return model
         targets = ["query", "value"] if request.param == "encoder" else ["q_proj", "v_proj"]
         return FastSentenceTransformer.get_peft_model(
-            model, r = 4, lora_alpha = 8, target_modules = targets
+            model, r = 4, lora_alpha = 8, target_modules = targets, **peft_kwargs
         )
 
     return load
@@ -104,6 +109,21 @@ def _rounded(model, path):
 def test_full_finetuning_rounds_every_bf16_weight(load, tmp_path):
     rounded, trained = _rounded(load(), tmp_path)
     bf16 = {id(p) for p in trained if p.dtype == torch.bfloat16}  # a decoder's norms stay float32
+    assert bf16 and rounded == bf16
+
+
+@pytest.mark.parametrize("load", ["encoder"], indirect = True)  # FastModel freezes a decoder here
+def test_full_finetuning_without_the_flag_is_rounded(load, tmp_path):
+    rounded, trained = _rounded(load(full_finetuning = False, lora = False), tmp_path)
+    bf16 = {id(p) for p in trained if p.dtype == torch.bfloat16}
+    assert bf16 and rounded == bf16
+
+
+def test_lora_rounds_its_bf16_modules_to_save(load, tmp_path, request):
+    encoder = request.node.callspec.params["load"] == "encoder"
+    saved = ["word_embeddings" if encoder else "embed_tokens"]
+    rounded, trained = _rounded(load(full_finetuning = False, modules_to_save = saved), tmp_path)
+    bf16 = {id(p) for p in trained if p.dtype == torch.bfloat16}
     assert bf16 and rounded == bf16
 
 
