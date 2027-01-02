@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 import types
 
 import pytest
@@ -147,6 +148,81 @@ def test_a_radeon_card_on_windows_races_klein_at_the_load(
     assert (engaged == I.BACKEND) is taken
     assert bool(raced) is (switch is None)
     assert all(row == (24, 128, True, "triton") for row in raced)
+
+
+class _ProcessDied(BaseException):
+    pass
+
+
+@pytest.fixture
+def windows_start(monkeypatch, tmp_path):
+    """Calls the card check as a fresh Studio start does, on the real store in a temporary folder."""
+    from core.inference import diffusion_probe_cache as P
+
+    monkeypatch.setattr(P, "_cache_file", lambda: tmp_path / "probe.json")
+    monkeypatch.setattr(P, "fingerprint", lambda card: {"card": card})
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
+    checks = []
+
+    def start(
+        outcome,
+        arch = "gfx1201",
+        platform = "win32",
+        forced = False,
+        fresh = True,
+    ):
+        _fake_rocm(monkeypatch, arch)
+        monkeypatch.setattr(D.sys, "platform", platform)
+        if fresh:
+            monkeypatch.setattr(I, "_PERSISTED", [None])
+            monkeypatch.setattr(D, "_FINISHED_CHECKS", set())
+
+        def check(*args):
+            checks.append(arch)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(D, "_checked_floor", check)
+        before = len(checks)
+        try:
+            floor = D._card_floor(
+                "cuda:0", torch.bfloat16, 24, 128, None, "dispatch:native", forced, False
+            )[1]
+        except BaseException as exc:  # noqa: BLE001
+            floor = type(exc)
+        return floor, len(checks) > before
+
+    return start
+
+
+_WON = ({"ok": True, "min_tokens": 0}, 1024)
+_LOST = ({"ok": True, "min_tokens": None}, None)
+_FAILED = ({"ok": False, "failed": True}, None)
+
+
+@pytest.mark.parametrize("broken", [_ProcessDied(), RuntimeError("device lost"), _FAILED])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1200", "gfx1201"])
+def test_a_check_that_broke_on_windows_is_not_repeated(windows_start, monkeypatch, arch, broken):
+    assert windows_start(broken, arch)[1]
+    assert windows_start(_WON, arch) == (None, False)
+    assert windows_start(_WON, arch, forced = True) == (1024, True)
+    now = time.time()
+    monkeypatch.setattr("time.time", lambda: now + 8 * 86400)
+    assert windows_start(_WON, arch) == (1024, True)
+
+
+@pytest.mark.parametrize("first", [_WON, _LOST, torch.OutOfMemoryError("full")])
+def test_a_check_that_ended_on_windows_runs_again(windows_start, first):
+    assert windows_start(first)[1]
+    assert windows_start(_WON) == (1024, True)
+    assert windows_start(_WON, fresh = False) == (1024, True)
+
+
+@pytest.mark.parametrize("arch, platform", [("gfx1201", "linux"), ("gfx1151", "win32")])
+def test_measured_cards_keep_no_mark(windows_start, arch, platform):
+    assert windows_start(_ProcessDied(), arch, platform)[1]
+    assert windows_start(_WON, arch, platform) == (1024, True)
 
 
 @pytest.mark.parametrize("value", ["0", "off", "false", "no"])
