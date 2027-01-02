@@ -119,5 +119,6 @@ test("each edge fades only while more is past it, set without a re-render", () =
 });
 
 test("opening a trace by hand shows all of it", () => {
+  assert.match(tail, /if \(!box\.style\.getPropertyValue\("--trace-gutter"\)\) \{\s*box\.style\.overflowY = "scroll";\s*box\.style\.scrollbarGutter = "stable";\s*keepGutter\(\);/);
   assert.match(reasoning, /if \(open\) \{\s*detachIfComplete\(\);\s*setTailExpanded\(true\);\s*\}\s*setOverride\(open\);/);
 });

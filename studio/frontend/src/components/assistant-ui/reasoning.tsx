@@ -534,17 +534,24 @@ function ReasoningTail({
         onOverflowRef.current(now);
       }
     };
+    // The folded box's scrollbar width, kept free when open so nothing rewraps.
+    const keepGutter = () => box.style.setProperty("--trace-gutter", `${box.offsetWidth - box.clientWidth}px`);
     if (!capped) {
       box.removeAttribute("data-more-below");
       box.removeAttribute("data-more-above");
       if (!expanded) return;
+      if (!box.style.getPropertyValue("--trace-gutter")) {
+        box.style.overflowY = "scroll";
+        box.style.scrollbarGutter = "stable";
+        keepGutter();
+        box.style.overflowY = box.style.scrollbarGutter = "";
+      }
       const observer = new ResizeObserver(markOverflow);
       observer.observe(content);
       markOverflow();
       return () => observer.disconnect();
     }
-    // The folded box's scrollbar width, kept free when open so nothing rewraps.
-    box.style.setProperty("--trace-gutter", `${box.offsetWidth - box.clientWidth}px`);
+    keepGutter();
     if (streaming) following.current = true;
     const below = () => box.scrollHeight - box.scrollTop - box.clientHeight;
     // Attributes, not state: a scroll must not re-render the trace.
