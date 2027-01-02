@@ -1042,3 +1042,141 @@ def test_a_short_estimate_bisects_up_to_the_fewest_newest_calls_that_fit():
     fitted, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
     assert compacted == 2 and tried == [1, 2]
     assert first_changed_message(messages, fitted) == 3
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "nothing ran",
+        "could not be read",
+        "Nothing was written.",
+    ],
+)
+def test_a_successful_edit_with_nearby_did_not_run_text_is_not_refused(phrase):
+    """Unchanged source lines in a diff can contain did-not-run markers; the call still ran."""
+    from core.inference.tools import _edit_file_receipt
+
+    old = "debug = False"
+    new = "debug = True\n" + "# test case\n" * 100
+    before = f'notice = "{phrase}"\n{old}\n'
+    result = _edit_file_receipt(before, old, new, "demo.py", 1, before.index(old))
+
+    messages = [
+        {"role": "user", "content": "Edit the file"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": old, "new_string": new}],
+                )
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": result},
+    ]
+
+    fitted, compacted = compact_completed_tool_arguments(messages)
+
+    assert compacted == 1
+    replayed = json.loads(_replayed_arguments(fitted))
+    assert "refused before it ran" not in json.dumps(fitted)
+    assert "already ran" in json.dumps(fitted) or "already written" in json.dumps(fitted)
+    assert len(replayed["edits"][0]["new_string"]) < len(new)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "nothing ran",
+        "could not be read",
+        "Nothing was written.",
+    ],
+)
+def test_turn_record_status_for_successful_edit_with_nearby_did_not_run_text(phrase):
+    """_status must report finished, not did not run, when the receipt proves a write."""
+    from core.inference.tools import _edit_file_receipt
+    from core.inference import turn_record as tr
+
+    old = "debug = False"
+    new = "debug = True\n" + "# test case\n" * 100
+    before = f'notice = "{phrase}"\n{old}\n'
+    result = _edit_file_receipt(before, old, new, "demo.py", 1, before.index(old))
+
+    call = _call(
+        "c1",
+        "edit_file",
+        path = "demo.py",
+        edits = [{"old_string": old, "new_string": new}],
+    )
+    exchange = tr._exchange(call, "", result)
+
+    assert tr._status(exchange).startswith("finished")
+
+
+@pytest.mark.parametrize("length", [120, 1200])
+def test_a_refused_edit_file_elides_both_old_and_new_as_refused(length):
+    """Both old_string and new_string must say refused, not already ran."""
+    old_string = "a" * length
+    new_string = "b" * length
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": old_string, "new_string": new_string}],
+                )
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": "edit_file",
+            "content": "The user declined to run this tool call.",
+        },
+    ]
+
+    fitted = compact_refused_tool_arguments(messages, "c1")
+
+    replayed = json.dumps(fitted)
+    assert old_string not in replayed
+    assert new_string not in replayed
+    assert "refused before it ran" in replayed
+    assert replayed.count("refused before it ran") >= 2
+    assert "the call already ran" not in replayed
+
+
+def test_a_genuine_edit_failure_is_not_compacted():
+    """An error about old_string not found means the call never ran; compacted == 0."""
+    error = (
+        "Error: edit 1's 'old_string' was not found in demo.py. "
+        "It must match the file byte for byte, including indentation. Nothing was written."
+    )
+    long_string = "x" * 8000
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                _call(
+                    "c1",
+                    "edit_file",
+                    path = "demo.py",
+                    edits = [{"old_string": "missing", "new_string": long_string}],
+                )
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "edit_file", "content": error},
+    ]
+
+    fitted, compacted = compact_completed_tool_arguments(messages)
+
+    assert compacted == 0
+    assert fitted is messages
+    assert long_string in json.dumps(fitted)

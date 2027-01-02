@@ -625,7 +625,9 @@ def _compacted_arguments(
                 else ""
             )
             # `old_string` names text the edit removed, so "already written" would be false.
-            leaf_phrase = _COMPLETED_NEUTRAL_PHRASE if key == "old_string" else phrase
+            leaf_phrase = (
+                _COMPLETED_NEUTRAL_PHRASE if key == "old_string" and not refused else phrase
+            )
             return f"<{len(value)} chars {leaf_phrase.format(where = where)}>"
         if isinstance(value, dict):
             return {inner: _shrink(item, inner) for inner, item in value.items()}
@@ -705,7 +707,7 @@ def _reply_proves_a_write(name: str, content: object) -> bool:
     lowered = content.lower()
     if any(marker in lowered for marker in _INCONCLUSIVE_REPLY_MARKERS):
         return False
-    head = content[:200].strip().lower()
+    head = _status_scan_text(content)[:200].strip().lower()
     return not any(marker in head for marker in _FAILED_REPLY_MARKERS)
 
 
@@ -822,11 +824,21 @@ _DID_NOT_RUN_MARKERS = (
     "this call did not run",
 )
 
+_EDIT_RECEIPT_RE = re.compile(r"^Edited .+? \(\d+ replacements?\)$")
+
+
+def _status_scan_text(content: str) -> str:
+    """Return the first line only for a successful edit receipt; otherwise the full text."""
+    first_line = content.split("\n", 1)[0]
+    if _EDIT_RECEIPT_RE.match(first_line):
+        return first_line
+    return content
+
 
 def _reply_shows_execution(content: object) -> bool:
     if not isinstance(content, str):
         return True
-    head = content[:200].strip().lower()
+    head = _status_scan_text(content)[:200].strip().lower()
     return not any(marker in head for marker in _DID_NOT_RUN_MARKERS)
 
 
