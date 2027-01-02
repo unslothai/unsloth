@@ -4,6 +4,7 @@
 """Ulysses context parallelism on models as Unsloth's graphics card loader gives them: patched and compiled,
 which the CPU loader and a model made from its config are not."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -22,6 +23,8 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(TESTS))
 
 from tests import pp_gloo_train as shared  # noqa: E402
+
+PICTURES = ("gemma3", "gemma4", "qwen3_vl", "qwen3_5")  # their processors need torchvision
 
 LOADER = os.path.join(TESTS, "_gpu_loader_on_cpu.py")
 
@@ -79,6 +82,8 @@ def test_every_replaced_attention_is_accepted_after_the_loader(tmp_path, float32
     families = ["gemma3_text", "gemma3", "gemma2", "gpt_oss", "qwen3", "qwen3_vl", "llama"]
     if int(transformers.__version__.split(".")[0]) >= 5:
         families.append("qwen3_moe")  # refused with transformers 4, which has one module per expert
+    if importlib.util.find_spec("torchvision") is None:
+        families = [family for family in families if family not in PICTURES]
     for family in families:
         paths[family] = str(tmp_path / family)
         _gpt_oss(paths[family]) if family == "gpt_oss" else shared.checkpoint(family, paths[family])
@@ -133,8 +138,9 @@ def _start(script, args, env, folder, log):
     ],
 )
 def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
-    if family in ("gemma4", "qwen3_5"):
-        pytest.importorskip(f"transformers.models.{family}")
+    if family in PICTURES:
+        pytest.importorskip("torchvision")
+        pytest.importorskip(f"transformers.models.{family}")  # gemma4 and qwen3_5: Transformers 5
     path = str(tmp_path / "model")
     _gpt_oss(path) if family == "gpt_oss" else shared.checkpoint(family, path)
     more = dict(
