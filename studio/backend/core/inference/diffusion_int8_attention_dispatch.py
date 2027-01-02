@@ -127,6 +127,9 @@ ROCM_AUTO_DITS: dict = {
         }
     ),
 }
+# Measured on Linux only: without a Windows row of their own these cards take the Linux one, and the race on the card decides.
+ROCM_WINDOWS_CARD_ARCHS = frozenset({"gfx1100", "gfx1200", "gfx1201"})
+ROCM_WINDOWS_CARDS_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_WINDOWS_CARDS"
 # The CUDA kernel's 8-bit P and V hurt LTX-2.5's sound; the ROCm kernel multiplies them in 16 bits.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
@@ -201,6 +204,7 @@ _DECISION_CACHE_MAX = 512
 
 _LOCK = threading.Lock()
 _LONG_VERDICTS: dict = {}
+_FINISHED_CHECKS: set = set()
 _DECISIONS: dict = {}
 _STATE: dict = {"original": None}
 ROUTE_STATS: dict = {}
@@ -791,6 +795,56 @@ def _card_floor(
     forced: bool,
     env_force: bool,
 ) -> tuple:
+    """Where no card of the kind was measured, a check that raised or never ended (a driver reset, a crash) is not repeated."""
+    import torch
+
+    from . import diffusion_int8_attention as I8
+    from .diffusion_race_timing import expired, keep_until
+
+    args = (device, dtype, heads, head_dim, run, name, forced, env_force)
+    index = I8._device_index(torch.device(device))
+    if (
+        forced
+        or sys.platform != "win32"
+        or not I8._is_rocm()
+        or not _takes_linux_row(I8._gfx_arch(index))
+    ):
+        return _checked_floor(*args)
+    store, card = I8.persisted(), I8.card_name(index)
+    slot = repr(("started", str(dtype), int(heads), int(head_dim), name))
+    if (card, slot) in _FINISHED_CHECKS:
+        return _checked_floor(*args)
+    mark = store.get(card, slot)
+    if isinstance(mark, dict) and not expired(mark.get("until")):
+        error = "the last check on this card failed or never ended"
+        I8._log().warning(
+            "diffusion.int8_attention: the standard attention stays on %s for up to a week: %s",
+            card,
+            error,
+        )
+        return {"ok": False, "ms": {}, "min_tokens": None, "impl": "triton", "error": error}, None
+    store.put(card, slot, {"until": keep_until()})
+    try:
+        found, minimum = _checked_floor(*args)
+    except torch.OutOfMemoryError:
+        store.put(card, slot, False)
+        raise
+    if not found.get("failed"):
+        store.put(card, slot, False)
+        _FINISHED_CHECKS.add((card, slot))
+    return found, minimum
+
+
+def _checked_floor(
+    device: Any,
+    dtype: Any,
+    heads: int,
+    head_dim: int,
+    run: Any,
+    name: str,
+    forced: bool,
+    env_force: bool,
+) -> tuple:
     from . import diffusion_int8_attention as I8
 
     found = I8.verdict(device, dtype, heads, head_dim, run, name, timed = not forced)
@@ -880,14 +934,32 @@ def rocm_consumer_klein_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+def rocm_windows_cards_enabled() -> bool:
+    raw = (os.environ.get(ROCM_WINDOWS_CARDS_ENV) or "1").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _takes_linux_row(arch: str) -> bool:
+    return (
+        sys.platform == "win32"
+        and (arch, sys.platform) not in ROCM_AUTO_DITS
+        and arch in ROCM_WINDOWS_CARD_ARCHS
+        and rocm_windows_cards_enabled()
+    )
+
+
+def rocm_arch_auto_dits(arch: str) -> frozenset:
+    row = (arch, "linux" if _takes_linux_row(arch) else sys.platform)
+    dits = ROCM_AUTO_DITS.get(row, frozenset())
+    if arch in _ROCM_CONSUMER_ARCHS and not rocm_consumer_klein_enabled():
+        return dits - {_ROCM_CONSUMER_KLEIN}
+    return dits
+
+
 def rocm_auto_dits(index: int) -> frozenset:
     from . import diffusion_int8_attention as I8
     try:
-        arch = I8._gfx_arch(index)
-        dits = ROCM_AUTO_DITS.get((arch, sys.platform), frozenset())
-        if arch in _ROCM_CONSUMER_ARCHS and not rocm_consumer_klein_enabled():
-            return dits - {_ROCM_CONSUMER_KLEIN}
-        return dits
+        return rocm_arch_auto_dits(I8._gfx_arch(index))
     except Exception:  # noqa: BLE001 -- an unreadable arch keeps the incumbent
         return frozenset()
 
