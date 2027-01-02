@@ -165,6 +165,19 @@ class KeepsLabels(DataCollatorForSeq2Seq):
         return super().__call__(rows, return_tensors)
 
 
+class MakesLabels(DataCollatorForSeq2Seq):
+    def __call__(
+        self,
+        features,
+        return_tensors = None,
+    ):
+        rows = [
+            {"input_ids": row["input_ids"], "labels": self.wanted[tuple(row["input_ids"])]}
+            for row in features
+        ]
+        return super().__call__(rows, return_tensors)
+
+
 _BOTH = (True, True)
 
 
@@ -238,6 +251,50 @@ def test_a_masked_prompt_is_never_trained(
             False,
         ):
             assert type(trainer.data_collator) is DataCollatorForLanguageModeling
+
+
+@pytest.mark.parametrize("used", [DataCollatorForSeq2Seq, KeepsLabels, MakesLabels])
+@pytest.mark.parametrize("mask", ["completion_mask", "assistant_masks"])
+def test_a_mask_on_unprepared_rows_is_used_or_refused(tmp_path, mask, used):
+    from datasets import Dataset
+    import trl
+    from unsloth.models import llama
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        model, tokenizer = _tiny_lora()
+        wanted = {
+            tuple(row["input_ids"]): row["labels"] for row in _tokenized(tokenizer, labels = True)
+        }
+        MakesLabels.wanted = wanted
+
+        def batches():
+            trainer = trl.SFTTrainer(
+                model = model,
+                processing_class = tokenizer,
+                train_dataset = Dataset.from_list(_rows(mask, tokenizer)),
+                data_collator = used(tokenizer),
+                args = trl.SFTConfig(
+                    output_dir = str(tmp_path),
+                    per_device_train_batch_size = 1,
+                    max_steps = 1,
+                    report_to = "none",
+                    use_cpu = True,
+                    bf16 = False,
+                    fp16 = False,
+                    completion_only_loss = True,
+                    dataset_kwargs = {"skip_prepare_dataset": True},
+                ),
+            )
+            return list(trainer.get_train_dataloader())
+
+        refuses = hasattr(trl.SFTTrainer, "_reject_skip_prepare_without_labels")
+        if refuses and used is not MakesLabels:
+            with pytest.raises(ValueError, match = "skip_prepare_dataset"):
+                batches()
+            return
+        seen = {tuple(b["input_ids"][0].tolist()): b["labels"][0].tolist() for b in batches()}
+        assert seen == wanted
 
 
 class PreferenceSeq2Seq(DataCollatorForSeq2Seq):

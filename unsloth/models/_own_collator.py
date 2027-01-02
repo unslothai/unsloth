@@ -40,25 +40,23 @@ class _StandIn:
 
 
 class _Labelled(_StandIn):
-    __slots__ = ("_completion_only",)
+    __slots__ = ("_completion_only", "_lost_mask")
 
     def __init__(
         self,
         own,
         completion_only = False,
+        lost_mask = None,
     ):
         super().__init__(own)
         object.__setattr__(self, "_completion_only", completion_only)
+        object.__setattr__(self, "_lost_mask", lost_mask)
 
     def __reduce_ex__(self, protocol):
-        return type(self), (self._own, self._completion_only)
+        return type(self), (self._own, self._completion_only, self._lost_mask)
 
     def _labels_from_masks(self, rows):
-        names = (
-            ("completion_mask", "assistant_masks")
-            if self._completion_only
-            else ("assistant_masks",)
-        )
+        names = _mask_names(self._completion_only)
         made = []
         for row in rows:
             masks = [row[name] for name in names if row.get(name) is not None]
@@ -84,6 +82,12 @@ class _Labelled(_StandIn):
                     f"Unsloth: the rows have labels, but your {type(self._own).__name__} returns a "
                     "batch without them. Return `labels` too, or masked tokens would be trained."
                 )
+            if self._lost_mask:
+                raise ValueError(
+                    f"Unsloth: your rows have `{self._lost_mask}` but no `labels`, and with "
+                    "`skip_prepare_dataset=True` TRL removes that mask, so the prompts would be trained. Add a "
+                    "`labels` column (-100 for tokens not to train), or drop `skip_prepare_dataset`."
+                )
             labels = batch["input_ids"].clone()
             pad = getattr(getattr(self, "tokenizer", None), "pad_token_id", None)
             if pad is not None:
@@ -107,7 +111,27 @@ def labels_if_missing(
 ):
     if type(collator) is _Labelled:
         return collator
-    return _Labelled(collator, bool(_completion_only(args, train_columns)))
+    completion_only = bool(_completion_only(args, train_columns))
+    return _Labelled(collator, completion_only, _lost_mask(args, train_columns, completion_only))
+
+
+def _mask_names(completion_only):
+    return ("completion_mask", "assistant_masks") if completion_only else ("assistant_masks",)
+
+
+def _skips_preparation(args):
+    return bool((getattr(args, "dataset_kwargs", None) or {}).get("skip_prepare_dataset"))
+
+
+def _lost_mask(args, train_columns, completion_only):
+    """Newer TRL reads masks only while it prepares rows, then removes them as unused columns."""
+    if not _skips_preparation(args) or not getattr(args, "remove_unused_columns", True):
+        return None
+    from trl import SFTTrainer
+
+    if not hasattr(SFTTrainer, "_reject_skip_prepare_without_labels"):
+        return None
+    return next((name for name in _mask_names(completion_only) if name in train_columns), None)
 
 
 def _completion_only(args, train_columns):
@@ -143,13 +167,13 @@ def loss_is_masked_later(
     if "labels" in train or any({"image", "images"} & set(names) for names in (train, *evals)):
         return False
     completion_only = _completion_only(args, train)
-    skips = bool((getattr(args, "dataset_kwargs", None) or {}).get("skip_prepare_dataset"))
+    skips = _skips_preparation(args)
 
     def masked(columns):
         if "labels" in columns:
             return True
         if "input_ids" in columns:
-            return "assistant_masks" in columns or completion_only and "completion_mask" in columns
+            return any(name in columns for name in _mask_names(completion_only))
         pairs = "prompt" in columns and "completion" in columns
         return not skips and (
             completion_only and pairs or getattr(args, "assistant_only_loss", False)
