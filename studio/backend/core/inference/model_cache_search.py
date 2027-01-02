@@ -45,7 +45,7 @@ class LocationListing:
     unlisted: tuple[Path, ...] = ()
 
     def caches_holding(self, repo: str) -> tuple[Path, ...]:
-        return self.hub_caches.get(f"models--{repo.replace('/', '--')}".lower(), self.unlisted)
+        return self.hub_caches.get(f"models--{repo.replace('/', '--')}".lower(), ())
 
     def dirs_holding(self, *names: str) -> list[Path]:
         first, *rest = (self.file_dirs.get(name.lower(), ()) for name in names)
@@ -301,27 +301,13 @@ def known_caches_holding(repos: Iterable[str]) -> list[Path]:
     known = {_norm_key(path) for path in known_hf_hub_cache_candidates()}
     found: dict[str, Path] = {}
 
-    def candidates(listing: LocationListing) -> Iterator[tuple[Path, Optional[str]]]:
-        for name in names:
-            for root in listing.hub_caches.get(f"models--{name.replace('/', '--')}".lower(), ()):
-                yield root, None
-            for root in listing.unlisted:
-                yield root, name
+    def note(root: Path) -> None:
+        if _norm_key(root) in known:
+            found.setdefault(_norm_key(root), root)
 
-    def note(candidate: tuple[Path, Optional[str]]) -> None:
-        root, unverified = candidate
-        key = _norm_key(root)
-        if key not in known or key in found:
-            return
-        if unverified is not None:
-            try:
-                if not (root / f"models--{unverified.replace('/', '--')}").is_dir():
-                    return
-            except OSError:
-                return
-        found[key] = root
-
-    search_other_locations(candidates, note)
+    search_other_locations(
+        lambda listing: (root for name in names for root in listing.caches_holding(name)), note
+    )
     return list(found.values())
 
 
@@ -387,7 +373,10 @@ def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opti
     started = time.monotonic()
     try:
         return search_other_locations(
-            lambda listing: listing.caches_holding(repo), in_cache, active, started + left[0]
+            lambda listing: listing.caches_holding(repo) or listing.unlisted,
+            in_cache,
+            active,
+            started + left[0],
         )
     finally:
         left[0] -= time.monotonic() - started
