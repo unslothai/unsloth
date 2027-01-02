@@ -43,7 +43,6 @@ def test_a_late_import_does_not_keep_the_stand_in(request, monkeypatch):
         conftest._give_back_the_real_device_reader()
         assert late.resolve_diffusion_device_target is real
 
-        # A recorded module is left alone, so a name replaced again keeps its replacement.
         late.resolve_diffusion_device_target = fake
         conftest._give_back_the_real_device_reader()
         assert late.resolve_diffusion_device_target is fake
