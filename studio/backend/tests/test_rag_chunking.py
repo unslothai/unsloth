@@ -9,6 +9,8 @@ from core.rag.parsers import Page, parse_text
 from collections import Counter
 from functools import lru_cache
 
+import pytest
+
 WORDS = lambda t: len(t.split())  # noqa: E731
 
 
@@ -32,6 +34,32 @@ def test_chunk_never_exceeds_max_with_overlap_carry():
     s2 = " ".join("b" for _ in range(95))
     chunks = chunk_pages([_page(f"{s1}. {s2}")], max_tokens = 100, overlap = 24, count = WORDS)
     assert all(c.token_count <= 100 for c in chunks), [c.token_count for c in chunks]
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_chunk_limit_uses_the_count_of_the_assembled_text(batched):
+    text = "aa bb cc dd"
+
+    def count(value):
+        return len(value.split()) + 2 * value.count("bb cc")
+
+    if batched:
+        count.many = lambda values: [count(value) for value in values]
+
+    chunks = chunk_pages([_page(text, 7)], max_tokens = 3, overlap = 1, count = count, hard_token_limit = 3)
+    covered = set()
+    previous_end = 0
+    for index, chunk in enumerate(chunks):
+        start, end = chunk.page_char_start, chunk.page_char_end
+        assert chunk.chunk_index == index
+        assert chunk.page_number == 7
+        assert chunk.text == text[start:end]
+        assert chunk.token_count == count(chunk.text) <= 3
+        unique = text[max(start, previous_end) : end].lstrip("\r\n")
+        assert chunk.whole_document_token_count == count(unique)
+        covered.update(range(start, end))
+        previous_end = max(previous_end, end)
+    assert all(index in covered for index, char in enumerate(text) if not char.isspace())
 
 
 def test_chunk_indices_are_sequential():

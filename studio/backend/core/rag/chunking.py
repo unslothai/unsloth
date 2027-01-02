@@ -177,9 +177,70 @@ def _merge(
     return chunks
 
 
+def _count_texts(count: TokenCounter, texts: list[str]) -> list[int]:
+    return _count_all(count, texts) or [count(text) for text in texts]
+
+
+def _fit_oversized_chunks(chunks: list[Chunk], max_tokens: int, count: TokenCounter) -> list[Chunk]:
+    # A tokenizer can count the whole chunk above the sum of its pieces.
+    pending = {chunk.chunk_index: chunk for chunk in chunks if chunk.token_count > max_tokens}
+    if not pending:
+        return chunks
+    if max_tokens <= 0:
+        raise ValueError("The chunk token limit must be positive.")
+
+    from .embeddings import clip_many_to_limit
+
+    def count_prefix(text: str) -> int:
+        return count(text.rstrip())
+
+    many = getattr(count, "many", None)
+    if many is not None:
+        count_prefix.many = lambda texts: many([text.rstrip() for text in texts])
+
+    splits: dict[int, list[Chunk]] = {index: [] for index in pending}
+    while pending:
+        prefixes = clip_many_to_limit(
+            [chunk.text for chunk in pending.values()], count_prefix, max_tokens
+        )
+        suffixes: dict[int, Chunk] = {}
+        for (index, chunk), (prefix, clipped) in zip(pending.items(), prefixes):
+            if not prefix:
+                raise ValueError(f"Cannot fit text within the {max_tokens}-token chunk limit.")
+            part = prefix.rstrip()
+            splits[index].append(
+                replace(
+                    chunk,
+                    text = part,
+                    page_char_end = chunk.page_char_start + len(part),
+                )
+            )
+            if clipped:
+                remainder = chunk.text[len(prefix) :]
+                suffix = remainder.lstrip()
+                if suffix:
+                    suffixes[index] = replace(
+                        chunk,
+                        text = suffix,
+                        page_char_start = chunk.page_char_end - len(suffix),
+                    )
+        pending = suffixes
+
+    counts = iter(_count_texts(count, [chunk.text for parts in splits.values() for chunk in parts]))
+    for index, parts in splits.items():
+        splits[index] = [replace(chunk, token_count = next(counts)) for chunk in parts]
+    return [part for chunk in chunks for part in splits.get(chunk.chunk_index, (chunk,))]
+
+
 def chunk_pages(
-    pages: list[Page], *, max_tokens: int, overlap: int, count: TokenCounter
+    pages: list[Page],
+    *,
+    max_tokens: int,
+    overlap: int,
+    count: TokenCounter,
+    hard_token_limit: int | None = None,
 ) -> list[Chunk]:
+    """Assemble around a token target, then repair chunks above a supplied input limit."""
     page_counts = _count_all(count, [page.text for page in pages])
     batched = page_counts is not None
     split = (
@@ -188,7 +249,6 @@ def chunk_pages(
         else None
     )
     out: list[Chunk] = []
-    owed: list[tuple[int, str]] = []
     for page_index, page in enumerate(pages):
         pieces = split[page_index] if batched else _split(page.text, SEPARATORS, max_tokens, count)
         starts: list[int] = []
@@ -196,40 +256,40 @@ def chunk_pages(
         for piece in pieces:
             starts.append(cursor)
             cursor += len(piece.text)
-        previous_end = 0
         for text, char_start, char_end in _merge(pieces, starts, max_tokens, overlap):
-            token_count = -1 if batched else count(text)
-            overlap_chars = min(len(text), max(0, previous_end - char_start))
-            unique_text = text[overlap_chars:].lstrip("\r\n")
-            if unique_text == text:
-                whole = token_count
-            elif batched:
-                whole = -1
-                owed.append((len(out), unique_text))
-            else:
-                whole = count(unique_text)
             out.append(
                 Chunk(
                     text = text,
-                    token_count = token_count,
+                    token_count = 0,
                     page_number = page.page_number,
                     source_page_index = page_index,
                     chunk_index = len(out),
                     page_char_start = char_start,
                     page_char_end = char_end,
-                    whole_document_token_count = whole,
                 )
             )
-            previous_end = max(previous_end, char_end)
-    if not batched or not out:
-        return out
-    token_counts = _count_all(count, [chunk.text for chunk in out])
-    whole_counts = dict(zip((k for k, _ in owed), _count_all(count, [t for _, t in owed]) or ()))
+
+    counts = _count_texts(count, [chunk.text for chunk in out])
+    out = [replace(chunk, token_count = tokens) for chunk, tokens in zip(out, counts)]
+    if hard_token_limit is not None:
+        out = _fit_oversized_chunks(out, hard_token_limit, count)
+    owed: dict[int, str] = {}
+    previous_page, previous_end = None, 0
+    for index, chunk in enumerate(out):
+        if chunk.source_page_index != previous_page:
+            previous_page, previous_end = chunk.source_page_index, 0
+        overlap = max(0, previous_end - chunk.page_char_start)
+        unique = chunk.text[overlap:].lstrip("\r\n")
+        if unique != chunk.text:
+            owed[index] = unique
+        previous_end = max(previous_end, chunk.page_char_end)
+
+    whole_counts = dict(zip(owed, _count_texts(count, list(owed.values()))))
     return [
         replace(
             chunk,
-            token_count = token_counts[k],
-            whole_document_token_count = whole_counts.get(k, token_counts[k]),
+            chunk_index = index,
+            whole_document_token_count = whole_counts.get(index, chunk.token_count),
         )
-        for k, chunk in enumerate(out)
+        for index, chunk in enumerate(out)
     ]

@@ -846,11 +846,13 @@ def _run(
 
         _progress(conn, job_id, "chunking", 0.6)
         count = embeddings.token_counter(model_name)
+        model_limit = embeddings.max_tokens(model_name)
         chunks = chunking.chunk_pages(
             pages,
-            max_tokens = embeddings.chunk_tokens(model_name),
+            max_tokens = min(config.CHUNK_TOKENS, model_limit or config.CHUNK_TOKENS),
             overlap = config.CHUNK_OVERLAP,
             count = count,
+            hard_token_limit = model_limit,
         )
         if not chunks:
             if _abort_if_document_deleted(conn, job_id, document_id):

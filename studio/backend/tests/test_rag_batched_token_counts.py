@@ -152,7 +152,7 @@ def _ingest_with(monkeypatch, tmp_path, counter_factory, name):
     path = tmp_path / name
     path.write_text("\n\n".join(p.text for p in _document(seed = 11, pages = 40)), encoding = "utf-8")
     monkeypatch.setattr(embeddings, "token_counter", counter_factory)
-    monkeypatch.setattr(embeddings, "chunk_tokens", lambda model_name = None: 32)
+    monkeypatch.setattr(embeddings, "max_tokens", lambda model_name = None: 32)
     scope = store.kb_scope("K1")
     doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, name, str(path), background = False)
     assert ingestion.get_job_status(job_id)["status"] == "completed"
