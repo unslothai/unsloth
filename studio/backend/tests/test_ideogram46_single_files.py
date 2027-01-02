@@ -422,3 +422,40 @@ def test_a_file_draws_and_edits_like_the_whole_model(tiny, reference, name, most
             assert off == 0 if most == 0 else 0 < off < most
     finally:
         backend.unload()
+
+
+def test_a_text_encoder_file_from_another_program_is_used(tiny, reference, tmp_path):
+    """Its base has no encoder weights, so the load works only with the picked file."""
+    import shutil
+
+    import numpy as np
+    from safetensors.torch import load_file, save_file
+
+    root, _table = tiny
+    base = tmp_path / "base"
+    shutil.copytree(root / "base", base)
+    (weights,) = (base / "text_encoder").glob("*.safetensors")
+    state = load_file(str(weights))
+    weights.unlink()
+    renamed = {
+        key.replace("language_model.", "model.", 1)
+        if key.startswith("language_model.")
+        else f"model.{key}": value
+        for key, value in state.items()
+        if key.startswith(("language_model.", "visual."))
+    }
+    assert len(renamed) == len(state)
+    encoder = tmp_path / "qwen3vl_8b_bf16.safetensors"
+    save_file(renamed, str(encoder))
+    backend = d.DiffusionBackend()
+    backend.load_pipeline(
+        str(root / "files"),
+        gguf_filename = "bf16-fused.safetensors",
+        base_repo = str(base),
+        text_encoder_files = [str(encoder)],
+    )
+    try:
+        for drawn, want in zip(_pictures(backend), reference):
+            assert np.array_equal(drawn, want)
+    finally:
+        backend.unload()
