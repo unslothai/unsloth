@@ -4273,11 +4273,15 @@ def _run_mlx_training(
         # An exception here is a real masking failure and must fail the run.
         from utils.datasets.completion_masking import apply_completion_masking
 
+        mask_rows, not_masked = train_on_responses_only, None
+        if dataset_final_format == "pretokenized":
+            from utils.datasets.pretokenized import AnswerMask
+            mask_rows = AnswerMask(mask_rows, dataset, eval_dataset, max_seq_length)
         try:
             trainer, masking_applied = apply_completion_masking(
                 trainer,
                 model_name,
-                train_on_responses_only,
+                mask_rows,
                 notify = lambda level, message: (
                     _send("warning", message = message)
                     if level == "objective_warning"
@@ -4286,11 +4290,11 @@ def _run_mlx_training(
                 dataset_template = dataset_template,
             )
         except ValueError as e:
-            if dataset_final_format != "pretokenized" or "has an answer to train" not in str(e):
+            # Token ids that cannot be masked train in full, as long as nothing was masked yet.
+            if getattr(mask_rows, "started", True):
                 raise
-            raise ValueError(
-                f"{e} If these rows are not chats, turn off 'Train on completions'."
-            ) from e
+            masking_applied = False
+            not_masked = f"{e} Training will run on full sequences (prompts included)."
         if masking_applied and not (is_vlm or dataset_streaming):
             # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
             if len(trainer.train_dataset) < len(dataset):
@@ -4298,7 +4302,8 @@ def _run_mlx_training(
         if not masking_applied:
             _send(
                 "warning",
-                message = (
+                message = not_masked
+                or (
                     f"'Train on completions' could not be applied for {model_name}: no "
                     f"instruction/response markers were found. Training will run on full "
                     f"sequences (prompts included)."

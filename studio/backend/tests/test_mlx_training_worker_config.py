@@ -645,13 +645,15 @@ def _run_masking(
             "dataset_template": overrides.pop("dataset_template", None),
             "model_name": model_name,
             "trainer": trainer,
-            "dataset": range(rows),
+            "dataset": overrides.pop("dataset", range(rows)),
+            "eval_dataset": overrides.pop("eval_dataset", None),
+            "max_seq_length": 8,
             "has_custom_labels": lambda _dataset, own = overrides.pop("own_labels", False): own,
             "_mlx_zoo_masks_token_ids": lambda new = overrides.pop("new_zoo", True): new,
             "is_vlm": overrides.pop("is_vlm", False),
             "dataset_streaming": overrides.pop("dataset_streaming", False),
             "_set_schedule": lambda count: events.append(("schedule", {"rows": count})) or (1, 0),
-            "train_on_responses_only": lambda t, **_kw: t,
+            "train_on_responses_only": overrides.pop("mask", lambda t, **_kw: t),
             "_send": lambda event_type, **kw: events.append((event_type, kw)),
         }
     )
@@ -700,27 +702,138 @@ def test_masking_block_is_skipped(overrides):
     assert events == [] and applied is None
 
 
-@needs_masking_helper
-def test_tokenized_chats_are_masked():
-    events, applied = _run_masking(
-        dataset_final_format = "pretokenized", detect = lambda _p: ("<|user|>", "<|assistant|>")
+REPLY = 7
+
+
+def _tokenized(*rows):
+    from datasets import Dataset
+    return Dataset.from_dict({"input_ids": [list(row) for row in rows]})
+
+
+def _mask_after_reply(calls):
+    """As the zoo: trains what follows the response marker, here the token REPLY."""
+
+    def mask(
+        trainer,
+        return_function = False,
+        **_markers,
+    ):
+        def label(batch):
+            rows = batch["input_ids"]
+            cuts = [ids.index(REPLY) + 1 if REPLY in ids else len(ids) for ids in rows]
+            return {"labels": [[-100] * cut + ids[cut:] for ids, cut in zip(rows, cuts)]}
+
+        if return_function:
+            return label
+        calls.append("masked")
+        return trainer
+
+    return mask
+
+
+CHAT, PLAIN, TOO_LATE = (1, 2, REPLY, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4, 5, 6, 8, REPLY, 3)
+
+
+def _mask_tokenized(
+    train,
+    evaluation = None,
+    calls = None,
+    **overrides,
+):
+    return _run_masking(
+        dataset_final_format = "pretokenized",
+        detect = overrides.pop("detect", lambda _p: ("<|user|>", "<|assistant|>")),
+        dataset = train,
+        eval_dataset = evaluation,
+        mask = _mask_after_reply([] if calls is None else calls),
+        **overrides,
     )
 
-    assert applied is True and _warnings(events) == []
 
-
-@pytest.mark.parametrize("tokenized", [True, False])
 @needs_masking_helper
-def test_tokenized_rows_without_an_answer_name_the_switch(monkeypatch, tokenized):
+def test_tokenized_chats_are_masked():
+    for train in ((CHAT, CHAT), (PLAIN, PLAIN, CHAT)):
+        for evaluation in (
+            None,
+            _tokenized(CHAT),
+            _tokenized(PLAIN).add_column("labels", [[1, 2, 3, 4]]),
+        ):
+            calls = []
+            events, applied = _mask_tokenized(
+                _tokenized(*train), evaluation, calls, kept = len(train)
+            )
+            assert applied is True and calls == ["masked"] and _warnings(events) == []
+
+
+@pytest.mark.parametrize("rows", [(PLAIN, PLAIN), (TOO_LATE,), ((REPLY,), (1, REPLY))])
+@needs_masking_helper
+def test_tokenized_rows_without_an_answer_train_in_full(rows):
+    for train, evaluation, name in (
+        (_tokenized(*rows), _tokenized(CHAT), "training"),
+        (_tokenized(CHAT), _tokenized(*rows), "evaluation"),
+        (_tokenized(*rows).to_iterable_dataset(), None, "training"),
+    ):
+        calls = []
+        events, applied = _mask_tokenized(train, evaluation, calls, dataset_streaming = True)
+        (message,) = _warnings(events)
+        assert applied is False and calls == []
+        assert f"of the {name} dataset has an answer" in message and "full sequences" in message
+
+
+@needs_masking_helper
+def test_a_completion_mask_that_hides_every_answer_counts():
+    rows = _tokenized(CHAT).add_column("completion_mask", [[1, 1, 1, 0, 0]])
+    events, applied = _mask_tokenized(rows)
+    assert applied is False and len(_warnings(events)) == 1
+
+
+@needs_masking_helper
+def test_only_the_first_rows_of_a_stream_are_read():
+    from datasets import IterableDataset
+
+    read = []
+
+    def rows():
+        for index in range(1000):
+            read.append(index)
+            yield {"input_ids": list(PLAIN)}
+
+    events, applied = _mask_tokenized(IterableDataset.from_generator(rows), dataset_streaming = True)
+    assert applied is False and "first 100 rows" in _warnings(events)[0] and len(read) < 300
+
+
+@needs_masking_helper
+def test_refused_markers_leave_tokenized_rows_in_full_but_stop_a_chat(monkeypatch):
     import utils.datasets.completion_masking as masking
 
-    def no_answers(*_args, **_kwargs):
-        raise ValueError("None of the 8 rows of train_dataset has an answer to train.")
+    def refuse(*_args, **_kwargs):
+        raise ValueError("no marker pair passed the chat template check.")
 
-    monkeypatch.setattr(masking, "apply_completion_masking", no_answers)
-    with pytest.raises(ValueError, match = "has an answer to train") as error:
-        _run_masking(dataset_final_format = "pretokenized" if tokenized else "chatml")
-    assert ("turn off 'Train on completions'" in str(error.value)) == tokenized
+    monkeypatch.setattr(masking, "apply_completion_masking", refuse)
+    events, applied = _mask_tokenized(_tokenized(CHAT))
+    assert applied is False and "no marker pair" in _warnings(events)[0]
+    with pytest.raises(ValueError, match = "no marker pair"):
+        _run_masking()
+
+
+@needs_masking_helper
+def test_a_failure_while_masking_tokenized_rows_stops():
+    def mask(
+        trainer,
+        return_function = False,
+        **_markers,
+    ):
+        if return_function:
+            return lambda batch: {"labels": batch["input_ids"]}
+        raise ValueError("broken")
+
+    with pytest.raises(ValueError, match = "broken"):
+        _run_masking(
+            dataset_final_format = "pretokenized",
+            detect = lambda _p: ("<|user|>", "<|assistant|>"),
+            dataset = _tokenized(CHAT),
+            mask = mask,
+        )
 
 
 def _tokenized_chats_warning(**case):

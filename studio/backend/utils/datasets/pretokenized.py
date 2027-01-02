@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 PRETOKENIZED_FORMAT = "pretokenized"
 _TOKEN_COLUMNS = (
     "input_ids",
@@ -399,3 +401,49 @@ def prepare_pretokenized_dataset(
         _truncate_arrow, batched = True, desc = "Truncating pre-tokenized rows"
     )
     return _restore_format(out, dataset.format)
+
+
+_STREAMED_ROWS_TO_LOOK_AT = 100
+
+
+class AnswerMask:
+    """train_on_responses_only for tokenized rows. Raises before it changes the trainer when a split has no answer to train."""
+
+    def __init__(self, train_on_responses_only, train_dataset, eval_dataset, max_seq_length):
+        self.train_on_responses_only = train_on_responses_only
+        self.splits = {"training": train_dataset, "evaluation": eval_dataset}
+        self.max_seq_length = max_seq_length
+        self.started = False
+
+    def __call__(self, trainer, **kwargs):
+        mask = self.train_on_responses_only(trainer, return_function = True, **kwargs)
+        for name, rows in self.splits.items():
+            if rows is None or has_custom_labels(rows):
+                continue
+            limit = None if hasattr(rows, "__len__") else _STREAMED_ROWS_TO_LOOK_AT
+            looked_at = itertools.islice(rows, limit)
+            if not any(self._has_answer(row, mask, trainer) for row in looked_at):
+                which = "no row" if limit is None else f"none of the first {limit} rows"
+                raise ValueError(
+                    f"'Train on completions' was skipped: {which} of the {name} dataset has an answer "
+                    f"to train in its first {self.max_seq_length} tokens. These rows are not chats in "
+                    "this model's format, or end before the answer."
+                )
+        self.started = True
+        return self.train_on_responses_only(trainer, **kwargs)
+
+    def _has_answer(self, row, mask, trainer) -> bool:
+        text = row.get("text")
+        if isinstance(text, str) and text:
+            ids = trainer.tokenizer.encode(text)
+            given = ids
+        elif row.get("input_ids") is not None:
+            ids, given = row["input_ids"], effective_labels(row)
+        else:
+            return True  # neither: left to the masking itself
+        ids = list(ids)[: self.max_seq_length]
+        if len(ids) < 2:
+            return False
+        labels = mask({"input_ids": [ids]})["labels"][0]
+        # The first token is never predicted.
+        return any(new != -100 and old != -100 for new, old in zip(labels[1:], given[1:]))
