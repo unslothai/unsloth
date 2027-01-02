@@ -20,6 +20,7 @@ from starlette.background import BackgroundTask
 from pydantic import (
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -35,7 +36,7 @@ from auth.authentication import (
     get_current_credential,
     get_current_subject,
 )
-from auth.storage import rotate_preview_link_secret
+from auth.storage import CredentialRotated, rotate_preview_link_secret
 from auth import policy
 from utils.account_context import (
     OWNER,
@@ -62,6 +63,7 @@ from core.rag.config import (
     effective_gguf_repo_for_embedding_model,
 )
 from loggers import get_logger
+from utils.encryption_support import EncryptionUnavailable
 from utils.lazy_model import BaseModel
 from utils.utils import safe_curated_detail, safe_error_detail, log_and_http_error
 from utils.device_sync_settings import (
@@ -267,9 +269,12 @@ from utils.lan_access_settings import (
 )
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
+    configure_remote_access_tunnel,
     remote_access_status,
+    remove_named_remote_access,
     set_remote_access_allowed,
     set_remote_access_auto_start,
+    setup_named_remote_access,
     restart_remote_access,
     start_remote_access,
     stop_remote_access,
@@ -4924,6 +4929,64 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
+class RemoteAccessConfigPayload(BaseModel):
+    mode: Literal["quick", "named"]
+    hostname: Optional[str] = None
+    token: Optional[SecretStr] = None
+
+
+class NamedTunnelSetupPayload(BaseModel):
+    hostname: str
+    reauthenticate: StrictBool = False
+
+
+class NamedTunnelOperationPayload(BaseModel):
+    operation_id: str
+
+
+class NamedTunnelDnsPayload(NamedTunnelOperationPayload):
+    hostname: str
+    tunnel_id: str
+
+
+class NamedTunnelRemovePayload(BaseModel):
+    configuration_id: str
+
+
+class NamedTunnelConfiguration(BaseModel):
+    configuration_id: str
+    method: Literal["automatic", "token"]
+    hostname: str
+    ready: bool
+    tunnel_id: Optional[str] = None
+    dns_cleanup_hostname: Optional[str] = None
+
+
+class NamedTunnelSetupStatus(BaseModel):
+    operation_id: str
+    state: Literal[
+        "preparing",
+        "awaiting_login",
+        "configuring",
+        "dns_conflict",
+        "ready",
+        "removing",
+        "removed",
+        "error",
+    ]
+    hostname: str
+    tunnel_id: Optional[str] = None
+    auth_url: Optional[str] = None
+    error: Optional[str] = None
+    dns_cleanup_hostname: Optional[str] = None
+    active: bool
+
+
+class NamedTunnelStatus(BaseModel):
+    configuration: Optional[NamedTunnelConfiguration] = None
+    setup: Optional[NamedTunnelSetupStatus] = None
+
+
 class RemoteAccessAllowPayload(BaseModel):
     tools: Optional[StrictBool] = None
     mcp: Optional[StrictBool] = None
@@ -4947,6 +5010,11 @@ class RemoteAccessResponse(BaseModel):
     password_pending: bool = False
     streaming_supported: bool = True
     waiting_for_address: bool = False
+    mode: Literal["quick", "named"] = "quick"
+    named: NamedTunnelStatus = Field(default_factory = NamedTunnelStatus)
+    can_configure: bool = False
+    configuration_error: Optional[str] = None
+    local_origin: Optional[str] = None
 
 
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
@@ -5034,6 +5102,103 @@ def update_remote_access_auto_start(
         payload.enabled,
     )
     return _remote_access_response(request)
+
+
+@_owner_settings_router.put("/remote-access/config", response_model = RemoteAccessResponse)
+def update_remote_access_config(
+    request: Request,
+    payload: RemoteAccessConfigPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    try:
+        status = configure_remote_access_tunnel(
+            request.app.state,
+            mode = payload.mode,
+            hostname = payload.hostname,
+            token = payload.token.get_secret_value() if payload.token is not None else None,
+        )
+    except EncryptionUnavailable:
+        raise
+    except CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code = 409 if isinstance(exc, RuntimeError) else 422, detail = str(exc)
+        ) from exc
+    return RemoteAccessResponse(**status)
+
+
+@_owner_settings_router.post("/remote-access/named/setup", response_model = RemoteAccessResponse)
+def setup_named_tunnel(
+    request: Request,
+    payload: NamedTunnelSetupPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    try:
+        status = setup_named_remote_access(
+            request.app.state, payload.hostname, reauthenticate = payload.reauthenticate
+        )
+    except EncryptionUnavailable:
+        raise
+    except CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code = 409 if isinstance(exc, RuntimeError) else 422, detail = str(exc)
+        ) from exc
+    return RemoteAccessResponse(**status)
+
+
+@_owner_settings_router.post(
+    "/remote-access/named/setup/confirm-dns", response_model = RemoteAccessResponse
+)
+def confirm_named_tunnel_dns(
+    request: Request,
+    payload: NamedTunnelDnsPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    from utils.cloudflare_named_tunnel import confirm_dns
+    try:
+        confirm_dns(payload.operation_id, payload.hostname, payload.tunnel_id)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    return _remote_access_response(request)
+
+
+@_owner_settings_router.post(
+    "/remote-access/named/setup/cancel", response_model = RemoteAccessResponse
+)
+def cancel_named_tunnel_setup(
+    request: Request,
+    payload: NamedTunnelOperationPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    from utils.cloudflare_named_tunnel import cancel_setup
+    try:
+        cancel_setup(payload.operation_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    return _remote_access_response(request)
+
+
+@_owner_settings_router.delete("/remote-access/named", response_model = RemoteAccessResponse)
+def remove_named_tunnel(
+    request: Request,
+    payload: NamedTunnelRemovePayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    try:
+        status = remove_named_remote_access(request.app.state, payload.configuration_id)
+    except CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    return RemoteAccessResponse(**status)
 
 
 @_owner_settings_router.put("/remote-access/allow", response_model = RemoteAccessResponse)

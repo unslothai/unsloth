@@ -212,6 +212,7 @@
         "src/features/settings/api/openai-auto-switch.ts",
         "src/features/settings/api/projects-home.ts",
         "src/features/settings/api/remote-access-state.ts",
+        "src/features/settings/api/remote-access.ts",
         "src/features/settings/api/sandbox-isolation.ts",
         "src/features/settings/api/systemone.ts",
         "src/features/settings/api/tool-result-limit.ts",

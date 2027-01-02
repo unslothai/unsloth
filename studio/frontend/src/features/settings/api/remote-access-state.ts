@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { useT } from "@/i18n";
 import { isLoopbackHost, normalizeHost } from "../components/agent-command.ts";
 
 export type RemoteAccessState =
@@ -10,6 +11,37 @@ export type RemoteAccessState =
   | "stopping"
   | "error";
 export type RemoteAccessOwner = "launch" | "settings" | "colab" | null;
+export type TunnelMode = "quick" | "named";
+export type NamedTunnelMethod = "automatic" | "token";
+export type NamedTunnelSetupState =
+  | "preparing"
+  | "awaiting_login"
+  | "configuring"
+  | "dns_conflict"
+  | "ready"
+  | "removing"
+  | "removed"
+  | "error";
+
+export type NamedTunnelConfiguration = {
+  configurationId: string;
+  method: NamedTunnelMethod;
+  hostname: string;
+  ready: boolean;
+  tunnelId: string | null;
+  dnsCleanupHostname: string | null;
+};
+
+export type NamedTunnelSetup = {
+  operationId: string;
+  state: NamedTunnelSetupState;
+  hostname: string;
+  tunnelId: string | null;
+  authUrl: string | null;
+  error: string | null;
+  dnsCleanupHostname: string | null;
+  active: boolean;
+};
 const TRAILING_SLASHES_RE = /\/+$/;
 
 export type RemoteAccessStatus = {
@@ -29,6 +61,14 @@ export type RemoteAccessStatus = {
   passwordPending: boolean;
   streamingSupported: boolean;
   waitingForAddress: boolean;
+  mode: TunnelMode;
+  named: {
+    configuration: NamedTunnelConfiguration | null;
+    setup: NamedTunnelSetup | null;
+  };
+  canConfigure: boolean;
+  configurationError: string | null;
+  localOrigin: string | null;
 };
 
 export type ApiRemoteAccessStatus = {
@@ -48,11 +88,37 @@ export type ApiRemoteAccessStatus = {
   password_pending?: boolean;
   streaming_supported: boolean;
   waiting_for_address?: boolean;
+  mode?: TunnelMode;
+  named?: {
+    configuration?: {
+      configuration_id: string;
+      method: NamedTunnelMethod;
+      hostname: string;
+      ready: boolean;
+      tunnel_id?: string | null;
+      dns_cleanup_hostname?: string | null;
+    } | null;
+    setup?: {
+      operation_id: string;
+      state: NamedTunnelSetupState;
+      hostname: string;
+      tunnel_id?: string | null;
+      auth_url?: string | null;
+      error?: string | null;
+      dns_cleanup_hostname?: string | null;
+      active: boolean;
+    } | null;
+  };
+  can_configure?: boolean;
+  configuration_error?: string | null;
+  local_origin?: string | null;
 };
 
 export function normalizeRemoteAccessStatus(
   status: ApiRemoteAccessStatus,
 ): RemoteAccessStatus {
+  const configuration = status.named?.configuration;
+  const setup = status.named?.setup;
   return {
     state: status.state,
     url: status.url ?? null,
@@ -70,15 +136,63 @@ export function normalizeRemoteAccessStatus(
     passwordPending: status.password_pending === true,
     streamingSupported: status.streaming_supported,
     waitingForAddress: status.waiting_for_address === true,
+    mode: status.mode ?? "quick",
+    named: {
+      configuration: configuration
+        ? {
+            configurationId: configuration.configuration_id,
+            method: configuration.method,
+            hostname: configuration.hostname,
+            ready: configuration.ready,
+            tunnelId: configuration.tunnel_id ?? null,
+            dnsCleanupHostname: configuration.dns_cleanup_hostname ?? null,
+          }
+        : null,
+      setup: setup
+        ? {
+            operationId: setup.operation_id,
+            state: setup.state,
+            hostname: setup.hostname,
+            tunnelId: setup.tunnel_id ?? null,
+            authUrl: setup.auth_url ?? null,
+            error: setup.error ?? null,
+            dnsCleanupHostname: setup.dns_cleanup_hostname ?? null,
+            active: setup.active,
+          }
+        : null,
+    },
+    canConfigure: status.can_configure === true,
+    configurationError: status.configuration_error ?? null,
+    localOrigin: status.local_origin ?? null,
   };
 }
 
 export function remoteAccessPollDelay(
   status: RemoteAccessStatus | null,
 ): number {
-  return status?.state === "starting" || status?.state === "stopping"
+  return status?.state === "starting" ||
+    status?.state === "stopping" ||
+    status?.named.setup?.active
     ? 1000
     : 5000;
+}
+
+export function cloudflareLoginUrl(value: string | null): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    const url = new URL(value);
+    return url.origin === "https://dash.cloudflare.com" &&
+      url.pathname === "/argotunnel" &&
+      !url.username &&
+      !url.password &&
+      !url.hash
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export type RemoteAccessAction = "start" | "retry" | "stop";
@@ -124,6 +238,25 @@ export function remoteAccessAutoStartReadOnly(
   );
 }
 
+export function remoteAccessAutoStartDescription(
+  status: RemoteAccessStatus | null,
+  t: ReturnType<typeof useT>,
+): string | null {
+  // A launch-managed Quick Tunnel tells us nothing about the mode saved for the next start.
+  if (
+    remoteAccessAutoStartReadOnly(status) ||
+    status?.managedBy === "launch" ||
+    status?.blockReason === "launch_managed"
+  ) {
+    return null;
+  }
+  return t(
+    status?.mode === "named"
+      ? "settings.namedTunnel.namedAutoStart"
+      : "settings.namedTunnel.quickAutoStart",
+  );
+}
+
 export function remoteAccessStopDisconnectsOrigin(
   remoteUrl: string | null,
   browserOrigin: string,
@@ -142,6 +275,60 @@ export function remoteAccessSelfStopPoll(
     return { expectingDisconnect: false, apply: true };
   }
   return { expectingDisconnect: true, apply: next.state !== "stopping" };
+}
+
+export function namedTunnelErrorMessage(
+  error: string,
+  t: ReturnType<typeof useT>,
+): string {
+  // The shared 503 handler includes local details in the message.
+  if (
+    error.startsWith(
+      "Encryption for saved keys and passwords is not available:",
+    )
+  ) {
+    return t("settings.namedTunnel.errors.encryption");
+  }
+  switch (error) {
+    case "invalid_hostname":
+      return t("settings.namedTunnel.errors.hostname");
+    case "token_required":
+    case "invalid_tunnel_token":
+      return t("settings.namedTunnel.errors.token");
+    case "remove_configuration_first":
+      return t("settings.namedTunnel.errors.removeFirst");
+    case "named_tunnel_busy":
+    case "stop_tunnel_first":
+    case "operation_in_progress":
+      return t("settings.namedTunnel.errors.busy");
+    case "cloudflare_login_failed":
+    case "cloudflare_login_required":
+      return t("settings.namedTunnel.errors.login");
+    case "command_timed_out":
+    case "setup_timed_out":
+      return t("settings.namedTunnel.errors.timeout");
+    case "setup_cancelled":
+      return t("settings.namedTunnel.errors.cancelled");
+    case "dns_route_failed":
+    case "dns_result_unrecognized":
+      return t("settings.namedTunnel.errors.dns");
+    case "dns_hostname_mismatch":
+      return t("settings.namedTunnel.errors.zone");
+    case "tunnel_delete_failed":
+      return t("settings.namedTunnel.errors.remove");
+    case "tunnel_still_active":
+      return t("settings.namedTunnel.errors.stillActive");
+    case "tunnel_status_unavailable":
+      return t("settings.namedTunnel.errors.statusUnavailable");
+    case "credentials_unreadable":
+    case "configuration_invalid":
+    case "tunnel_credentials_invalid":
+      return t("settings.namedTunnel.errors.credentials");
+    case "named_setup_required":
+      return t("settings.namedTunnel.prepareHint");
+    default:
+      return t("settings.namedTunnel.errors.generic");
+  }
 }
 
 export function remoteAccessErrorMessage(
