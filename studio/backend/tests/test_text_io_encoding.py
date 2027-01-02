@@ -58,17 +58,15 @@ def _has_keyword(node: ast.Call, name: str) -> bool:
     return any(keyword.arg == name for keyword in node.keywords)
 
 
+def _is_binary(mode: ast.expr) -> bool:
+    if isinstance(mode, ast.IfExp):
+        return _is_binary(mode.body) and _is_binary(mode.orelse)
+    return isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value
+
+
 def _mode_is_binary(node: ast.Call) -> bool:
-    mode: str | None = None
-    if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-        value = node.args[1].value
-        mode = value if isinstance(value, str) else None
-    for keyword in node.keywords:
-        if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
-            value = keyword.value.value
-            if isinstance(value, str):
-                mode = value
-    return bool(mode and "b" in mode)
+    modes = [*node.args[1:2], *(k.value for k in node.keywords if k.arg == "mode")]
+    return any(_is_binary(mode) for mode in modes)
 
 
 def _open_has_encoding(node: ast.Call) -> bool:
@@ -678,6 +676,23 @@ def test_the_guard_sees_os_fdopen(tmp_path: Path) -> None:
         if any("fdopen" in line for line in _offenders(path)):
             flagged.add(name)
     assert flagged == {"text.py", "default_mode.py"}, flagged
+
+
+def test_the_guard_reads_a_mode_that_depends_on_a_condition(tmp_path: Path) -> None:
+    cases = {
+        "binary.py": 'open(p, "r+b" if cloned else "wb")\n',
+        "binary_keyword.py": 'open(p, mode = "ab" if again else "wb")\n',
+        "one_side_text.py": 'open(p, "rb" if raw else "r")\n',
+        "other_side_text.py": 'open(p, "w" if text else "wb")\n',
+        "unknown_side.py": 'open(p, "rb" if raw else mode)\n',
+    }
+    flagged = set()
+    for name, source in cases.items():
+        path = tmp_path / name
+        path.write_text(source, encoding = "utf-8")
+        if _offenders(path):
+            flagged.add(name)
+    assert flagged == {"one_side_text.py", "other_side_text.py", "unknown_side.py"}, flagged
 
 
 def test_the_guard_reads_a_positional_path_text_encoding(tmp_path: Path) -> None:
