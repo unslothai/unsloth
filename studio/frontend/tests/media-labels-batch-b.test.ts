@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { en } from "../src/i18n/locales/en.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 for (const path of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
@@ -20,6 +21,8 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
 
 test("training names NF4 as bitsandbytes, not NVFP4", () => {
   const panel = readSrc("features/images/train/diffusion-train-panel.tsx");
-  assert.match(panel, /if \(m === "nf4"\) return "NF4 \(bitsandbytes, not NVFP4\)";/);
-  assert.match(panel, /NF4 is the bitsandbytes 4-bit format QLoRA uses, not NVIDIA's NVFP4/);
+  assert.match(panel, /if \(m === "nf4"\) return t\("imageTrain\.precisionNf4"\);/);
+  assert.match(panel, /hint=\{t\("imageTrain\.basePrecisionHint"\)\}/);
+  assert.equal(en.imageTrain.precisionNf4, "NF4 (bitsandbytes, not NVFP4)");
+  assert.match(en.imageTrain.basePrecisionHint, /NF4 is the bitsandbytes 4-bit format QLoRA uses, not NVIDIA's NVFP4/);
 });

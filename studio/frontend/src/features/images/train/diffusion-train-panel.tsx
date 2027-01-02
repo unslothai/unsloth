@@ -12,6 +12,8 @@ import {
   useRef,
   useState,
 } from "react";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 
 import {
   PlusSignIcon,
@@ -115,7 +117,6 @@ import {
 } from "./example-dataset-cards";
 import {
   buildDiffusionResumePayload,
-  resumeActionLabel,
 } from "./resume-diffusion-run";
 import {
   catalogFileName,
@@ -276,6 +277,7 @@ function FolderPickButton({
   disabled: boolean;
   onPick: () => void;
 }) {
+  const t = useT();
   return (
     <Tooltip>
       <TooltipTrigger asChild={true}>
@@ -283,7 +285,7 @@ function FolderPickButton({
           type="button"
           size="icon"
           variant="outline"
-          aria-label="Add a folder of images"
+          aria-label={t("imageTrain.addFolderAria")}
           className="size-8 shrink-0"
           onClick={onPick}
           disabled={disabled}
@@ -291,7 +293,7 @@ function FolderPickButton({
           <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
         </Button>
       </TooltipTrigger>
-      <TooltipContent>Add a whole folder of images</TooltipContent>
+      <TooltipContent>{t("imageTrain.addFolderTooltip")}</TooltipContent>
     </Tooltip>
   );
 }
@@ -312,6 +314,7 @@ function FieldLabel({
 }
 
 function FamilyFacts({ family, baseModel }: { family?: FamilyPreset; baseModel?: string }) {
+  const t = useT();
   if (!family) return null;
   const facts = resolveDiffusionTrainingFacts(family, baseModel);
   const hasChips = Boolean(facts.params || facts.qlora_vram_gb || facts.gated);
@@ -332,7 +335,7 @@ function FamilyFacts({ family, baseModel }: { family?: FamilyPreset; baseModel?:
         ) : null}
         {facts.qlora_vram_gb != null ? (
           <Badge variant="secondary" className="font-normal">
-            QLoRA {facts.qlora_vram_gb}GB+ VRAM
+            {t("imageTrain.qloraVramBadge", { gb: facts.qlora_vram_gb })}
           </Badge>
         ) : null}
         {facts.gated ? (
@@ -340,13 +343,13 @@ function FamilyFacts({ family, baseModel }: { family?: FamilyPreset; baseModel?:
             variant="secondary"
             className="bg-muted font-normal text-muted-foreground"
           >
-            Gated
+            {t("imageTrain.gatedBadge")}
           </Badge>
         ) : null}
       </div>
       {(facts.gated || facts.note) && (
         <p className="text-ui-11 leading-snug text-muted-foreground">
-          {facts.gated ? "Needs its license and your HF token." : null}
+          {facts.gated ? t("imageTrain.gatedHint") : null}
           {facts.gated && facts.note ? " " : null}
           {facts.note}
         </p>
@@ -520,6 +523,7 @@ const TrainPanel = memo(function TrainPanel({
   modelPicked = false,
   savedPresets = false,
 }: DiffusionTrainPanelProps) {
+  const t = useT();
   const [info, setInfo] = useState<DiffusionTrainingInfo | null>(null);
   const [infoLoadState, setInfoLoadState] = useState<
     "idle" | "loading" | "loaded" | "failed"
@@ -1651,7 +1655,11 @@ const TrainPanel = memo(function TrainPanel({
     [isVideoFamily, onDeployVideo],
   );
   const deployLabel = (famName: string) =>
-    isVideoFamily(famName) ? "Deploy to Video" : "Deploy to Create";
+    isVideoFamily(famName) ? t("imageTrain.deployToVideo") : t("imageTrain.deployToCreate");
+  const resumeLabel = (run: { checkpoint_step?: number | null }) =>
+    run.checkpoint_step != null
+      ? t("imageTrain.resumeFromStep", { step: run.checkpoint_step })
+      : t("imageTrain.resumeTraining");
 
   const navigate = useNavigate();
   const exportAdapter = useCallback(
@@ -1712,15 +1720,8 @@ const TrainPanel = memo(function TrainPanel({
   );
   const durationField = (
     <div className={fieldClass}>
-      <FieldLabel
-        hint={
-          <>
-            How long the run trains. Steps count optimizer updates; epochs count full
-            passes over your images. 500&ndash;1500 steps suits most small sets.
-          </>
-        }
-      >
-        {durationUnit === "epochs" ? "Epochs" : "Steps"}
+      <FieldLabel hint={t("imageTrain.durationHint")}>
+        {durationUnit === "epochs" ? t("imageTrain.epochs") : t("imageTrain.steps")}
       </FieldLabel>
       <div className="flex gap-1.5">
         <NumberInput
@@ -1743,13 +1744,13 @@ const TrainPanel = memo(function TrainPanel({
         >
           <SelectTrigger
             className="h-8 w-24 pr-2.5 text-xs [&_svg]:size-3.5"
-            aria-label="Run length unit"
+            aria-label={t("imageTrain.runLengthUnit")}
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="create-menu">
-            <SelectItem value="steps">Steps</SelectItem>
-            <SelectItem value="epochs">Epochs</SelectItem>
+            <SelectItem value="steps">{t("imageTrain.steps")}</SelectItem>
+            <SelectItem value="epochs">{t("imageTrain.epochs")}</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -1764,12 +1765,12 @@ const TrainPanel = memo(function TrainPanel({
   const precisionLabel = (
     m: "nf4" | "bf16" | "int8" | "fp8" | "mxfp8" | "auto",
   ): string => {
-    if (m === "auto") return "Auto";
-    if (m === "nf4") return "NF4 (bitsandbytes, not NVFP4)";
-    if (m === "bf16") return "bf16 (fastest)";
+    if (m === "auto") return t("imageTrain.precisionAuto");
+    if (m === "nf4") return t("imageTrain.precisionNf4");
+    if (m === "bf16") return t("imageTrain.precisionBf16Fastest");
     if (m === "int8") return "int8";
-    if (m === "mxfp8") return "mxfp8 (Blackwell)";
-    return "fp8 (experimental)";
+    if (m === "mxfp8") return t("imageTrain.precisionMxfp8");
+    return t("imageTrain.precisionFp8Experimental");
   };
 
   // A cell needs 150px, so 324px fits two columns and 498px three.
@@ -1777,57 +1778,57 @@ const TrainPanel = memo(function TrainPanel({
     <div className="@container flex flex-col gap-6">
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 @min-[324px]:grid-cols-2 @min-[498px]:grid-cols-3">
         {durationField}
-        {numberField("LoRA rank", rank, setRank, 1, {
-          hint: "How much the adapter can learn. Higher captures more detail and makes a bigger file; 16 suits most styles, 32+ for complex subjects.",
+        {numberField(t("imageTrain.loraRank"), rank, setRank, 1, {
+          hint: t("imageTrain.loraRankHint"),
         })}
-        {numberField("Resolution", resolution, setResolution, 512, {
+        {numberField(t("imageTrain.resolution"), resolution, setResolution, 512, {
           min: 64,
           step: 64,
-          hint: "The pixel size images train at, in multiples of 64. Higher is sharper and costs noticeably more VRAM.",
+          hint: t("imageTrain.resolutionHint"),
         })}
         {!batchIsFixed &&
-          numberField("Batch", batchSize, setBatchSize, 1, {
-            hint: "Images trained on per step. Higher is faster per image and needs more VRAM.",
+          numberField(t("imageTrain.batch"), batchSize, setBatchSize, 1, {
+            hint: t("imageTrain.batchHint"),
           })}
-        {numberField("Grad accumulation", gradAccum, setGradAccum, 1, {
+        {numberField(t("imageTrain.gradAccum"), gradAccum, setGradAccum, 1, {
           hint: batchIsFixed
-            ? "Collects this many clips before each update. This model trains one clip at a time, so this is the only way to raise the effective batch."
-            : "Collects this many batches before each update, for the effect of a larger batch without the VRAM. Effective batch = Batch x Grad accumulation.",
+            ? t("imageTrain.gradAccumHintClips")
+            : t("imageTrain.gradAccumHint"),
         })}
-        {numberField("Seed", seed, setSeed, 42, {
+        {numberField(t("imageTrain.seed"), seed, setSeed, 42, {
           min: 0,
-          hint: "Fixes the run's randomness, so the same settings and images reproduce the same LoRA.",
+          hint: t("imageTrain.seedHint"),
         })}
         {supportsCheckpoints &&
-          numberField("Checkpoint every", saveSteps, setSaveSteps, 0, {
+          numberField(t("imageTrain.checkpointEvery"), saveSteps, setSaveSteps, 0, {
             min: 0,
-            hint: "Saves a resume point every this many steps, so a crash or a shutdown can be picked up where it left off. 0 turns it off; stopping and saving always leaves one either way.",
+            hint: t("imageTrain.checkpointEveryHint"),
           })}
         {supportsSamples &&
-          numberField("Sample every", sampleEvery, setSampleEvery, 0, {
+          numberField(t("imageTrain.sampleEvery"), sampleEvery, setSampleEvery, 0, {
             min: 0,
-            hint: "Renders preview images with the same prompts and seeds every this many steps, so you can see when the LoRA has learned the subject and when it starts to overfit. 0 turns it off; each round adds a few seconds.",
+            hint: t("imageTrain.sampleEveryHint"),
           })}
         {supportsCheckpoints &&
           saveSteps > 0 &&
-          numberField("Keep checkpoints", saveTotalLimit, setSaveTotalLimit, 2, {
+          numberField(t("imageTrain.keepCheckpoints"), saveTotalLimit, setSaveTotalLimit, 2, {
             min: 0,
             markDirty: keepFamilyDefaults,
-            hint: "How many checkpoints to keep while training; older ones are deleted as new ones are saved. 0 keeps every checkpoint and moves them into a completed-checkpoints folder in the output directory when training finishes.",
+            hint: t("imageTrain.keepCheckpointsHint"),
           })}
       </div>
 
       {supportsSamples && sampleEvery > 0 && (
         <div className={fieldClass}>
           <FieldLabel
-            hint={`One prompt per line, up to ${MAX_SAMPLE_PROMPTS}; each renders one image. Leave empty to use the trigger prompt or the first caption.`}
+            hint={t("imageTrain.samplePromptsHint", { max: MAX_SAMPLE_PROMPTS })}
           >
-            Sample prompts
+            {t("imageTrain.samplePrompts")}
           </FieldLabel>
           <Textarea
             value={samplePromptsText}
-            aria-label="Sample prompts"
-            placeholder={instancePrompt.trim() || "a photo in mystyle"}
+            aria-label={t("imageTrain.samplePrompts")}
+            placeholder={instancePrompt.trim() || t("imageTrain.triggerPlaceholderImage")}
             onChange={(e) => setSamplePromptsText(e.target.value)}
             rows={2}
             className="min-h-0 text-xs"
@@ -1836,14 +1837,14 @@ const TrainPanel = memo(function TrainPanel({
       )}
 
       <div className="grid grid-cols-1 items-start gap-x-6 gap-y-5 @min-[324px]:grid-cols-2 @min-[498px]:grid-cols-3">
-        {numberField("Learning rate", learningRate, setLearningRate, 0.0001, {
+        {numberField(t("imageTrain.learningRate"), learningRate, setLearningRate, 0.0001, {
           min: 0,
           step: 0.00001,
-          hint: "How big each update is. Too high burns the style in and adds artifacts; too low barely learns. 0.0001 is a safe start.",
+          hint: t("imageTrain.learningRateHint"),
         })}
         <div className={fieldClass}>
-          <FieldLabel hint="How the learning rate moves over the run. Constant is fine for most runs; a decay can help a long one settle.">
-            LR schedule
+          <FieldLabel hint={t("imageTrain.lrScheduleHint")}>
+            {t("imageTrain.lrSchedule")}
           </FieldLabel>
           <Select
             value={lrScheduler}
@@ -1852,21 +1853,21 @@ const TrainPanel = memo(function TrainPanel({
               setLrScheduler(v as LrScheduler);
             }}
           >
-            <SelectTrigger className={selectClass} aria-label="LR schedule">
+            <SelectTrigger className={selectClass} aria-label={t("imageTrain.lrSchedule")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="create-menu">
-              <SelectItem value="constant">Constant</SelectItem>
-              <SelectItem value="constant_with_warmup">Constant + warmup</SelectItem>
-              <SelectItem value="cosine">Cosine decay</SelectItem>
-              <SelectItem value="linear">Linear decay</SelectItem>
+              <SelectItem value="constant">{t("imageTrain.lrConstant")}</SelectItem>
+              <SelectItem value="constant_with_warmup">{t("imageTrain.lrConstantWarmup")}</SelectItem>
+              <SelectItem value="cosine">{t("imageTrain.lrCosine")}</SelectItem>
+              <SelectItem value="linear">{t("imageTrain.lrLinear")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
         {lrScheduler !== "constant" &&
-          numberField("Warmup steps", lrWarmupSteps, setLrWarmupSteps, 0, {
+          numberField(t("imageTrain.warmupSteps"), lrWarmupSteps, setLrWarmupSteps, 0, {
             min: 0,
-            hint: "Ramps the learning rate up over the first steps instead of starting at full size.",
+            hint: t("imageTrain.warmupStepsHint"),
             markDirty: () => {
               lrScheduleDirty.current = true;
             },
@@ -1875,106 +1876,106 @@ const TrainPanel = memo(function TrainPanel({
 
       <div className="grid grid-cols-1 items-start gap-x-6 gap-y-5 @min-[324px]:grid-cols-2 @min-[498px]:grid-cols-3">
         <div className={fieldClass}>
-          <FieldLabel hint="Recomputes activations instead of holding them in memory: less VRAM, slightly slower steps.">
-            Gradient checkpointing
+          <FieldLabel hint={t("imageTrain.gradCheckpointHint")}>
+            {t("imageTrain.gradCheckpoint")}
           </FieldLabel>
           <Select
             value={gradCheckpoint ? "on" : "off"}
             onValueChange={(v) => setGradCheckpoint(v === "on")}
           >
-            <SelectTrigger className={selectClass} aria-label="Gradient checkpointing">
+            <SelectTrigger className={selectClass} aria-label={t("imageTrain.gradCheckpoint")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="create-menu">
-              <SelectItem value="on">On (less VRAM)</SelectItem>
-              <SelectItem value="off">Off (faster steps)</SelectItem>
+              <SelectItem value="on">{t("imageTrain.gradCheckpointOn")}</SelectItem>
+              <SelectItem value="off">{t("imageTrain.gradCheckpointOff")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
         {supportsBucketing && (
           <div className={fieldClass}>
-            <FieldLabel hint="Trains each image at the same pixel count but its own shape (portrait, landscape or square), so non-square photos are not cropped square.">
-              Aspect ratio buckets
+            <FieldLabel hint={t("imageTrain.aspectBucketsHint")}>
+              {t("imageTrain.aspectBuckets")}
             </FieldLabel>
             <Select
               value={bucketing ? "on" : "off"}
               onValueChange={(v) => setBucketing(v === "on")}
             >
-              <SelectTrigger className={selectClass} aria-label="Aspect ratio buckets">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.aspectBuckets")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
-                <SelectItem value="on">On (keep aspect)</SelectItem>
-                <SelectItem value="off">Off (square crop)</SelectItem>
+                <SelectItem value="on">{t("imageTrain.aspectBucketsOn")}</SelectItem>
+                <SelectItem value="off">{t("imageTrain.aspectBucketsOff")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
         {!isH3 && !isH3Image && (
           <div className={fieldClass}>
-            <FieldLabel hint="Mirrors images left-right at random for extra variety. Leave off for text, logos or subjects with one-sided features (a side parting, a scar); try on for styles and symmetric subjects.">
-              Random flip
+            <FieldLabel hint={t("imageTrain.randomFlipHint")}>
+              {t("imageTrain.randomFlip")}
             </FieldLabel>
             <Select
               value={randomFlip ? "on" : "off"}
               onValueChange={(v) => setRandomFlip(v === "on")}
             >
-              <SelectTrigger className={selectClass} aria-label="Random flip">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.randomFlip")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
-                <SelectItem value="off">Off</SelectItem>
-                <SelectItem value="on">On (mirror images)</SelectItem>
+                <SelectItem value="off">{t("imageTrain.off")}</SelectItem>
+                <SelectItem value="on">{t("imageTrain.randomFlipOn")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
         {supportsCfgDropout &&
-          numberField("Caption dropout", cfgDropout, setCfgDropout, 0, {
+          numberField(t("imageTrain.captionDropout"), cfgDropout, setCfgDropout, 0, {
             min: 0,
             markDirty: keepFamilyDefaults,
             step: 0.05,
-            hint: "The chance each image trains with an empty prompt instead of its caption. 0.05 to 0.1 can help a LoRA respond to guidance (CFG) without overfitting to the exact caption; 0 turns it off.",
+            hint: t("imageTrain.captionDropoutHint"),
           })}
-        {numberField("LoRA dropout", loraDropout, setLoraDropout, 0, {
+        {numberField(t("imageTrain.loraDropout"), loraDropout, setLoraDropout, 0, {
           min: 0,
           markDirty: keepFamilyDefaults,
           step: 0.05,
-          hint: "Randomly drops part of the LoRA's input each step, a light guard against memorising a small dataset. 0 (off) is the usual choice; try 0.05 to 0.1 if results copy the training images too closely.",
+          hint: t("imageTrain.loraDropoutHint"),
         })}
         {supportsFlowShift && (
           <div className={fieldClass}>
-            <FieldLabel hint="Which noise levels training spends its steps on. Default follows the model's own schedule (Qwen-Image and LTX-2 match the one they generate with). Custom sets the shift directly: higher favours composition and layout, lower fine detail.">
-              Timestep shift
+            <FieldLabel hint={t("imageTrain.timestepShiftHint")}>
+              {t("imageTrain.timestepShift")}
             </FieldLabel>
             <Select
               value={flowShiftMode}
               onValueChange={(v) => setFlowShiftMode(v as "default" | "custom")}
             >
-              <SelectTrigger className={selectClass} aria-label="Timestep shift">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.timestepShift")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
-                <SelectItem value="default">Default</SelectItem>
-                <SelectItem value="custom">Custom</SelectItem>
+                <SelectItem value="default">{t("imageTrain.defaultOption")}</SelectItem>
+                <SelectItem value="custom">{t("imageTrain.customOption")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
         {supportsFlowShift &&
           flowShiftMode === "custom" &&
-          numberField("Shift value", flowShift, setFlowShift, 3, {
+          numberField(t("imageTrain.shiftValue"), flowShift, setFlowShift, 3, {
             min: 0.1,
             step: 0.5,
             markDirty: keepFamilyDefaults,
-            hint: "1 is no shift; around 3 suits most image models.",
+            hint: t("imageTrain.shiftValueHint"),
           })}
 
         {isDiT ? (
           <div className={fieldClass}>
-            <FieldLabel hint="How the frozen base is quantised while the LoRA trains. Auto picks the best fit for your GPU; NF4 uses the least VRAM. NF4 is the bitsandbytes 4-bit format QLoRA uses, not NVIDIA's NVFP4, which Studio runs for image and video generation only.">
-              Base precision
+            <FieldLabel hint={t("imageTrain.basePrecisionHint")}>
+              {t("imageTrain.basePrecision")}
             </FieldLabel>
             <Select
               value={basePrecision}
@@ -1984,7 +1985,7 @@ const TrainPanel = memo(function TrainPanel({
               }}
               disabled={familyUntrainable}
             >
-              <SelectTrigger className={selectClass} aria-label="Base precision">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.basePrecision")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
@@ -2002,36 +2003,35 @@ const TrainPanel = memo(function TrainPanel({
             {(familyUntrainable || basePrequantized) && (
               <p className="text-ui-11 leading-snug text-muted-foreground">
                 {familyUntrainable
-                  ?
-                    "This GPU cannot train this model family."
-                  : "This base is already 4-bit, so only nf4/auto apply."}
+                  ? t("imageTrain.gpuCannotTrainFamily")
+                  : t("imageTrain.baseAlready4Bit")}
               </p>
             )}
           </div>
         ) : (
           <div className={fieldClass}>
-            <FieldLabel hint="The mixed-precision mode for training math. bf16 is right for modern GPUs; fp16 is for older ones that lack it.">
-              Precision
+            <FieldLabel hint={t("imageTrain.precisionHint")}>
+              {t("imageTrain.precision")}
             </FieldLabel>
             <Select
               value={precision}
               onValueChange={(v) => setPrecision(v as "bf16" | "fp16" | "no")}
             >
-              <SelectTrigger className={selectClass} aria-label="Precision">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.precision")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
-                <SelectItem value="bf16">bf16 (default)</SelectItem>
-                <SelectItem value="fp16">fp16 (older GPUs)</SelectItem>
-                <SelectItem value="no">fp32 (no mixed)</SelectItem>
+                <SelectItem value="bf16">{t("imageTrain.precisionBf16Default")}</SelectItem>
+                <SelectItem value="fp16">{t("imageTrain.precisionFp16Older")}</SelectItem>
+                <SelectItem value="no">{t("imageTrain.precisionFp32NoMixed")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
         {supportsCompile && (
           <div className={fieldClass}>
-            <FieldLabel hint="torch.compile the transformer. The first step is slower while it compiles, every step after is faster.">
-              Compile transformer
+            <FieldLabel hint={t("imageTrain.compileTransformerHint")}>
+              {t("imageTrain.compileTransformer")}
             </FieldLabel>
             <Select
               value={compileTransformer}
@@ -2039,43 +2039,43 @@ const TrainPanel = memo(function TrainPanel({
                 setCompileTransformer(v as typeof compileTransformer)
               }
             >
-              <SelectTrigger className={selectClass} aria-label="Compile transformer">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.compileTransformer")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
-                <SelectItem value="auto">Auto</SelectItem>
-                <SelectItem value="on">On (faster after warmup)</SelectItem>
-                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="auto">{t("imageTrain.precisionAuto")}</SelectItem>
+                <SelectItem value="on">{t("imageTrain.compileOn")}</SelectItem>
+                <SelectItem value="off">{t("imageTrain.off")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
         {blockSwapApplies && (
           <div className={fieldClass}>
-            <FieldLabel hint="Keeps some transformer blocks in system RAM and streams them to the GPU each step, so a bf16 base bigger than your VRAM trains at full bf16 accuracy. Slower than fitting on the card; Auto swaps only as many blocks as needed.">
-              Block swap
+            <FieldLabel hint={t("imageTrain.blockSwapHint")}>
+              {t("imageTrain.blockSwap")}
             </FieldLabel>
             <Select
               value={blockSwapMode}
               onValueChange={(v) => setBlockSwapMode(v as DiffusionBlockSwapMode)}
             >
-              <SelectTrigger className={selectClass} aria-label="Block swap">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.blockSwap")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
-                <SelectItem value="off">Off</SelectItem>
-                <SelectItem value="auto">Auto (as few as fit)</SelectItem>
-                <SelectItem value="count">Fixed number of blocks</SelectItem>
+                <SelectItem value="off">{t("imageTrain.off")}</SelectItem>
+                <SelectItem value="auto">{t("imageTrain.blockSwapAuto")}</SelectItem>
+                <SelectItem value="count">{t("imageTrain.blockSwapCount")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
         {blockSwapApplies &&
           blockSwapMode === "count" &&
-          numberField("Blocks to swap", blockSwapCount, setBlockSwapCount, 8, {
+          numberField(t("imageTrain.blocksToSwap"), blockSwapCount, setBlockSwapCount, 8, {
             min: 1,
             step: 1,
-            hint: "Blocks kept in system RAM. More blocks free more VRAM but each step is slower.",
+            hint: t("imageTrain.blocksToSwapHint"),
           })}
       </div>
     </div>
@@ -2093,18 +2093,18 @@ const TrainPanel = memo(function TrainPanel({
                   icon={TestTubeOutlineIcon}
                   className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0"
                 />
-                Train a LoRA
+                {t("imageTrain.title")}
               </h2>
               <p className="text-xs leading-snug text-muted-foreground">
-                Teach a model a new style or subject.{" "}
+                {t("imageTrain.subtitle")}{" "}
                 <a
                   href={diffusionTrainGuideUrl(familyName, info?.families)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label="Open the LoRA training guide in a new tab"
+                  aria-label={t("imageTrain.guideAria")}
                   className="text-primary underline"
                 >
-                  Guide
+                  {t("imageTrain.guide")}
                 </a>
               </p>
             </div>
@@ -2120,8 +2120,8 @@ const TrainPanel = memo(function TrainPanel({
           </div>
 
           <div className={fieldClass}>
-            <FieldLabel hint="The architecture you are training. Each family brings its own bases, starting hyperparameters and VRAM floor.">
-              Model family
+            <FieldLabel hint={t("imageTrain.modelFamilyHint")}>
+              {t("imageTrain.modelFamily")}
             </FieldLabel>
             <Select
               value={familyName}
@@ -2130,7 +2130,7 @@ const TrainPanel = memo(function TrainPanel({
                 setFamilyName(v);
               }}
             >
-              <SelectTrigger className={selectClass} aria-label="Model family">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.modelFamily")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
@@ -2145,8 +2145,8 @@ const TrainPanel = memo(function TrainPanel({
           </div>
 
           <div className={fieldClass}>
-            <FieldLabel hint="The exact checkpoint the LoRA trains against. A 4-bit (bnb) base needs the least VRAM; the dense one needs the most.">
-              Base model
+            <FieldLabel hint={t("imageTrain.baseModelHint")}>
+              {t("imageTrain.baseModel")}
             </FieldLabel>
             <Select
               value={effectiveBase}
@@ -2156,7 +2156,7 @@ const TrainPanel = memo(function TrainPanel({
                 setBaseChoice(v);
               }}
             >
-              <SelectTrigger className={selectClass} aria-label="Base model">
+              <SelectTrigger className={selectClass} aria-label={t("imageTrain.baseModel")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="create-menu">
@@ -2165,14 +2165,14 @@ const TrainPanel = memo(function TrainPanel({
                     {repo}
                   </SelectItem>
                 ))}
-                <SelectItem value={CUSTOM_BASE}>Custom repo or local path...</SelectItem>
+                <SelectItem value={CUSTOM_BASE}>{t("imageTrain.customBaseOption")}</SelectItem>
               </SelectContent>
             </Select>
             {effectiveBase === CUSTOM_BASE && (
               <Input
                 value={customBase}
-                aria-label="Base model repo or folder"
-                placeholder="Repo id or local folder"
+                aria-label={t("imageTrain.customBaseAria")}
+                placeholder={t("imageTrain.customBasePlaceholder")}
                 spellCheck={false}
                 onChange={(e) => {
                   modelPickedByUser.current = true;
@@ -2208,13 +2208,13 @@ const TrainPanel = memo(function TrainPanel({
             <FieldLabel
               hint={
                 isH3
-                  ? "The set the LoRA learns from. It learns the sound too, so a clip without any is refused."
+                  ? t("imageTrain.datasetHintClips")
                   : page === "video"
-                    ? "The set the LoRA learns from. This model learns a look from still images, not motion: 10-50 is plenty, and captions are optional."
-                    : "The set the LoRA learns from. 10-50 images is plenty, and captions are optional."
+                    ? t("imageTrain.datasetHintVideoImages")
+                    : t("imageTrain.datasetHintImages")
               }
             >
-              Training {things}
+              {isH3 ? t("imageTrain.trainingClips") : t("imageTrain.trainingImages")}
             </FieldLabel>
             <div className="flex items-center gap-2">
               <Select
@@ -2236,7 +2236,7 @@ const TrainPanel = memo(function TrainPanel({
                 }}
                 disabled={importingId !== null}
               >
-                <SelectTrigger className={cn(selectClass, "flex-1")} aria-label={`Training ${things}`}>
+                <SelectTrigger className={cn(selectClass, "flex-1")} aria-label={isH3 ? t("imageTrain.trainingClips") : t("imageTrain.trainingImages")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="create-menu">
@@ -2247,15 +2247,15 @@ const TrainPanel = memo(function TrainPanel({
                   ))}
                   {pendingExamples.length > 0 && (
                     <SelectGroup>
-                      <SelectLabel>Examples</SelectLabel>
+                      <SelectLabel>{t("imageTrain.examplesGroup")}</SelectLabel>
                       {pendingExamples.map((ex) => (
                         <SelectItem key={ex.id} value={`${EXAMPLE_PREFIX}${ex.id}`}>
-                          {shortExampleLabel(ex.label)} - {ex.image_cap} images
+                          {shortExampleLabel(ex.label)} - {t("imageTrain.exampleImagesCount", { count: ex.image_cap })}
                         </SelectItem>
                       ))}
                     </SelectGroup>
                   )}
-                  <SelectItem value={UPLOAD_DATASET}>{`Upload new ${things}...`}</SelectItem>
+                  <SelectItem value={UPLOAD_DATASET}>{isH3 ? t("imageTrain.uploadNewClips") : t("imageTrain.uploadNewImages")}</SelectItem>
                 </SelectContent>
               </Select>
               {!uploadMode && selectedDataset && (
@@ -2266,7 +2266,7 @@ const TrainPanel = memo(function TrainPanel({
                     multiple
                     accept={DATASET_FILE_ACCEPT}
                     className="hidden"
-                    aria-label="More training images"
+                    aria-label={t("imageTrain.moreTrainingImages")}
                     onChange={(e) => {
                       const files = Array.from(e.target.files ?? []);
                       e.target.value = "";
@@ -2282,7 +2282,7 @@ const TrainPanel = memo(function TrainPanel({
                     disabled={uploading}
                   >
                     <HugeiconsIcon icon={PlusSignIcon} className="size-3.5" />
-                    {uploading ? "Uploading..." : "Add"}
+                    {uploading ? t("imageTrain.uploading") : t("imageTrain.add")}
                   </Button>
                   <FolderPickButton disabled={uploading} onPick={() => pickFolder(dataset)} />
                 </>
@@ -2294,7 +2294,7 @@ const TrainPanel = memo(function TrainPanel({
               multiple
               {...({ webkitdirectory: "", directory: "" } as object)}
               className="hidden"
-              aria-label="Training image folder"
+              aria-label={t("imageTrain.trainingImageFolder")}
               onChange={(e) => {
                 const files = Array.from(e.target.files ?? []);
                 e.target.value = "";
@@ -2303,14 +2303,14 @@ const TrainPanel = memo(function TrainPanel({
             />
             {importingId && (
               <p className="text-ui-11 text-muted-foreground">
-                Importing {examples.find((e) => e.id === importingId)?.label ?? "example"}...
+                {t("imageTrain.importingExample", { name: examples.find((e) => e.id === importingId)?.label ?? "" })}
               </p>
             )}
 
             {uploadMode ? (
               <div className={cn(fieldClass, "pb-4")}>
                 <Label className="text-xs font-normal text-muted-foreground">
-                  Name for this set of {things}
+                  {isH3 ? t("imageTrain.nameForClips") : t("imageTrain.nameForImages")}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -2322,7 +2322,7 @@ const TrainPanel = memo(function TrainPanel({
                       setUploadName(e.target.value);
                     }}
                     className="h-8 min-w-0 flex-1 text-xs"
-                    aria-label="New dataset name"
+                    aria-label={t("imageTrain.newDatasetNameAria")}
                   />
                   <input
                     ref={fileInputRef}
@@ -2330,7 +2330,7 @@ const TrainPanel = memo(function TrainPanel({
                     multiple
                     accept={DATASET_FILE_ACCEPT}
                     className="hidden"
-                    aria-label="Training image files"
+                    aria-label={t("imageTrain.trainingImageFiles")}
                     onChange={(e) => {
                       const files = Array.from(e.target.files ?? []);
                       e.target.value = "";
@@ -2352,7 +2352,7 @@ const TrainPanel = memo(function TrainPanel({
                     disabled={uploading || namesLoading || namesUnavailable || takenName !== null}
                   >
                     <HugeiconsIcon icon={Upload01Icon} className="size-3.5" />
-                    {uploading ? "Uploading..." : "Upload"}
+                    {uploading ? t("imageTrain.uploading") : t("imageTrain.upload")}
                   </Button>
                   <FolderPickButton
                     disabled={uploading || namesLoading || namesUnavailable || takenName !== null}
@@ -2379,14 +2379,14 @@ const TrainPanel = memo(function TrainPanel({
                           setContinuationDatasetName(takenName);
                         }}
                       >
-                        Add to it
+                        {t("imageTrain.addToIt")}
                       </Button>
                     )}
                   </div>
                 )}
                 {namesUnavailable && (
                   <div className="flex items-center gap-2 text-ui-11 text-destructive">
-                    <span>Could not load existing image sets.</span>
+                    <span>{t("imageTrain.couldNotLoadSets")}</span>
                     <Button
                       type="button"
                       size="sm"
@@ -2394,17 +2394,17 @@ const TrainPanel = memo(function TrainPanel({
                       className="h-6 px-2 text-ui-11"
                       onClick={() => void refreshInfo()}
                     >
-                      Retry
+                      {t("imageTrain.retry")}
                     </Button>
                   </div>
                 )}
                 <p className="text-ui-11 leading-snug text-muted-foreground">
-                  {isTauri ? "Pick files or a folder." : "Pick files or a folder, or drop them here."}{" "}
+                  {isTauri ? t("imageTrain.pickFilesOrFolder") : t("imageTrain.pickOrDropFiles")}{" "}
                   {isH3
-                    ? "Clips with sound. A caption file beside one (cat.mp4 and cat.txt) is read as that clip's caption."
+                    ? t("imageTrain.captionNoteClips")
                     : page === "video"
-                      ? "Still images, not clips. A caption file beside one (cat.png and cat.txt) is read as that image's caption."
-                      : "A caption file beside an image (cat.png and cat.txt) is read as its caption."}
+                      ? t("imageTrain.captionNoteVideoStills")
+                      : t("imageTrain.captionNoteImages")}
                 </p>
               </div>
             ) : (
@@ -2437,7 +2437,7 @@ const TrainPanel = memo(function TrainPanel({
                   )}
                   {selectedDataset.caption_count === 0 && !gridOpen && (
                     <p className="text-ui-11 leading-snug text-muted-foreground">
-                      No captions yet, so the trigger prompt describes every item.
+                      {t("imageTrain.noCaptionsYet")}
                     </p>
                   )}
                 </>
@@ -2454,18 +2454,17 @@ const TrainPanel = memo(function TrainPanel({
 
           {fullyCaptioned ? (
             <p className="text-ui-11 leading-snug text-muted-foreground">
-              Every item in {selectedDataset?.name} has a caption, so no trigger prompt
-              is needed.
+              {t("imageTrain.fullyCaptioned", { name: selectedDataset?.name ?? "" })}
             </p>
           ) : (
             <div className={fieldClass}>
-              <FieldLabel hint="The words you will use later to get this style back. Pick something the base model would not already know.">
-                Trigger prompt
+              <FieldLabel hint={t("imageTrain.triggerPromptHint")}>
+                {t("imageTrain.triggerPrompt")}
               </FieldLabel>
               <Input
                 value={instancePrompt}
-                aria-label="Trigger prompt"
-                placeholder={isH3 ? "a clip in mystyle" : "a photo in mystyle"}
+                aria-label={t("imageTrain.triggerPrompt")}
+                placeholder={isH3 ? t("imageTrain.triggerPlaceholderClip") : t("imageTrain.triggerPlaceholderImage")}
                 onChange={(e) => setInstancePrompt(e.target.value)}
                 className="h-8 text-xs"
               />
@@ -2473,13 +2472,15 @@ const TrainPanel = memo(function TrainPanel({
           )}
           <div className={fieldClass}>
             <FieldLabel
-              hint={`What the finished LoRA is called when you pick it on the ${family?.is_video ? "Video" : "Images"} page.`}
+              hint={t("imageTrain.adapterNameHint", {
+                page: family?.is_video ? t("imageTrain.pageVideo") : t("imageTrain.pageImages"),
+              })}
             >
-              Adapter name
+              {t("imageTrain.adapterName")}
             </FieldLabel>
             <Input
               value={outputDir}
-              aria-label="Adapter name"
+              aria-label={t("imageTrain.adapterName")}
               placeholder="my-style"
               spellCheck={false}
               onChange={(e) => setOutputDir(e.target.value)}
@@ -2500,12 +2501,12 @@ const TrainPanel = memo(function TrainPanel({
             disabled={starting || uploading || running || familyUntrainable}
           >
             {starting
-              ? "Starting..."
+              ? t("imageTrain.starting")
               : running
-                ? runProgress.preparing ? "Preparing training…" : "Training in progress"
+                ? runProgress.preparing ? t("imageTrain.preparingTraining") : t("imageTrain.trainingInProgress")
                 : familyUntrainable
-                  ? "Not supported on this GPU"
-                  : "Start training"}
+                  ? t("imageTrain.notSupportedOnGpu")
+                  : t("imageTrain.startTraining")}
           </Button>
         </div>
       </div>
@@ -2516,7 +2517,7 @@ const TrainPanel = memo(function TrainPanel({
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">
-                  Previous run: {viewRun.adapter || viewRun.job_id.slice(0, 8)}
+                  {t("imageTrain.previousRunTitle", { name: viewRun.adapter || viewRun.job_id.slice(0, 8) })}
                 </span>
                 <Button
                   type="button"
@@ -2524,18 +2525,18 @@ const TrainPanel = memo(function TrainPanel({
                   variant="outline"
                   onClick={() => setViewRun(null)}
                 >
-                  Back
+                  {t("imageTrain.back")}
                 </Button>
               </div>
               <div className="grid grid-cols-2 gap-3 @min-[440px]:grid-cols-4">
-                <Stat label="Status" value={viewRun.status} />
-                <Stat label="Steps" value={`${viewRun.step}/${viewRun.total_steps}`} />
+                <Stat label={t("imageTrain.statStatus")} value={viewRun.status} />
+                <Stat label={t("imageTrain.statSteps")} value={`${viewRun.step}/${viewRun.total_steps}`} />
                 <Stat
-                  label="Avg loss"
+                  label={t("imageTrain.statAvgLoss")}
                   value={viewRun.avg_loss != null ? viewRun.avg_loss.toFixed(4) : "-"}
                 />
                 <Stat
-                  label="Peak VRAM"
+                  label={t("imageTrain.statPeakVram")}
                   value={
                     viewRun.peak_memory_gb != null
                       ? `${viewRun.peak_memory_gb.toFixed(1)} GB`
@@ -2570,7 +2571,7 @@ const TrainPanel = memo(function TrainPanel({
                     variant="outline"
                     onClick={() => exportAdapter(viewRun.catalog_path as string)}
                   >
-                    Export
+                    {t("imageTrain.export")}
                   </Button>
                 )}
                 <Button
@@ -2585,12 +2586,12 @@ const TrainPanel = memo(function TrainPanel({
                     viewRun.can_resume
                       ? undefined
                       : viewRun.resume_blocked_reason ||
-                        "This run has no checkpoint to continue from."
+                        t("imageTrain.noCheckpointToResume")
                   }
                 >
                   {resumingJobId === viewRun.job_id
-                    ? "Resuming..."
-                    : resumeActionLabel(viewRun)}
+                    ? t("imageTrain.resuming")
+                    : resumeLabel(viewRun)}
                 </Button>
               </div>
             </div>
@@ -2610,25 +2611,25 @@ const TrainPanel = memo(function TrainPanel({
                       icon={Settings01Icon}
                       className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0"
                     />
-                    Train settings
+                    {t("imageTrain.settingsTitle")}
                   </span>
                   <p className="text-xs leading-snug text-muted-foreground">
-                    Hyperparameters for this run.
+                    {t("imageTrain.settingsSubtitle")}
                   </p>
                 </div>
                 <span className="text-xs text-muted-foreground">
-                  Applied on Start training
+                  {t("imageTrain.appliedOnStart")}
                 </span>
               </div>
               {trainingSettings}
               <p className="text-ui-11 leading-snug text-muted-foreground">
-                Progress and charts take over here once training starts.
+                {t("imageTrain.progressTakesOver")}
               </p>
             </div>
 
             {prevRuns.length > 0 && (
               <div className="flex flex-col gap-2 border-t border-border/60 pt-4">
-                <span className="text-sm font-semibold">Previous runs</span>
+                <span className="text-sm font-semibold">{t("imageTrain.previousRuns")}</span>
                 <div className="flex flex-col divide-y divide-border/60">
                   {prevRuns.map((r) => (
                     <button
@@ -2642,14 +2643,14 @@ const TrainPanel = memo(function TrainPanel({
                           {r.adapter || r.job_id.slice(0, 8)}
                         </span>
                         <span className="text-muted-foreground">
-                          {r.family ? ` ${r.family}` : ""} - {r.step}/{r.total_steps} steps
-                          {r.avg_loss != null ? `, avg loss ${r.avg_loss.toFixed(3)}` : ""}
+                          {r.family ? ` ${r.family}` : ""} - {t("imageTrain.stepsSummary", { step: r.step, total: r.total_steps })}
+                          {r.avg_loss != null ? `, ${t("imageTrain.avgLossSummary", { loss: r.avg_loss.toFixed(3) })}` : ""}
                         </span>
                       </span>
                       <span className="flex shrink-0 items-center gap-2">
                         {r.saved && (
                           <span className="rounded-full bg-primary/15 px-2 py-0.5 text-ui-10 text-primary">
-                            adapter saved
+                            {t("imageTrain.adapterSaved")}
                           </span>
                         )}
                         <span className="text-ui-10 uppercase tracking-wide text-muted-foreground">
@@ -2672,15 +2673,15 @@ const TrainPanel = memo(function TrainPanel({
               {!runProgress.preparing && (
                 <div className="grid grid-cols-2 gap-3 @min-[440px]:grid-cols-4">
                 <Stat
-                  label="Loss"
+                  label={t("imageTrain.statLoss")}
                   value={status?.loss != null ? status.loss.toFixed(4) : "-"}
                 />
                 <Stat
-                  label="Avg loss"
+                  label={t("imageTrain.statAvgLoss")}
                   value={status?.avg_loss != null ? status.avg_loss.toFixed(4) : "-"}
                 />
                 <Stat
-                  label="Speed"
+                  label={t("imageTrain.statSpeed")}
                   value={
                     status?.samples_per_second != null
                       ? `${status.samples_per_second.toFixed(2)} img/s`
@@ -2688,7 +2689,7 @@ const TrainPanel = memo(function TrainPanel({
                   }
                 />
                 <Stat
-                  label="Peak VRAM"
+                  label={t("imageTrain.statPeakVram")}
                   value={
                     status?.peak_memory_gb != null
                       ? `${status.peak_memory_gb.toFixed(1)} GB`
@@ -2699,7 +2700,7 @@ const TrainPanel = memo(function TrainPanel({
               )}
               {blockSwapSummary && (
                 <p className="text-ui-11 leading-snug text-muted-foreground">
-                  Block swap: {blockSwapSummary}
+                  {t("imageTrain.blockSwapStatus", { summary: blockSwapSummary })}
                 </p>
               )}
               {running && (
@@ -2710,7 +2711,7 @@ const TrainPanel = memo(function TrainPanel({
                   onClick={() => setStopDialogOpen(true)}
                   disabled={stopRequested}
                 >
-                  {stopRequested ? "Stopping..." : "Stop training"}
+                  {stopRequested ? t("imageTrain.stopping") : t("imageTrain.stopTraining")}
                 </Button>
               )}
               {!running &&
@@ -2728,8 +2729,8 @@ const TrainPanel = memo(function TrainPanel({
                         disabled={resumingJobId === status.job_id}
                       >
                         {resumingJobId === status.job_id
-                          ? "Resuming..."
-                          : resumeActionLabel(liveRunSummary)}
+                          ? t("imageTrain.resuming")
+                          : resumeLabel(liveRunSummary)}
                       </Button>
                     )}
                     <Button
@@ -2738,7 +2739,7 @@ const TrainPanel = memo(function TrainPanel({
                       className="flex-1"
                       onClick={() => setDismissedJobId(status.job_id)}
                     >
-                      Back to settings
+                      {t("imageTrain.backToSettings")}
                     </Button>
                   </div>
                 )}
@@ -2747,21 +2748,21 @@ const TrainPanel = memo(function TrainPanel({
             {(completed || stoppedWithAdapter) && (
               <div className="flex flex-col gap-2 border-t border-border/60 pt-4">
                 <span className="text-sm font-semibold">
-                  {completed ? "Adapter ready" : "Partial adapter saved"}
+                  {completed ? t("imageTrain.adapterReady") : t("imageTrain.partialAdapterSaved")}
                 </span>
                 <p className="text-ui-11 text-muted-foreground">
                   {completed
-                    ? "Trained"
-                    : "Stopped early; the adapter as of the last finished step was saved"}
+                    ? t("imageTrain.trainedSummary")
+                    : t("imageTrain.stoppedEarlySummary")}
                   {status?.family ? ` (${status.family})` : ""}
                   {status?.catalog_path
-                    ? " and added to the LoRA picker."
-                    : ". Load it from the path below."}
+                    ? t("imageTrain.addedToLoraPicker")
+                    : t("imageTrain.loadFromPathBelow")}
                   {status?.lora_path && (
-                    <span className="mt-1 block break-all">Saved: {status.lora_path}</span>
+                    <span className="mt-1 block break-all">{t("imageTrain.savedPath", { path: status.lora_path })}</span>
                   )}
                   {status?.ema_path && (
-                    <span className="mt-1 block break-all">EMA adapter: {status.ema_path}</span>
+                    <span className="mt-1 block break-all">{t("imageTrain.emaAdapterPath", { path: status.ema_path })}</span>
                   )}
                 </p>
                 <div className="mt-1 flex flex-wrap gap-2">
@@ -2777,7 +2778,7 @@ const TrainPanel = memo(function TrainPanel({
                       variant="outline"
                       onClick={() => exportAdapter(status.catalog_path as string)}
                     >
-                      Export
+                      {t("imageTrain.export")}
                     </Button>
                   )}
                   {!completed && status?.job_id && (
@@ -2796,12 +2797,12 @@ const TrainPanel = memo(function TrainPanel({
                           ? undefined
                           : liveRunSummary?.resume_blocked_reason ||
                             status.resume_blocked_reason ||
-                            "Saving this run's checkpoint..."
+                            t("imageTrain.savingCheckpoint")
                       }
                     >
                       {resumingJobId === status.job_id
-                        ? "Resuming..."
-                        : resumeActionLabel(
+                        ? t("imageTrain.resuming")
+                        : resumeLabel(
                             liveRunSummary ?? { checkpoint_step: status.checkpoint_step },
                           )}
                     </Button>
@@ -2812,7 +2813,7 @@ const TrainPanel = memo(function TrainPanel({
                     variant="outline"
                     onClick={() => status && setDismissedJobId(status.job_id)}
                   >
-                    Train another
+                    {t("imageTrain.trainAnother")}
                   </Button>
                 </div>
               </div>
@@ -2832,7 +2833,7 @@ const TrainPanel = memo(function TrainPanel({
         <AlertDialogContent overlayClassName="bg-background/40">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Replace {asked === 1 ? "this item" : `${asked} items`}?
+              {asked === 1 ? t("imageTrain.replaceOneTitle") : t("imageTrain.replaceManyTitle", { count: asked })}
             </AlertDialogTitle>
             <AlertDialogDescription className="break-words">
               {replaceAsk && replaceAsk.names.length > 0 && (
@@ -2855,15 +2856,15 @@ const TrainPanel = memo(function TrainPanel({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("imageTrain.cancel")}</AlertDialogCancel>
             {replaceAsk?.canKeep && (
-              <AlertDialogAction onClick={() => replaceAsk.answer("keep")}>Keep my captions</AlertDialogAction>
+              <AlertDialogAction onClick={() => replaceAsk.answer("keep")}>{t("imageTrain.keepMyCaptions")}</AlertDialogAction>
             )}
             <AlertDialogAction
               variant={replaceAsk?.captions.length ? "destructive" : "dark"}
               onClick={() => replaceAsk?.answer("replace")}
             >
-              Replace
+              {t("imageTrain.replace")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -2871,19 +2872,18 @@ const TrainPanel = memo(function TrainPanel({
       <AlertDialog open={stopDialogOpen} onOpenChange={setStopDialogOpen}>
         <AlertDialogContent overlayClassName="bg-background/40">
           <AlertDialogHeader>
-            <AlertDialogTitle>Stop training?</AlertDialogTitle>
+            <AlertDialogTitle>{t("imageTrain.stopDialogTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              Save the adapter trained so far, or discard this run? Either way the current step
-              finishes first.
+              {t("imageTrain.stopDialogDesc")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="flex-wrap items-center">
-            <AlertDialogCancel>Continue training</AlertDialogCancel>
+            <AlertDialogCancel>{t("imageTrain.continueTraining")}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => void onStop(false)}>
-              Stop without saving
+              {t("imageTrain.stopWithoutSaving")}
             </AlertDialogAction>
             <AlertDialogAction onClick={() => void onStop(true)}>
-              Stop and save
+              {t("imageTrain.stopAndSave")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

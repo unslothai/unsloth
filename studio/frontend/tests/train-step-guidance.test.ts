@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { en } from "../src/i18n/locales/en.ts";
 import { scaledRecommendedSteps, stepGuidanceText } from "../src/features/images/train/step-guidance.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -48,5 +49,6 @@ test("the panel shows the guidance under Steps and keeps the generic hint", () =
   const panel = readSrc("features/images/train/diffusion-train-panel.tsx");
   assert.match(panel, /stepGuidanceText\(\s*family\?\.label \?\? familyName,\s*reportedFamily\?\.step_guidance,\s*selectedItemCount,/);
   assert.match(panel, /data-testid="train-step-guidance"/);
-  assert.match(panel, /500&ndash;1500 steps suits most small sets\./);
+  assert.match(panel, /hint=\{t\("imageTrain\.durationHint"\)\}/);
+  assert.match(en.imageTrain.durationHint, /500[–-]1500 steps suits most small sets\./);
 });

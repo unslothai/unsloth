@@ -37,6 +37,6 @@ test("only MiniMax-H3 is asked for clips; the others learn from stills", () => {
   assert.equal(freeDatasetName([{ name: "my-clips" }], "clips"), "my-clips-2");
   assert.equal(existingDatasetName(freeDatasetName([]), []), null);
   const panel = readSrc("features/images/train/diffusion-train-panel.tsx");
-  assert.match(panel, /Training \{things\}/);
+  assert.match(panel, /isH3 \? t\("imageTrain\.trainingClips"\) : t\("imageTrain\.trainingImages"\)/);
   assert.match(panel, /isH3 \? \[\] : examples\.filter/);
 });

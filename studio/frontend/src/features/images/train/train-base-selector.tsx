@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon } from "@hugeicons/react";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -33,8 +35,9 @@ export function TrainBaseSelector({
   base: string;
   onSelect: (family: string, repo: string) => void;
 }) {
+  const t = useT();
   const family = families.find((f) => f.name === familyName);
-  const label = base ? base.split("/").pop() || base : "Select base model";
+  const label = base ? base.split("/").pop() || base : t("imageTrain.selectBaseModel");
 
   return (
     <DropdownMenu>
@@ -42,7 +45,7 @@ export function TrainBaseSelector({
         {/* Matches Create's picker, so the name stays put across tabs. */}
         <button
           type="button"
-          aria-label="Training base model"
+          aria-label={t("imageTrain.trainingBaseModel")}
           className="unsloth-model-selector-trigger flex h-[var(--studio-chat-control-height,34px)] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-3 pr-2 transition-colors hover:bg-nav-surface-hover aria-expanded:bg-nav-surface-hover @[68rem]:gap-2 @[68rem]:pl-4 @[68rem]:pr-3"
         >
           <span className="flex min-w-0 flex-1 items-baseline">

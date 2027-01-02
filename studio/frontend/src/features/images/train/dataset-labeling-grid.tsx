@@ -3,6 +3,8 @@
 
 import { ChevronDownStandardIcon, ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 
 import {
   Cancel01Icon,
@@ -43,6 +45,7 @@ function LabelTile({
   onSaved: (rec: DiffusionDatasetImageRecord) => void;
   onDeleted: (filename: string) => void;
 }) {
+  const t = useT();
   const [thumb, setThumb] = useState<string | null>(null);
   const [caption, setCaption] = useState(record.caption ?? "");
   const [saving, setSaving] = useState(false);
@@ -119,7 +122,7 @@ function LabelTile({
               type="button"
               onClick={remove}
               disabled={deleting}
-              aria-label="Remove image"
+              aria-label={t("imageTrain.removeImageAria")}
               className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full bg-background/85 text-muted-foreground opacity-0 any-pointer-coarse:opacity-100 shadow-sm backdrop-blur-sm transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/tile:opacity-100"
             >
               {deleting ? (
@@ -129,7 +132,7 @@ function LabelTile({
               )}
             </button>
           </TooltipTrigger>
-          <TooltipContent>Remove this image from the dataset</TooltipContent>
+          <TooltipContent>{t("imageTrain.removeImageFromDataset")}</TooltipContent>
         </Tooltip>
       </div>
       <div className="flex min-w-0 flex-col gap-1.5 p-2">
@@ -140,9 +143,9 @@ function LabelTile({
           onBlur={() => void save()}
           rows={2}
           spellCheck={false}
-          placeholder="Describe this image..."
+          placeholder={t("imageTrain.describeImagePlaceholder")}
           className="min-h-[calc(2.75rem*var(--ui-space-scale,1))] rounded-sm px-2 py-1.5 text-ui-11! leading-snug md:text-ui-11!"
-          aria-label={`Caption for ${record.filename}`}
+          aria-label={t("imageTrain.captionForAria", { filename: record.filename })}
         />
         {/* No leading-none: truncate's overflow would crop the descenders. */}
         <div className="flex min-w-0 items-center gap-1.5 text-ui-10 text-muted-foreground">
@@ -153,11 +156,11 @@ function LabelTile({
             <TooltipContent>{record.filename}</TooltipContent>
           </Tooltip>
           {saving ? (
-            <span className="shrink-0 whitespace-nowrap">Saving</span>
+            <span className="shrink-0 whitespace-nowrap">{t("imageTrain.saving")}</span>
           ) : savedTick ? (
-            <span className="shrink-0 whitespace-nowrap text-emerald-600">Saved</span>
+            <span className="shrink-0 whitespace-nowrap text-emerald-600">{t("imageTrain.saved")}</span>
           ) : uncaptioned ? (
-            <span className="shrink-0 whitespace-nowrap text-amber-600">No caption</span>
+            <span className="shrink-0 whitespace-nowrap text-amber-600">{t("imageTrain.noCaption")}</span>
           ) : null}
         </div>
       </div>
@@ -174,6 +177,7 @@ export function DatasetLabelingGrid({
   refreshKey?: number;
   onCountsChanged?: () => void;
 }) {
+  const t = useT();
   const [records, setRecords] = useState<DiffusionDatasetImageRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
@@ -219,12 +223,12 @@ export function DatasetLabelingGrid({
   if (records === null) {
     return (
       <div className="flex items-center gap-2 py-4 text-ui-11 text-muted-foreground">
-        <Spinner className="size-3.5" /> Loading images...
+        <Spinner className="size-3.5" /> {t("imageTrain.loadingImages")}
       </div>
     );
   }
   if (records.length === 0) {
-    return <p className="text-ui-11 text-muted-foreground">This dataset has no images yet.</p>;
+    return <p className="text-ui-11 text-muted-foreground">{t("imageTrain.noImagesYet")}</p>;
   }
 
   const uncaptioned = records.filter((r) => !r.caption || r.caption.trim() === "").length;
@@ -238,13 +242,13 @@ export function DatasetLabelingGrid({
     <div className="flex flex-col gap-2.5">
       <div className="flex items-center justify-between gap-2 text-ui-11 text-muted-foreground">
         <span className="min-w-0 truncate">
-          {total} image{total === 1 ? "" : "s"}
-          {uncaptioned > 0 ? ` · ${uncaptioned} without a caption` : " · all captioned"}
+          {t("imageTrain.exampleImagesCount", { count: total })} ·{" "}
+          {uncaptioned > 0 ? t("imageTrain.withoutCaption", { count: uncaptioned }) : t("imageTrain.allCaptioned")}
         </span>
         {pageCount > 1 && (
           <div className="flex shrink-0 items-center gap-1">
             <span className="tabular-nums">
-              {start + 1}-{Math.min(start + PAGE_SIZE, total)} of {total}
+              {t("imageTrain.rangeOfTotal", { start: start + 1, end: Math.min(start + PAGE_SIZE, total), total })}
             </span>
             <Button
               type="button"
@@ -253,7 +257,7 @@ export function DatasetLabelingGrid({
               className="size-6"
               disabled={clampedPage === 0}
               onClick={() => setPage((p) => Math.max(0, p - 1))}
-              aria-label="Previous images"
+              aria-label={t("imageTrain.previousImages")}
             >
               <HugeiconsIcon icon={ChevronLeftStandardIcon} className="size-3.5" />
             </Button>
@@ -264,7 +268,7 @@ export function DatasetLabelingGrid({
               className="size-6"
               disabled={clampedPage >= pageCount - 1}
               onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-              aria-label="Next images"
+              aria-label={t("imageTrain.nextImages")}
             >
               <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3.5" />
             </Button>
@@ -295,6 +299,7 @@ export function LabelingGridToggle({
   open: boolean;
   onToggle: () => void;
 }) {
+  const t = useT();
   return (
     <Button
       type="button"
@@ -304,7 +309,7 @@ export function LabelingGridToggle({
       onClick={onToggle}
       aria-expanded={open}
     >
-      {open ? "Hide captions" : `Review captions (${count} image${count === 1 ? "" : "s"})`}
+      {open ? t("imageTrain.hideCaptions") : t("imageTrain.reviewCaptions", { count })}
       <HugeiconsIcon icon={ChevronDownStandardIcon} className={cn("size-3.5 transition-transform", open && "rotate-180")} />
     </Button>
   );

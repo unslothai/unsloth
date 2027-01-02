@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useCallback, useEffect, useState } from "react";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -35,6 +37,7 @@ function ShowcaseTile({
   onBrowse: () => void;
   onRemove: (filename: string) => void;
 }) {
+  const t = useT();
   const [url, setUrl] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -92,7 +95,7 @@ function ShowcaseTile({
             )}
           </button>
         </TooltipTrigger>
-        <TooltipContent>Browse and caption these images</TooltipContent>
+        <TooltipContent>{t("imageTrain.browseAndCaptionTooltip")}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger asChild={true}>
@@ -100,7 +103,7 @@ function ShowcaseTile({
             type="button"
             onClick={remove}
             disabled={deleting}
-            aria-label={`Remove ${filename}`}
+            aria-label={t("imageTrain.removeFileAria", { filename })}
             className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground opacity-0 any-pointer-coarse:opacity-100 shadow-sm backdrop-blur-sm transition-opacity hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/thumb:opacity-100"
           >
             {deleting ? (
@@ -110,7 +113,7 @@ function ShowcaseTile({
             )}
           </button>
         </TooltipTrigger>
-        <TooltipContent>Remove this image from the dataset</TooltipContent>
+        <TooltipContent>{t("imageTrain.removeImageFromDataset")}</TooltipContent>
       </Tooltip>
     </div>
   );
@@ -129,6 +132,7 @@ export function DatasetShowcase({
   onBrowse: () => void;
   onChanged?: () => void;
 }) {
+  const t = useT();
   const [names, setNames] = useState<string[] | null>(null);
 
   useEffect(() => {
@@ -172,7 +176,7 @@ export function DatasetShowcase({
       <div className="flex flex-wrap items-center gap-2.5">
         {names === null ? (
           <div className="flex h-14 items-center gap-2 px-2 text-ui-11 text-muted-foreground">
-            <Spinner className="size-3.5" /> Loading preview...
+            <Spinner className="size-3.5" /> {t("imageTrain.loadingPreview")}
           </div>
         ) : (
           <>
@@ -192,7 +196,7 @@ export function DatasetShowcase({
                 className="flex size-14 shrink-0 flex-col items-center justify-center rounded-md bg-muted text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="text-sm font-medium">+{remaining}</span>
-                <span className="text-ui-9">more</span>
+                <span className="text-ui-9">{t("imageTrain.moreCount")}</span>
               </button>
             )}
           </>

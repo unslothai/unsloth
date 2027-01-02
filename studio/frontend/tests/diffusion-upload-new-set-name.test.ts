@@ -95,7 +95,7 @@ test("a failed initial or stale set-list request can be retried without enabling
   const newSet = form.slice(0, form.indexOf(") : ("));
   assert.match(newSet, /\{namesUnavailable && \(/);
   assert.match(newSet, /onClick=\{\(\) => void refreshInfo\(\)\}/);
-  assert.match(newSet, />\s*Retry\s*<\/Button>/);
+  assert.match(newSet, />\s*\{t\("imageTrain\.retry"\)\}\s*<\/Button>/);
 });
 
 test("the initial upload form replaces an occupied default name after inventory loads", () => {
@@ -153,7 +153,7 @@ test("a safe captions-only folder can be continued from the new-set form", () =>
   const newSet = form.slice(0, form.indexOf(") : ("));
   assert.match(
     newSet,
-    /\{takenNameUnlisted && \([\s\S]*?setUploadName\(takenName\);\s+setContinuationDatasetName\(takenName\);[\s\S]*?Add to it/,
+    /\{takenNameUnlisted && \([\s\S]*?setUploadName\(takenName\);\s+setContinuationDatasetName\(takenName\);[\s\S]*?imageTrain\.addToIt/,
   );
 });
 

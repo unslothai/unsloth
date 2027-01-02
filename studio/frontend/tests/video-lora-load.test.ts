@@ -219,7 +219,7 @@ test("video-family adapters get Deploy to Video; image families keep Deploy to C
   const src = readSrc("features/images/train/diffusion-train-panel.tsx");
   assert.match(src, /\?\.is_video === true/);
   assert.match(src, /!isVideoFamily\(famName\) \|\| Boolean\(onDeployVideo\)/);
-  assert.match(src, /isVideoFamily\(famName\) \? "Deploy to Video" : "Deploy to Create"/);
+  assert.match(src, /isVideoFamily\(famName\) \? t\("imageTrain\.deployToVideo"\) : t\("imageTrain\.deployToCreate"\)/);
   assert.match(
     src,
     /viewRun\.catalog_path && canDeployFamily\(viewRun\.family \|\| ""\) && \(\s*<Button[\s\S]{0,200}onClick=\{\(\) => deployRun\(viewRun\)\}/,
