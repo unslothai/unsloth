@@ -671,6 +671,7 @@ def test_the_queued_load_hands_load_pipeline_the_kv_identity(monkeypatch, explic
     seen = {}
     be = d.DiffusionBackend()
     monkeypatch.setattr(be, "load_pipeline", lambda **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(be, "_claim_h3_image_progress", lambda *a: None)
     be._run_load(
         repo_id = GENERIC_REPO,
         gguf_filename = GENERIC_FILE,
