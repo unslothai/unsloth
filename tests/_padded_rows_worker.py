@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import sys
+from pathlib import Path
+
 import pytest
 import torch
 from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
 
-from _own_collator_worker import _cpu_only_torch, _require_stack, _tiny_lora  # noqa: F401
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _own_collator_worker import _cpu_only_torch, _require_stack, _tiny_lora  # noqa: E402, F401
 
 pytest.importorskip("unsloth_zoo.padded_rows")
 
 TEXTS = ["Name a bird: Hawk", "Name a big sea animal: A blue whale", "Say yes: yes yes yes yes yes"]
-
-
 OWN_PAD = "<|endoftext|>"
 
 
