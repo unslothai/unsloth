@@ -845,10 +845,13 @@ def _chart_lines(root: ET.Element) -> list[str]:
             (("bubbleSize",), sizes),
         ):
             for axis in axes:
-                kind = None
+                kind = percent_plan = None
                 if store is categories:
                     code = series.findtext(f"{_q('c', axis)}//{_q('c', 'formatCode')}", "")
-                    kind = _cell_plan(0, code)[0]
+                    kind, plan = _cell_plan(0, code)
+                    # Only an unescaped % outside quotes scales the label.
+                    if plan and "%" in _FORMAT_STRIP.sub("", code):
+                        percent_plan = plan
                 for point in series.iterfind(f"{_q('c', axis)}//{_q('c', 'pt')}"):
                     text = point.findtext(value_tag, "")
                     idx = int(point.get("idx", "0") or 0)
@@ -856,13 +859,17 @@ def _chart_lines(root: ET.Element) -> list[str]:
                         stored[idx] = (
                             " ".join(filter(None, (text, stored[idx]))) if idx in stored else text
                         )
-                    if kind and text:
+                    if (kind or percent_plan) and text:
                         try:
-                            serial = float(text)
-                        except ValueError:
-                            serial = math.nan
-                        if math.isfinite(serial):
-                            text = _serial_text(serial, kind, date1904)
+                            value = float(text)
+                            if math.isfinite(value):
+                                text = (
+                                    _serial_text(value, kind, date1904)
+                                    if kind
+                                    else _apply_number(value, percent_plan) or text
+                                )
+                        except _NUMBER_ERRORS:
+                            pass
                     # Multi-level categories repeat an idx per c:lvl, innermost level first.
                     if idx in store:
                         text = " ".join(filter(None, (text, store[idx])))
