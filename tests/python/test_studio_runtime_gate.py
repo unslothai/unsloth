@@ -571,6 +571,10 @@ def test_an_update_does_not_replace_a_running_server(tmp_path, monkeypatch, caps
     assert refused.value.exit_code == 1 and not calls
     with pytest.raises(studio.typer.Exit):
         studio.setup(verbose = False)
+    starting = record.rename(tmp_path / f"studio-starting-{process.pid}.marker")
+    with pytest.raises(studio.typer.Exit):
+        update()
+    starting.rename(record)
     assert not calls
     assert "unsloth studio stop" in capsys.readouterr().err
 

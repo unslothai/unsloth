@@ -3358,7 +3358,7 @@ def _pid_is_studio_server(pid: int, created_times: "Sequence[RecordedStart]" = (
 
 
 def _running_studio_server() -> "int | None":
-    for path in sorted(STUDIO_HOME.glob(PID_FILE_GLOB)):
+    for path in (*STUDIO_HOME.glob(PID_FILE_GLOB), *STUDIO_HOME.glob("studio-starting-*.marker")):
         record = _read_pid_record(path)
         if record is None or record[0] == os.getpid() or not _pid_alive(record[0]):
             continue
