@@ -626,12 +626,51 @@ def assert_flux2_pick_compatible(
 _SAFETENSORS_HEADER_CACHE: dict[tuple, tuple[tuple[dict, dict], float]] = {}
 
 
+def _safetensors_header_key(
+    repo_id: str, filename: str, token: Optional[str], local: Optional[str]
+) -> tuple:
+    return (
+        repo_id.strip().lower(),
+        str(filename).strip(),
+        _token_fingerprint(token),
+        _file_identity(local),
+    )
+
+
+def remember_safetensors_header(
+    repo_id: str,
+    filename: str,
+    hf_token: Optional[str],
+    tensors: dict[str, tuple[str, tuple]],
+    metadata: dict,
+) -> None:
+    if not repo_id or not filename or not (tensors or metadata):
+        return
+    token = normalize_token(hf_token)
+    key = _safetensors_header_key(repo_id, filename, token, _local_gguf_path(repo_id, filename))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if len(_SAFETENSORS_HEADER_CACHE) >= _HEADER_PREFIX_CACHE_MAX:
+            _SAFETENSORS_HEADER_CACHE.clear()
+        _SAFETENSORS_HEADER_CACHE[key] = ((tensors, metadata), now + _SPEECH_REMOTE_TTL_SECONDS)
+
+
+def cached_safetensors_header(
+    repo_id: str,
+    filename: str,
+    hf_token: Optional[str] = None,
+) -> tuple[dict[str, tuple[str, tuple]], dict]:
+    if not repo_id or not filename:
+        return {}, {}
+    return _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network = False)
+
+
 def _safetensors_header_for_pick(
     repo_id: str, filename: str, hf_token: Optional[str], allow_network: bool
 ) -> tuple[dict[str, tuple[str, tuple]], dict]:
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, filename)
-    key = (repo_id, filename, _token_fingerprint(token), _file_identity(local))
+    key = _safetensors_header_key(repo_id, filename, token, local)
     now = time.monotonic()
     with _CACHE_LOCK:
         memo = _SAFETENSORS_HEADER_CACHE.get(key)

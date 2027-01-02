@@ -58,6 +58,7 @@ from hub.utils.paths import (
 )
 from hub.utils.hf_tokens import cached_read_refused, recording_a_request_token_fetch
 from utils.datasets.audio_decode import ensure_audio_decoding
+from utils.image_files import has_transparency
 from utils.paths.path_utils import drop_shadowed_appledouble_names, names_own_place
 from utils.upright import turn_upright
 
@@ -97,7 +98,7 @@ def _pil_image_has_transparency(image) -> bool:
     if image.mode == "P":
         transparency = image.info.get("transparency")
         if transparency is None:
-            return False
+            return has_transparency(image)
         if isinstance(transparency, bytes):
             return any(alpha < 255 for alpha in transparency)
         return True
