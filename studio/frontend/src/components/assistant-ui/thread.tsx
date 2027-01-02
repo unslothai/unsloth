@@ -643,6 +643,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   NewChatNonceContext,
   clearTemporaryQueryDraft,
+  keepTemporaryDraft,
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
 import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
@@ -4284,10 +4285,13 @@ const Composer: FC<{
     };
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
+    const newChatKey = composerDraftKey(NEW_CHAT_DRAFT_ID);
+    const temporaryNewChat = incognito && !detached && draftThreadId === NEW_CHAT_DRAFT_ID;
     if (
       restoredDraftScopeRef.current === draftScope &&
       previous.threadListItemId === threadListItemId &&
-      (previous.draftThreadId === draftThreadId || !isQueryDraftId(draftThreadId))
+      (previous.draftThreadId === draftThreadId ||
+        !(isQueryDraftId(draftThreadId) || (temporaryNewChat && isQueryDraftId(previous.draftThreadId))))
     ) return;
     restoredDraftScopeRef.current = draftScope;
     // First persistence names the same conversation; navigation must still restore its own draft.
@@ -4336,7 +4340,17 @@ const Composer: FC<{
         pasteKeyShownRef.current = null;
         return;
       }
-      if (!detached) composer.setText(temporaryQueryDraft(draftKey));
+      if (detached) return;
+      // Nothing stores a temporary chat's unsent words, so keep them while another one has the box.
+      const { text } = composer.getState();
+      const left = previous.draftThreadId;
+      const leftUnsent = left === NEW_CHAT_DRAFT_ID || isQueryDraftId(left);
+      const sameComposer = previous.threadListItemId === threadListItemId;
+      if (sameComposer && previous.incognito && leftUnsent && left !== draftThreadId && !threadListItemRemoteId) {
+        keepTemporaryDraft(composerDraftKey(left), text);
+      }
+      composer.setText(temporaryQueryDraft(temporaryNewChat ? newChatKey : draftKey));
+      if (temporaryNewChat) clearTemporaryQueryDraft(newChatKey);
       return;
     }
     remoteDraftRef.current = null;

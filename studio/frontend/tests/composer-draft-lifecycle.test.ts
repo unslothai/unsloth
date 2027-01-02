@@ -130,6 +130,7 @@ async function harness(
     INCOGNITO_DRAFT_SCOPE: "\0incognito",
     temporaryQueryDraft: (key: string) => temporary.get(key) ?? "",
     clearTemporaryQueryDraft: (key: string | null) => key && temporary.delete(key),
+    keepTemporaryDraft: (key: string, text: string) => void temporary.set(key, text),
     draftQueryId: null,
     draftPasteOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
@@ -570,6 +571,49 @@ test("a query link opened onto an empty temporary composer still shows its text"
   h.temporary.set("chat-draft:query-2", "reused runtime");
   await h.update({ nonce: "query-2" });
   assert.equal(h.props.text, "reused runtime");
+});
+
+test("unsent words in a temporary New chat come back after a query link's chat", async (t) => {
+  for (const share of [false, true]) {
+    const h = await harness({ incognito: true, share });
+    t.after(h.close);
+    await h.type("my own words");
+    h.temporary.set("chat-draft:query-1", "Here is a transcript");
+    await h.update({ nonce: "query-1" });
+    assert.equal(h.props.text, "Here is a transcript");
+    await h.type("Here is a transcript. Who speaks first?");
+    await h.update({ nonce: "nonce-2" });
+    assert.equal(h.props.text, "my own words");
+    await h.update({ nonce: "query-1" });
+    assert.equal(h.props.text, "Here is a transcript. Who speaks first?");
+    h.temporary.set("chat-draft:query-2", "Another transcript");
+    await h.update({ nonce: "query-2" });
+    await h.send();
+    await h.update({ runtimeId: "sent", remoteId: "sent" });
+    assert.equal(h.props.text, "");
+    await h.update({ runtimeId: "local-3", remoteId: undefined, nonce: "nonce-3" });
+    assert.equal(h.props.text, "my own words");
+    await h.send();
+    await h.update({ runtimeId: "local-4", nonce: "nonce-4" });
+    assert.equal(h.props.text, "");
+    assert.deepEqual([h.session.size, h.temporary.has("chat-draft:latest")], [0, false]);
+  }
+});
+
+test("a transcript deleted from a temporary chat's box does not come back", async (t) => {
+  const h = await harness({ incognito: true });
+  t.after(h.close);
+  h.temporary.set("chat-draft:query-1", "Here is a transcript");
+  await h.update({ nonce: "query-1" });
+  await h.type("");
+  await h.update({ nonce: "nonce-2" });
+  await h.update({ nonce: "query-1" });
+  assert.equal(h.props.text, "");
+  h.temporary.set("chat-draft:query-2", "Another transcript");
+  await h.update({ nonce: "query-2" });
+  await h.update({ runtimeId: "local-2", nonce: "nonce-3", text: "" });
+  await h.update({ nonce: "query-2" });
+  assert.equal(h.props.text, "Another transcript", "another composer's empty box is not the draft");
 });
 
 test("turning on draft sharing keeps an unsaved query chat's own slot", async (t) => {
