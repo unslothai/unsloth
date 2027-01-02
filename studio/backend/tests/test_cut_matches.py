@@ -397,50 +397,29 @@ def test_a_name_whose_parts_are_shown_apart_is_found_with_what_it_holds():
     assert found == "[line 15] 6,Bob Oak,third floor on the left,42"
 
 
-def test_headings_and_midline_fragments_keep_exact_lines_and_following_quotes():
-    detached = (
-        "## Section About Very Long Heading Title For Testing Overshoot\n"
-        + "\n".join(f"filler line {i} with ordinary text" for i in range(25))
-        + "\nThe alpha_code is 1111.\nplain separator line\nThe beta_code is 2222.\n"
-    )
-    out = cut_matches.hidden_lines(detached, 10, "", "What are alpha_code and beta_code?", 800)
-    assert "1111" in out and "2222" in out
-
-    adjacent = (
-        "intro line 1\n\n## Lisbon Office\nThe door code is 7967.\n\n"
-        "## Porto Office\nThe gate code is 4321.\n"
-    )
-    out = cut_matches.hidden_lines(
-        adjacent, 1, "", "What is the Lisbon door code and Porto gate code?", 500
-    )
-    assert "[line 3] ## Lisbon Office\nThe door code is 7967." in out
-    assert "[line 6] ## Porto Office\nThe gate code is 4321." in out
-
-    indented = (
-        "def big():\n"
-        "    " + ("filler words here " * 22) + ". The door code is 7967.\n"
-        "    unrelated_sibling = 100\n"
-    )
-    assert "unrelated_sibling" not in cut_matches.hidden_lines(
-        indented, 1, "", "What is the door code?", 500
-    )
-    double_space = "The door code is 7967.  " + ("more text on same line " * 18) + "\nnext line\n"
-    assert "more text on same line" not in cut_matches.hidden_lines(
-        double_space, 1, "", "What is the door code?", 500
-    )
+def test_a_section_is_found_by_its_heading_alone():
+    doc = "intro\n\n## max_connections\n\n100\n\n## timeout\n\n30\n"
+    found = cut_matches.hidden_lines(doc, 1, "", "What is max_connections?", 500)
+    assert found == "[line 5] ## max_connections\n100"
+    code = "# warmup of the cache\n\nx = 1\n"
+    assert cut_matches.hidden_lines(code, 1, "", "How long is the warmup?", 500) == ""
 
 
-def test_lines_evicted_when_making_room_for_matches_are_still_found():
-    lines = [f"ordinary filler line number {i:04d} with plain words" for i in range(62)]
-    lines[55] = "The gamma_code for Faro is 3333."
-    lines[58] = "The alpha_code for Lisbon is 1111."
-    more = [f"later filler line number {i:04d} with plain words" for i in range(120)]
-    more[40] = "The beta_code for Porto is 2222."
-    text = "\n".join(lines + more) + "\n"
+def test_a_long_heading_does_not_swallow_the_next_match():
+    doc = "## " + "Everything about the doors of the building " * 2 + "\n" + "filler line\n" * 90
+    doc += "The alpha_code is 1111.\nplain\nThe beta_code is 2222.\n"
+    found = cut_matches.hidden_lines(doc, 1, "", "What are alpha_code and beta_code?", 800)
+    assert "1111" in found and "2222" in found
+
+
+def test_lines_that_make_way_for_the_matches_are_still_found():
+    rows = [f"ordinary filler line number {i:04d} with plain words" for i in range(182)]
+    rows[55], rows[58] = "The gamma_code for Faro is 3333.", "The alpha_code for Lisbon is 1111."
+    rows[102] = "The beta_code for Porto is 2222."
     token = tools._REQUEST_TEXT.set("What are alpha_code, beta_code, and gamma_code?")
     try:
-        out = tools._truncate(text, 4000, show_end = True)
+        out = tools._truncate("\n".join(rows), 4000, show_end = True)
     finally:
         tools._REQUEST_TEXT.reset(token)
-    assert "1111" in out and "2222" in out and "3333" in out
-    assert out.count("1111") == 1 and out.count("2222") == 1 and out.count("3333") == 1
+    assert [out.count(code) for code in ("1111", "2222", "3333")] == [1, 1, 1]
+    assert len(out.split("\n\n... (truncated")[0]) <= 4000

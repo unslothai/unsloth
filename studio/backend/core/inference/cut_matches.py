@@ -159,9 +159,8 @@ def _label(lead: str, passage: str) -> str:
 
 
 def _under(text: str, start: int, end: int, room: int) -> int:
-    if (start > 0 and text[start - 1] != "\n") or (end < len(text) and text[end] != "\n"):
-        return end
-    first = next((line for line in text[start:end].split("\n") if line.strip()), "")
+    """Where the lines indented under text[start:end] end: a function's body, the parts of a setting."""
+    first = text[start:end]
     indent = len(first) - len(first.lstrip())
     at = end
     while at < len(text):
@@ -176,11 +175,13 @@ def _under(text: str, start: int, end: int, room: int) -> int:
 
 
 def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) -> str:
+    """Lines of the hidden text, numbered from first, that hold a word or word pair of the request the shown text lacks."""
     if chars < _LEAST_CHARS or len(hidden) > _SCAN_CHARS:
         return ""
     terms_of = _Terms().of
 
     def held(text: str) -> set:
+        # Line by line, or the end of one and the start of the next read as a pair.
         lines = [terms_of(line) for line in text.split("\n")]
         return {word for line in lines for word in line}.union(
             pair for line in lines for pair in zip(line, line[1:])
@@ -190,8 +191,14 @@ def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) 
     new = held(request) - held(shown)
     if not new:
         return ""
+
+    def tells(text: str) -> bool:
+        return not new.isdisjoint(held(text))
+
+    # Only ## and deeper: a single # is mostly a comment in code.
     columns = [
-        [place for place in column if not new.isdisjoint(held(place[2]))]
+        [place for place in column if tells(place[2])]
+        or [place for place in column if place[1].startswith("##") and tells(place[1])]
         for column in _best(hidden, 0, request)
     ]
     quotes = _joined(hidden, _picked(hidden, columns, chars))
@@ -200,18 +207,10 @@ def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) 
     for at, quote in quotes:
         if at < seen:
             continue
-        lead, under = _headed(quote)
-        end = at + len(under)
-        quote_at = at
-        if hidden.startswith(under, at):
-            seen = _under(hidden, at, end, len(under) + left)
-            left -= seen - end
-            head_at = end - len(quote)
-            if lead and head_at >= 0 and hidden.startswith(quote, head_at):
-                quote_at, quote = head_at, hidden[head_at:seen]
-            else:
-                quote = f"{lead}\n{hidden[at:seen]}" if lead else hidden[at:seen]
-        else:
-            seen = at + len(quote)
-        lines.append(f"[line {first + hidden.count(chr(10), 0, quote_at)}] {quote}")
+        start, seen = at, at + len(_headed(quote)[1])
+        if hidden.startswith(quote, at):
+            seen = _under(hidden, at, seen, len(quote) + left)
+            left -= seen - at - len(quote)
+            quote = hidden[start:seen]
+        lines.append(f"[line {first + hidden.count(chr(10), 0, at)}] {quote}")
     return "\n".join(lines)
