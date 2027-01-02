@@ -100,7 +100,7 @@ const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
 const UNOFFICIAL_FOLDER = /(?:^|\/)(?:non[-_ ]?|un)official\//i;
 const nameWords = (name: string) => name.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
 
-/** How many words of the repository's name the file's name has too. */
+/** Shared name words, minus one for an unofficial folder, so it never outranks an official file sharing as many. */
 function nameMatch(repoId: string, filename: string): number {
   const words = nameWords(filename.replace(/^.*\/|\.safetensors$/gi, ""));
   const shared = new Set(nameWords(repoId.replace(/^.*\//, "")).filter((word) => words.includes(word)));

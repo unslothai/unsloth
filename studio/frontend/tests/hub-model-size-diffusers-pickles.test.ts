@@ -213,7 +213,6 @@ test("an untagged repository reads the headers of its model files only, and no m
     await confirmedSdxlCheckpoints("acme/other", many, undefined, new AbortController().signal, true), [],
   );
   assert.equal(calls.length, 12);
-  // Reopening the same non-image repository does not probe further headers.
   assert.deepEqual(
     await confirmedSdxlCheckpoints("acme/other", many, undefined, new AbortController().signal, true), [],
   );
@@ -287,12 +286,10 @@ test("remembered checkpoints do not survive a changed repository revision", asyn
   forgetSdxlCheckpoints("acme/packed", "rev-2");
   assert.equal(rememberedSdxlCheckpoints("acme/packed"), undefined);
 
-  // Legacy unversioned storage does not match a known revision.
   window.localStorage.setItem("unsloth.hub.sdxlCheckpoints", JSON.stringify({ "acme/legacy": files }));
   assert.deepEqual(rememberedSdxlCheckpoints("acme/legacy"), files);
   assert.equal(rememberedSdxlCheckpoints("acme/legacy", "rev-1"), undefined);
 
-  // fetchModelSize records sha even without candidates and invalidates on revision change.
   let rev = "rev-1";
   let hasConfig = false;
   const fetchMock = t.mock.method(globalThis, "fetch", async () =>
@@ -314,7 +311,6 @@ test("remembered checkpoints do not survive a changed repository revision", asyn
   assert.equal(second?.imageCheckpointCandidates, undefined);
   assert.equal(fetchMock.mock.callCount(), 2);
 
-  // Storage write failure falls back in memory so the current session still updates.
   const broken = {
     getItem: () => null,
     setItem: () => { throw new Error("quota"); },
