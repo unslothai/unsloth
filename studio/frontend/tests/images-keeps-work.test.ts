@@ -197,6 +197,12 @@ test("Enhance pairs both prompts from the draft without editing the next picture
   assert.deepEqual([other.negativeChoice, "steps" in other, "guidance" in other], ["cars", false, false]);
   const typed = (await enhance("org/other", { ...DRAFT, negative_prompt: "watermark" })).queued;
   assert.equal(typed.negativeChoice, "watermark", "the loaded model's default says nothing about another model's draft");
+  for (const missing of [null, "  "]) {
+    const unknown = (await enhance(DRAFT.model, { ...DRAFT, model: missing, negative_prompt: "watermark" })).queued;
+    assert.deepEqual([unknown.negativeChoice, "steps" in unknown, "guidance" in unknown], ["watermark", false, false]);
+  }
+  assert.equal((await enhance(DRAFT.model, { ...DRAFT, workflow: "", negative_prompt: "watermark" })).queued.negativeChoice, null);
+  assert.equal((await enhance(DRAFT.model, { ...DRAFT, workflow: "controlnet", negative_prompt: "watermark" })).queued.negativeChoice, "watermark");
 });
 
 test("a restored draft asks for the draft again, not for a draft of it", () => {
