@@ -583,6 +583,9 @@ def _worker_arg(proc: subprocess.Popen, flag: str) -> Optional[str]:
 def _cleanup_worker_files(proc: subprocess.Popen) -> None:
     heartbeat = _worker_arg(proc, "--heartbeat")
     files_manifest = _worker_arg(proc, "--files-json")
+    pid = getattr(proc, "pid", None)
+    if pid is not None and proc.poll() is not None:
+        download_heartbeat.remove(download_heartbeat.checked_path(pid))
     if (heartbeat is None and files_manifest is None) or proc.poll() is None:
         return
     download_heartbeat.remove(heartbeat)

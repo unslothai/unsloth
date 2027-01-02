@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -131,6 +132,7 @@ export function RunSettingsPicker({
             onNamingChange({ ...naming, name: event.target.value })
           }
           onKeyDown={(event) => {
+            if (isImeKey(event.nativeEvent)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               onNamingSubmit();

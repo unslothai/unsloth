@@ -20,6 +20,8 @@ _SCRIPT = textwrap.dedent(
     sys.path[:0] = [os.path.join(repo, "tests"), os.path.join(repo, "tests", "_shared")]
     from test_gguf_packed_parallel_gloo import _llama_from_gguf, _stub_packages
     _stub_packages()
+    from _layer_major_ddp_worker import _class_old_peft_imports
+    _class_old_peft_imports()
     from types import SimpleNamespace
     import torch
     from peft import LoraConfig, get_peft_model

@@ -134,7 +134,9 @@ async function loadDownloaded(
   const entries = plan && !plan.plan_failed && !plan.incompatible_reason
     ? diffusionStagingEntries(plan.entries, model_path, { filename: gguf_filename })
     : [];
-  if (!plan || entries.length === 0 || useEditDownload.getState().now) return load({ id, label, detail, body }, stopped);
+  if (!plan || entries.length === 0 || useEditDownload.getState().now) {
+    return load({ id, label, detail, body: { ...body, download_dir: plan?.download_dir ?? undefined } }, stopped);
+  }
   const arriving = fetchEditModel({ id, label, detail, body: plannedBody(body, plan), entries });
   return arriving.ready.catch(() => {
     throw new Stopped();

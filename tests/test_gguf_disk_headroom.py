@@ -27,6 +27,27 @@ def save_mod():
     return save
 
 
+def _sized_file(path, size):
+    """A sparse file of `size` bytes; on Windows `truncate` would write them as zeros."""
+    with open(path, "wb") as fh:
+        if os.name != "nt":
+            fh.truncate(size)
+            return
+        import ctypes
+        import msvcrt
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(fh.fileno()))
+        done = ctypes.c_ulong()
+        set_sparse = 0x900C4
+        ok = kernel32.DeviceIoControl(
+            handle, set_sparse, None, 0, None, 0, ctypes.byref(done), None
+        )
+        ok = ok and kernel32.SetFilePointerEx(handle, ctypes.c_longlong(size), None, 0)
+        if not (ok and kernel32.SetEndOfFile(handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _layout(tmp_path, merge_gb, base_gb):
     merge = tmp_path / "model"
     gguf = tmp_path / "model_gguf"
@@ -36,15 +57,13 @@ def _layout(tmp_path, merge_gb, base_gb):
     merge_shards = list(_split(merge_gb))
     for i, gb in enumerate(merge_shards):
         name = f"model-{i + 1:05d}-of-{len(merge_shards):05d}.safetensors"
-        with open(merge / name, "wb") as fh:
-            fh.truncate(int(gb * GB))
+        _sized_file(merge / name, int(gb * GB))
     (merge / "config.json").write_text("{}")
     (merge / "tokenizer.json").write_text("{}")
     bases = []
     for i, gb in enumerate(_split(base_gb)):
         path = gguf / f"model.BF16-0000{i + 1}-of-00002.gguf"
-        with open(path, "wb") as fh:
-            fh.truncate(int(gb * GB))
+        _sized_file(path, int(gb * GB))
         bases.append(str(path))
     return str(merge), str(gguf), bases
 
@@ -158,8 +177,7 @@ def test_a_complete_stale_shard_set_is_not_inherited(tmp_path, monkeypatch, save
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     stale = ["archive-00001-of-00002.safetensors", "archive-00002-of-00002.safetensors"]
     for name in stale:
-        with open(os.path.join(merge, name), "wb") as fh:
-            fh.truncate(GB)
+        _sized_file(os.path.join(merge, name), GB)
     index = {"weight_map": {f"layer.{i}": name for i, name in enumerate(stale)}}
     with open(os.path.join(merge, "model.safetensors.index.json"), "w", encoding = "utf-8") as fh:
         json.dump(index, fh)
@@ -174,8 +192,7 @@ def test_a_complete_stale_shard_set_is_not_inherited(tmp_path, monkeypatch, save
 
 def test_a_consolidated_file_the_merge_did_not_write_is_kept(tmp_path, monkeypatch, save_mod):
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
-    with open(os.path.join(merge, "consolidated.safetensors"), "wb") as fh:
-        fh.truncate(GB)
+    _sized_file(os.path.join(merge, "consolidated.safetensors"), GB)
     _with_free(monkeypatch, save_mod, 20)
     _reclaim(
         save_mod,
@@ -217,12 +234,37 @@ def test_an_explicit_enospc_is_a_full_disk_whatever_the_size(save_mod):
     assert save_mod._gguf_failure_looks_like_disk(failure, ".", needed_bytes = 1)
 
 
+def test_a_file_on_a_container_disk_may_report_another_device(tmp_path, save_mod, monkeypatch):
+    import types as _types
+
+    output = tmp_path / "model.Q4_K_M.gguf"
+    output.touch()
+    real_stat = os.stat
+
+    def overlay_stat(path, *args, **kwargs):
+        found = real_stat(path, *args, **kwargs)
+        on_file = str(path) == str(output)
+        return _types.SimpleNamespace(st_size = 5 * GB, st_dev = found.st_dev + on_file)
+
+    monkeypatch.setattr(
+        save_mod, "os", _types.SimpleNamespace(stat = overlay_stat, path = os.path, getcwd = os.getcwd)
+    )
+    monkeypatch.setattr(
+        save_mod.shutil, "disk_usage", lambda *_a: _types.SimpleNamespace(free = 7 * GB)
+    )
+    assert not save_mod._gguf_failure_looks_like_disk(
+        RuntimeError("unknown model architecture"),
+        str(tmp_path),
+        needed_bytes = 10 * GB,
+        partial_output = str(output),
+    )
+
+
 def test_the_bytes_already_written_are_not_charged_twice(tmp_path, save_mod):
     import types as _types
 
     output = tmp_path / "model.Q4_K_M.gguf"
-    with open(output, "wb") as f:
-        f.truncate(5 * GB)
+    _sized_file(output, 5 * GB)
 
     original = save_mod.shutil.disk_usage
     try:
@@ -470,8 +512,7 @@ def test_the_shards_the_index_names_are_the_ones_reclaimed(tmp_path, monkeypatch
     merge, gguf, bases = _layout(tmp_path, merge_gb = 30, base_gb = 60)
     odd = [Path(merge) / f"weights-part-0000{i}-of-00002.safetensors" for i in (1, 2)]
     for shard in odd:
-        with open(shard, "wb") as fh:
-            fh.truncate(int(10 * GB))
+        _sized_file(shard, int(10 * GB))
     (Path(merge) / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {f"w{i}": s.name for i, s in enumerate(odd)}})
     )
@@ -594,8 +635,7 @@ def test_the_vlm_projector_is_not_charged_to_every_quant(tmp_path, monkeypatch, 
     """llama-quantize copies the -mmproj projector, so it is not charged to each quant."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 30)
     mmproj = Path(gguf) / "model.BF16-mmproj.gguf"
-    with open(mmproj, "wb") as fh:
-        fh.truncate(int(200 * GB))
+    _sized_file(mmproj, int(200 * GB))
     _with_free(monkeypatch, save_mod, 20)
     assert _reclaim(save_mod, merge, gguf, bases + [str(mmproj)]) == 0
     assert [f for f in os.listdir(merge) if _is_merge_shard(f)]
@@ -644,8 +684,7 @@ def test_the_index_is_reclaimed_with_the_shards_it_named(tmp_path, monkeypatch, 
 
     def _write_merge():
         for name in shards:
-            with open(os.path.join(merge, name), "wb") as fh:
-                fh.truncate(int(30 * GB))
+            _sized_file(os.path.join(merge, name), int(30 * GB))
         index = {"weight_map": {f"layer.{i}": name for i, name in enumerate(shards)}}
         with open(os.path.join(merge, "model.safetensors.index.json"), "w", encoding = "utf-8") as fh:
             json.dump(index, fh)

@@ -379,33 +379,26 @@ APU, CARD = {"gfx": "gfx1151"}, {"gfx": "gfx1201"}
 
 
 @pytest.mark.parametrize(
-    "platform, version, ram_gib, cards, value",
+    "platform, version, cards, value",
     [
-        ("win32", ROCM, 31.2, {1: APU}, "64"),
-        ("win32", ROCM, 15.7, {1: {**APU, "dedicated_memory_bytes": 16 << 30}}, "64"),
-        ("win32", ROCM, 31.8, {1: {**APU, "dedicated_memory_bytes": 96 << 30}}, None),
-        ("win32", ROCM, 63, {1: APU}, None),
-        ("win32", ROCM, 31.2, {1: CARD}, None),
-        ("win32", ROCM, 31.2, {1: APU, 2: CARD}, None),
-        ("win32", ROCM, 31.2, {}, None),
-        ("win32", lambda: "2.11.0+cu128", 31.2, {1: APU}, None),
-        ("linux", ROCM, 31.2, {1: APU}, None),
+        ("win32", ROCM, {1: APU}, "64"),
+        ("win32", ROCM, {1: {**APU, "dedicated_memory_bytes": 96 << 30}}, "64"),
+        ("win32", ROCM, {1: CARD}, None),
+        ("win32", ROCM, {1: APU, 2: CARD}, None),
+        ("win32", ROCM, {}, None),
+        ("win32", lambda: "2.11.0+cu128", {1: APU}, None),
+        ("linux", ROCM, {1: APU}, None),
     ],
 )
-def test_freed_memory_goes_back_only_on_small_apu_pcs(
-    monkeypatch, platform, version, ram_gib, cards, value
+def test_freed_memory_goes_back_only_where_the_gpu_is_in_the_processor(
+    monkeypatch, platform, version, cards, value
 ):
-    import psutil
-
-    monkeypatch.setattr(
-        psutil, "virtual_memory", lambda: types.SimpleNamespace(total = int(ram_gib * 1024**3))
-    )
     monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *a, **k: cards)
     env: dict = {}
-    rocm_pal_env.apply_windows_rocm_small_ram_default(env, platform = platform, torch_version = version)
+    rocm_pal_env.apply_windows_rocm_apu_cache_default(env, platform = platform, torch_version = version)
     assert env.get(CACHE) == value
     env = {CACHE: "512"}
-    rocm_pal_env.apply_windows_rocm_small_ram_default(env, platform = platform, torch_version = version)
+    rocm_pal_env.apply_windows_rocm_apu_cache_default(env, platform = platform, torch_version = version)
     assert env == {CACHE: "512"}
 
 

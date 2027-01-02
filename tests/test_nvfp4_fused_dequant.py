@@ -32,7 +32,8 @@ CASES = textwrap.dedent(
         return [(q, s), (q2, s2)]
 
     def reference(q, s, pts, dtype):
-        t = NVFP4Tensor(q, s.view(torch.float8_e4m3fn), 16, dtype, pts)
+        # float32: torchao before 0.18 rounds the scales to the tensor's own type first.
+        t = NVFP4Tensor(q, s.view(torch.float8_e4m3fn), 16, torch.float32, pts)
         return t.dequantize(dtype)
 
     def same(a, b):

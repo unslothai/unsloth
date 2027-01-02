@@ -3,6 +3,7 @@
 
 """Text-only training: checkpoints keep the decoder's layer names; the finished LoRA gets the full model's."""
 
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,9 @@ _FULL, _TEXT, _WRAPPER = "model.language_model.", "model.", "language_model."
 # Llama 4 wraps the whole causal LM, lm_head included.
 _WRAPS_CAUSAL_LM = ("llama4_text",)
 _LORA_FILES = ("adapter_model.safetensors", "adapter_model.bin")
+# Core's record that Unsloth's faster PiSSA start made this LoRA, valid only for the file with this hash. Without it a
+# reload uses PEFT's PiSSA start, which gives other base weights.
+_PISSA_RECORD = "unsloth_lora_init.json"
 
 
 def _adapter_keys(folder: Path) -> list:
@@ -79,6 +83,23 @@ def _full_target_modules(
     return f"{pattern}|(?:.*\\.)?lm_head" if "lm_head" in names else pattern
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        while chunk := file.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _pissa_record(folder: Path, weights: Path) -> Optional[dict]:
+    """The record if it belongs to these weights: one that another save left behind must stay invalid."""
+    try:
+        record = json.loads((folder / _PISSA_RECORD).read_text(encoding = "utf-8"))
+        return record if record["sha256"] == _sha256(weights) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def name_layers_as_full_model(folder: str, model_type: str = "") -> bool:
     folder = Path(folder)
     weights, config_path = folder / _LORA_FILES[0], folder / "adapter_config.json"
@@ -109,13 +130,21 @@ def name_layers_as_full_model(folder: str, model_type: str = "") -> bool:
                 _full_name(name, wrapped) if name.startswith(_TEXT) else name
                 for name in config[field]
             ]
+    record = _pissa_record(folder, weights)
     new_weights, new_config = folder / "adapter_model.tmp", folder / "adapter_config.tmp"
+    new_record = folder / "unsloth_lora_init.tmp"
     try:
         save_file(renamed, str(new_weights), metadata = metadata)
         new_config.write_text(json.dumps(config, indent = 2), encoding = "utf-8")
+        if record is not None:
+            record = json.dumps({**record, "sha256": _sha256(new_weights)})
+            new_record.write_text(record, encoding = "utf-8")
         os.replace(new_weights, weights)
         os.replace(new_config, config_path)
+        if record is not None:
+            os.replace(new_record, folder / _PISSA_RECORD)
     finally:
+        new_record.unlink(missing_ok = True)
         new_weights.unlink(missing_ok = True)
         new_config.unlink(missing_ok = True)
     return True

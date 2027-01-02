@@ -145,7 +145,7 @@ const fixture = async (req, res, next) => {
 };
 
 const entry = `
-import React, {useCallback, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {useRagDocuments} from './src/features/rag/components/use-rag-documents';
 import {listThreadDocuments} from './src/features/rag/api/rag-api';
@@ -171,6 +171,8 @@ function Uploads({scopeId, setScope}) {
 function App() {
  const [scopeId,setScope]=useState(new URLSearchParams(location.search).has('empty')?null:'thread');
  const [mounted,setMounted]=useState(true);
+ // StrictMode mounts twice after the first paint; an upload started before that counts as left.
+ useEffect(()=>{const ready=setTimeout(()=>{window.simReady=true;});return()=>clearTimeout(ready);},[]);
  return React.createElement(React.Fragment,null,
  React.createElement('button',{id:'switch',onClick:()=>setScope('other')},'Switch'),
  React.createElement('button',{id:'unmount',onClick:()=>setMounted(false)},'Unmount'),

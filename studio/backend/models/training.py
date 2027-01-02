@@ -513,7 +513,10 @@ class TrainingStartRequest(BaseModel):
     eval_split: Optional[str] = Field(None, description = "Eval split name. None = auto-detect")
     dataset_streaming: bool = Field(
         False,
-        description = "Whether to load the Hugging Face dataset in streaming mode",
+        description = (
+            "Read the Hugging Face or local dataset while training instead of preparing all of it "
+            "first. Needs max_steps"
+        ),
     )
     eval_steps: float = Field(0.00, description = "Fraction of total steps between evals (0-1)")
     early_stopping_patience: int = Field(
@@ -2172,6 +2175,8 @@ class DiffusionDatasetImagesResponse(BaseModel):
     name: str
     path: str
     images: List[DiffusionDatasetImageRecord]
+    caption_files: List[str] = Field(default_factory = list)
+    metadata_names: List[str] = Field(default_factory = list)
 
 
 class DiffusionCaptionUpdateRequest(BaseModel):

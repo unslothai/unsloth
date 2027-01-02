@@ -27,6 +27,11 @@ def _module():
     return module
 
 
+@pytest.fixture(autouse = True)
+def _room_to_pin(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
+
+
 class _ReplacingMomentum(torch.optim.Optimizer):
     def __init__(
         self,

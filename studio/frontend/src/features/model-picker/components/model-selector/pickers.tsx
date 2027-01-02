@@ -75,6 +75,7 @@ import {
   isHuggingFaceOffline,
   formatBytes,
   formatDownloadBytes,
+  ggufVariantTransferBytes,
   useInventoryVersion,
 } from "@/features/hub";
 import {
@@ -5237,7 +5238,7 @@ export function HubModelPicker({
           (params ? estimateQuantBytes(params) : undefined);
         const resident = r.estimatedResidentGb;
         const residentFit = audioCppRowFit(r, audioCardGb);
-        if (resident && residentFit) {
+        if (resident != null && residentFit) {
           map.set(r.id, {
             meta,
             status: residentFit === "fits" ? null : "oom",
@@ -5654,7 +5655,7 @@ export function HubModelPicker({
       if (footprint)
         return { bytes: footprint.downloadBytes, file: file?.quant };
       return file && !diffusionLoad
-        ? { bytes: file.downloaded ? 0 : ggufVariantExpectedBytes(file), file: file.quant }
+        ? { bytes: file.downloaded ? 0 : ggufVariantTransferBytes(file), file: file.quant }
         : null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- inventoryVersion and rowHost: ask again

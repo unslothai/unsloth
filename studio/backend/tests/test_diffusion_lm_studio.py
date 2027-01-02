@@ -105,7 +105,8 @@ def test_legacy_diffusion_gemma_type_and_odd_inputs():
 @_needs_torch
 def test_mirror_matches_the_core_registry():
     """Order must match Unsloth's own profile registry too."""
-    profiles_mod = pytest.importorskip("unsloth.models.diffusion_profiles")
+    from unsloth.models import diffusion_profiles as profiles_mod
+
     core = [
         (p.name, tuple(p.model_types), tuple(p.architectures))
         for p in profiles_mod.diffusion_profiles()

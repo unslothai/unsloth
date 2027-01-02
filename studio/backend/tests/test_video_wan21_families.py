@@ -112,6 +112,21 @@ def test_detection_table(identifier, expected):
         ("alibaba-pai/Wan2.1-Fun-1.3B-InP", _VARIANT),
         ("alibaba-pai/Wan2.1-Fun-V1.1-14B-Control", _VARIANT),
         ("/models/Wan2.1-VACE-14B-diffusers/", _VARIANT),
+        ("FlashVSR/Wan2_1-T2V-1_3B_FlashVSR_fp32.safetensors", _VARIANT),
+        ("FlashVSR/FlashVSR_v1.1_transformer_bf16.safetensors", _VARIANT),
+        ("JunhaoZhuang/FlashVSR-v1.1", _VARIANT),
+        ("FlowRVS/wan21_1.3b_flow_rvs_bf16.safetensors", _VARIANT),
+        ("xmz111/FlowRVS", _VARIANT),
+        ("hunyuanvideo1.5_720p_sr_distilled_fp16.safetensors", "upscaler"),
+        ("hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-1080p_sr_distilled", "upscaler"),
+        (
+            "DeepBeepMeep/HunyuanVideo1.5/hunyuan_video_1.5_upsampler_720_bf16.safetensors",
+            "upscaler",
+        ),
+        ("TI2V/Ovi/Wan2_2-5B-Ovi_960x960_fp8_e4m3fn_scaled_KJ.safetensors", "Ovi checkpoint"),
+        ("DeepBeepMeep/Wan2.2/wan2.2_ovi1_1_video_10B_bf16.safetensors", "Ovi checkpoint"),
+        ("DeepBeepMeep/LTX-2/dramabox-dit-v1_bf16.safetensors", "audio half"),
+        ("DeepBeepMeep/LTX-2/scenema-audio-transformer_bf16.safetensors", "audio half"),
         ("FastVideo/FastWan2.1-T2V-14B-Diffusers", _FASTWAN),
         ("FastVideo/FastWan-QAD-1.3B", _FASTWAN),
     ],
@@ -139,6 +154,13 @@ def test_supported_names_carry_no_refusal(identifier, expected):
         ("/data/flf2v/Wan2.1-T2V-1.3B-Diffusers/", "wan2.1-t2v-1.3b"),
         ("/home/fastwan/models/Wan2.1-T2V-1.3B-Diffusers", "wan2.1-t2v-1.3b"),
         ("fastwanderers/Wan2.1-T2V-14B-Diffusers", "wan2.1-t2v-14b"),
+        ("sr/hunyuanvideo1.5_480p_t2v_fp16.safetensors", "hunyuanvideo-1.5"),
+        ("upsampler/hunyuanvideo1.5_480p_t2v_fp16.safetensors", "hunyuanvideo-1.5"),
+        ("ovi/Wan2_2-TI2V-5B_fp8_e4m3fn.safetensors", "wan2.2-ti2v-5b"),
+        ("flashvsr/Wan2.1-T2V-1.3B-Diffusers", "wan2.1-t2v-1.3b"),
+        ("flowrvs/Wan2.1-T2V-1.3B-Diffusers", "wan2.1-t2v-1.3b"),
+        ("dramabox/ltx-2.3-22b-dev.safetensors", "ltx-2"),
+        ("scenema-audio/ltx-2.3-22b-dev.safetensors", "ltx-2"),
     ],
 )
 def test_conditioning_markers_outside_the_model_name_do_not_refuse(identifier, expected):
@@ -374,19 +396,66 @@ def test_comfy_folder_lists_wan21_t2v_files(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "hints, video",
+    "arch, hints, task",
     [
-        (("city96/Wan2.1-T2V-14B-gguf", "wan2.1-t2v-14b-Q4_K_M.gguf"), True),
-        (("samuelchristlie/Wan2.1-T2V-1.3B-GGUF", "Wan2.1-T2V-1.3B-Q8_0.gguf"), True),
-        (("city96/Wan2.1-I2V-14B-480P-gguf", "wan2.1-i2v-14b-480p-Q4_K_M.gguf"), False),
-        (("QuantStack/Wan2.1_T2V_14B_FusionX_VACE-GGUF", "x-Q4_K_M.gguf"), False),
-        (("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf"), True),
-        (("QuantStack/Wan2.2-T2V-A14B-GGUF", "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"), True),
+        ("wan", ("city96/Wan2.1-T2V-14B-gguf", "wan2.1-t2v-14b-Q4_K_M.gguf"), "text-to-video"),
+        (
+            "wan",
+            ("samuelchristlie/Wan2.1-T2V-1.3B-GGUF", "Wan2.1-T2V-1.3B-Q8_0.gguf"),
+            "text-to-video",
+        ),
+        (
+            "wan",
+            ("city96/Wan2.1-I2V-14B-480P-gguf", "wan2.1-i2v-14b-480p-Q4_K_M.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        (
+            "wan",
+            ("QuantStack/Wan2.1_T2V_14B_FusionX_VACE-GGUF", "x-Q4_K_M.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        ("wan", ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf"), "text-to-video"),
+        (
+            "wan",
+            ("QuantStack/Wan2.2-T2V-A14B-GGUF", "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"),
+            "text-to-video",
+        ),
+        (
+            "wan",
+            ("org/Wan2.2-TI2V-5B-GGUF", "wan2.2_ovi1_1-Q8_0.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        (
+            "wan",
+            ("org/Wan2.1-T2V-1.3B-GGUF", "FlashVSR_v1.1-Q8_0.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        ("ltxv", ("Lightricks/LTX-2.3-GGUF", "ltx-2.3-22b-dev-Q8_0.gguf"), "text-to-video"),
+        (
+            "ltxv",
+            ("ResembleAI/Dramabox", "dramabox-dit-v1-Q8_0.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        (
+            "ltxv",
+            ("DeepBeepMeep/LTX-2", "scenema-audio-transformer-Q8_0.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        (
+            None,
+            ("org/HunyuanVideo-1.5-GGUF", "hunyuanvideo1.5_720p_sr_distilled-Q8_0.gguf"),
+            "image-diffusion-unsupported",
+        ),
+        (
+            None,
+            ("org/HunyuanVideo-1.5-GGUF", "hunyuanvideo1.5_480p_t2v-Q8_0.gguf"),
+            "text-to-video",
+        ),
     ],
 )
-def test_wan_gguf_listing_task(hints, video):
-    from hub.services.models.catalog_classification import _VIDEO_GEN_TASK, _arch_to_task
-    assert (_arch_to_task("wan", hints) == _VIDEO_GEN_TASK) is video
+def test_wan_gguf_listing_task(arch, hints, task):
+    from hub.services.models.catalog_classification import _arch_to_task
+    assert _arch_to_task(arch, hints) == task
 
 
 def test_load_validation_refuses_with_the_named_reason():

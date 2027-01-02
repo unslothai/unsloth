@@ -70,6 +70,11 @@ from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
 fix_transformers_awq_gptqmodel_meta_import()
 del fix_transformers_awq_gptqmodel_meta_import
 
+from ._adapter_side_files import install as _install_adapter_side_files
+
+_install_adapter_side_files()
+del _install_adapter_side_files
+
 from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
@@ -211,6 +216,9 @@ from .import_fixes import (
     patch_peft_float8_adapter_upcast,
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
+    patch_peft_numbered_expert_adapters,
+    patch_peft_adapter_updates_must_fit,
+    fix_transformers_load_adapter_of_renamed_models,
     patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
@@ -220,6 +228,11 @@ patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
 patch_peft_slow_adapter_filter()
+patch_peft_numbered_expert_adapters()
+patch_peft_adapter_updates_must_fit()
+fix_transformers_load_adapter_of_renamed_models()
+del patch_peft_numbered_expert_adapters, patch_peft_adapter_updates_must_fit
+del fix_transformers_load_adapter_of_renamed_models
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
 del patch_peft_slow_adapter_filter, patch_peft_float8_adapter_upcast
 
@@ -229,9 +242,13 @@ try:
 except (ImportError, AttributeError):
     pass
 else:
-    from .import_fixes import _patch_peft_moe_keep_linear_targets
+    from .import_fixes import _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init
+
     _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
-    del _patch_peft_moe_keep_linear_targets, _twc
+    if hasattr(_twc, "build_peft_weight_mapping"):
+        # PEFT 0.19 passes arguments that newer Transformers dropped
+        _patch_peft_weight_converter_init(_twc)
+    del _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init, _twc
 
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
@@ -425,11 +442,12 @@ def _gguf_packed_module():
 
 
 def _cpu_gguf_packed_load(kwargs, model_name = None):
-    if not kwargs.get("gguf_packed"):
+    if not kwargs.get("gguf_packed") and not kwargs.get("gguf_file"):
         kwargs.pop("gguf_packed", None)
         return None
     gguf_packed = _gguf_packed_module()
-    gguf_packed.check_gguf_packed_request(
+    # Also for a dense load: the parts of a split file are fetched with its token and local_files_only.
+    if not gguf_packed.check_gguf_packed_request(
         kwargs,
         full_finetuning = kwargs.get("full_finetuning", False),
         load_in_fp8 = kwargs.get("load_in_fp8", False),
@@ -437,7 +455,8 @@ def _cpu_gguf_packed_load(kwargs, model_name = None):
         token = kwargs.get("token"),
         model_name = model_name,
         revision = kwargs.get("revision"),
-    )
+    ):
+        return None
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
     kwargs["load_in_4bit"] = False
@@ -866,7 +885,7 @@ def _cpu_load(
             *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
         )
     # As on GPU: config, model and tokenizer share one parse of the GGUF's metadata.
-    with _gguf_packed_module()._gguf_metadata_memo():
+    with _gguf_packed_module()._scanning_gguf_splits(), _gguf_packed_module()._gguf_metadata_memo():
         return _cpu_load_gguf(handling, *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
 
 
@@ -892,7 +911,8 @@ def _cpu_load_gguf(
     if kwargs.get("gguf_packed"):
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     try:
-        return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+        with _gguf_packed_module().reading_whole_gguf():
+            return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     except Exception as error:
         _raise_if_transformers_too_old(
             error, handling
@@ -975,7 +995,7 @@ def _cpu_requested_float32(args, kwargs):
 
 
 def _cpu_model_config(name, adapter_base, where):
-    """config.json of the model, or of its adapter's base, as a dict (empty when it cannot be read), and its name."""
+    """config.json of the model, or of its adapter's base, as a dict (empty when it cannot be read), its name and hub options."""
     from transformers import PretrainedConfig
 
     where = {k: v for k, v in where.items() if v is not None}
@@ -991,10 +1011,18 @@ def _cpu_model_config(name, adapter_base, where):
             where.pop("subfolder", None)
             where["revision"] = adapter_base[1]
             if _is_network_share(str(name)):
-                return {}, name
-        return PretrainedConfig.get_config_dict(name, **where)[0], name
+                return {}, name, where
+        return PretrainedConfig.get_config_dict(name, **where)[0], name, where
     except Exception:
-        return {}, name  # the load itself reports it
+        return {}, name, where  # the load itself reports it
+
+
+def _refuse_cpu_nemochonk_full_finetuning(config, name, where):
+    """As the GPU loaders: a converted or merged copy may have any name."""
+    configuration = _import_without_triton("models.nemochonk.configuration").NemoChonkConfig
+    _import_without_triton("models.nemochonk.convert").refuse_full_finetuning(
+        name, configuration.from_dict(config), **where
+    )
 
 
 def _register_cpu_text_only_class(config):
@@ -1091,9 +1119,11 @@ def _cpu_from_pretrained(
     config = {}
     checks = _load_by_file("_cpu_missing_weights", "models", "_missing_weights.py")
     if not kwargs.get("gguf_file"):
-        config, config_name = _cpu_model_config(
+        config, config_name, config_where = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
+        if kwargs.get("full_finetuning") and config.get("model_type") == "nemochonk":
+            _refuse_cpu_nemochonk_full_finetuning(config, config_name, config_where)
         _register_cpu_text_only_class(config)
         checks.stop_for_mlx_checkpoint(
             config.get("quantization_config"), config_name, where["token"]
@@ -1121,6 +1151,8 @@ def _cpu_from_pretrained(
         checks.adapter_must_fit(kwargs.get("model_name", args[0] if args else None)),
     ):
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+    if getattr(model, "_unsloth_per_expert_checkpoint", False):
+        _import_without_triton("models.packed_expert_loader").restore_expert_merges(model)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
         model._unsloth_user_float32 = True
@@ -1142,7 +1174,16 @@ def _cpu_from_pretrained(
         revision = kwargs.get("revision"),
     )
     if kwargs.get("fix_tokenizer", True):
-        tokenizer = _import_without_triton("tokenizer_utils")._repair_chat_template(tokenizer)
+        folder = os.path.join(
+            str(kwargs.get("model_name", args[0] if args else "")), where["subfolder"] or ""
+        )
+        # adapter_base is None for a folder.
+        lora = adapter_base is not None or os.path.isfile(
+            os.path.join(folder, "adapter_config.json")
+        )
+        tokenizer_utils = _import_without_triton("tokenizer_utils")
+        with tokenizer_utils._loads_a_lora(lora):
+            tokenizer = tokenizer_utils._repair_chat_template(tokenizer)
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)

@@ -155,7 +155,7 @@ def _split_for(model, mesh, schedule, config):
 
 
 def _materialize(model, name, kwargs, mesh, plan, device):
-    from .tp_native import _fill_from_checkpoint
+    from .tp_native import _checkpoint_load_bytes, _fill_from_checkpoint
 
     schedule, config = plan
     parts, spec, v, bounds, local = _split_for(model, mesh, schedule, config)
@@ -177,7 +177,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     from .layout_offload import stage_host
 
     swapped = stage_host(
-        parts.layers, owned, lambda: _checkpoint_bytes(name, kwargs), device, model.config
+        parts.layers, owned, lambda: _checkpoint_load_bytes(name, kwargs), device, model.config
     )
 
     def read_local(old, reader, key):
@@ -439,43 +439,9 @@ def _bnb4_on_load(cls, name, kwargs):
 
 
 def _quantized_load_bytes(name, kwargs):
-    """4-bit weights take ~0.53 bytes/param (codes + absmax)."""
-    import collections
-    import math
-
-    from safetensors import safe_open
-
-    from ..parallel_auto import _DTYPE_BYTES, _is_quantizable
-    from .bnb_sharded_load import _as_dict
+    from .fsdp2_load import quantized_load_bytes
     from .tp_native import _checkpoint_index
-
-    try:
-        qc = _as_dict(kwargs.get("quantization_config")) or {}
-    except Exception:
-        qc = {}
-    skip = [m for m in (qc.get("llm_int8_skip_modules") or ()) if isinstance(m, str)]
-    dtype = kwargs.get("dtype", kwargs.get("torch_dtype"))
-    dense = 4 if dtype in (torch.float32, "float32") else 2
-    by_file = collections.defaultdict(list)
-    for key, path in _checkpoint_index(name, kwargs).items():
-        by_file[path].append(key)
-    total = 0
-    for path, keys in by_file.items():
-        with safe_open(path, framework = "pt", device = "cpu") as f:
-            for key in keys:
-                piece = f.get_slice(key)
-                dt, shape = str(piece.get_dtype()).upper(), tuple(piece.get_shape())
-                numel = math.prod(shape) if shape else 1
-                if not dt.startswith(("F", "BF")) or dt.startswith("F8"):
-                    total += numel * _DTYPE_BYTES.get(dt, 1)
-                    continue
-                module = key[: -len(".weight")] if key.endswith(".weight") else key
-                stacked = len(shape) == 3 and "expert" in key.lower()
-                if (_is_quantizable(key, shape) or stacked) and not any(m in module for m in skip):
-                    total += int(numel * 0.53)
-                else:
-                    total += numel * dense
-    return total
+    return quantized_load_bytes(_checkpoint_index(name, kwargs), kwargs)
 
 
 def _gguf_packed_on_load(kwargs):
@@ -561,13 +527,6 @@ def _shard_by_size(state, kwargs, load_bytes):
 
     dist.all_reduce(exceeds, op = dist.ReduceOp.MAX, group = mesh.get_group())
     return bool(exceeds.item())
-
-
-def _checkpoint_bytes(name, kwargs):
-    import os
-
-    from .tp_native import _checkpoint_index
-    return sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
 
 
 def _swapped_prefixes(plan, model, name, kwargs, mesh, gguf):

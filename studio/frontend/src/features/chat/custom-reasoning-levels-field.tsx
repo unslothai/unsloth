@@ -19,7 +19,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type CustomReasoningLevels, MAX_LEVEL_VALUE } from "./custom-reasoning";
 import { THINKING_LEVELS, type ThinkingLevel, thinkingLevelLabel } from "./thinking-levels";
 
-// What a connection offers when its server lists no levels.
 const STARTING_LEVELS: CustomReasoningLevels = { low: "low", medium: "medium", high: "high" };
 const ADD_ORDER: readonly ThinkingLevel[] = ["xhigh", "max", "high", "medium", "low", "minimal"];
 

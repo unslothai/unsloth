@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Display-only sensors for cards the vendor CLIs miss; never raises."""
 
 import contextlib
 import contextvars
@@ -26,6 +25,16 @@ _ENERGY_MAX_WINDOW_S = 30.0
 _wanted: contextvars.ContextVar[bool] = contextvars.ContextVar("unsloth_gpu_sensors", default = False)
 _energy_lock = threading.Lock()
 _energy: dict[str, tuple[float, int, Optional[float]]] = {}
+
+_PROC_ROOT = "/proc"
+_DRM_SCAN_INTERVAL_S = 20.0
+_DRM_CARD_MEMORY = re.compile(r"drm-resident-(?:local|vram)\d+")
+_DRM_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2}
+_drm_lock = threading.Lock()
+_drm_files: list[str] = []
+_drm_scanned_at: Optional[float] = None
+_drm_generation = -1
+_drm_reporting: set[str] = set()
 
 
 @contextlib.contextmanager
@@ -94,6 +103,98 @@ def _energy_watts(path: str) -> Optional[float]:
         return watts
 
 
+def _drm_client(path: str) -> Optional[tuple[str, str, int]]:
+    fields: dict[str, str] = {}
+    try:
+        with open(path, encoding = "utf-8", errors = "replace") as fh:
+            for line in fh:
+                key, _, value = line.partition(":")
+                fields[key] = value.strip()
+    except OSError:
+        return None
+    bdf, client = normalize_bdf(fields.get("drm-pdev")), fields.get("drm-client-id")
+    sizes = [value.split() for key, value in fields.items() if _DRM_CARD_MEMORY.fullmatch(key)]
+    if bdf is None or client is None or not sizes:
+        return None
+    try:
+        return bdf, client, sum(int(n) * _DRM_UNITS[unit[0] if unit else ""] for n, *unit in sizes)
+    except (ValueError, KeyError):
+        return None
+
+
+def _open_drm_files() -> list[str]:
+    uid = os.geteuid()
+    found = []
+    for process in os.scandir(_PROC_ROOT):
+        if not process.name.isdigit():
+            continue
+        try:
+            if uid and process.stat().st_uid != uid:
+                continue
+            for fd in os.listdir(os.path.join(process.path, "fd")):
+                with contextlib.suppress(OSError):
+                    if "/dri/" in os.readlink(os.path.join(process.path, "fd", fd)):
+                        found.append(os.path.join(process.path, "fdinfo", fd))
+        except OSError:
+            continue
+    return found
+
+
+def _drm_used_bytes() -> dict[str, int]:
+    global _drm_files, _drm_scanned_at, _drm_generation
+    from utils import gpu_memory_events
+    with _drm_lock:
+        now, generation = time.monotonic(), gpu_memory_events.generation()
+        if (
+            _drm_scanned_at is None
+            or now - _drm_scanned_at >= _DRM_SCAN_INTERVAL_S
+            or generation != _drm_generation
+        ):
+            _drm_files = _open_drm_files()
+            _drm_scanned_at, _drm_generation = now, generation
+        read = {path: client for path in _drm_files if (client := _drm_client(path)) is not None}
+        # Duplicates stay listed: the client outlives the one of them that closes first.
+        _drm_files = list(read)
+        clients = {(bdf, client): size for bdf, client, size in read.values()}
+        _drm_reporting.update(bdf for bdf, _ in clients)
+        used = dict.fromkeys(_drm_reporting, 0)
+        for (bdf, _), size in clients.items():
+            used[bdf] += size
+        return used
+
+
+def _is_linux_intel(pci_id: Any) -> bool:
+    driver = os.path.join(_PCI_ROOT, normalize_bdf(pci_id) or "-", "driver")
+    return sys.platform.startswith("linux") and os.path.basename(os.path.realpath(driver)) in (
+        "i915",
+        "xe",
+    )
+
+
+def fill_intel_memory(device: dict[str, Any], pci_id: Any) -> None:
+    """Without CAP_PERFMON the kernel calls all of the card free (i915, xe before 6.18), and so do Vulkan and torch."""
+    if device.get("shared_memory") or not _is_linux_intel(pci_id):
+        return
+    used = _drm_used_bytes().get(normalize_bdf(pci_id))
+    if used is None and device.get("index_kind") != "vulkan" and device.get("vram_used_gb"):
+        return
+    _set_used_memory(device, used)
+
+
+def _set_used_memory(device: dict[str, Any], used_bytes: Optional[int]) -> None:
+    total = device.get("memory_total_gb") or device.get("vram_total_gb")
+    if not total:
+        return
+    # Keep the free figure the picker's fit reads: don't re-derive it from the new use.
+    if device.get("vram_free_gb") is None and device.get("vram_used_gb") is not None:
+        device["vram_free_gb"] = round(total - device["vram_used_gb"], 2)
+    if used_bytes is None:
+        device.update(vram_used_gb = None, vram_utilization_pct = None)
+        return
+    used = min(used_bytes / 1024**3, total)
+    device.update(vram_used_gb = round(used, 2), vram_utilization_pct = round(used / total * 100, 1))
+
+
 def linux_card(pci_id: Any) -> dict[str, float]:
     bdf = normalize_bdf(pci_id)
     if bdf is None or not sys.platform.startswith("linux"):
@@ -124,7 +225,7 @@ def linux_card(pci_id: Any) -> dict[str, float]:
     return {key: value for key, value in found.items() if value is not None}
 
 
-def _windows_cards(names: list[str]) -> list[dict[str, float]]:
+def _windows_luids(names: list[str]) -> list[Optional[int]]:
     from . import hardware as hw
 
     luids: dict[str, list[int]] = {}
@@ -132,11 +233,24 @@ def _windows_cards(names: list[str]) -> list[dict[str, float]]:
         for luid, record in (hw._windows_amd_adapter_records_by_luid(vendor) or {}).items():
             luids.setdefault(hw._normalize_adapter_name(record["name"]), []).append(luid)
     keys = [hw._normalize_adapter_name(name) for name in names]
-    rows = []
+    found: list[Optional[int]] = []
     for key in keys:
         matches = luids.get(key, []) if key and keys.count(key) == 1 else []
-        rows.append(windows_card(matches[0]) if len(matches) == 1 else {})
-    return rows
+        found.append(matches[0] if len(matches) == 1 else None)
+    return found
+
+
+def _fill_windows_vulkan(devices: list[dict[str, Any]]) -> None:
+    """Vulkan's budget on Windows is this program's share and leaves out what others use."""
+    from . import hardware as hw
+
+    luids = _windows_luids([str(device.get("name") or "") for device in devices])
+    _merge(devices, [windows_card(luid) for luid in luids])
+    for device, luid in zip(devices, luids):
+        if luid is not None and not device.get("shared_memory"):
+            used = hw._rocm_windows_adapter_memory_bytes(luid, ("Dedicated Usage",))
+            if used is not None:
+                _set_used_memory(device, used)
 
 
 def windows_card(luid: Optional[int]) -> dict[str, float]:
@@ -182,7 +296,7 @@ def _merge(devices: list[dict[str, Any]], rows: list[dict[str, float]]) -> None:
 def fill_by_name(devices: list[dict[str, Any]], names: list[str]) -> None:
     try:
         if sys.platform == "win32":
-            _merge(devices, _windows_cards(names))
+            _merge(devices, [windows_card(luid) for luid in _windows_luids(names)])
     except Exception as e:  # noqa: BLE001
         logger.debug("Windows GPU sensors unavailable: %s", e)
 
@@ -195,8 +309,10 @@ def fill_vulkan_devices(info: Optional[dict[str, Any]]) -> None:
         if smi:
             _merge(smi, _nvidia_cards([d["pci_id"] for d in smi]))
         if others and sys.platform == "win32":
-            _merge(others, _windows_cards([str(d.get("name") or "") for d in others]))
+            _fill_windows_vulkan(others)
         elif others:
             _merge(others, [linux_card(d.get("pci_id")) for d in others])
+            for device in others:
+                fill_intel_memory(device, device.get("pci_id"))
     except Exception as e:  # noqa: BLE001
         logger.debug("Vulkan GPU sensors unavailable: %s", e)

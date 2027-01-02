@@ -45,6 +45,8 @@ def _run(
     resume = None,
     precompute = False,
     save_final = False,
+    load = None,
+    rank = 8,
 ):
     import peft
     import torch
@@ -52,9 +54,9 @@ def _run(
     from datasets import Dataset
 
     torch.manual_seed(3407)
-    model, tok = _load_plain()
+    model, tok = (load or _load_plain)()
     if adapter is None:
-        lora = peft.LoraConfig(r = 8, lora_alpha = 8, target_modules = ["q_proj", "v_proj", "up_proj"])
+        lora = peft.LoraConfig(r = rank, lora_alpha = 8, target_modules = ["q_proj", "v_proj", "up_proj"])
         model = peft.get_peft_model(model, lora)
     else:
         model = peft.PeftModel.from_pretrained(
@@ -94,6 +96,7 @@ def _run(
     trainer = getattr(trl, trainer_name)(
         model = model, processing_class = tok, args = config, train_dataset = data
     )
+    trainer.tables = _tables(model)
     trainer.train(resume_from_checkpoint = resume)
     trainer.logged = [
         {k: v for k, v in row.items() if k == "loss" or k.startswith("rewards/")}
@@ -104,6 +107,20 @@ def _run(
     if save_final:
         trainer.save_model(str(Path(output_dir) / "final"))
     return trainer, {k: v.detach().clone() for k, v in state.items()}
+
+
+def _tables(model):
+    return [
+        t.weight.detach().clone()
+        for t in (model.get_input_embeddings(), model.get_output_embeddings())
+    ]
+
+
+def _grown():
+    """Resized past the base config, so PEFT saves both token tables with each adapter."""
+    model, tok = _load_plain()
+    model.resize_token_embeddings(model.config.vocab_size + 8)
+    return model, tok
 
 
 def _largest_change(a, b):
@@ -213,6 +230,116 @@ def test_the_ref_folder_of_an_older_run_is_not_the_reference(restart, tmp_path):
     assert "ref" not in again.model.peft_config
     assert first.logged == again.logged
     assert _largest_change(whole, resumed) == 0.0
+
+
+@pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
+@pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
+def test_the_token_tables_of_an_older_run_stay_out_of_the_model(trainer_name, restart, tmp_path):
+    import torch
+    from safetensors.torch import load_file
+
+    if not _uses_ref_copy(trainer_name):
+        pytest.skip(f"this TRL's {trainer_name} never copies the adapter")
+    _run(trainer_name, tmp_path / "start", load = _grown)
+    _run(
+        trainer_name,
+        tmp_path / "run",
+        adapter = str(tmp_path / "start" / "checkpoint-2"),
+        load = _grown,
+    )
+    other, tok = _grown()
+    with torch.no_grad():
+        for table in (other.get_input_embeddings(), other.get_output_embeddings()):
+            table.weight.mul_(1.25)
+    other.save_pretrained(str(tmp_path / "other"))
+
+    def load():
+        from transformers import AutoModelForCausalLM
+
+        model = AutoModelForCausalLM.from_pretrained(str(tmp_path / "other")).to(torch.float32)
+        model.for_training = lambda *a, **k: model.train()
+        model.for_inference = lambda *a, **k: model.eval()
+        return model, tok
+
+    first, whole = _run(trainer_name, tmp_path / "run", load = load)
+    checkpoint = tmp_path / "run" / "checkpoint-2"
+    old = load_file(str(checkpoint / "ref" / "adapter_model.safetensors"))
+    assert any("embed_tokens" in k for k in old) and (checkpoint / MARKER).is_file()
+    again, resumed = _run(
+        trainer_name,
+        tmp_path / "again",
+        adapter = str(checkpoint) if restart == "loaded_checkpoint" else None,
+        resume = str(checkpoint),
+        load = load,
+    )
+    assert "ref" not in again.model.peft_config
+    for before, after in zip(again.tables, _tables(again.model)):
+        assert torch.equal(before, after)
+    assert first.logged == again.logged
+    assert _largest_change(whole, resumed) == 0.0
+
+
+@pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
+def test_an_older_run_with_another_rank_does_not_stop_the_resume(restart, tmp_path):
+    if not _uses_ref_copy("DPOTrainer"):
+        pytest.skip("this TRL's DPOTrainer never copies the adapter")
+    _run("DPOTrainer", tmp_path / "start")
+    _run("DPOTrainer", tmp_path / "run", adapter = str(tmp_path / "start" / "checkpoint-2"))
+    first, whole = _run("DPOTrainer", tmp_path / "run", rank = 4)
+    checkpoint = tmp_path / "run" / "checkpoint-2"
+    assert (checkpoint / "ref").is_dir() and (checkpoint / MARKER).is_file()
+    again, resumed = _run(
+        "DPOTrainer",
+        tmp_path / "again",
+        adapter = str(checkpoint) if restart == "loaded_checkpoint" else None,
+        resume = str(checkpoint),
+        rank = 4,
+    )
+    assert "ref" not in again.model.peft_config
+    assert first.logged == again.logged
+    assert _largest_change(whole, resumed) == 0.0
+
+
+def test_a_saved_reference_with_its_own_tables_is_still_restored(tmp_path):
+    if not _uses_ref_copy("DPOTrainer"):
+        pytest.skip("this TRL's DPOTrainer never copies the adapter")
+    _run("DPOTrainer", tmp_path / "start", load = _grown)
+    trained = str(tmp_path / "start" / "checkpoint-2")
+    first, whole = _run("DPOTrainer", tmp_path / "run", adapter = trained, load = _grown)
+    checkpoint = tmp_path / "run" / "checkpoint-2"
+    assert (checkpoint / "ref").is_dir() and not (checkpoint / MARKER).exists()
+    again, resumed = _run(
+        "DPOTrainer",
+        tmp_path / "again",
+        adapter = str(checkpoint),
+        resume = str(checkpoint),
+        load = _grown,
+    )
+    assert "ref" in again.model.peft_config
+    assert _largest_change(whole, resumed) <= 1e-5
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_the_native_fsdp2_reader_leaves_an_older_reference_alone(marked, tmp_path):
+    import peft
+    import torch
+    from safetensors.torch import load_file, save_file
+    from unsloth.models.fsdp2_native import checkpoint_state_by_name
+
+    model, _ = _load_plain()
+    lora = peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"])
+    model = peft.get_peft_model(model, lora)
+    model.add_adapter("ref", lora)
+    model.save_pretrained(str(tmp_path))
+    table = "base_model.model.model.embed_tokens.weight"
+    ref = str(tmp_path / "ref" / "adapter_model.safetensors")
+    save_file({**load_file(ref), table: torch.zeros_like(model.get_input_embeddings().weight)}, ref)
+    if marked:
+        (tmp_path / MARKER).write_text("1\n")
+    found = checkpoint_state_by_name(model, str(tmp_path), collective = False)[0]
+    assert any(".default." in name for name in found)
+    assert (table in found) is not marked
+    assert any(".ref." in name for name in found) is not marked
 
 
 def _stand_in():

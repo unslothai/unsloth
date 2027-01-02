@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 from collections.abc import Iterator, Mapping
 from itertools import chain
 from typing import Any, Optional
@@ -10,6 +12,17 @@ from typing import Any, Optional
 MAX_REQUESTABLE_CONTEXT = 1048576
 
 UNSET_GENERATION_BUDGET = 2048
+
+_SLOT_SAVE_MIN_READ_ENV = "UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS"
+_SLOT_SAVE_MIN_READ_S = 20.0
+
+
+def slot_save_min_read_s() -> float:
+    try:
+        seconds = float(os.environ.get(_SLOT_SAVE_MIN_READ_ENV) or _SLOT_SAVE_MIN_READ_S)
+    except ValueError:
+        return _SLOT_SAVE_MIN_READ_S
+    return seconds if math.isfinite(seconds) else _SLOT_SAVE_MIN_READ_S
 
 
 def _field(source: Any, name: str) -> Any:

@@ -30,6 +30,7 @@ T4 = types.SimpleNamespace(device = "cuda", dtype = torch.float16)
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
     monkeypatch.delenv(tpq.TE_FP8_NO_BF16_ENV, raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
     monkeypatch.setattr(tpq, "_no_bf16_card_tested", lambda target: target is T4)
 
 

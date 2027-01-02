@@ -17,7 +17,7 @@ type Cursor = { mtime: number; id: string } | null;
 const clip = (id: string, more: Partial<AudioGalleryClip> = {}) =>
   ({ id, prompt: id, workflow: "speak", ...more }) as AudioGalleryClip;
 
-async function gallery(kept: AudioGalleryClip[]) {
+async function gallery(kept: AudioGalleryClip[], active = false) {
   const server = { kept, asked: [] as number[] };
   const { useAudioGallery: use } = loadWithStubs<{ useAudioGallery: (host: unknown) => Gallery }>(
     new URL("../src/features/audio/hooks/use-audio-gallery.tsx", import.meta.url),
@@ -45,7 +45,7 @@ async function gallery(kept: AudioGalleryClip[]) {
   );
   let shown = {} as Gallery;
   const view = open(() => {
-    shown = use({ active: false });
+    shown = use({ active });
     return null;
   });
   await view.settle();
@@ -54,7 +54,7 @@ async function gallery(kept: AudioGalleryClip[]) {
     await view.settle();
     return first;
   };
-  return { server, refresh, ids: () => shown.clips.map(({ id }) => id), clips: () => shown.clips };
+  return { server, view, refresh, ids: () => shown.clips.map(({ id }) => id), clips: () => shown.clips };
 }
 
 const many = (count: number, from = 0) => Array.from({ length: count }, (_, i) => clip(`c${from + i}`));
@@ -97,4 +97,30 @@ test("what is done with a split song is done with its voice", () => {
   assert.equal(voicePart(parts[1], [parts[1], parts[2], elsewhere]), parts[1]);
   const take = clip("take", { group_id: "song", role: "variation" });
   assert.equal(voicePart(take, [take, ...parts]), take);
+});
+
+test("coming back to the tab reads the list once, though the browser sends two events", async (t) => {
+  let now = 10_000;
+  t.mock.method(performance, "now", () => now);
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: new EventTarget(), document: page });
+  t.after(() => Object.assign(globalThis, before));
+  const { server, view } = await gallery(many(120), true);
+  const back = async () => {
+    page.dispatchEvent(new Event("visibilitychange"));
+    now += 8;
+    globalThis.window.dispatchEvent(new Event("focus"));
+    await view.settle();
+  };
+  await back();
+  assert.deepEqual(server.asked, [50, 200]);
+  now += 1000;
+  await back();
+  assert.deepEqual(server.asked, [50, 200, 50, 200]);
+  page.hidden = true;
+  now += 1000;
+  await back();
+  assert.equal(server.asked.length, 4);
+  view.close();
 });

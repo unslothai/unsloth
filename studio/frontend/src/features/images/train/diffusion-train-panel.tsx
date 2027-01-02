@@ -96,8 +96,11 @@ import {
   filesFromDataTransfer,
   freeDatasetName,
   isDatasetContinuation,
+  keepingCaptions,
   metadataKeyedOnSubfolders,
   oversizedChunk,
+  destinationName,
+  replacedCaptions,
   replacedItems,
   selectDatasetFiles,
 } from "./dataset-files";
@@ -1185,9 +1188,12 @@ const TrainPanel = memo(function TrainPanel({
 
   const [replaceAsk, setReplaceAsk] = useState<{
     names: string[];
+    captions: string[];
     dataset: string;
-    answer: (agreed: boolean) => void;
+    canKeep: boolean;
+    answer: (choice: "replace" | "keep" | null) => void;
   } | null>(null);
+  const asked = (replaceAsk?.names.length ?? 0) + (replaceAsk?.captions.length ?? 0);
   const uploadTo = useCallback(
     async (name: string, picked: File[], createOnly = false) => {
       if (picked.length === 0) return;
@@ -1226,7 +1232,8 @@ const TrainPanel = memo(function TrainPanel({
       uploadInFlight.current = true;
       setUploading(true);
       try {
-        const { files, resized } = await fitDatasetPhotos(selected);
+        const { files: fitted, resized } = await fitDatasetPhotos(selected);
+        let files = fitted;
         const misKeyed = await metadataKeyedOnSubfolders(files);
         let maxBytes: number;
         try {
@@ -1238,7 +1245,7 @@ const TrainPanel = memo(function TrainPanel({
           );
           return;
         }
-        const chunks = chunkDatasetUpload(files, maxBytes);
+        let chunks = chunkDatasetUpload(files, maxBytes);
         // Refuse up front: earlier slices would already be committed before the 413.
         const over = oversizedChunk(chunks, maxBytes);
         if (over) {
@@ -1256,13 +1263,18 @@ const TrainPanel = memo(function TrainPanel({
           return;
         }
         // A case-insensitive dataset root maps "photos" onto "Photos".
+        const folders = [
+          ...known.datasets,
+          ...(known.continuation_dataset_names ?? []).map((name) => ({ name })),
+        ];
         const folder =
-          known.datasets.find((d) => d.name === name) ??
-          known.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
+          folders.find((d) => d.name === name) ??
+          folders.find((d) => d.name.toLowerCase() === name.toLowerCase());
+        let replaceCaptions = false;
         if (folder) {
-          let held: string[];
+          let listing: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
           try {
-            held = (await listDiffusionDatasetImages(folder.name)).images.map((i) => i.filename);
+            listing = await listDiffusionDatasetImages(folder.name);
           } catch (e) {
             toast.error(
               `Could not read what "${folder.name}" already holds, so nothing was uploaded: ` +
@@ -1270,6 +1282,7 @@ const TrainPanel = memo(function TrainPanel({
             );
             return;
           }
+          const held = listing.images.map((i) => i.filename);
           const clash = existingStemClash(files, held);
           if (clash) {
             toast.error(
@@ -1281,20 +1294,33 @@ const TrainPanel = memo(function TrainPanel({
           }
           const foldCase = ["mac", "windows"].includes(usePlatformStore.getState().deviceType);
           const replaced = replacedItems(files, held, foldCase);
-          if (replaced.length > 0) {
-            const agreed = await new Promise<boolean>((answer) =>
-              setReplaceAsk({ names: replaced, dataset: folder.name, answer }),
+          const captions = await replacedCaptions(files, listing, foldCase);
+          if (replaced.length + captions.length > 0) {
+            const kept = await keepingCaptions(files, captions, listing, foldCase);
+            const choice = await new Promise<"replace" | "keep" | null>((answer) =>
+              setReplaceAsk({
+                names: replaced,
+                captions: captions.map(destinationName),
+                dataset: folder.name,
+                canKeep: captions.length > 0 && kept.length > 0,
+                answer,
+              }),
             );
             setReplaceAsk(null);
-            if (!agreed) return;
+            if (!choice) return;
+            replaceCaptions = choice === "replace";
+            if (choice === "keep") {
+              files = kept;
+              chunks = chunkDatasetUpload(files, maxBytes);
+            }
           }
         }
-        let res = await uploadDiffusionDataset(name, chunks[0], createOnly);
+        let res = await uploadDiffusionDataset(name, chunks[0], createOnly, replaceCaptions);
         let sent = res.uploaded;
         let stopped: string | null = null;
         for (const chunk of chunks.slice(1)) {
           try {
-            res = await uploadDiffusionDataset(name, chunk);
+            res = await uploadDiffusionDataset(name, chunk, false, replaceCaptions);
             sent += res.uploaded;
           } catch (e) {
             stopped = e instanceof Error ? e.message : "upload failed";
@@ -2802,21 +2828,43 @@ const TrainPanel = memo(function TrainPanel({
         )}
       </div>
 
-      <AlertDialog open={replaceAsk !== null} onOpenChange={(open) => !open && replaceAsk?.answer(false)}>
+      <AlertDialog open={replaceAsk !== null} onOpenChange={(open) => !open && replaceAsk?.answer(null)}>
         <AlertDialogContent overlayClassName="bg-background/40">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Replace {replaceAsk?.names.length === 1 ? "this item" : `${replaceAsk?.names.length} items`}?
+              Replace {asked === 1 ? "this item" : `${asked} items`}?
             </AlertDialogTitle>
             <AlertDialogDescription className="break-words">
-              "{replaceAsk?.dataset}" already has {replaceAsk?.names.slice(0, 3).join(", ")}
-              {replaceAsk && replaceAsk.names.length > 3 ? ` and ${replaceAsk.names.length - 3} more` : ""}. The new
-              file takes its place and keeps its caption. To keep both, cancel and rename the new one.
+              {replaceAsk && replaceAsk.names.length > 0 && (
+                <>
+                  "{replaceAsk.dataset}" already has {replaceAsk.names.slice(0, 3).join(", ")}
+                  {replaceAsk.names.length > 3 ? ` and ${replaceAsk.names.length - 3} more` : ""}.{" "}
+                </>
+              )}
+              {replaceAsk && replaceAsk.captions.length > 0 ? (
+                <>
+                  {replaceAsk.names.length > 0
+                    ? "Replace also overwrites these captions"
+                    : `Replace overwrites these captions in "${replaceAsk.dataset}"`}
+                  , which differ from the new files, and any edits made to them:
+                  <span className="mt-2 block max-h-[30dvh] overflow-y-auto">{replaceAsk.captions.join(", ")}</span>
+                </>
+              ) : (
+                "The new file takes its place and keeps its caption. To keep both, cancel and rename the new one."
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => replaceAsk?.answer(true)}>Replace</AlertDialogAction>
+            {replaceAsk?.canKeep && (
+              <AlertDialogAction onClick={() => replaceAsk.answer("keep")}>Keep my captions</AlertDialogAction>
+            )}
+            <AlertDialogAction
+              variant={replaceAsk?.captions.length ? "destructive" : "dark"}
+              onClick={() => replaceAsk?.answer("replace")}
+            >
+              Replace
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

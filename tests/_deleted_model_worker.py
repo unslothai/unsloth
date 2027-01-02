@@ -99,7 +99,9 @@ def train(mode, folder):
     )
     refs = {f"parameter {n}": weakref.ref(p) for n, p in model.named_parameters()}
     refs.update({f"buffer {n}": weakref.ref(b) for n, b in model.named_buffers()})
-    refs.update({f"module {n or 'model'}": weakref.ref(m) for n, m in model.named_modules()})
+    shared = "_create_func_module.<locals>.Func"
+    own = ((n, m) for n, m in model.named_modules() if type(m).__qualname__ != shared)
+    refs.update({f"module {n or 'model'}": weakref.ref(m) for n, m in own})
     rows = [" ".join(f"t{2 + (i * 7 + j) % 500}" for j in range(20)) for i in range(8)]
     common = dict(
         output_dir = os.path.join(folder, "out"), max_steps = 2, per_device_train_batch_size = 2, report_to = "none",

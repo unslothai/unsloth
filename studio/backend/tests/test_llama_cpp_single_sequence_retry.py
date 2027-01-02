@@ -157,9 +157,15 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         others = [t for t in terms if t != "_startup_crashed"]
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
-        if others in (["_grow_plain"], ["_grow_plain or _lend_now"]):
-            # The #23953 plan revert is not a --fit rung.
+        if others[0] in ("_grow_plain", "_grow_plain or _lend_now") and all(
+            t.startswith("not ") for t in others[1:]
+        ):
+            # The #23953 plan revert is not a --fit rung, also when it leaves some crashes out.
             plan_reverts.append(node.lineno)
+            continue
+        if others == ["_inkling_8gb", "not label", "not _spawn_attempt"]:
+            # Hands the crash to the former launch, whose own rungs then judge it.
+            assert "raise _InklingMaskPlan(_crash)" in src
             continue
         if any(t.startswith("any(") and "_FIT_REFUSED_LOAD_MARKER" in t for t in others):
             # Only when llama.cpp refused to load for want of room (#26803, #28200): it never says so here.
