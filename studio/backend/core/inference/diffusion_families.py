@@ -1330,8 +1330,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/ideogram-4-FP8"),),
         # No te_quant_auto: int8 ConvRot and layerwise fp8 cost too much quality.
         aliases = ("ideogram4", "ideogram-v4", "ideogram"),
-        # Two DiTs assembled per-component, so no transformer-only single-file / GGUF load.
-        pipeline_only = True,
     ),
     DiffusionFamily(
         name = IDEOGRAM46_FAMILY_NAME,

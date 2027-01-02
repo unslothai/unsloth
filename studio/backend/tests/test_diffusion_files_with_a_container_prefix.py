@@ -442,13 +442,3 @@ def test_a_plain_fp8_file_that_outgrows_the_ram_is_refused_with_both_numbers(
     monkeypatch.setattr(small, "host_ram_mib", lambda: (32 * 1024, 30 * 1024))
     pick = _header_only(tmp_path / "s" / "fp8.safetensors", scaled)
     assert d._single_file_refusal(qwen, *pick, None) is None
-
-
-@pytest.mark.parametrize("name", ["ideogram-4-fp8.safetensors", "ideogram-4-Q4_K.gguf"])
-def test_ideogram_4_files_name_the_repo_to_pick_and_not_each_other(name):
-    with pytest.raises(
-        ValueError,
-        match = "Pick the full repository instead, for example ideogram-ai/ideogram-4-fp8",
-    ) as exc:
-        d.DiffusionBackend().validate_load_request("someone/Ideogram-4-files", gguf_filename = name)
-    assert "or a GGUF" not in str(exc.value) and "load its .safetensors" not in str(exc.value)
