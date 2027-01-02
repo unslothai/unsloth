@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { redirect } from "@tanstack/react-router";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, inDesktopApp, isTauri } from "@/lib/api-base";
 import { isTauriLoginRequired } from "@/features/auth/tauri-auto-auth";
 import { setLoginMode } from "@/features/auth/login-client";
 import {
@@ -56,7 +56,7 @@ async function fetchAuthStatus(): Promise<AuthStatus> {
       authStatusCheckedAt = Date.now();
       setLoginMode(status.login_mode ?? "single", status.full_access);
       // Desktop never saw the seeded password, so setup can't readmit it.
-      if (status.login_mode === "multi" || isTauri) {
+      if (status.login_mode === "multi" || inDesktopApp) {
         return { ...status, requires_password_change: mustChangePassword() };
       }
       if (status.requires_password_change !== mustChangePassword()) {

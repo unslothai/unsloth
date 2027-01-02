@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isTauri } from "@/lib/api-base";
+import { inDesktopApp } from "@/lib/api-base";
 import { installAccountTransitionListener } from "@/lib/account-transition";
 import { getLoginMode } from "./login-client";
 
@@ -124,7 +124,7 @@ export function setMustChangePassword(required: boolean): void {
 
 
 export function getPostAuthRoute(): PostAuthRoute {
-  if (isTauri && getLoginMode() === "single") return "/chat";
+  if (inDesktopApp && getLoginMode() === "single") return "/chat";
   if (mustChangePassword()) return "/change-password";
   return "/chat";
 }

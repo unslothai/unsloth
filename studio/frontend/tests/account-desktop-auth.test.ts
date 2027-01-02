@@ -26,6 +26,7 @@ function fixture(
   tauri = true,
   // The Rust shell's sign-out marker file, shared by every window and every launch.
   shell = { signedOut: false },
+  inDesktopApp = tauri,
 ) {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;
@@ -83,7 +84,7 @@ function fixture(
       return (await session.refreshSession()) ? "ok" : "rejected";
     },
   };
-  const apiBase = { isTauri: tauri, apiUrl: (path: string) => path, getApiPort: () => 8889 };
+  const apiBase = { isTauri: tauri, inDesktopApp, apiUrl: (path: string) => path, getApiPort: () => 8889 };
   const transitions: { account: unknown; route: string }[] = [];
   const loginModes: unknown[] = [];
   const auth = loadWithStubs<AutoAuth>(new URL("../src/features/auth/tauri-auto-auth.ts", import.meta.url), {
@@ -167,6 +168,14 @@ test("single-account desktop keeps token storage, password bypass and coalescing
   assert.deepEqual(f.navigations, []);
   // The shell signs in to the server this window talks to, or not at all.
   assert.deepEqual(f.invokes, [["desktop_auth", { port: 8889 }]]);
+});
+
+test("a desktop chat window opens its chat while the owner still has the seeded password", async (t) => {
+  const f = fixture(t, false, undefined, true);
+  f.session.storeAuthTokens("owner", "refresh");
+  f.setStatus({ initialized: true, requires_password_change: true, login_mode: "single" });
+  await f.guards.requireAuth();
+  assert.equal(f.session.mustChangePassword(), false);
 });
 
 test("single-account cached session stays local and startup guards keep their routes", async (t) => {

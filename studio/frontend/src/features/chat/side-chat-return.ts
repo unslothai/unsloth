@@ -60,13 +60,19 @@ export function endSplitView(): void {
   useSplitView.setState({ chat: null });
 }
 
+export function openSideBeside(): void {
+  const browser = useBrowserStore.getState();
+  browser.openSurface({ surface: "side" });
+  browser.setFullView(false);
+  browser.setFloating(false);
+}
+
 export function openSplitView(chat: string): void {
   endSplitView();
   useSplitView.setState({ chat });
   giveUp = setTimeout(() => {
     endSplitView();
-    const browser = useBrowserStore.getState();
-    if (browser.chat === chat) browser.openSurface({ surface: "side" });
+    if (useBrowserStore.getState().chat === chat) openSideBeside();
   }, 10_000);
 }
 

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { accountTransitionPending } from "@/lib/account-transition";
-import { apiUrl, getApiPort, isTauri } from "@/lib/api-base";
+import { apiUrl, getApiPort, inDesktopApp, isTauri } from "@/lib/api-base";
 import {
   clearAuthTokens,
   ensureAuthSessionMark,
@@ -147,7 +147,7 @@ async function redirectToAuth(passwordChangeRequired = false): Promise<void> {
       };
       // Public status describes owner, not managed sessions.
       const requiresChange =
-        data.login_mode === "multi"
+        data.login_mode === "multi" || inDesktopApp
           ? passwordChangeRequired || mustChangePassword()
           : data.requires_password_change;
       if (requiresChange !== mustChangePassword()) {

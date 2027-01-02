@@ -37,6 +37,7 @@ import {
   SideChatOriginContext,
   endSplitView,
   followMainThread,
+  openSideBeside,
   setMainChat,
   takeSideChatQuotes,
   threadOfChat,
@@ -108,7 +109,7 @@ const sideChatSwitches = new Map<string, (session: SideChatSession) => boolean>(
 
 function copyBeside(chat: string, main: ReturnType<ThreadRuntime["export"]>, running: boolean): void {
   const browser = useBrowserStore.getState();
-  browser.openSurface({ surface: "side" });
+  openSideBeside();
   const active = () => useBrowserStore.getState().activeTabId as string;
   const before = tabSideChatCopy(active());
   const head = (before?.repo as typeof main | undefined)?.headId;

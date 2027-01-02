@@ -105,7 +105,7 @@ function mountForm(
       },
     },
     "@/components/app-readiness": { useAppShellReadySignal: () => () => {} },
-    "@/lib/api-base": desktop ? { ...base, isTauri: true } : base,
+    "@/lib/api-base": desktop ? { ...base, isTauri: true, inDesktopApp: true } : base,
     "@/lib/format-fastapi-error": formatFastApiError,
     "../tauri-auto-auth": {
       clearDesktopSignedOut: async () => {
