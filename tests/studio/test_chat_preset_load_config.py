@@ -527,6 +527,149 @@ def test_preset_sheet_reacts_to_a_reasoning_budget_change():
             )
 
 
+def _object_fields(body: str) -> dict[str, str]:
+    fields, depth, quote, start, index = {}, 0, None, 0, 0
+    padded = body + ","
+    while index < len(padded):
+        char = padded[index]
+        if quote is not None:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            entry = padded[start:index].strip()
+            start = index + 1
+            if entry:
+                key, value = entry.split(":", 1) if ":" in entry else (entry, entry)
+                fields[key.strip()] = value.strip()
+        index += 1
+    return fields
+
+
+def _conjuncts(tokens: list):
+    tokens = _unwrapped(tokens)
+    if not tokens:
+        return None
+    parts, start = [], 0
+    for index, text in _top_level(tokens):
+        if text in ("||", "?"):
+            return None
+        if text == "&&":
+            left = _conjuncts(tokens[start:index])
+            if left is None:
+                return None
+            parts.extend(left)
+            start = index + 1
+    if start:
+        right = _conjuncts(tokens[start:])
+        return None if right is None else parts + right
+    return [tokens]
+
+
+def _pair(lhs: list, op: str, rhs: list) -> tuple[list, list]:
+    rev = {">=": "<=", "<=": ">="}.get(op, op)
+    return (lhs + [("op", op)] + rhs, rhs + [("op", rev)] + lhs)
+
+
+def _is_fixed_layers_expr(expr: str) -> bool:
+    tokens = _tokens(expr)
+    parts = _conjuncts(tokens) if tokens else None
+    if not parts:
+        return False
+    norm = [[(k, f'"{v[1:-1]}"' if k == "string" else v) for k, v in part] for part in parts]
+    gguf = [("name", "isGguf")]
+    mode = [("name", "snapshot"), ("op", "."), ("name", "gpuMemoryMode")]
+    layers = [("name", "snapshot"), ("op", "."), ("name", "gpuLayers")]
+    manual_forms = _pair(mode, "===", [("string", '"manual"')])
+    nonneg_forms = _pair(layers, ">=", [("number", "0")])
+    not_null_forms = _pair(layers, "!=", [("name", "null")]) + _pair(
+        layers, "!=", [("name", "undefined")]
+    )
+    not_strict_null = _pair(layers, "!==", [("name", "null")])
+    not_strict_undef = _pair(layers, "!==", [("name", "undefined")])
+
+    def is_coalesced_nonneg(part: list) -> bool:
+        ops = [(i, t) for i, t in _top_level(part) if t in (">=", "<=")]
+        if len(ops) != 1:
+            return False
+        index, op = ops[0]
+        raw_side, raw_zero = (
+            (part[:index], part[index + 1 :]) if op == ">=" else (part[index + 1 :], part[:index])
+        )
+        side = _unwrapped(raw_side)
+        if _unwrapped(raw_zero) != [("number", "0")] or len(side) == len(raw_side):
+            return False
+        return (
+            len(side) == len(layers) + 2
+            and side[: len(layers)] == layers
+            and side[-2] == ("op", "??")
+            and side[-1][0] == "number"
+            and float(side[-1][1]) < 0
+        )
+
+    remaining = list(norm)
+    for predicate in (lambda p: p == gguf, lambda p: p in manual_forms):
+        match = next((i for i, p in enumerate(remaining) if predicate(p)), None)
+        if match is None:
+            return False
+        remaining.pop(match)
+    if len(remaining) == 1:
+        return is_coalesced_nonneg(remaining[0])
+    if len(remaining) == 2:
+        return any(p in not_null_forms for p in remaining) and any(
+            p in nonneg_forms for p in remaining
+        )
+    if len(remaining) == 3:
+        return (
+            any(p in not_strict_null for p in remaining)
+            and any(p in not_strict_undef for p in remaining)
+            and any(p in nonneg_forms for p in remaining)
+        )
+    return False
+
+
+FIXED_LAYERS_CASES = [
+    ('isGguf && snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? -1) >= 0', True),
+    ("isGguf && snapshot.gpuMemoryMode === 'manual' && (snapshot.gpuLayers ?? -1) >= 0", True),
+    ('(snapshot.gpuLayers ?? -1) >= 0 && "manual" === snapshot.gpuMemoryMode && isGguf', True),
+    ('isGguf && snapshot.gpuMemoryMode === "manual" && 0 <= (snapshot.gpuLayers ?? -2)', True),
+    (
+        'isGguf && snapshot.gpuMemoryMode === "manual" && snapshot.gpuLayers != null && snapshot.gpuLayers >= 0',
+        True,
+    ),
+    (
+        'isGguf && snapshot.gpuMemoryMode === "manual" && snapshot.gpuLayers !== null && snapshot.gpuLayers !== undefined && snapshot.gpuLayers >= 0',
+        True,
+    ),
+    ("isGguf", False),
+    ('isGguf && snapshot.gpuMemoryMode === "manual"', False),
+    ('isGguf && snapshot.gpuMemoryMode !== "manual" && (snapshot.gpuLayers ?? -1) >= 0', False),
+    ('isGguf && snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? -1) < 0', False),
+    ('isGguf && snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? 0) >= 0', False),
+    ('isGguf && snapshot.gpuMemoryMode === "manual" && snapshot.gpuLayers >= 0', False),
+    ('isGguf && snapshot.gpuMemoryMode === "manual" && snapshot.gpuLayers ?? -1 >= 0', False),
+    ('isGguf && snapshot.gpuMemoryMode === "manual" || (snapshot.gpuLayers ?? -1) >= 0', False),
+    ('snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? -1) >= 0', False),
+    (
+        'isGguf && snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? -1) >= 0 ? true : false',
+        False,
+    ),
+]
+
+
+def test_fixed_layers_predicate_accepts_refactors_and_rejects_broken_guards():
+    for expr, expected in FIXED_LAYERS_CASES:
+        assert _is_fixed_layers_expr(expr) is expected, expr
+
+
 def test_a_preset_records_a_self_sizing_load_s_pin_and_not_its_window():
     """Only a pinned window is stored; an unpinned one is reached again on replay."""
     source = _read("studio/frontend/src/features/chat/presets/preset-load-config.ts")
@@ -547,7 +690,18 @@ def test_a_preset_records_a_self_sizing_load_s_pin_and_not_its_window():
     rule = rule[: rule.index("\n}\n")]
     assert "Math.min(MAX_SEQ_LENGTH_MAX, Math.max(CONTEXT_LENGTH_MIN," in rule, rule
     assert source.count("requestableContextLength(") == 3, source
-    assert "loadedContextLength: store.loadedContextLength," in body, body
-    assert "controlPin: snapshot.customContextLength," in body, body
-    assert re.search(r"capturedContextLength\(\{\n\s*isGguf,\n\s*controlPin:", body), body
+    clean = _without_comments(body)
+    needle = "capturedContextLength("
+    assert clean.count(needle) == 1, body
+    call_args = _balanced(clean, clean.index(needle) + len(needle) - 1).strip()
+    assert call_args.startswith("{"), body
+    obj = _balanced(call_args, 0, "{", "}")
+    assert call_args == "{" + obj + "}", body
+    fields = _object_fields(obj)
+    assert _tokens(fields.get("loadedContextLength", "")) == _tokens(
+        "store.loadedContextLength"
+    ), body
+    assert _tokens(fields.get("controlPin", "")) == _tokens("snapshot.customContextLength"), body
+    # Without a pin only a fixed layer count of a GGUF keeps its window: preset-keeps-auto-context.test.ts.
+    assert _is_fixed_layers_expr(fields.get("fixedLayers", "")), body
     assert "maxSeqLength: isMlx ? null : normalizeMaxSeqLength(" in body, body
