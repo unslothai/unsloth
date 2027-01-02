@@ -41,13 +41,24 @@ LOCAL, REMOVED = "local", "removed"
 _HOUR_MS = 3_600_000
 _REPLIES_TTL_S = 600.0
 
-_PRICES = {"anthropic": pricing.ANTHROPIC_PRICING, "openai": pricing.OPENAI_PRICING}
+_PRICES = {
+    "anthropic": pricing.ANTHROPIC_PRICING,
+    "openai": pricing.OPENAI_PRICING,
+    "deepseek": pricing.DEEPSEEK_PRICING,
+    "minimax": pricing.MINIMAX_PRICING,
+}
 _PRICE_LIST = {
     "anthropic": "anthropic",
     "claude_agent": "anthropic",
     "openai": "openai",
     "openai_codex": "openai",
+    "deepseek": "deepseek",
+    "minimax": "minimax",
 }
+# Vendors whose cache-hit/miss split is priced only from per-request cache data:
+# a cumulative chat prompt with only the last request's cache must not be priced
+# as cache-miss input, and partially known gateway buckets price only the known part.
+_CACHE_SPLIT_VENDORS = frozenset({"deepseek", "minimax"})
 _LONG_CONTEXT = min(
     price["long_context_threshold"]
     for price in pricing.OPENAI_PRICING.values()
@@ -101,8 +112,33 @@ class _Tokens:
         *,
         hour_writes: int = 0,
         fast: bool = False,
+        at_ms: Optional[int] = None,
     ) -> None:
         vendor = _PRICE_LIST.get(kind or "")
+        if vendor in _CACHE_SPLIT_VENDORS:
+            # Price only input covered by a recorded cache figure; the unknown
+            # remainder is never billed as cache-miss. Output is always priced.
+            known_input = (
+                min(self.cache_known, self.input)
+                if self.cache_known > 0 and self.cached is not None
+                else 0
+            )
+            usage = {
+                "prompt_tokens": known_input,
+                "completion_tokens": self.output,
+                "prompt_tokens_details": {"cached_tokens": min(self.cached or 0, known_input)}
+                if known_input
+                else {},
+            }
+            at = datetime.fromtimestamp(at_ms / 1000.0, tz = timezone.utc) if at_ms else None
+            calc = pricing.calculate_cost(vendor, model, usage, at = at)
+            if calc.get("priced"):
+                self.priced = known_input + self.output
+                self.input_usd = calc["input_usd"]
+                self.cache_read_usd = calc["cache_read_usd"]
+                self.cache_write_usd = calc["cache_write_usd"]
+                self.output_usd = calc["output_usd"]
+            return
         # A prefix match would bill a new model at an older one's price.
         table = _PRICES.get(vendor or "", {})
         price = table.get(model) or table.get(_DATE_SUFFIX.sub("", model))
@@ -339,7 +375,9 @@ class _Reader:
                 reply.output,
                 reply.total,
                 reply.cached,
-                reply.input,
+                # Chat replies store the summed prompt with only the last request's
+                # cache figure, so a cumulative hit/miss split is not available.
+                0 if provider.kind in _CACHE_SPLIT_VENDORS else reply.input,
                 reply.cache_written,
             )
             tokens.price(
@@ -348,6 +386,7 @@ class _Reader:
                 reply.largest_prompt > _LONG_CONTEXT,
                 hour_writes = reply.hour_writes,
                 fast = reply.fast,
+                at_ms = reply.at_ms,
             )
             bucket = bisect_right(edges, reply.at_ms) - 1
             yield _Row(bucket, CHATS, provider.id, reply.model, tokens)
@@ -365,7 +404,8 @@ class _Reader:
                    SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE prompt_tokens END)
                        AS cache_known,
                    COALESCE(SUM(cache_write_tokens), 0) AS cache_written,
-                   COALESCE(SUM(cache_write_hour_tokens), 0) AS hour_writes
+                   COALESCE(SUM(cache_write_hour_tokens), 0) AS hour_writes,
+                   MAX(created_at) AS at_ms
             FROM api_usage_events
             WHERE subject = ? AND created_at >= ? AND created_at < ? {wanted.get(self.source, "")}
             GROUP BY model, api_key_id, endpoint, origin, provider_id, provider_model,
@@ -391,6 +431,7 @@ class _Reader:
                 bool(row["long_request"]),
                 hour_writes = row["hour_writes"],
                 fast = bool(row["fast"]),
+                at_ms = row["at_ms"],
             )
             yield _Row(
                 bucket,

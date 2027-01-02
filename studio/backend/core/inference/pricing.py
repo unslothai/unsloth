@@ -97,6 +97,141 @@ OPENAI_WEB_SEARCH_USD_PER_1K = 10.0
 OPENAI_CONTAINER_USD_PER_HOUR = 0.09
 
 
+# Sources (verified 2026-12-30):
+#   https://api-docs.deepseek.com/quick_start/pricing/
+#   https://platform.minimax.io/docs/pricing/overview
+# Values below are the PEAK (DeepSeek) / STANDARD (MiniMax) list rates; off-peak and
+# service-tier multipliers are applied in calculate_cost. Historical pricing is preserved
+# by storing the unit-price snapshot alongside each recorded cost (see provenance).
+PRICING_VERSION = "2026-12-30"
+PRICING_SOURCES = {
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "minimax": "https://platform.minimax.io/docs/pricing/overview",
+}
+
+DEEPSEEK_PRICING: dict[str, dict[str, float]] = {
+    "deepseek-flash": {
+        "cache_hit_input_per_mtok": 0.006,
+        "cache_miss_input_per_mtok": 0.30,
+        "output_per_mtok": 1.20,
+    },
+    "deepseek-v4-pro": {
+        "cache_hit_input_per_mtok": 0.044,
+        "cache_miss_input_per_mtok": 1.32,
+        "output_per_mtok": 3.96,
+    },
+}
+DEEPSEEK_ALIASES: dict[str, str] = {
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4-flash-vision-exp": "deepseek-flash",
+}
+DEEPSEEK_PEAK_WINDOWS_UTC = ((1, 4), (6, 10))
+CN_PUBLIC_HOLIDAYS_2026 = {
+    "2026-01-01",
+    "2026-01-02",
+    "2026-01-03",
+    "2026-02-15",
+    "2026-02-16",
+    "2026-02-17",
+    "2026-02-18",
+    "2026-02-19",
+    "2026-02-20",
+    "2026-02-21",
+    "2026-02-22",
+    "2026-02-23",
+    "2026-04-04",
+    "2026-04-05",
+    "2026-04-06",
+    "2026-05-01",
+    "2026-05-02",
+    "2026-05-03",
+    "2026-05-04",
+    "2026-05-05",
+    "2026-06-19",
+    "2026-06-20",
+    "2026-06-21",
+    "2026-09-25",
+    "2026-09-26",
+    "2026-09-27",
+    "2026-10-01",
+    "2026-10-02",
+    "2026-10-03",
+    "2026-10-04",
+    "2026-10-05",
+    "2026-10-06",
+    "2026-10-07",
+    "2026-10-08",
+}
+MINIMAX_PRICING: dict[str, dict[str, float]] = {
+    "MiniMax-M4": {
+        "input_per_mtok": 0.80,
+        "output_per_mtok": 3.10,
+        "cache_read_per_mtok": 0.05,
+        "priority_mult": 1.5,
+    },
+    "MiniMax-M3.1-Flash": {
+        "input_per_mtok": 0.15,
+        "output_per_mtok": 0.60,
+        "cache_read_per_mtok": 0.015,
+        "priority_mult": 1.5,
+    },
+    "MiniMax-M3": {
+        "input_per_mtok": 0.30,
+        "output_per_mtok": 1.20,
+        "cache_read_per_mtok": 0.06,
+        "long_context_threshold": 512_000,
+        "long_context_input_per_mtok": 0.60,
+        "long_context_output_per_mtok": 2.40,
+        "long_context_cache_read_per_mtok": 0.12,
+        "priority_mult": 1.5,
+    },
+}
+MINIMAX_ALIASES: dict[str, str] = {
+    "minimax-m4": "MiniMax-M4",
+    "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+    "minimax-m3": "MiniMax-M3",
+}
+
+
+def _cn_holidays() -> set[str]:
+    import os as _os
+
+    raw = _os.environ.get("UNSLOTH_DEEPSEEK_CN_HOLIDAYS", "").strip()
+    if raw:
+        return {d.strip() for d in raw.split(",") if d.strip()}
+    return set(CN_PUBLIC_HOLIDAYS_2026)
+
+
+def is_deepseek_peak(at: Optional[_dt.datetime] = None) -> bool:
+    """True when DeepSeek bills peak rates at the given instant (UTC, Mon-Fri, excl. CN holidays)."""
+    moment = at or _dt.datetime.now(_dt.timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo = _dt.timezone.utc)
+    utc = moment.astimezone(_dt.timezone.utc)
+    if utc.weekday() >= 5:
+        return False
+    if utc.date().isoformat() in _cn_holidays():
+        return False
+    hour = utc.hour
+    return any(start <= hour < end for start, end in DEEPSEEK_PEAK_WINDOWS_UTC)
+
+
+def normalize_model(provider: str, model: str) -> Optional[str]:
+    """Resolve provider-specific aliases/case to a canonical pricing key, else None."""
+    name = (model or "").strip()
+    if not name:
+        return None
+    if provider == "deepseek":
+        key = name.lower()
+        key = DEEPSEEK_ALIASES.get(key, key)
+        return key if key in DEEPSEEK_PRICING else None
+    if provider == "minimax":
+        key = name.lower()
+        canon = MINIMAX_ALIASES.get(key, key)
+        return canon if canon in MINIMAX_PRICING else None
+    return None
+
+
 # Sonnet 5 launch rate ends 2026-08-31; delete the entry after the cutover.
 _LAUNCH_PRICING: dict[str, tuple[_dt.date, dict[str, float]]] = {
     "claude-sonnet-5": (
@@ -123,6 +258,12 @@ def _launch_prices(
 
 
 def _lookup(provider: str, model: str) -> Optional[dict[str, float]]:
+    if provider == "deepseek":
+        key = normalize_model("deepseek", model)
+        return DEEPSEEK_PRICING.get(key) if key else None
+    if provider == "minimax":
+        key = normalize_model("minimax", model)
+        return MINIMAX_PRICING.get(key) if key else None
     table = (
         ANTHROPIC_PRICING
         if provider == "anthropic"
@@ -141,8 +282,16 @@ def _lookup(provider: str, model: str) -> Optional[dict[str, float]]:
     return None
 
 
-def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str, float]:
-    """Unknown models report priced False and zero USD; token counts are still reported."""
+def calculate_cost(
+    provider: str,
+    model: str,
+    usage: dict[str, Any],
+    at: Optional[_dt.datetime] = None,
+) -> dict[str, float]:
+    """Unknown models report priced False and zero USD; token counts are still reported.
+
+    ``at`` is the request timestamp used for time-dependent pricing (DeepSeek peak/off-peak).
+    """
     prices = _lookup(provider, model)
     if prices:
         prices = _launch_prices(provider, model, prices)
@@ -197,6 +346,90 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
     out["billable_output_tokens"] = output_tokens
 
     if not prices:
+        return out
+
+    if provider == "deepseek":
+        hit = usage.get("prompt_cache_hit_tokens")
+        miss = usage.get("prompt_cache_miss_tokens")
+        if hit is None and miss is None:
+            hit = cache_read
+            miss = max(0, input_tokens - cache_read)
+        else:
+            hit = max(0, int(hit or 0))
+            miss = max(0, int(miss or 0))
+            if hit == 0 and miss == 0:
+                hit = cache_read
+                miss = max(0, input_tokens - cache_read)
+        peak = is_deepseek_peak(at)
+        mult = 1.0 if peak else 0.5
+        out["cache_read_usd"] = (hit / 1_000_000.0) * prices["cache_hit_input_per_mtok"] * mult
+        out["input_usd"] = (miss / 1_000_000.0) * prices["cache_miss_input_per_mtok"] * mult
+        out["output_usd"] = (output_tokens / 1_000_000.0) * prices["output_per_mtok"] * mult
+        out["billable_input_tokens"] = hit + miss
+        out["model_priced"] = (
+            f"{normalize_model('deepseek', model)} ({'peak' if peak else 'off-peak'})"
+        )
+        out["pricing_basis"] = {
+            "tier": "peak" if peak else "off-peak",
+            "multiplier": mult,
+            "cache_hit_tokens": hit,
+            "cache_miss_tokens": miss,
+        }
+        out["total_usd"] = round(
+            out["input_usd"]
+            + out["output_usd"]
+            + out["cache_write_usd"]
+            + out["cache_read_usd"]
+            + out["server_tools_usd"],
+            6,
+        )
+        return out
+
+    if provider == "minimax":
+        hit = cache_read
+        total_in = input_tokens
+        lc_thresh = prices.get("long_context_threshold")
+        long_ctx = (
+            lc_thresh is not None
+            and total_in > int(lc_thresh)
+            and "long_context_input_per_mtok" in prices
+        )
+        if long_ctx:
+            base_in = prices["long_context_input_per_mtok"]
+            out_per = prices["long_context_output_per_mtok"]
+            base_read = prices.get(
+                "long_context_cache_read_per_mtok", prices["cache_read_per_mtok"]
+            )
+        else:
+            base_in = prices["input_per_mtok"]
+            out_per = prices["output_per_mtok"]
+            base_read = prices["cache_read_per_mtok"]
+        tier_name = str(usage.get("service_tier") or "standard").strip().lower()
+        is_priority = tier_name in ("priority", "fast", "flex_priority")
+        mult = prices.get("priority_mult", 1.5) if is_priority else 1.0
+        miss = max(0, total_in - hit)
+        out["cache_read_usd"] = (hit / 1_000_000.0) * base_read * mult
+        out["input_usd"] = (miss / 1_000_000.0) * base_in * mult
+        out["output_usd"] = (output_tokens / 1_000_000.0) * out_per * mult
+        out["billable_input_tokens"] = total_in
+        out["model_priced"] = (
+            f"{normalize_model('minimax', model)} "
+            f"({'priority' if is_priority else 'standard'}{', >512k' if long_ctx else ''})"
+        )
+        out["pricing_basis"] = {
+            "tier": "priority" if is_priority else "standard",
+            "multiplier": mult,
+            "context_tier": "long" if long_ctx else "base",
+            "cache_read_tokens": hit,
+        }
+        out["total_usd"] = round(
+            out["input_usd"]
+            + out["output_usd"]
+            + out["cache_write_usd"]
+            + out["cache_read_usd"]
+            + out["server_tools_usd"],
+            6,
+        )
         return out
 
     # The whole turn is billed at the long-context rate above the threshold.

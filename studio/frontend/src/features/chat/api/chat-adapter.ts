@@ -10215,10 +10215,12 @@ export function createOpenAIStreamAdapter(
         const finalTokPerSec = finalServerTimings?.predicted_per_second;
         const serverPromptEvalTime = resolvedTimings?.prompt_ms;
 
+        // Prefer the summed aggregate cache from _merge_usage
+        // (prompt_tokens_details.cached_tokens) over the last request's cache_n.
         const cachedTokens =
-          resolvedTimings?.cache_n ??
           meta?.usage?.prompt_tokens_details?.cached_tokens ??
           meta?.usage?.cache_read_input_tokens ??
+          resolvedTimings?.cache_n ??
           0;
         const cacheWriteTokens = usageCacheWriteTokens(meta?.usage);
 
