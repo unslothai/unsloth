@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import functools
+import os
 import re
 import sys
 import threading
@@ -1030,21 +1031,47 @@ def _inkling2_model(model) -> bool:
     )
 
 
-def _loss_drops_shifted_targets(model) -> bool:
-    """The model's own loss neither reads `shift_labels` nor hands its kwargs on. An unreadable one counts as good."""
+def _shifted_targets_fault(forward) -> str:
+    """What context parallelism gets wrong with a loss written in this forward: "" for nothing, "cut" for one that
+    does not use `shift_labels`, "mean" for one that does not use `num_items_in_batch` either. An unreadable one
+    counts as good."""
     import inspect
 
+    try:
+        source = inspect.getsource(forward)
+        named = "shift_labels" in inspect.signature(forward).parameters
+    except (OSError, TypeError, ValueError):
+        return ""
+    if not re.search(r"CrossEntropyLoss\(|cross_entropy\(|loss_function\(", source):
+        return ""
+    if (
+        named
+        or re.search(r"""['"]shift_labels['"]""", source)
+        or re.search(r"loss_function\((?:[^()]|\([^()]*\))*\*\*", source)
+    ):
+        return ""
+    return "cut" if "num_items_in_batch" in source else "mean"
+
+
+def _check_shifted_targets(model) -> None:
     from .models._utils import _head_forward, _loss_head
 
     try:
-        source = inspect.getsource(_head_forward(_loss_head(model)))
-    except (OSError, TypeError, ValueError):
-        return False
-    if re.search(r"""['"]shift_labels['"]""", source) or re.search(
-        r"loss_function\((?:[^()]|\([^()]*\))*\*\*", source
-    ):
-        return False
-    return bool(re.search(r"CrossEntropyLoss\(|cross_entropy\(|loss_function\(", source))
+        fault = _shifted_targets_fault(_head_forward(_loss_head(model)))
+    except ValueError:
+        return
+    if fault == "mean":
+        raise NotImplementedError(
+            "Unsloth: context parallelism needs a model whose loss divides by num_items_in_batch. This model's loss "
+            "takes its own mean on each GPU, so the loss and the gradients would be about as many times too large as "
+            "there are GPUs in one context parallel group. Use context_parallel_size = 1 (cp=1)."
+        )
+    if fault == "cut" and int(os.environ.get("RANK", "0") or 0) == 0:
+        print(
+            "Unsloth: This model's own loss does not use shift_labels. Training goes on, but context parallelism "
+            "leaves out one target per row at each cut between two GPUs: the last one before the cut. To train on "
+            "all targets, use context_parallel_size = 1 (cp=1) or a model class from Transformers."
+        )
 
 
 def _inkling2_loss_takes_kwargs(model) -> bool:
@@ -2712,11 +2739,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
                 "Unsloth: context parallelism needs a model whose forward accepts loss kwargs "
                 "(num_items_in_batch)."
             )
-        if _loss_drops_shifted_targets(getattr(self, "model", None)):
-            raise NotImplementedError(
-                "Unsloth: context parallelism needs a model whose loss takes targets that are already shifted "
-                "(shift_labels). This model's loss ignores them and would lose one target at each cut of a row."
-            )
+        _check_shifted_targets(getattr(self, "model", None))
         if getattr(self.args, "use_legacy_prediction_loop", False):
             raise NotImplementedError(
                 "Unsloth: context parallelism needs use_legacy_prediction_loop = False."

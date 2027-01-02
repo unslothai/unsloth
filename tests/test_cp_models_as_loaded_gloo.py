@@ -31,6 +31,7 @@ import torch
 torch.set_num_threads(1)
 import unsloth
 from unsloth import FastModel, context_parallel as cp
+from unsloth.models._utils import _head_forward, _loss_head
 from unsloth.parallel_capabilities import check_layout
 from unsloth.parallel_env import ParallelLayout
 for family, path in json.loads(sys.argv[1]).items():
@@ -42,6 +43,7 @@ for family, path in json.loads(sys.argv[1]).items():
             check_layout(layout, model = model, cells = False)
             cp._check_cp_model(model, 2, "ulysses")
             answer = "accepted" if attention.config._attn_implementation in ("sdpa", "eager") else "flex"
+            answer = cp._shifted_targets_fault(_head_forward(_loss_head(model))) or answer
         except Exception as error:
             answer = f"{type(error).__name__}: {error}"
         print("RESULT", json.dumps([family, load, type(attention).__module__, answer]), flush = True)
@@ -155,3 +157,80 @@ def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
         assert rank["loss"] == pytest.approx(one["loss"], abs = 1e-4)
         for step, want in one["grads"].items():
             shared.close(rank["grads"][step], want, 1e-3, f"gradients of step {step}")
+
+
+OWN_LOSS = """
+from torch.nn import CrossEntropyLoss
+from transformers.modeling_outputs import CausalLMOutputWithPast
+
+def _run(self, input_ids, attention_mask, position_ids):
+    hidden = self.model(input_ids = input_ids, attention_mask = attention_mask, position_ids = position_ids)[0]
+    return self.lm_head(hidden).float()
+
+def cut(self, input_ids = None, attention_mask = None, position_ids = None, labels = None, **kwargs):
+    logits = _run(self, input_ids, attention_mask, position_ids)
+    loss = CrossEntropyLoss(reduction = "sum")(logits[:, :-1].flatten(0, 1), labels[:, 1:].flatten())
+    return CausalLMOutputWithPast(loss = loss / kwargs["num_items_in_batch"], logits = logits)
+
+def mean(self, input_ids = None, attention_mask = None, position_ids = None, labels = None, **kwargs):
+    logits = _run(self, input_ids, attention_mask, position_ids)
+    loss = CrossEntropyLoss()(logits[:, :-1].flatten(0, 1), labels[:, 1:].flatten())
+    return CausalLMOutputWithPast(loss = loss, logits = logits)
+"""
+
+
+def _takes_shifted(
+    self,
+    logits,
+    labels = None,
+    shift_labels = None,
+):
+    return torch.nn.functional.cross_entropy(
+        logits, labels if shift_labels is None else shift_labels
+    )
+
+
+def _own_mean(
+    self,
+    logits,
+    labels = None,
+    **kwargs,
+):
+    return torch.nn.functional.cross_entropy(logits[:-1], labels[1:])
+
+
+def test_which_losses_are_found():
+    from unsloth.context_parallel import _shifted_targets_fault
+    found = [_shifted_targets_fault(f) for f in (_takes_shifted, _own_mean, print)]
+    assert found == ["", "mean", ""]
+
+
+@pytest.mark.parametrize("form", ["cut", "mean"])
+def test_a_model_with_its_own_loss(tmp_path, monkeypatch, form):
+    (tmp_path / "own_loss.py").write_text(OWN_LOSS, encoding = "utf-8")
+    anchor = "trainer = Trainer(\n"
+    assert shared.RUN.count(anchor) == 1
+    put = (
+        "sys.path.insert(0, os.path.dirname(path)); import own_loss\n"
+        "model.get_base_model().__dict__.pop('forward', None)\n"
+        f"type(model.get_base_model()).forward = own_loss.{form}\n"
+    )
+    monkeypatch.setattr(shared, "RUN", shared.RUN.replace(anchor, put + anchor))
+    path = shared.checkpoint("llama", str(tmp_path / "model"))
+    if form == "mean":  # each GPU would take its own mean: the sum of them is not the loss
+        with pytest.raises(AssertionError, match = "divides by num_items_in_batch"):
+            shared.train(str(tmp_path), "two", path, "cp=2", 2, trainer = "sft")
+        return
+    [one] = shared.train(str(tmp_path), "one", path, trainer = "sft")
+    two = shared.train(str(tmp_path), "two", path, "cp=2", 2, trainer = "sft")
+    said = [
+        (tmp_path / f"two.{rank}.log")
+        .read_text(encoding = "utf-8")
+        .count("does not use shift_labels")
+        for rank in range(2)
+    ]
+    assert said == [1, 0]
+    # Each row loses at most the one target at the cut.
+    for rank in two:
+        assert rank["loss"] == pytest.approx(one["loss"], rel = 0.2)
+        assert all(got <= want for got, want in zip(rank["loss"][:1], one["loss"]))
