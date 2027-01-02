@@ -10,7 +10,10 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
-from core.inference.diffusion_device import resolve_diffusion_device_target
+from core.inference.diffusion_device import (
+    diffusion_device_scope,
+    resolve_diffusion_device_target,
+)
 from core.inference.diffusion_families import (
     _MIRROR_UPSTREAM,
     DiffusionFamily,
@@ -280,10 +283,11 @@ def gguf_outgrows_torch(
             base = klein_base_for_pick(
                 fam, base, repo_id, gguf_filename, hf_token, allow_network = allow_network
             )
-        if converts_in_ram(target):
-            if gpu_ordinal is not None:
-                target = resolve_diffusion_device_target(ordinal = gpu_ordinal)
-            return bool(size) and engine_draws(fam, base, target, size // 1024**2)
+        if target.backend == "rocm":
+            with diffusion_device_scope(gpu_ordinal):
+                card = resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                if converts_in_ram(card):
+                    return bool(size) and engine_draws(fam, base, card, size // 1024**2)
         best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
         if target.backend != "mps" and best is None:
             return False

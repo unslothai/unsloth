@@ -29,14 +29,17 @@ _ENGINE_RAM_MIB = 1536
 
 
 def converts_in_ram(target: Any) -> bool:
+    # First: an install without PyTorch asks too.
+    if getattr(target, "backend", None) != "rocm":
+        return False
     import torch
 
     from .host_pinning import rocm_is_integrated
-    return (
-        getattr(target, "backend", None) == "rocm"
-        and getattr(target, "dtype", None) in (torch.float16, torch.float32)
-        and not rocm_is_integrated(getattr(target, "torch_device", None))
-    )
+
+    return getattr(target, "dtype", None) in (
+        torch.float16,
+        torch.float32,
+    ) and not rocm_is_integrated(getattr(target, "torch_device", None))
 
 
 def _checked(fam: Any, gguf: bool) -> bool:

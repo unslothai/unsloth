@@ -941,10 +941,10 @@ def note_engine_pick(
             _settle_engine_pick_locked()
 
 
-def _torch_may_still_draw(backend: str) -> bool:
+def _torch_may_still_draw(backend: str, gpu_ordinal: Optional[int]) -> bool:
     """With a card of its own the free RAM decides, and the load checks it again."""
     from .host_pinning import rocm_is_integrated
-    return backend == "cuda" or (backend == "rocm" and not rocm_is_integrated())
+    return backend == "cuda" or (backend == "rocm" and not rocm_is_integrated(gpu_ordinal))
 
 
 def select_and_activate_engine(
@@ -1146,7 +1146,7 @@ def select_and_activate_engine(
         # Before lora_guard, so a CPU-only GGUF gets the actionable reason.
         raise ValueError(cpu_gguf_refusal(reason))
     lora_guard(choice)
-    outgrows_torch = outgrows_torch and not _torch_may_still_draw(backend)
+    outgrows_torch = outgrows_torch and not _torch_may_still_draw(backend, gpu_ordinal)
     if requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
         failure = None if binary or server_binary else last_native_start_failure()
@@ -1512,7 +1512,7 @@ def predict_engine(
         )
     if choice != ENGINE_SD_CPP and (
         requested == ENGINE_SD_CPP
-        or (outgrows_torch and not _torch_may_still_draw(backend))
+        or (outgrows_torch and not _torch_may_still_draw(backend, gpu_ordinal))
         or native_gguf_only(fam, model_kind)
     ):
         if package_refusal is not None:

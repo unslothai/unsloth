@@ -253,6 +253,75 @@ def test_radeons_with_bf16_keep_pytorch(pc, engine_of, arch, integrated):
     assert engine_of(KLEIN9_GGUF) == "diffusers"
 
 
+@pytest.mark.parametrize(
+    "cards, picked, engine",
+    [
+        # (arch, GiB, integrated), the first one is the default card.
+        ([("gfx1030", 16, False), ("gfx1032", 8, False)], 1, "diffusers"),
+        ([("gfx1032", 8, False), ("gfx1030", 16, False)], 1, "sd_cpp"),
+        ([("gfx1201", 16, False), ("gfx1030", 16, False)], 1, "sd_cpp"),
+        ([("gfx1030", 16, False), ("gfx1201", 16, False)], 1, "diffusers"),
+    ],
+)
+def test_the_picked_card_decides(pc, engine_of, monkeypatch, cards, picked, engine):
+    from contextlib import contextmanager
+
+    from core.inference import rocm_bf16
+
+    pc(16)
+    current = [0]
+
+    def index(device = None):
+        if device is None or isinstance(device, int):
+            return current[0] if device is None else device
+        return torch.device(device).index
+
+    def properties(device = None):
+        arch, gib, integrated = cards[index(device)]
+        return types.SimpleNamespace(
+            name = "AMD Radeon", total_memory = gib << 30, gcnArchName = arch, is_integrated = integrated
+        )
+
+    @contextmanager
+    def on(device):
+        before, current[0] = current[0], index(device)
+        try:
+            yield
+        finally:
+            current[0] = before
+
+    monkeypatch.setattr(torch.cuda, "device", on)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (cards[index(device)][1] << 30,) * 2
+    )
+    monkeypatch.setattr(
+        rocm_bf16,
+        "rocm_bf16_supported",
+        lambda _torch, device = None: cards[index(device)][0] >= "gfx11",
+    )
+    assert engine_of(KLEIN9_GGUF, gpu_ordinal = picked) == engine
+
+
+def test_a_failed_engine_start_asks_the_picked_card(monkeypatch):
+    from core.inference import diffusion_engine_router as router
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: device == 1)
+    assert router._torch_may_still_draw("rocm", None)
+    assert not router._torch_may_still_draw("rocm", 1)
+
+
+def test_the_tools_are_read_without_pytorch(monkeypatch):
+    import sys
+
+    without = types.SimpleNamespace(backend = "cpu", dtype = None, device = "cpu")
+    monkeypatch.setattr(diffusion, "resolve_diffusion_device_target", lambda **_k: without)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert "txt2img" in diffusion.possible_workflows(KLEIN9_GGUF[0])
+
+
 def _write(path, tensors: dict) -> None:
     header, offset = {}, 0
     for name, (dtype, mib) in tensors.items():
