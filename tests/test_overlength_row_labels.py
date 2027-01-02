@@ -245,6 +245,16 @@ def test_evaluation_scores_only_kept_labels(model, tmp_path, smoothing):
     assert got["eval_kept"] == expected["eval_kept"]
 
 
+@pytest.mark.parametrize("rows", [None, 1, 2])
+def test_early_cut_follows_shared_positions(model, rows):
+    batch = _batch((SHORT, LONG))
+    positions = torch.arange(LONG, device = DEVICE)
+    batch["position_ids"] = positions if rows is None else positions.expand(rows, -1)
+    out = cut_batch_to_rows(dict(batch), types.SimpleNamespace(model = model))
+    assert out["position_ids"].shape[-1] == LIMIT
+    _assert_same(model.train(), out, _batch((SHORT, LONG), cut = LIMIT))
+
+
 def test_early_cut_drops_the_target_past_the_limit(model):
     trainer = types.SimpleNamespace(model = model)
     batch = _batch((SHORT, LONG))

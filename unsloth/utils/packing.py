@@ -273,7 +273,11 @@ def cut_batch_to_rows(batch, trainer):
         return batch
     logger.warning_once(rows_cut_message(ids.shape, ids.shape[1], limit))
     for key, value in list(batch.items()):
-        if isinstance(value, torch.Tensor) and value.shape[:2] == ids.shape:
+        if not isinstance(value, torch.Tensor):
+            continue
+        if key == "position_ids":  # may be one row shared by the batch
+            batch[key] = value[..., :limit]
+        elif value.shape[:2] == ids.shape:
             batch[key] = value[:, :limit]
     if isinstance(batch.get("shift_labels"), torch.Tensor):
         # The last kept token's target is a cut token.
