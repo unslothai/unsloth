@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { isCloudConnection } from "../src/features/token-limit/cloud-connection.ts";
 import {
   type UsageProvider,
   type UsageReport,
@@ -13,16 +14,20 @@ import {
   byAmount,
   cacheShare,
   cacheUnknownInput,
+  chargedPart,
   chartLines,
   formatCost,
+  formatPrice,
+  needsPrices,
   oneOf,
+  parsePrice,
+  priceText,
   providerColors,
   share,
   shareLabel,
   trendPercent,
   validateUsageSearch,
 } from "../src/features/usage/usage-report.ts";
-import { isCloudConnection } from "../src/features/token-limit/cloud-connection.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const cost = (total: number) => ({
@@ -32,6 +37,8 @@ const cost = (total: number) => ({
   cacheWrite: 0,
   output: 0,
   cacheSavings: 0,
+  unsplit: 0,
+  charged: 0,
 });
 const tokens: UsageTokens = {
   requests: 2,
@@ -218,4 +225,47 @@ test("the sidebar button loads usage only once it is opened", () => {
   );
   assert.doesNotMatch(src, /useUsageReport/);
   assert.match(src, /<PopoverContent[\s\S]*<UsageSummary/);
+});
+
+test("a typed price is a dollar amount from zero up", () => {
+  assert.deepEqual(
+    ["0", " 0.0125 ", "-1", "", "2000000"].map(parsePrice),
+    [0, 0.0125, null, null, null],
+  );
+});
+
+test("a price keeps its small decimals when shown and when edited", () => {
+  assert.equal(formatPrice(0.0125, "en"), "$0.0125");
+  assert.equal(priceText(0.0125, "en"), "0.0125");
+  assert.equal(priceText(1250, "en"), "1250");
+});
+
+test("prices are asked for only when a cloud model needs newer ones", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const asks = (id: string, pricesUpdatedAt: number | null) =>
+    needsPrices(report([provider(id, 5)], { pricesUpdatedAt }), 3 * day);
+  assert.equal(asks("p1", null), true);
+  assert.equal(asks("p1", day), true);
+  assert.equal(asks("p1", 2.5 * day), false);
+  assert.equal(asks("local", null), false);
+});
+
+test("a cost says whether the provider reported it", () => {
+  const paid = (total: number, charged: number, pricedTokens = 120) =>
+    chargedPart({
+      ...tokens,
+      pricedTokens,
+      cost: { ...cost(total), charged },
+    });
+  assert.equal(paid(2, 0), "none");
+  assert.equal(paid(2, 0.5), "some");
+  assert.equal(paid(2, 1.999_999), "all");
+  assert.equal(paid(2, 2, 20), "some");
+});
+
+test("a charge with no known price is shown as one part", () => {
+  const charged = { ...cost(0), total: 0.07, unsplit: 0.07, charged: 0.07 };
+  assert.deepEqual(amountsByKind({ ...tokens, cost: charged }, "cost"), [
+    { kind: "unsplit", value: 0.07 },
+  ]);
 });

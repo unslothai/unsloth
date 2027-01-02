@@ -22,6 +22,7 @@ const {
   generationRecoveryMetadata,
   shouldPreserveGenerationMetadata,
   subscribeGenerationRecoveryTriggers,
+  usageCachedTokens,
   usageRateDetails,
 } = await import("../src/features/chat/utils/chat-generation-recovery.ts");
 
@@ -574,4 +575,19 @@ test("earlier GGUF prompts are kept separately from active context", () => {
     { priorToolInput: 100, priorToolCache: 50 },
   );
   assert.deepEqual(usageRateDetails({ context_tokens: 150 }), {});
+});
+
+test("a saved reply keeps its charge and its calls", () => {
+  const calls = [[10, 0, 0, 0, 5, 7]];
+  assert.deepEqual(usageRateDetails({ cost_nano_usd: 7, calls }), {
+    costNanoUsd: 7,
+    calls,
+  });
+});
+
+test("a cloud reply counts the cache of every tool step, not only the last", () => {
+  const usage = { prompt_tokens_details: { cached_tokens: 74 } };
+  assert.equal(usageCachedTokens(usage, 30, true), 74);
+  assert.equal(usageCachedTokens({}, 30, true), 30);
+  assert.equal(usageCachedTokens(usage, 30, false), 30);
 });

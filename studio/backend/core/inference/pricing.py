@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import datetime as _dt
 from typing import Any, Optional
 
 # USD per million tokens; cache multipliers apply to input_per_mtok.
@@ -11,8 +10,7 @@ ANTHROPIC_PRICING: dict[str, dict[str, float]] = {
     "claude-fable-5": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
     "claude-mythos-5": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
     "claude-opus-5": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
-    # Standard rate; _LAUNCH_PRICING applies until 2026-09-01.
-    "claude-sonnet-5": {"input_per_mtok": 3.0, "output_per_mtok": 15.0},
+    "claude-sonnet-5": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
     "claude-opus-4-8": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-7": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-6": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
@@ -97,31 +95,6 @@ OPENAI_WEB_SEARCH_USD_PER_1K = 10.0
 OPENAI_CONTAINER_USD_PER_HOUR = 0.09
 
 
-# Sonnet 5 launch rate ends 2026-08-31; delete the entry after the cutover.
-_LAUNCH_PRICING: dict[str, tuple[_dt.date, dict[str, float]]] = {
-    "claude-sonnet-5": (
-        _dt.date(2026, 9, 1),
-        {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
-    ),
-}
-
-
-def _launch_prices(
-    provider: str,
-    model: str,
-    prices: dict[str, float],
-    today: Optional[_dt.date] = None,
-) -> dict[str, float]:
-    if provider != "anthropic":
-        return prices
-    for key, (ends, launch) in _LAUNCH_PRICING.items():
-        if model != key and not model.startswith(f"{key}-"):
-            continue
-        if (today or _dt.date.today()) < ends:
-            return {**prices, **launch}
-    return prices
-
-
 def _lookup(provider: str, model: str) -> Optional[dict[str, float]]:
     table = (
         ANTHROPIC_PRICING
@@ -144,8 +117,6 @@ def _lookup(provider: str, model: str) -> Optional[dict[str, float]]:
 def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str, float]:
     """Unknown models report priced False and zero USD; token counts are still reported."""
     prices = _lookup(provider, model)
-    if prices:
-        prices = _launch_prices(provider, model, prices)
     out: dict[str, float] = {
         "input_usd": 0.0,
         "output_usd": 0.0,
@@ -276,11 +247,7 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
 def pricing_snapshot() -> dict[str, Any]:
     return {
         "anthropic": {
-            # Same launch rates calculate_cost bills, so the table matches the ledger.
-            "models": {
-                model: _launch_prices("anthropic", model, prices)
-                for model, prices in ANTHROPIC_PRICING.items()
-            },
+            "models": dict(ANTHROPIC_PRICING),
             "cache_5m_write_mult": ANTHROPIC_CACHE_5M_WRITE_MULT,
             "cache_1h_write_mult": ANTHROPIC_CACHE_1H_WRITE_MULT,
             "cache_read_mult": ANTHROPIC_CACHE_READ_MULT,

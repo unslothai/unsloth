@@ -113,6 +113,7 @@ export function KindBar({
   if (parts.length === 0) {
     return null;
   }
+  const whole = parts.reduce((sum, { value }) => sum + value, 0);
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <h3 className="text-ui-13 font-medium text-foreground">
@@ -124,7 +125,7 @@ export function KindBar({
             key={kind}
             className="h-full min-w-1 rounded-[2px]"
             style={{
-              flexGrow: value,
+              flexGrow: value / whole,
               flexBasis: 0,
               backgroundColor: TOKEN_KINDS[kind].color,
             }}

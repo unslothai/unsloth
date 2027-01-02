@@ -55,6 +55,7 @@ from core.inference.custom_engines import (
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_deepseek_api, is_server_builtin_call
+from core.inference.reported_cost import notes_reported_cost
 from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from core.inference.steady_http import SteadyAsyncClient, transport_error_text
@@ -99,6 +100,7 @@ _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
         "qwencloud",
         "xai",
         "azure",
+        "vercel",
     }
 )
 
@@ -2449,6 +2451,7 @@ class ExternalProviderClient:
         return usage_cap.source_of(self.base_url, managed = managed)
 
     @usage_cap.meters_chat_lines(_chat_source)
+    @notes_reported_cost
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],

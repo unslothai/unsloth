@@ -567,28 +567,11 @@ def test_openai_gpt56_family_uses_verified_prices():
         assert _isclose(long["output_usd"], 1000 / 1_000_000.0 * long_out), model
 
 
-def test_sonnet_5_bills_the_launch_rate_until_the_cutover():
+def test_sonnet_5_kept_its_launch_price():
     """Ref: https://platform.claude.com/docs/en/about-claude/pricing"""
-    import datetime
-
-    from core.inference.pricing import _launch_prices
-
-    table = ANTHROPIC_PRICING["claude-sonnet-5"]
-    assert table["input_per_mtok"] == 3.0 and table["output_per_mtok"] == 15.0
-
-    launch = _launch_prices("anthropic", "claude-sonnet-5", table, today = datetime.date(2026, 8, 31))
-    assert launch["input_per_mtok"] == 2.0 and launch["output_per_mtok"] == 10.0
-    dated = _launch_prices(
-        "anthropic", "claude-sonnet-5-20260629", table, today = datetime.date(2026, 8, 31)
-    )
-    assert dated["input_per_mtok"] == 2.0
-
-    after = _launch_prices("anthropic", "claude-sonnet-5", table, today = datetime.date(2026, 9, 1))
-    assert after == table
-    opus = ANTHROPIC_PRICING["claude-opus-5"]
-    assert (
-        _launch_prices("anthropic", "claude-opus-5", opus, today = datetime.date(2026, 8, 31)) == opus
-    )
+    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    for model in ("claude-sonnet-5", "claude-sonnet-5-20260629"):
+        assert _isclose(calculate_cost("anthropic", model, usage)["total_usd"], 12.0), model
 
 
 def test_fast_mode_multiplier_is_2x_for_the_supported_opus_models():

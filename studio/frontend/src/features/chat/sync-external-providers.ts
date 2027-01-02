@@ -62,6 +62,7 @@ import {
   supportsProviderReasoningToggle,
   supportsRemoteModelCatalog,
   toExternalBackendProviderType,
+  billsPerToken,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { refreshServedModelCatalog, reportsServedControls } from "./served-model-catalog";
@@ -676,7 +677,7 @@ export async function refreshProviderModelCatalogs(
   providers: readonly ExternalProviderConfig[],
   isCurrent?: () => boolean,
 ): Promise<void> {
-  if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
+  if (providers.some(billsPerToken)) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
   // Outside the loop, or an unreachable server stalls the rest.
   const served = Promise.all(

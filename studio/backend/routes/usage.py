@@ -3,16 +3,19 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.inference.api_monitor import api_monitor
 from routes import auth
-from storage.usage_report import usage_csv, usage_report
+from routes.providers import cached_catalog_prices
+from storage.usage_report import save_model_price, usage_csv, usage_report
 from storage.profile_stats_db import MAX_TZ_OFFSET_MINUTES
+from utils.lazy_model import BaseModel
 
 # Keyless callers must not learn key names.
 router = APIRouter(
@@ -21,6 +24,18 @@ router = APIRouter(
 
 UsageRange = Literal["24h", "7d", "30d", "90d"]
 UsageSource = Literal["", "chats", "api", "unsloth"]
+UsdPerMillion = Annotated[float, Field(ge = 0, le = 1_000_000, allow_inf_nan = False)]
+
+
+class ModelPriceUpdate(BaseModel):
+    input: UsdPerMillion
+    output: UsdPerMillion
+    cache_read: Optional[UsdPerMillion] = None
+
+
+class ModelPriceRequest(BaseModel):
+    model: str = Field(min_length = 1, max_length = 1024)
+    price: Optional[ModelPriceUpdate]
 
 
 def _options(
@@ -34,6 +49,7 @@ def _options(
         "provider": provider,
         "tz_offset_minutes": tz_offset_minutes,
         "tz_name": tz,
+        "catalog": cached_catalog_prices()[0],
     }
 
 
@@ -43,10 +59,20 @@ def get_usage(
     options: dict[str, Any] = Depends(_options),
     current_subject: str = Depends(get_current_subject),
 ) -> dict[str, Any]:
+    updated = cached_catalog_prices()[1]
     return {
         **usage_report(range, subject = current_subject, **options),
         "recording": api_monitor.enabled,
+        "pricesUpdatedAt": int(updated * 1000) if updated else None,
     }
+
+
+@router.put("/price", status_code = 204)
+def set_model_price(
+    payload: ModelPriceRequest, _current_subject: str = Depends(get_current_subject)
+) -> None:
+    price = payload.price
+    save_model_price(payload.model, price.model_dump(exclude_none = True) if price else None)
 
 
 @router.get("/export")

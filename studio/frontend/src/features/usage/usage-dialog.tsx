@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { fetchModelCatalog } from "@/features/chat/api/providers-api";
 import { type Locale, useLocale, useT } from "@/i18n";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
@@ -24,7 +25,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { Download01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useMemo, useState } from "react";
+import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { exportUsageCsv, useUsageReport } from "./usage-api";
 import { type TimeLabel, UsageChart } from "./usage-chart";
 import {
@@ -51,8 +52,10 @@ import {
   byAmount,
   cacheShare,
   cacheUnknownInput,
+  chargedPart,
   chartLines,
   formatCost,
+  needsPrices,
   newInput,
   oneOf,
   providerColors,
@@ -315,11 +318,13 @@ function UsageReportView({
   stale,
   metric,
   onProvider,
+  onPriced,
 }: {
   report: UsageReport;
   stale: boolean;
   metric: UsageMetric;
   onProvider: (provider: string | undefined) => void;
+  onPriced: () => void;
 }): ReactElement {
   const locale = useLocale();
   const [opened, setOpened] = useState<string | null>(null);
@@ -342,6 +347,12 @@ function UsageReportView({
     0,
   );
   const model = report.models.find(({ id }) => id === opened);
+  const charged = chargedPart({ ...totals, totalTokens: totals.pricedTokens });
+  const costSource = {
+    all: "As charged by the provider",
+    some: `${formatCost(totals.cost?.charged ?? 0, locale)} as charged, the rest at today's API prices`,
+    none: "At today's API prices, not a bill",
+  }[charged];
 
   if (totals.requests === 0) {
     return (
@@ -388,13 +399,17 @@ function UsageReportView({
               : formatAmount(totals.totalTokens, metric, locale)}
           </span>
           <span className="text-sm text-muted-foreground">
-            {metric === "cost" ? "estimated" : "tokens"}
+            {metric === "tokens"
+              ? "tokens"
+              : charged === "all"
+                ? "charged"
+                : "estimated"}
           </span>
         </p>
         <p className="text-ui-13 text-muted-foreground">
           {(metric === "cost"
             ? [
-                "From API prices, not a bill",
+                costSource,
                 unpriced > 0
                   ? `${formatAmount(unpriced, "tokens", locale)} tokens have no known price`
                   : null,
@@ -426,7 +441,7 @@ function UsageReportView({
             />
           ) : (
             <p className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
-              None of the models used here has a known price.
+              The models used here are free or have no known price.
             </p>
           )}
         </section>
@@ -445,6 +460,7 @@ function UsageReportView({
           report={report}
           metric={metric}
           timeLabel={timeLabel}
+          onPriced={onPriced}
           onClose={() => setOpened(null)}
         />
       ) : null}
@@ -495,6 +511,13 @@ export function UsageDialog(): ReactElement {
     search,
   );
   const limits = view === "limits";
+  const priceless = report !== null && needsPrices(report, Date.now());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh is new on every render
+  useEffect(() => {
+    if (priceless) {
+      fetchModelCatalog().then(refresh, () => undefined);
+    }
+  }, [priceless]);
 
   return (
     <Dialog open={true} onOpenChange={(open) => !open && closeUsage()}>
@@ -567,6 +590,7 @@ export function UsageDialog(): ReactElement {
                     onProvider={(provider) =>
                       openUsage({ ...search, provider })
                     }
+                    onPriced={refresh}
                   />
                 ) : error ? null : (
                   <Skeleton className="h-96 w-full rounded-2xl" />

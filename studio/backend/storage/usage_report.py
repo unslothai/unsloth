@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import csv
 import io
-import re
+import json
 import threading
 import time
 from bisect import bisect_right
@@ -17,7 +17,14 @@ from typing import Any, Callable, Iterable, NamedTuple, Optional
 from urllib.parse import unquote
 
 from auth import storage as auth_storage
-from core.inference import connection_api, pricing
+from core.inference import connection_api
+from core.inference.model_prices import (
+    DATE_SUFFIX,
+    PEAK_HOURS_UTC,
+    ModelPrice,
+    PriceBook,
+    at_peak,
+)
 from storage import providers_db
 from storage.api_usage_db import APP, NO_API_KEY, canonical_api_subject
 from storage.profile_stats_db import (
@@ -30,7 +37,7 @@ from storage.profile_stats_db import (
     picked_model_id,
     reply_provider,
 )
-from storage.studio_db import get_connection
+from storage.studio_db import get_app_setting, get_connection, upsert_app_setting_map_entry
 from utils.account_context import current_account, current_account_id
 from utils.paths import studio_db_path
 
@@ -41,19 +48,17 @@ LOCAL, REMOVED = "local", "removed"
 _HOUR_MS = 3_600_000
 _REPLIES_TTL_S = 600.0
 
-_PRICES = {"anthropic": pricing.ANTHROPIC_PRICING, "openai": pricing.OPENAI_PRICING}
-_PRICE_LIST = {
-    "anthropic": "anthropic",
-    "claude_agent": "anthropic",
-    "openai": "openai",
-    "openai_codex": "openai",
-}
-_LONG_CONTEXT = min(
-    price["long_context_threshold"]
-    for price in pricing.OPENAI_PRICING.values()
-    if "long_context_threshold" in price
-)
-_DATE_SUFFIX = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2})$")
+_CUSTOM_PRICES_KEY = "usageModelPrices"
+
+
+class _Call(NamedTuple):
+    input: int
+    cached: int
+    written: int
+    hour_written: int
+    output: int
+    charged_nano: Optional[int] = None
+    largest: int = 0
 
 
 @dataclass
@@ -71,6 +76,8 @@ class _Tokens:
     cache_write_usd: float = 0.0
     output_usd: float = 0.0
     saved_usd: float = 0.0
+    unsplit_usd: float = 0.0
+    charged_usd: float = 0.0
 
     def add(self, other: "_Tokens") -> None:
         self.requests += other.requests
@@ -86,52 +93,59 @@ class _Tokens:
             self.cache_write_usd += other.cache_write_usd
             self.output_usd += other.output_usd
             self.saved_usd += other.saved_usd
+            self.unsplit_usd += other.unsplit_usd
+            self.charged_usd += other.charged_usd
         if other.cached is not None:
             self.cached = (self.cached or 0) + other.cached
 
     @property
     def cost(self) -> float:
-        return self.input_usd + self.cache_read_usd + self.cache_write_usd + self.output_usd
+        split = self.input_usd + self.cache_read_usd + self.cache_write_usd + self.output_usd
+        return split + self.unsplit_usd
 
     def price(
         self,
-        kind: Optional[str],
-        model: str,
-        long_request: bool = False,
+        price: Optional[ModelPrice],
+        calls: list[_Call],
         *,
-        hour_writes: int = 0,
+        times: int = 1,
         fast: bool = False,
+        peak: bool = False,
     ) -> None:
-        vendor = _PRICE_LIST.get(kind or "")
-        # A prefix match would bill a new model at an older one's price.
-        table = _PRICES.get(vendor or "", {})
-        price = table.get(model) or table.get(_DATE_SUFFIX.sub("", model))
-        if not price:
-            return
-        long_rate = long_request and "long_context_input_per_mtok" in price
-        prefix = "long_context_" if long_rate else ""
-        speed = 1.0
-        read, write, hour_write = pricing.OPENAI_CACHE_READ_MULT, 1.0, 1.0
-        if vendor == "anthropic":
-            read, write, hour_write = (
-                pricing.ANTHROPIC_CACHE_READ_MULT,
-                pricing.ANTHROPIC_CACHE_5M_WRITE_MULT,
-                pricing.ANTHROPIC_CACHE_1H_WRITE_MULT,
-            )
-            if fast:
-                by_model = pricing.ANTHROPIC_FAST_MODE_MULT_BY_MODEL
-                speed = by_model.get(model, pricing.ANTHROPIC_FAST_MODE_MULT)
-        rate = price[f"{prefix}input_per_mtok"] / 1e6 * speed
-        cached = self.cached or 0
-        hour_writes = min(hour_writes, self.cache_written)
-        self.priced = self.total
-        self.input_usd = max(0, self.input - cached - self.cache_written) * rate
-        self.cache_read_usd = cached * rate * read
-        self.cache_write_usd = (
-            (self.cache_written - hour_writes) * write + hour_writes * hour_write
-        ) * rate
-        self.output_usd = self.output * price[f"{prefix}output_per_mtok"] / 1e6 * speed
-        self.saved_usd = cached * rate * (1 - read)
+        per_token = times / 1e6
+        if price:
+            per_token *= (price.fast if fast else 1.0) * (price.peak if peak else 1.0)
+        known = [call for call in calls if price or call.charged_nano is not None]
+        for call in known:
+            parts = [0.0] * 5
+            if price:
+                rates = price.rates(call.largest or call.input)
+                hour = min(call.hour_written, call.written)
+                parts = [
+                    max(0, call.input - call.cached - call.written) * rates.input * per_token,
+                    call.cached * rates.cache_read * per_token,
+                    ((call.written - hour) * rates.cache_write + hour * rates.hour_write)
+                    * per_token,
+                    call.output * rates.output * per_token,
+                    call.cached * (rates.input - rates.cache_read) * per_token,
+                ]
+            if call.charged_nano is not None:
+                charged, estimate = call.charged_nano * times / 1e9, sum(parts[:4])
+                self.charged_usd += charged
+                if estimate:
+                    parts = [part * charged / estimate for part in parts]
+                else:
+                    self.unsplit_usd += charged
+            self.input_usd += parts[0]
+            self.cache_read_usd += parts[1]
+            self.cache_write_usd += parts[2]
+            self.output_usd += parts[3]
+            self.saved_usd += parts[4]
+        self.priced = (
+            self.total
+            if len(known) == len(calls)
+            else times * sum(call.input + call.output for call in known)
+        )
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -150,6 +164,8 @@ class _Tokens:
                 "cacheWrite": round(self.cache_write_usd, 6),
                 "output": round(self.output_usd, 6),
                 "cacheSavings": round(self.saved_usd, 6),
+                "unsplit": round(self.unsplit_usd, 6),
+                "charged": round(self.charged_usd, 6),
             }
             if self.priced
             else None,
@@ -186,9 +202,8 @@ class _Reply(NamedTuple):
     total: int
     cached: int
     cache_written: int
-    hour_writes: int
     fast: bool
-    largest_prompt: int
+    calls: list[_Call]
 
 
 _replies_lock = threading.Lock()
@@ -221,7 +236,7 @@ def _external_model(model: str) -> Optional[tuple[str, str]]:
 
 def _reply_model(answered: str, picked_id: str) -> str:
     picked = _external_model(picked_id)
-    if picked and _DATE_SUFFIX.sub("", answered) == picked[1]:
+    if picked and DATE_SUFFIX.sub("", answered) == picked[1]:
         return picked[1]
     own = _external_model(answered)
     return own[1] if own else _row_model_id(answered)
@@ -229,6 +244,15 @@ def _reply_model(answered: str, picked_id: str) -> str:
 
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _read_calls(raw: Any, prompt: int, output: int) -> list[_Call]:
+    try:
+        calls = [_Call(*map(int, call[:6])) for call in raw or ()]
+    except (TypeError, ValueError):
+        return []
+    whole = sum(call.input for call in calls) == prompt and sum(c.output for c in calls) == output
+    return calls if whole and all(min(call[:5]) >= 0 for call in calls) else []
 
 
 def _read_replies(conn) -> list[_Reply]:
@@ -245,6 +269,21 @@ def _read_replies(conn) -> list[_Reply]:
                 provider = _Provider(
                     wrote.get("providerId") or name, name, wrote.get("providerType")
                 )
+            written = min(_as_int(usage.get("cacheWriteTokens")), prompt)
+            charged = usage.get("costNanoUsd")
+            # Older tool replies saved only the summed prompt and the last context.
+            largest = _as_int(usage.get("largestPromptTokens")) or min(
+                prompt, _as_int(usage.get("contextTokens")) or prompt
+            )
+            whole = _Call(
+                prompt,
+                min(cached, prompt),
+                written,
+                _as_int(usage.get("cacheWriteHourTokens")),
+                output,
+                _as_int(charged) if isinstance(charged, int) else None,
+                largest,
+            )
             found.append(
                 _Reply(
                     at_ms,
@@ -253,13 +292,10 @@ def _read_replies(conn) -> list[_Reply]:
                     prompt,
                     output,
                     total,
-                    min(cached, prompt),
-                    min(_as_int(usage.get("cacheWriteTokens")), prompt),
-                    _as_int(usage.get("cacheWriteHourTokens")),
+                    whole.cached,
+                    written,
                     usage.get("speed") == "fast",
-                    # Older tool replies saved only the summed prompt and the last context.
-                    _as_int(usage.get("largestPromptTokens"))
-                    or min(prompt, _as_int(usage.get("contextTokens")) or prompt),
+                    _read_calls(usage.get("calls"), prompt, output) or [whole],
                 )
             )
 
@@ -297,9 +333,10 @@ def _chat_replies(conn) -> list[_Reply]:
 
 
 class _Reader:
-    def __init__(self, subject: str, source: str) -> None:
+    def __init__(self, subject: str, source: str, catalog: Optional[dict]) -> None:
         self.subject = canonical_api_subject(subject)
         self.source = source
+        self.prices = PriceBook(catalog, get_app_setting(_CUSTOM_PRICES_KEY))
         self.providers = {
             LOCAL: _ON_THIS_COMPUTER,
             REMOVED: _GONE,
@@ -309,6 +346,9 @@ class _Reader:
             },
         }
         self._published: Optional[dict[str, dict]] = None
+
+    def price_of(self, provider: str, model: str) -> Optional[ModelPrice]:
+        return self.prices.find(provider, self.providers[provider].kind, model)
 
     def rows(self, edges: list[int]) -> list[_Row]:
         found: list[_Row] = []
@@ -343,35 +383,42 @@ class _Reader:
                 reply.cache_written,
             )
             tokens.price(
-                provider.kind,
-                reply.model,
-                reply.largest_prompt > _LONG_CONTEXT,
-                hour_writes = reply.hour_writes,
+                self.price_of(provider.id, reply.model),
+                reply.calls,
                 fast = reply.fast,
+                peak = at_peak(reply.at_ms),
             )
             bucket = bisect_right(edges, reply.at_ms) - 1
             yield _Row(bucket, CHATS, provider.id, reply.model, tokens)
 
     def _receipt_rows(self, conn, bucket: int, since_ms: int, until_ms: int) -> Iterable[_Row]:
         wanted = {API: "AND origin IS NULL", UNSLOTH: "AND origin IS NOT NULL"}
+        largest = "COALESCE(largest_prompt_tokens, prompt_tokens)"
+        peak = (
+            f"(COALESCE(provider_type, '') = 'deepseek' AND created_at / 3600000 % 24 IN {PEAK_HOURS_UTC}"
+            " AND (created_at / 86400000 + 4) % 7 BETWEEN 1 AND 5)"
+        )
+        price_tier = " + ".join([f"({largest} > ?)"] * len(self.prices.thresholds))
         rows = conn.execute(
             f"""
             SELECT model, api_key_id, endpoint, origin, provider_id, provider_model,
                    provider_name, provider_type, COALESCE(fast, 0) AS fast,
-                   COALESCE(largest_prompt_tokens, prompt_tokens) > ? AS long_request,
+                   MAX({largest}) AS largest_prompt,
                    COUNT(*) AS requests, SUM(prompt_tokens) AS input,
                    SUM(completion_tokens) AS output, SUM(total_tokens) AS total,
                    SUM(cached_tokens) AS cached,
                    SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE prompt_tokens END)
                        AS cache_known,
                    COALESCE(SUM(cache_write_tokens), 0) AS cache_written,
-                   COALESCE(SUM(cache_write_hour_tokens), 0) AS hour_writes
+                   COALESCE(SUM(cache_write_hour_tokens), 0) AS hour_writes,
+                   SUM(cost_nano_usd) AS charged, calls, {peak} AS peak
             FROM api_usage_events
             WHERE subject = ? AND created_at >= ? AND created_at < ? {wanted.get(self.source, "")}
             GROUP BY model, api_key_id, endpoint, origin, provider_id, provider_model,
-                     provider_name, provider_type, COALESCE(fast, 0), long_request
+                     provider_name, provider_type, COALESCE(fast, 0), {price_tier},
+                     cost_nano_usd IS NULL, calls, {peak}
             """,
-            (_LONG_CONTEXT, self.subject, since_ms, until_ms),
+            (self.subject, since_ms, until_ms, *self.prices.thresholds),
         ).fetchall()
         for row in rows:
             in_app = row["origin"] == APP
@@ -385,12 +432,25 @@ class _Reader:
                 row["cache_known"],
                 row["cache_written"],
             )
+            times = row["requests"]
+            calls = _read_calls(
+                json.loads(row["calls"] or "null"), row["input"] // times, row["output"] // times
+            )
+            whole = _Call(
+                row["input"],
+                row["cached"] or 0,
+                row["cache_written"],
+                row["hour_writes"],
+                row["output"],
+                row["charged"],
+                row["largest_prompt"],
+            )
             tokens.price(
-                self.providers[provider].kind,
-                model,
-                bool(row["long_request"]),
-                hour_writes = row["hour_writes"],
+                self.price_of(provider, model),
+                calls or [whole],
+                times = times if calls else 1,
                 fast = bool(row["fast"]),
+                peak = bool(row["peak"]),
             )
             yield _Row(
                 bucket,
@@ -451,6 +511,21 @@ def _describe_key(key_id: Optional[int], keys: dict[int, dict[str, Any]]) -> dic
     }
 
 
+def _describe_price(price: Optional[ModelPrice]) -> Optional[dict[str, Any]]:
+    if price is None:
+        return None
+    return {
+        "input": price.base.input,
+        "cachedInput": price.base.cache_read,
+        "output": price.base.output,
+        "source": price.source,
+    }
+
+
+def save_model_price(model_id: str, price: Optional[dict[str, float]]) -> None:
+    upsert_app_setting_map_entry(_CUSTOM_PRICES_KEY, model_id, price)
+
+
 def _breakdown(
     rows: Iterable[_Row],
     buckets: int,
@@ -493,10 +568,11 @@ def usage_report(
     provider: str = "",
     tz_offset_minutes: int = 0,
     tz_name: str = "",
+    catalog: Optional[dict[str, Any]] = None,
     now_ms: Optional[int] = None,
 ) -> dict[str, Any]:
     _zone, now_ms, edges = _window(range_name, tz_offset_minutes, tz_name, now_ms)
-    reader = _Reader(subject, source)
+    reader = _Reader(subject, source, catalog)
     every_row = reader.rows(edges)
     rows = [row for row in every_row if provider in ("", row.provider)]
     totals, series = _Tokens(), [_Tokens() for _ in edges[1:]]
@@ -536,6 +612,7 @@ def usage_report(
                 "label": _model_label(pair[1]) or "Unknown model",
                 "detail": pair[1] or None,
                 "provider": pair[0],
+                "price": _describe_price(reader.price_of(*pair)),
             },
         ),
         "keys": _breakdown(
@@ -563,6 +640,7 @@ CSV_COLUMNS = (
     "output_tokens",
     "total_tokens",
     "estimated_cost_usd",
+    "charged_cost_usd",
 )
 
 
@@ -574,10 +652,11 @@ def usage_csv(
     provider: str = "",
     tz_offset_minutes: int = 0,
     tz_name: str = "",
+    catalog: Optional[dict[str, Any]] = None,
     now_ms: Optional[int] = None,
 ) -> str:
     zone, now_ms, edges = _window(range_name, tz_offset_minutes, tz_name, now_ms)
-    reader = _Reader(subject, source)
+    reader = _Reader(subject, source, catalog)
     keys = _key_names(subject)
     groups: dict[tuple, _Tokens] = defaultdict(_Tokens)
     for row in reader.rows(edges):
@@ -603,6 +682,7 @@ def usage_csv(
                 tokens.output,
                 tokens.total,
                 f"{tokens.cost:.6f}" if tokens.priced else "",
+                f"{tokens.charged_usd:.6f}" if tokens.charged_usd else "",
             ]
         )
     return out.getvalue()

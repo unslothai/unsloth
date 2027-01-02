@@ -41,6 +41,20 @@ export async function exportUsageCsv(
   return (await fetchUsage("/export", usageQuery(range, search))).text();
 }
 
+export async function saveModelPrice(
+  model: string,
+  price: { input: number; output: number; cache_read?: number } | null,
+): Promise<void> {
+  const response = await authFetch("/api/usage/price", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model, price }),
+  });
+  if (!response.ok) {
+    throw new Error(await readFastApiError(response, "Try again."));
+  }
+}
+
 export function useUsageReport(
   range: UsageRange,
   { source, provider }: UsageSearch,

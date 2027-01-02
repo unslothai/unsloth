@@ -167,6 +167,7 @@ import {
   supportsProviderReasoningToggle,
   supportsRemoteModelCatalog,
   toExternalBackendProviderType,
+  billsPerToken,
 } from "./external-providers";
 import { clearDeletedProviderSelection } from "./stores/chat-runtime-store";
 import { useConnectionChecksStore } from "./stores/connection-checks-store";
@@ -890,7 +891,15 @@ export function ChatProvidersSettings({
     }
   }, [page, providersReady, providers]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const wantsModelsDev =
+    providers.some(billsPerToken) ||
+    (page === "form" &&
+      billsPerToken({
+        providerType,
+        baseUrl: selectedProviderContract?.base_url || "http://localhost",
+      }));
   useEffect(() => {
+    if (!wantsModelsDev) return;
     let active = true;
     void refreshModelsDevCatalog()
       .then(async (refreshed) => {
@@ -902,7 +911,7 @@ export function ChatProvidersSettings({
     return () => {
       active = false;
     };
-  }, []);
+  }, [wantsModelsDev]);
 
   useEffect(() => {
     const entry = registryByType.get(providerType);

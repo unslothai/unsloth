@@ -449,3 +449,31 @@ test("a slow vLLM or remote Unsloth holds one request, whoever asks", async () =
     globalThis.fetch = realFetch;
   }
 });
+
+test("the models.dev list is downloaded only for a provider that bills per token", async () => {
+  const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
+    "/src/features/chat/sync-external-providers.ts",
+  );
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const realFetch = globalThis.fetch;
+  let downloads = 0;
+  globalThis.fetch = (async () => {
+    downloads += 1;
+    return Response.json({ fetched_at: 0, providers: {} });
+  }) as typeof fetch;
+  catalog.setModelsDevCatalog({ fetched_at: 0, providers: {} });
+  try {
+    for (const [providerType, baseUrl, expected] of [
+      ["openai_codex", "https://chatgpt.com/backend-api", 0],
+      ["ollama", "https://my-tunnel.example.com/v1", 0],
+      ["openai", "http://localhost:1234/v1", 0],
+      ["openai", "https://api.openai.com/v1", 1],
+    ]) {
+      downloads = 0;
+      await refreshProviderModelCatalogs([{ id: "p", providerType, baseUrl }]);
+      assert.equal(downloads, expected, `${providerType} ${baseUrl}`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

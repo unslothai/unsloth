@@ -18,11 +18,13 @@ from auth import storage as auth_storage
 from auth.authentication import authenticated_without_credential, get_current_subject
 from core.inference import connection_api
 from core.inference.api_monitor import ApiMonitor
+from core.inference.model_prices import catalog_prices
+from routes import providers as providers_route
 from routes import usage as usage_route
 from storage import providers_db, studio_db, usage_report as report_module
 from storage.api_usage_db import APP, NO_API_KEY, ApiUsageReceipt, record_api_usage
 from storage.profile_stats_db import archive_chat_usage
-from storage.usage_report import usage_csv, usage_report
+from storage.usage_report import save_model_price, usage_csv, usage_report
 from utils.account_context import OWNER, bind_account, reset_account
 from dataclasses import replace
 
@@ -410,6 +412,8 @@ def test_cost_uses_the_price_list_and_splits_by_kind():
         "cacheWrite": 0.625,
         "output": 2.5,
         "cacheSavings": 2.7,
+        "unsplit": 0,
+        "charged": 0,
     }
     assert totals["pricedTokens"] == totals["totalTokens"]
 
@@ -548,6 +552,310 @@ def test_only_models_with_a_known_price_have_a_cost(kind, model, context, cost):
     assert (found and found["total"]) == cost
 
 
+_TIER = {"input": 0.5, "output": 2.5, "tier": {"type": "context", "size": 100_000}}
+CATALOG = catalog_prices(
+    {
+        "anthropic": {
+            "models": {
+                "claude-opus-5-5": {
+                    "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}
+                },
+                "claude-haiku-5-5": {"cost": {"input": 0.1, "output": 0.5, "tiers": [_TIER]}},
+            }
+        },
+        "openrouter": {
+            "models": {
+                "Qwen/Qwen4-Max": {"cost": {"input": 1, "output": 4}},
+                "google/gemma-4-31b-it:free": {"cost": {"input": 0, "output": 0}},
+                "openrouter/auto": {"cost": {"input": -1, "output": -1}},
+            }
+        },
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "model", "largest", "cost"),
+    [
+        ("anthropic", "claude-opus-5-5", 1_000, 4.0),
+        ("claude_agent", "claude-opus-5-5-20260922", 1_000, 4.0),
+        ("anthropic", "claude-opus-4-8", 1_000, 5.0),
+        ("anthropic", "claude-opus-5-9", 1_000, None),
+        ("anthropic", "claude-haiku-5-5", 100_000, 0.1),
+        ("anthropic", "claude-haiku-5-5", 100_001, 0.5),
+        ("openrouter", "qwen/qwen4-max", 1_000, 1.0),
+        ("openrouter", "google/gemma-4-31b-it:free", 1_000, 0.0),
+        ("openrouter", "openrouter/auto", 1_000, None),
+        ("custom", "claude-opus-5-5", 1_000, None),
+    ],
+)
+def test_the_daily_catalog_prices_a_model_before_the_built_in_list(kind, model, largest, cost):
+    providers_db.create_provider("p1", kind, "P", "https://p.test/v1")
+    million = 1_000_000
+    _reply(NOW, _spent(million, 0, largestPromptTokens = largest), _claude(model, providerType = kind))
+    _use(NOW, million, 0, provider_id = "p1", provider_model = model, largest_prompt_tokens = largest)
+    for source in ("chats", "api"):
+        found = _report(source = source, catalog = CATALOG)["totals"]["cost"]
+        assert (found and found["total"]) == cost, source
+
+
+def test_requests_on_both_sides_of_a_price_step_are_priced_apart():
+    providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
+    for prompt in (50_000, 100_000, 150_000, 300_000):
+        _use(NOW, prompt, 0, provider_id = "p1", provider_model = "claude-haiku-5-5")
+    total = _report(source = "api", catalog = CATALOG)["totals"]["cost"]["total"]
+    assert total == pytest.approx(0.15 * 0.1 + 0.45 * 0.5)
+
+
+def test_catalog_cache_prices_and_fast_mode():
+    million = 1_000_000
+    usage = _spent(3 * million, 0, cachedTokens = million, cacheWriteTokens = 2 * million)
+    _reply(
+        NOW,
+        {**usage, "cacheWriteHourTokens": million, "speed": "fast"},
+        _claude("claude-opus-5-5"),
+    )
+    cost = _report(catalog = CATALOG)["totals"]["cost"]
+    assert (cost["cacheRead"], cost["cacheWrite"]) == (0.4, 2 * (5 + 8))
+    assert cost["cacheSavings"] == 7.6
+
+
+def test_your_own_price_wins_and_can_be_taken_back():
+    million = 1_000_000
+    usage = _spent(million, million, cachedTokens = 500_000, contextTokens = 300_000, speed = "fast")
+    _reply(NOW, usage, _claude("claude-opus-5-5"))
+    _reply(NOW, _spent(million, 0), _claude("house-model", "p2", providerType = "custom"))
+
+    def models() -> dict:
+        found = _report(catalog = CATALOG)["models"]
+        return {m["id"]: (m["cost"] and m["cost"]["total"], m["price"]) for m in found}
+
+    before = models()
+    assert before["p2::house-model"] == (None, None)
+    assert before["p1::claude-opus-5-5"][1]["source"] == "catalog"
+    save_model_price("p1::claude-opus-5-5", {"input": 1, "output": 2, "cache_read": 0.5})
+    save_model_price("p2::house-model", {"input": 0, "output": 0})
+    after = models()
+    assert after["p1::claude-opus-5-5"][0] == 2 * (0.5 + 0.25 + 2)
+    assert after["p1::claude-opus-5-5"][1]["source"] == "custom"
+    assert after["p2::house-model"][0] == 0
+    for model in after:
+        save_model_price(model, None)
+    assert models() == before
+
+
+def _saved(usage: dict) -> dict:
+    details = usage.get("prompt_tokens_details") or {}
+    saved = _spent(
+        usage["prompt_tokens"],
+        usage["completion_tokens"],
+        cachedTokens = details.get("cached_tokens", 0),
+        largestPromptTokens = usage.get("largest_prompt_tokens"),
+        costNanoUsd = usage.get("cost_nano_usd"),
+        calls = usage.get("calls"),
+    )
+    return {key: value for key, value in saved.items() if value is not None}
+
+
+def _record(
+    usage: dict,
+    model: str,
+    kind = "anthropic",
+) -> None:
+    from routes import inference
+
+    if not providers_db.get_provider("p1"):
+        providers_db.create_provider("p1", kind, "P", "https://p.test/v1")
+    receipts = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inference, "api_monitor", monitor)
+        entry = monitor.start(
+            endpoint = "/v1/chat/completions",
+            method = "POST",
+            model = model,
+            prompt = "",
+            subject = "me",
+            via_api_key = True,
+            provider_id = "p1",
+            provider_model = model,
+        )
+        inference._monitor_usage(entry, usage)
+        monitor.finish(entry)
+    at = int(NOW.timestamp() * 1000)
+    assert record_api_usage(replace(receipts[0], id = f"r{next(_count)}", created_at = at))
+
+
+def _both(
+    usage: dict,
+    model: str,
+    kind = "anthropic",
+    *,
+    times = 1,
+) -> list[dict]:
+    for _ in range(times):
+        _record(usage, model, kind)
+        _reply(NOW, _saved(usage), _claude(model, providerType = kind))
+    return [_report(source = s, catalog = CATALOG)["totals"] for s in ("api", "chats")]
+
+
+def test_each_call_of_a_tool_loop_is_priced_by_its_own_prompt():
+    prompts = (60_000, 70_000, 80_000, 90_000, 101_000)
+    usage = _looped(*(_turn(prompt) for prompt in prompts))
+    for totals in _both(usage, "claude-haiku-5-5", times = 2):
+        assert totals["cost"]["total"] == pytest.approx(2 * (0.3 * 0.1 + 0.101 * 0.5))
+        assert totals["pricedTokens"] == totals["totalTokens"] == 2 * sum(prompts)
+
+
+@pytest.mark.parametrize("own", [None, {"input": 9, "output": 9}])
+def test_what_the_provider_charged_beats_every_price(own):
+    if own:
+        save_model_price("p1::qwen/qwen4-max", own)
+    usage = _turn(1_000_000, 1_000_000, cost_nano_usd = 2_500_000_000)
+    for totals in _both(usage, "qwen/qwen4-max", "openrouter"):
+        cost = totals["cost"]
+        assert (cost["total"], cost["charged"], cost["unsplit"]) == (2.5, 2.5, 0)
+        assert cost["input"] + cost["output"] == pytest.approx(2.5)
+
+
+def test_a_charge_without_a_known_price_is_not_split():
+    for totals in _both(_turn(1_000, 10, cost_nano_usd = 70_000_000), "new/model", "openrouter"):
+        assert (totals["cost"]["total"], totals["cost"]["unsplit"]) == (0.07, 0.07)
+        assert totals["pricedTokens"] == 1_010
+
+
+def test_a_call_that_lost_its_charge_is_estimated_beside_the_others():
+    turns = (_turn(1_000_000, cost_nano_usd = 300_000_000), _turn(2_000_000))
+    for totals in _both(_looped(*turns), "qwen/qwen4-max", "openrouter"):
+        assert (totals["cost"]["total"], totals["cost"]["charged"]) == (2.3, 0.3)
+    providers_db.delete_provider("p1")
+    unlisted = _both(_looped(*turns), "new/model", "openrouter")
+    assert [t["totalTokens"] - t["pricedTokens"] for t in unlisted] == [2_000_000] * 2
+
+
+def test_a_deleted_chat_keeps_its_charge_and_its_calls():
+    looped = _looped(_turn(60_000), _turn(101_000, cost_nano_usd = 5_000_000))
+    chat = _reply(NOW, _saved(looped), _claude("claude-haiku-5-5"))
+    before = _report(catalog = CATALOG)
+    assert before["totals"]["cost"]["total"] == pytest.approx(0.06 * 0.1 + 0.005)
+    _delete_chat(chat)
+    assert _report(catalog = CATALOG) == before
+
+
+@pytest.mark.parametrize("calls", [[["a"]], [[5, 0, 0, 0, 0]]])
+def test_a_damaged_call_list_falls_back_to_the_whole_reply(calls):
+    _reply(NOW, _spent(1_000_000, 0, calls = calls), _claude("claude-opus-5-5"))
+    assert _report(catalog = CATALOG)["totals"]["cost"]["total"] == 4
+
+
+def test_a_custom_price_keeps_the_listed_steps_and_cache_rates():
+    usage = _spent(300_000, 9_000, cachedTokens = 50_000, cacheWriteTokens = 90_000, speed = "fast")
+    _reply(NOW, {**usage, "cacheWriteHourTokens": 40_000}, _claude("claude-haiku-5-5"))
+    before = _report(catalog = CATALOG)["models"][0]
+    price = before["price"]
+    fields = {"input": "input", "output": "output", "cache_read": "cachedInput"}
+    save_model_price(before["id"], {key: price[listed] / 2 for key, listed in fields.items()})
+    halved = _report(catalog = CATALOG)["models"][0]["cost"]["total"]
+    assert halved == pytest.approx(before["cost"]["total"] / 2, abs = 2e-6)
+
+
+@pytest.mark.parametrize(
+    ("when", "cost"),
+    [
+        (datetime(2026, 6, 15, 8, 30, tzinfo = ZoneInfo("UTC")), 2.0),
+        (datetime(2026, 6, 15, 10, 0, tzinfo = ZoneInfo("UTC")), 1.0),
+        (datetime(2026, 6, 14, 8, 30, tzinfo = ZoneInfo("UTC")), 1.0),
+    ],
+)
+def test_deepseek_costs_double_at_its_peak_hours(when, cost):
+    catalog = catalog_prices(
+        {"deepseek": {"models": {"deepseek-v4-pro": {"cost": {"input": 1, "output": 2}}}}}
+    )
+    providers_db.create_provider("p1", "deepseek", "DeepSeek", "https://api.deepseek.com")
+    _reply(when, _spent(1_000_000, 0), _claude("deepseek-v4-pro", providerType = "deepseek"))
+    _use(when, 1_000_000, 0, provider_id = "p1", provider_model = "deepseek-v4-pro")
+    for source in ("chats", "api"):
+        assert _report(source = source, catalog = catalog)["totals"]["cost"]["total"] == cost
+
+
+@pytest.mark.parametrize(
+    ("event", "counted"),
+    [
+        ({"tool_name": "deep_research", "result": "Deep Research has started on that."}, True),
+        ({"tool_name": "deep_research", "result": "Denied"}, False),
+    ],
+)
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_turn_handed_to_research_is_counted_by_the_server(event, counted, wrapped, monkeypatch):
+    from routes import inference
+
+    receipts: list = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    monkeypatch.setattr(inference, "api_monitor", monitor)
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "", subject = "me"
+    )
+    event = {"type": "tool_end", **event}
+    usage = _looped(_turn(5, 1, cost_nano_usd = 3), _turn(6, 1, cost_nano_usd = 4))
+    for chunk in ({"_toolEvent": event} if wrapped else event, {"choices": [], "usage": usage}):
+        inference._monitor_openai_sse_line(entry, "data: " + json.dumps(chunk))
+    inference._monitor_openai_sse_line(entry, "data: [DONE]")
+    assert [(r.prompt_tokens, r.origin, r.cost_nano_usd) for r in receipts] == (
+        [(11, APP, 7)] if counted else []
+    )
+
+
+def test_calls_that_were_all_charged_need_no_list():
+    looped = _looped(*[_turn(9, cost_nano_usd = 2)] * 3)
+    assert looped["cost_nano_usd"] == 6 and "calls" not in looped
+    looped = _looped(*[_turn(9, cost_nano_usd = 2)] * 2, _turn(9))
+    assert [len(call) for call in looped["calls"]] == [6, 5] and "cost_nano_usd" not in looped
+
+
+def test_a_servers_own_calls_field_does_not_break_a_tool_loop():
+    looped = _looped(_turn(5, calls = 1), _turn(6, calls = 2))
+    assert looped["prompt_tokens"] == 11 and len(looped["calls"]) == 2
+
+
+def test_claude_agent_usage_is_filed_under_the_model_that_answered(monkeypatch):
+    from routes import inference
+
+    providers_db.create_provider("p1", "claude_agent", "Claude Agent", "")
+    receipts: list = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    monkeypatch.setattr(inference, "api_monitor", monitor)
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions",
+        method = "POST",
+        model = "opus",
+        prompt = "",
+        subject = "me",
+        via_api_key = True,
+        provider_id = "p1",
+        provider_model = "opus",
+    )
+    for chunk in (
+        {"model": "claude-opus-5-5", "choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": _turn(1_000_000)},
+    ):
+        inference._monitor_openai_sse_line(entry, "data: " + json.dumps(chunk))
+    inference._monitor_openai_sse_line(entry, "data: [DONE]")
+    assert record_api_usage(replace(receipts[0], created_at = int(NOW.timestamp() * 1000)))
+    (model,) = _report(catalog = CATALOG)["models"]
+    assert (model["detail"], model["cost"]["total"]) == ("claude-opus-5-5", 4)
+
+
+def test_research_and_app_calls_keep_their_charge():
+    from core import research_runs as worker
+    from storage.api_usage_db import app_receipt
+
+    raw = {**_turn(10, 5), "total_tokens": 15, "cost_nano_usd": 7}
+    usage = worker._normalize_completion_usage(raw)
+    run = {"config": {"inferenceRequest": {"providerId": "p1", "externalModel": "m"}}}
+    assert worker._report_usage(run, usage)["costNanoUsd"] == 7
+    assert app_receipt("title", "m", raw, "p1").cost_nano_usd == 7
+
+
 def test_cache_share_ignores_requests_from_before_it_was_recorded():
     for _ in range(90):
         _use(NOW, 1000, 0)
@@ -615,6 +923,37 @@ def test_the_route_reports_for_the_signed_in_caller(monkeypatch):
     for path in ("/api/usage", "/api/usage/export"):
         refused = client.get(path)
         assert refused.status_code == 403 and "laptop" not in refused.text
+
+
+def test_the_route_saves_a_price_for_the_signed_in_caller(monkeypatch):
+    app = FastAPI()
+    app.include_router(usage_route.router, prefix = "/api/usage")
+    app.dependency_overrides[get_current_subject] = lambda: "me"
+    keyless = [False]
+    app.dependency_overrides[authenticated_without_credential] = lambda: keyless[0]
+    client = TestClient(app)
+    monkeypatch.setattr(report_module.time, "time", lambda: NOW.timestamp())
+    monkeypatch.setattr(
+        providers_route,
+        "_model_catalog_cache",
+        {"fetched_at": 1_000.5, "providers": {}, "prices": CATALOG},
+    )
+    _reply(NOW, _spent(1_000_000, 0), _claude("claude-opus-5-5"))
+
+    def total() -> float:
+        return client.get("/api/usage?range=7d").json()["totals"]["cost"]["total"]
+
+    assert client.get("/api/usage").json()["pricesUpdatedAt"] == 1_000_500
+    assert total() == 4
+    body = {"model": "p1::claude-opus-5-5", "price": {"input": 3, "output": 9}}
+    assert client.put("/api/usage/price", json = body).status_code == 204
+    assert total() == 3
+    bad = {"input": -1, "output": 1}
+    assert client.put("/api/usage/price", json = {**body, "price": bad}).status_code == 422
+    assert client.put("/api/usage/price", json = {**body, "price": None}).status_code == 204
+    assert total() == 4
+    keyless[0] = True
+    assert client.put("/api/usage/price", json = body).status_code == 403
 
 
 def test_usage_needs_a_sign_in():

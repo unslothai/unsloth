@@ -117,6 +117,7 @@ from core.research.prompts import (
 from loggers import get_logger
 from state import network_requests
 from state.tool_policy import get_tool_policy, tools_off_message
+from core.inference.reported_cost import reported_cost
 from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.api_usage_db import cache_writes, hour_cache_writes, note_app_usage
@@ -1183,6 +1184,8 @@ def _normalize_completion_usage(raw: Any) -> dict[str, Any] | None:
             usage["cache_creation"] = {"ephemeral_1h_input_tokens": hour}
     if usage and raw.get("speed") == "fast":
         usage["speed"] = "fast"
+    if usage and (charged := reported_cost(raw)) is not None:
+        usage["cost_nano_usd"] = charged
     return usage or None
 
 
@@ -2097,6 +2100,7 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
         "cacheWriteTokens": cache_writes(usage),
         "cacheWriteHourTokens": hour_cache_writes(usage),
         "speed": usage.get("speed"),
+        "costNanoUsd": reported_cost(usage),
         "providerId": provider_id,
         "providerName": (saved or {}).get("display_name"),
         "providerType": inference.get("providerType"),

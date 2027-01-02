@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "../../lib/typed-number.ts";
+
 export const USAGE_RANGES = ["24h", "7d", "30d", "90d"] as const;
 export type UsageRange = (typeof USAGE_RANGES)[number];
 
@@ -50,6 +52,8 @@ export interface UsageCost {
   cacheWrite: number;
   output: number;
   cacheSavings: number;
+  unsplit: number;
+  charged: number;
 }
 
 export interface UsageTokens {
@@ -76,8 +80,16 @@ export interface UsageProvider extends UsageRow {
   kind: string | null;
 }
 
+export interface UsagePrice {
+  input: number;
+  cachedInput: number;
+  output: number;
+  source: "custom" | "catalog" | "builtin";
+}
+
 export interface UsageModel extends UsageRow {
   provider: string;
+  price: UsagePrice | null;
 }
 
 export interface UsageBucket extends UsageTokens {
@@ -97,6 +109,17 @@ export interface UsageReport {
   keys: UsageRow[];
   endpoints: UsageRow[];
   recording: boolean;
+  pricesUpdatedAt: number | null;
+}
+
+const PRICES_STALE_MS = 24 * 60 * 60 * 1000;
+
+export function needsPrices(report: UsageReport, now: number): boolean {
+  const { providers, pricesUpdatedAt } = report;
+  return (
+    providers.some(({ kind }) => kind !== LOCAL_PROVIDER) &&
+    now - (pricesUpdatedAt ?? 0) > PRICES_STALE_MS
+  );
 }
 
 export function amount(tokens: UsageTokens, metric: UsageMetric): number {
@@ -175,7 +198,12 @@ export function chartLines(
 const ink = (percent: number) =>
   `color-mix(in oklab, var(--foreground) ${percent}%, var(--card))`;
 
-export type TokenKind = "input" | "cacheRead" | "cacheWrite" | "output";
+export type TokenKind =
+  | "input"
+  | "cacheRead"
+  | "cacheWrite"
+  | "output"
+  | "unsplit";
 
 export const TOKEN_KINDS: Record<TokenKind, { label: string; color: string }> =
   {
@@ -183,7 +211,21 @@ export const TOKEN_KINDS: Record<TokenKind, { label: string; color: string }> =
     cacheRead: { label: "Cached input", color: ink(28) },
     cacheWrite: { label: "Cache writes", color: ink(44) },
     output: { label: "Output", color: ink(95) },
+    unsplit: { label: "Not split by type", color: ink(74) },
   };
+
+export function chargedPart({
+  cost,
+  pricedTokens,
+  totalTokens,
+}: UsageTokens): "all" | "some" | "none" {
+  if (!cost || cost.charged <= 0) {
+    return "none";
+  }
+  return cost.total - cost.charged < 0.000_01 && pricedTokens >= totalTokens
+    ? "all"
+    : "some";
+}
 
 export function newInput(tokens: UsageTokens): number {
   return Math.max(
@@ -203,12 +245,14 @@ export function amountsByKind(
           cacheRead: tokens.cost?.cacheRead ?? 0,
           cacheWrite: tokens.cost?.cacheWrite ?? 0,
           output: tokens.cost?.output ?? 0,
+          unsplit: tokens.cost?.unsplit ?? 0,
         }
       : {
           input: newInput(tokens),
           cacheRead: tokens.cachedTokens ?? 0,
           cacheWrite: tokens.cacheWriteTokens,
           output: tokens.outputTokens,
+          unsplit: 0,
         };
   return (Object.keys(TOKEN_KINDS) as TokenKind[])
     .map((kind) => ({ kind, value: values[kind] }))
@@ -254,4 +298,30 @@ export function formatCost(value: number, locale: string): string {
       maximumFractionDigits: digits,
     }).format(of);
   return value > 0 && value < 0.01 ? `<${dollars(2, 0.01)}` : dollars(2, value);
+}
+
+const MAX_PRICE = 1e6;
+
+export function parsePrice(text: string): number | null {
+  const value = text.trim() ? Number(normalizeTypedNumber(text)) : Number.NaN;
+  return value >= 0 && value <= MAX_PRICE ? value : null;
+}
+
+export function priceText(value: number | undefined, locale: string): string {
+  return (
+    value?.toLocaleString(locale, {
+      maximumFractionDigits: 6,
+      numberingSystem: "latn",
+      useGrouping: false,
+    }) ?? ""
+  );
+}
+
+export function formatPrice(value: number, locale: string): string {
+  return new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  }).format(value);
 }

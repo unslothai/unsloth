@@ -205,6 +205,8 @@ type RecoveryUsage = {
   cache_creation?: { ephemeral_1h_input_tokens?: unknown };
   speed?: unknown;
   largest_prompt_tokens?: unknown;
+  cost_nano_usd?: unknown;
+  calls?: unknown;
 };
 
 export function usageRateDetails(
@@ -214,6 +216,8 @@ export function usageRateDetails(
   priorToolCache?: number;
   cacheWriteHourTokens?: number;
   largestPromptTokens?: number;
+  costNanoUsd?: number;
+  calls?: unknown[];
   speed?: "fast";
 } {
   const prior = usage?.prior_tool_prompts;
@@ -224,8 +228,20 @@ export function usageRateDetails(
     ...(typeof prior?.cached === "number" ? { priorToolCache: prior.cached } : {}),
     ...(typeof hour === "number" && hour > 0 ? { cacheWriteHourTokens: hour } : {}),
     ...(typeof largest === "number" ? { largestPromptTokens: largest } : {}),
+    ...(typeof usage?.cost_nano_usd === "number" ? { costNanoUsd: usage.cost_nano_usd } : {}),
+    ...(Array.isArray(usage?.calls) ? { calls: usage.calls } : {}),
     ...(usage?.speed === "fast" ? { speed: "fast" } : {}),
   };
+}
+
+export function usageCachedTokens(
+  usage: RecoveryUsage | undefined,
+  lastStep: unknown,
+  cloud: boolean,
+): number {
+  const counted = usage?.prompt_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens;
+  const [first, second] = cloud ? [counted, lastStep] : [lastStep, counted];
+  return typeof first === "number" ? first : typeof second === "number" ? second : 0;
 }
 
 export function usageCacheWriteTokens(usage: RecoveryUsage | undefined): number {
@@ -305,14 +321,7 @@ export function recoveredGenerationFinalMetadata(options: {
       ...(typeof usage.context_tokens === "number"
         ? { contextTokens: usage.context_tokens }
         : {}),
-      cachedTokens:
-        (typeof timings?.cache_n === "number" ? timings.cache_n : undefined) ??
-        (typeof usage.prompt_tokens_details?.cached_tokens === "number"
-          ? usage.prompt_tokens_details.cached_tokens
-          : undefined) ??
-        (typeof usage.cache_read_input_tokens === "number"
-          ? usage.cache_read_input_tokens
-          : 0),
+      cachedTokens: usageCachedTokens(usage, timings?.cache_n, isExternalModelId(modelId)),
       cacheWriteTokens: usageCacheWriteTokens(usage),
       ...usageRateDetails(usage),
       modelId,

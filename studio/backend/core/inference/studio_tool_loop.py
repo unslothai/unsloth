@@ -100,6 +100,7 @@ from core.inference.tools import (
     never_needs_approval,
 )
 from loggers import get_logger
+from storage.api_usage_db import usage_calls
 from state.tool_approvals import (
     abort_tool_decision,
     begin_tool_decision,
@@ -1269,8 +1270,17 @@ def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
     ]
     if all(prompts):
         totals["largest_prompt_tokens"] = max(prompts)
+    calls = [*usage_calls(totals), *usage_calls(usage)]
+    if len(calls) > 1 and not all(len(call) > 5 for call in calls):
+        totals["calls"] = calls
+        totals.pop("cost_nano_usd", None)
+        usage = {field: value for field, value in usage.items() if field != "cost_nano_usd"}
     for field, value in usage.items():
-        if isinstance(value, bool) or field in ("context_tokens", "largest_prompt_tokens"):
+        if isinstance(value, bool) or field in (
+            "context_tokens",
+            "largest_prompt_tokens",
+            "calls",
+        ):
             continue
         if isinstance(value, int):
             totals[field] = totals.get(field, 0) + value
@@ -1291,7 +1301,7 @@ def _update_usage_snapshot(snapshot: dict[str, Any], usage: dict[str, Any]) -> N
             continue
         if isinstance(value, int):
             snapshot[field] = value
-        elif field == "speed":
+        elif field == "speed" or (field == "calls" and isinstance(value, list)):
             snapshot[field] = value
         elif field in _USAGE_DETAIL_FIELDS and isinstance(value, dict):
             bucket = snapshot.setdefault(field, {})

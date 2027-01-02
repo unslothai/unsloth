@@ -8,6 +8,7 @@ import type {
   ProviderAuthStatus,
   ProviderConfig,
 } from "./api/providers-api";
+import { isCloudConnection } from "../token-limit/cloud-connection.ts";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
 import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
 import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "./provider-types.ts";
@@ -603,6 +604,25 @@ export function isCloudPresetProviderType(providerType: string | null | undefine
 
 export function customProviderDefaultBaseUrl(providerType: string | null | undefined): string {
   return (providerType && CLOUD_PRESET_DEFAULT_BASE_URLS[providerType]) || "";
+}
+
+const NOT_BILLED_PER_TOKEN = new Set([
+  "openai_codex",
+  "claude_agent",
+  "github_copilot",
+  "opencode_go",
+  "llama_cpp",
+  "vllm",
+  "sglang",
+  "ollama",
+  "lemonade",
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
+]);
+
+export function billsPerToken(
+  provider: Pick<ExternalProviderConfig, "providerType" | "baseUrl">,
+): boolean {
+  return !NOT_BILLED_PER_TOKEN.has(provider.providerType) && isCloudConnection(provider);
 }
 
 const CLOUD_PRESET_API_KEY_URLS: Record<string, string> = {

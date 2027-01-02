@@ -175,6 +175,7 @@ class ClaudeAgentTransport:
         thread_id: Optional[str] = None,
     ) -> None:
         self._model = model
+        self._served = model
         self._max_tokens = max_tokens
         self._effort = reasoning_effort
         self._enable_thinking = enable_thinking
@@ -240,7 +241,7 @@ class ClaudeAgentTransport:
                 "id": self._completion_id,
                 "object": "chat.completion.chunk",
                 "created": self._created,
-                "model": self._model,
+                "model": self._served,
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
             }
         )
@@ -619,7 +620,9 @@ class ClaudeAgentTransport:
                                 usage_cap.CLOUD,
                                 _build_usage_chunk(self._completion_id, "anthropic", usage),
                             )
-                        usage = dict((event.get("message") or {}).get("usage") or {})
+                        started = event.get("message") or {}
+                        usage = dict(started.get("usage") or {})
+                        self._served = started.get("model") or self._model
                         calls = []
                         finish_reason = None
                     elif kind == "message_delta":

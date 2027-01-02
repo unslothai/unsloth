@@ -211,6 +211,9 @@ class ApiMonitorEntry:
     cache_write_hour_tokens: Optional[int] = None
     largest_prompt_tokens: Optional[int] = None
     fast: bool = False
+    cost_nano_usd: Optional[int] = None
+    calls: Optional[list[list[int]]] = None
+    served_model: Optional[str] = None
     # True for sk-unsloth callers only: the panel auto-opens on these.
     via_api_key: bool = False
     started_monotonic: float = 0.0
@@ -889,6 +892,18 @@ class ApiMonitor:
             _advance_updated_at(entry)
             return [(state.name, state.arguments) for state in selected], separate
 
+    def note_served_model(self, entry_id: Optional[str], model: Any) -> None:
+        with self._lock:
+            entry = self._find_locked(entry_id) if entry_id else None
+            if entry is not None and isinstance(model, str) and model:
+                entry.served_model = model
+
+    def count_unsaved_reply(self, entry_id: Optional[str]) -> None:
+        with self._lock:
+            entry = self._find_locked(entry_id) if entry_id else None
+            if entry is not None:
+                entry.in_app = True
+
     def mark_first_token(
         self,
         entry_id: Optional[str],
@@ -1005,6 +1020,8 @@ class ApiMonitor:
         included_hour_cache_writes: Optional[int] = None,
         largest_prompt_tokens: Optional[int] = None,
         fast: bool = False,
+        cost_nano_usd: Optional[int] = None,
+        calls: Optional[list[list[int]]] = None,
         uncached_prompt_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
         cache_creation_prompt_tokens: Optional[int] = None,
@@ -1049,6 +1066,8 @@ class ApiMonitor:
                     entry.cache_creation_prompt_tokens = included_cache_writes
                     entry.cache_write_hour_tokens = _token_count_or_none(included_hour_cache_writes)
             entry.fast = entry.fast or fast
+            if prompt_tokens is not None or completion_tokens is not None:
+                entry.cost_nano_usd, entry.calls = cost_nano_usd, calls
             if largest_prompt_tokens is not None:
                 entry.largest_prompt_tokens = _token_count_or_none(largest_prompt_tokens)
             if completion_tokens is not None:
@@ -1218,6 +1237,9 @@ class ApiMonitor:
                 largest_prompt_tokens = entry.largest_prompt_tokens,
                 fast = entry.fast,
                 provider_model = entry.provider_model,
+                cost_nano_usd = entry.cost_nano_usd,
+                calls = entry.calls,
+                served_model = entry.served_model,
             ),
         )
 

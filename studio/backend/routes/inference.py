@@ -4300,6 +4300,7 @@ from core.inference.api_monitor import (
     saved_when_done,
     unsaved_reply,
 )
+from core.inference.reported_cost import reported_cost
 from storage.api_usage_db import (
     cache_writes,
     count_app_lines,
@@ -9126,6 +9127,8 @@ def _monitor_usage(
             included_hour_cache_writes = hour_cache_writes(usage),
             largest_prompt_tokens = usage.get("largest_prompt_tokens"),
             fast = usage.get("speed") == "fast",
+            cost_nano_usd = reported_cost(usage),
+            calls = usage.get("calls"),
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
@@ -9585,6 +9588,16 @@ def _flush_monitor_stream_tool_calls(
     api_monitor.append_reply(monitor_id, prefix + "\n".join(parts), stamp_first_token = False)
 
 
+def _monitor_research_handoff(monitor_id: Optional[str], event: Any) -> None:
+    if (
+        isinstance(event, dict)
+        and event.get("type") == "tool_end"
+        and event.get("tool_name") == "deep_research"
+        and str(event.get("result")).startswith("Deep Research has started")
+    ):
+        api_monitor.count_unsaved_reply(monitor_id)
+
+
 def _monitor_openai_chunk(
     monitor_id: Optional[str],
     data: dict,
@@ -9593,6 +9606,9 @@ def _monitor_openai_chunk(
 ):
     if not monitor_id:
         return
+    _monitor_research_handoff(monitor_id, data.get("_toolEvent", data))
+    if data.get("usage"):
+        api_monitor.note_served_model(monitor_id, data.get("model"))
     # Ignore malformed shapes: a raise here would abort the user's streamed response.
     choices = data.get("choices")
     if isinstance(choices, list):
@@ -9600,6 +9616,7 @@ def _monitor_openai_chunk(
         for choice in choices:
             if isinstance(choice, dict) and choice.get("finish_reason"):
                 api_monitor.note_stop_reason(monitor_id, str(choice["finish_reason"]))
+                api_monitor.note_served_model(monitor_id, data.get("model"))
     timings = data.get("timings")
     prompt_progress = data.get("prompt_progress")
     if isinstance(prompt_progress, dict):
@@ -42203,6 +42220,7 @@ async def produce_openai_chat_completions(
 
                         if event["type"] in ("tool_start", "tool_end"):
                             _gguf_prefill_signal.tool_event(event)
+                            _monitor_research_handoff(monitor_id, event)
                             if event["type"] == "tool_start":
                                 # Gated on _ui_events: the stamp is set once, and a caller blind to the card would report the tool run as TTFT.
                                 if _ui_events:
@@ -44328,6 +44346,7 @@ async def produce_openai_chat_completions(
                             yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                         continue
                     if event["type"] in ("tool_start", "tool_end"):
+                        _monitor_research_handoff(monitor_id, event)
                         if event["type"] == "tool_end":
                             _sf_tool_progress.round_ended()
                         if event["type"] == "tool_start":

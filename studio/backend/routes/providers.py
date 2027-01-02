@@ -60,6 +60,7 @@ from core.inference.providers import (
     provider_probes_with_chat,
     validate_provider_base_url,
 )
+from core.inference.model_prices import catalog_prices
 from core.inference.pricing import pricing_snapshot
 from core.inference.custom_engines import CustomEngineReader, with_unstated
 from core.inference.external_provider import (
@@ -1550,6 +1551,14 @@ def cached_catalog_models() -> dict[str, list[str]]:
     return (_model_catalog_cache or {}).get("models") or {}
 
 
+def cached_catalog_prices() -> tuple[dict[str, dict[str, dict]], float | None]:
+    global _model_catalog_cache
+    if _model_catalog_cache is None:
+        _model_catalog_cache = _read_model_catalog_file()
+    prices = (_model_catalog_cache or {}).get("prices")
+    return (prices, _model_catalog_cache["fetched_at"]) if isinstance(prices, dict) else ({}, None)
+
+
 def cached_catalog_model_context(namespace: str, model: str) -> int | None:
     global _model_catalog_cache
     if _model_catalog_cache is None:
@@ -1663,6 +1672,7 @@ async def _fetch_models_dev_catalog() -> dict:
         "fetched_at": time.time(),
         "providers": trim_models_dev_catalog(raw),
         "models": models_dev_chat_models(raw),
+        "prices": catalog_prices(raw),
     }
 
 
@@ -1673,6 +1683,7 @@ async def get_model_catalog(_current_subject: str = Depends(get_current_subject)
     if (
         cached is not None
         and "models" in cached
+        and "prices" in cached
         and time.time() - cached["fetched_at"] < _MODEL_CATALOG_TTL_SECONDS
     ):
         _model_catalog_cache = cached
@@ -1687,6 +1698,8 @@ async def get_model_catalog(_current_subject: str = Depends(get_current_subject)
         raise HTTPException(
             status_code = 503, detail = "The model catalog is unavailable offline."
         ) from None
+    for kind, known in ((cached or {}).get("prices") or {}).items():
+        fresh["prices"][kind] = {**known, **fresh["prices"].get(kind, {})}
     _model_catalog_cache = fresh
     _write_model_catalog_file(fresh)
     return fresh

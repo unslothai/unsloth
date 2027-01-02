@@ -15,7 +15,7 @@ export const Route = createRoute({
   validateSearch: validateUsageSearch,
   beforeLoad: async ({ search }) => {
     await requireAuth();
-    openUsage(search);
+    openUsage(validateUsageSearch(search));
     throw redirect({ to: getPostAuthRoute() });
   },
   component: () => null,

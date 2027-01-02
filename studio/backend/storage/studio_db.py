@@ -594,7 +594,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             fast INTEGER,
             provider_model TEXT,
             provider_name TEXT,
-            provider_type TEXT
+            provider_type TEXT,
+            cost_nano_usd INTEGER,
+            calls TEXT
         ) WITHOUT ROWID
         """
     )
@@ -611,6 +613,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         ("provider_model", "TEXT"),
         ("provider_name", "TEXT"),
         ("provider_type", "TEXT"),
+        ("cost_nano_usd", "INTEGER"),
+        ("calls", "TEXT"),
     ):
         if column not in usage_cols:
             conn.execute(f"ALTER TABLE api_usage_events ADD COLUMN {column} {kind}")

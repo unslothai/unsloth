@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Callable, Optional
 
+from core.inference.reported_cost import reported_cost
 from storage.studio_db import get_connection, is_sqlite_busy_error
 from utils.account_context import AccountContext, current_account, run_as
 from utils.paths import studio_db_path
@@ -64,6 +65,9 @@ class ApiUsageReceipt:
     largest_prompt_tokens: Optional[int] = None
     fast: bool = False
     provider_model: Optional[str] = None
+    cost_nano_usd: Optional[int] = None
+    calls: Optional[list[list[int]]] = None
+    served_model: Optional[str] = None
 
 
 def _valid_token_count(value: object) -> bool:
@@ -131,6 +135,8 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
 
         # Kept with the receipt, so deleting the connection does not lose its name or price.
         provider = providers_db.get_provider(receipt.provider_id) or {}
+        if provider.get("provider_type") == "claude_agent" and receipt.served_model:
+            receipt = replace(receipt, provider_model = receipt.served_model)
 
     conn = get_connection(busy_timeout_seconds = _WRITE_BUSY_TIMEOUT_SECONDS)
     try:
@@ -141,8 +147,8 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                  prompt_tokens, completion_tokens, total_tokens, created_at,
                  cached_tokens, api_key_id, origin, provider_id, cache_write_tokens,
                  cache_write_hour_tokens, largest_prompt_tokens, fast,
-                 provider_model, provider_name, provider_type)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 provider_model, provider_name, provider_type, cost_nano_usd, calls)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_id,
@@ -165,6 +171,8 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 _canonical_text(receipt.provider_model, MAX_MODEL_CHARS),
                 provider.get("display_name"),
                 provider.get("provider_type"),
+                receipt.cost_nano_usd,
+                json.dumps(receipt.calls) if receipt.calls else None,
             ),
         )
         conn.commit()
@@ -200,6 +208,28 @@ def hour_cache_writes(usage: dict[str, Any]) -> Any:
     return by_age.get("ephemeral_1h_input_tokens") if isinstance(by_age, dict) else None
 
 
+def usage_calls(usage: dict[str, Any]) -> list[list[int]]:
+    # [prompt, cached, cache written, of it for an hour, output, charge if reported]
+    if isinstance(calls := usage.get("calls"), list):
+        return calls
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = usage.get("cache_read_input_tokens")
+    counts = (
+        usage.get("prompt_tokens"),
+        cached,
+        cache_writes(usage),
+        hour_cache_writes(usage),
+        usage.get("completion_tokens"),
+    )
+    call = [value if _valid_token_count(value) else 0 for value in counts]
+    if not any(call):
+        return []
+    charged = reported_cost(usage)
+    return [call if charged is None else [*call, charged]]
+
+
 def _account_username() -> str:
     from auth import storage as auth_storage
 
@@ -213,6 +243,7 @@ def app_receipt(
     model: str,
     usage: Any,
     provider_id: Optional[str] = None,
+    served_model: Optional[str] = None,
 ) -> Optional[ApiUsageReceipt]:
     if not isinstance(usage, dict):
         return None
@@ -239,6 +270,9 @@ def app_receipt(
         cache_write_hour_tokens = hour_cache_writes(usage),
         fast = usage.get("speed") == "fast",
         provider_model = model if provider_id else None,
+        cost_nano_usd = reported_cost(usage),
+        calls = usage.get("calls"),
+        served_model = served_model,
     )
 
 
@@ -247,10 +281,11 @@ def note_app_usage(
     model: str,
     usage: Any,
     provider_id: Optional[str] = None,
+    served_model: Optional[str] = None,
 ) -> None:
     if request_is_counted.get():
         return
-    if (receipt := app_receipt(endpoint, model, usage, provider_id)) is not None:
+    if (receipt := app_receipt(endpoint, model, usage, provider_id, served_model)) is not None:
         enqueue_api_usage(receipt)
 
 
@@ -260,18 +295,19 @@ async def count_app_lines(
     model: str,
     provider_id: Optional[str] = None,
 ) -> AsyncIterator[str]:
-    usage = None
+    usage = served = None
     try:
         async with aclosing(lines):
             async for line in lines:
-                if '"usage"' in line:
+                if '"usage"' in line or (served is None and '"model"' in line):
                     try:
-                        usage = json.loads(line.removeprefix("data:")).get("usage") or usage
+                        chunk = json.loads(line.removeprefix("data:"))
+                        usage, served = chunk.get("usage") or usage, chunk.get("model") or served
                     except (ValueError, AttributeError):
                         pass
                 yield line
     finally:
-        note_app_usage(endpoint, model, usage, provider_id)
+        note_app_usage(endpoint, model, usage, provider_id, served)
 
 
 def record_api_usage(receipt: ApiUsageReceipt) -> bool:

@@ -597,9 +597,10 @@ def test_providers_that_list_their_own_models_take_none_from_the_catalog(
         assert _registry_models(name) == [], name
 
 
-def test_a_catalog_cached_before_model_lists_existed_is_refetched(listed_catalog, tmp_path):
+@pytest.mark.parametrize("had", [{}, {"models": {}}])
+def test_a_catalog_cached_before_a_field_existed_is_refetched(listed_catalog, tmp_path, had):
     (tmp_path / "model_catalog.json").write_text(
-        json.dumps({"fetched_at": time.time(), "providers": {}})
+        json.dumps({"fetched_at": time.time(), "providers": {}, **had})
     )
     assert _registry_models("openai")
     assert _FakeCatalogClient.calls == 0
@@ -619,6 +620,26 @@ def test_the_last_listed_models_survive_a_models_dev_outage(listed_catalog, tmp_
     _FakeCatalogClient.fail = True
     listed_catalog()
     assert _registry_models("openai") == ["gpt-9", "gpt-8"]
+
+
+def test_a_model_that_left_the_catalog_keeps_its_last_price(catalog_route, monkeypatch, tmp_path):
+    def listed(**models):
+        costs = {name: {"cost": {"input": usd, "output": usd}} for name, usd in models.items()}
+        monkeypatch.setitem(_RAW_MODELS_DEV, "openai", {"models": costs})
+
+    listed(old = 1, kept = 2)
+    first = catalog_route()
+    providers_route._model_catalog_cache = None
+    stale = dict(first, fetched_at = first["fetched_at"] - 2 * 24 * 3600)
+    (tmp_path / "model_catalog.json").write_text(json.dumps(stale))
+    listed(kept = 3, new = 4)
+    catalog_route()
+    prices, _ = providers_route.cached_catalog_prices()
+    assert {name: price["input"] for name, price in prices["openai"].items()} == {
+        "old": 1,
+        "kept": 3,
+        "new": 4,
+    }
 
 
 def _serve_live_list(monkeypatch, live):
