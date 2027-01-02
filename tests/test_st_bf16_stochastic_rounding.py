@@ -73,7 +73,6 @@ def load(request, tmp_path, monkeypatch):
 
 
 def _rounded(model, path):
-    """(ids of the weights stepped with stochastic rounding, trained parameters)"""
     from datasets import Dataset
     from sentence_transformers import (
         SentenceTransformerTrainer,
@@ -108,7 +107,7 @@ def _rounded(model, path):
 
 def test_full_finetuning_rounds_every_bf16_weight(load, tmp_path):
     rounded, trained = _rounded(load(), tmp_path)
-    bf16 = {id(p) for p in trained if p.dtype == torch.bfloat16}  # a decoder's norms stay float32
+    bf16 = {id(p) for p in trained if p.dtype == torch.bfloat16}
     assert bf16 and rounded == bf16
 
 

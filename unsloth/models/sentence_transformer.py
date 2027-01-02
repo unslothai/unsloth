@@ -3912,7 +3912,7 @@ def _patch_sentence_transformer_trainer():
             patch_trainer_bf16_stochastic_rounding,
         )
 
-        # The encoder path loads without FastModel, which installs this for every other model.
+        # The encoder path skips FastModel, which installs this patch for other models.
         if _unsloth_model(getattr(self, "model", None)):
             patch_trainer_bf16_stochastic_rounding(transformers.Trainer)
 

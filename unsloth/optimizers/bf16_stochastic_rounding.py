@@ -2175,7 +2175,6 @@ def _unsloth_model(model):
 
 
 def _sentence_encoder_rounds(encoder):
-    """LoRA that trains only adapters is not rounded; any other trained bfloat16 weight is."""
     full_finetuning = getattr(encoder, "_unsloth_full_finetuning", None)
     if full_finetuning is None:
         return False
