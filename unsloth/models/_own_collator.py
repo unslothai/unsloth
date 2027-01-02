@@ -152,7 +152,7 @@ def loss_is_masked_later(
     train_dataset,
     eval_dataset = None,
 ):
-    """TRL masks prompts when it prepares the rows, so defer to it: transformers' LM collator would train them."""
+    """Defer to TRL when prompts are masked: transformers' LM collator would train them."""
     from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
 
     from ._utils import _unsloth_dataset_column_names
