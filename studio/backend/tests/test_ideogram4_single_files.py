@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from __future__ import annotations
+
 import json
 import sys
 import time
@@ -842,6 +844,7 @@ def test_ideogram4_pair_deletion_safety_and_manifest_cleanup(tmp_path, monkeypat
     import os
 
     import huggingface_hub
+    from _sparse_file import extend_sparse
     from fastapi import HTTPException
 
     from hub.services.models import cache_inventory, companion_cleanup, deletion, downloads
@@ -856,13 +859,29 @@ def test_ideogram4_pair_deletion_safety_and_manifest_cleanup(tmp_path, monkeypat
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.delenv("UNSLOTH_IDEOGRAM4_DELETE_PAIR", raising = False)
 
+    def _can_symlink() -> bool:
+        probe_target = tmp_path / ".symlink_target"
+        probe_link = tmp_path / ".symlink_probe"
+        probe_target.write_bytes(b"")
+        try:
+            os.symlink(probe_target, probe_link)
+            return True
+        except OSError:
+            return False
+        finally:
+            probe_link.unlink(missing_ok = True)
+            probe_target.unlink(missing_ok = True)
+
+    symlinks_ok = _can_symlink()
+
     def _write_sparse_gguf(target: Path, pad: int = 0) -> int:
         target.parent.mkdir(parents = True, exist_ok = True)
         tmp_gguf = target.with_name(f".{target.name}.tmp.gguf")
         shared._header_file(tmp_gguf, "4")
         size = tmp_gguf.stat().st_size + pad
         if pad:
-            os.truncate(tmp_gguf, size)
+            with tmp_gguf.open("r+b") as fh:
+                extend_sparse(fh, size)
         os.replace(tmp_gguf, target)
         return size
 
@@ -886,36 +905,40 @@ def test_ideogram4_pair_deletion_safety_and_manifest_cleanup(tmp_path, monkeypat
         created = {}
         for rel, pad in ((main_rel, 0), (second_rel, 64)):
             sha = hashlib.sha256(f"{hub_root}:{repo_id}:{rel}".encode()).hexdigest()
-            blob_link = blobs_dir / sha
-            if rel == second_rel and shared_second_with is not None:
-                shared_store = hub_root / "blobs" / sha[:2] / sha
-                size = _write_sparse_gguf(shared_store, pad = pad)
-                other_repo = hub_root / ("models--" + shared_second_with.replace("/", "--"))
-                other_blob = other_repo / "blobs" / sha
-                other_snap = other_repo / "snapshots" / commit / Path(second_rel).name
-                other_blob.parent.mkdir(parents = True, exist_ok = True)
-                other_snap.parent.mkdir(parents = True, exist_ok = True)
-                os.symlink(os.path.relpath(shared_store, blob_link.parent), blob_link)
-                os.symlink(os.path.relpath(shared_store, other_blob.parent), other_blob)
-                os.symlink(os.path.relpath(other_blob, other_snap.parent), other_snap)
-                refs_file = shared_store.with_name(f"{sha}.refs")
-                refs_file.write_text(
-                    "\n".join(
-                        [
-                            blob_link.relative_to(hub_root).as_posix(),
-                            other_blob.relative_to(hub_root).as_posix(),
-                        ]
-                    )
-                    + "\n",
-                    encoding = "utf-8",
-                )
-                created["shared_store"] = shared_store
-                created["other_snap"] = other_snap
-            else:
-                size = _write_sparse_gguf(blob_link, pad = pad)
             snap_file = snapshot / rel
             snap_file.parent.mkdir(parents = True, exist_ok = True)
-            os.symlink(os.path.relpath(blob_link, snap_file.parent), snap_file)
+            blob_link = blobs_dir / sha
+            if symlinks_ok:
+                if rel == second_rel and shared_second_with is not None:
+                    shared_store = hub_root / "blobs" / sha[:2] / sha
+                    size = _write_sparse_gguf(shared_store, pad = pad)
+                    other_repo = hub_root / ("models--" + shared_second_with.replace("/", "--"))
+                    other_blob = other_repo / "blobs" / sha
+                    other_snap = other_repo / "snapshots" / commit / Path(second_rel).name
+                    other_blob.parent.mkdir(parents = True, exist_ok = True)
+                    other_snap.parent.mkdir(parents = True, exist_ok = True)
+                    os.symlink(os.path.relpath(shared_store, blob_link.parent), blob_link)
+                    os.symlink(os.path.relpath(shared_store, other_blob.parent), other_blob)
+                    os.symlink(os.path.relpath(other_blob, other_snap.parent), other_snap)
+                    refs_file = shared_store.with_name(f"{sha}.refs")
+                    refs_file.write_text(
+                        "\n".join(
+                            [
+                                blob_link.relative_to(hub_root).as_posix(),
+                                other_blob.relative_to(hub_root).as_posix(),
+                            ]
+                        )
+                        + "\n",
+                        encoding = "utf-8",
+                    )
+                    created["shared_store"] = shared_store
+                    created["other_snap"] = other_snap
+                else:
+                    size = _write_sparse_gguf(blob_link, pad = pad)
+                os.symlink(os.path.relpath(blob_link, snap_file.parent), snap_file)
+            else:
+                size = _write_sparse_gguf(snap_file, pad = pad)
+                blob_link = snap_file
             expected.append(download_manifest.ExpectedFile(rel, size, sha256 = sha))
             created[rel] = (snap_file, blob_link, size, sha)
         assert download_manifest.write_manifest(
@@ -958,23 +981,24 @@ def test_ideogram4_pair_deletion_safety_and_manifest_cleanup(tmp_path, monkeypat
     cache_inventory.invalidate_hf_cache_scans()
     assert cache_inventory._scan_cached_gguf() == []
 
-    hub2 = tmp_path / "hub2"
-    _rd2, _sn2, files2 = _seed_symlink_pair(hub2, shared_second_with = "other/ideogram-4-gguf")
-    repo2 = _scan_one(hub2)
-    assert (
-        companion_cleanup._variant_bytes(repo2, "Q4_0", freed = True)
-        == files2["ideogram4-Q4_0.gguf"][2]
-    )
-    deletion._delete_gguf_variant_from_repos(
-        "someone/ideogram-4-gguf", "Q4_0", [repo2], None, root = hub2
-    )
-    assert not files2["ideogram4-Q4_0.gguf"][0].exists()
-    assert not files2["ideogram4_uncond-Q4_0.gguf"][0].exists()
-    assert files2["shared_store"].exists()
-    assert (
-        files2["other_snap"].exists()
-        and files2["other_snap"].stat().st_size == files2["ideogram4_uncond-Q4_0.gguf"][2]
-    )
+    if symlinks_ok:
+        hub2 = tmp_path / "hub2"
+        _rd2, _sn2, files2 = _seed_symlink_pair(hub2, shared_second_with = "other/ideogram-4-gguf")
+        repo2 = _scan_one(hub2)
+        assert (
+            companion_cleanup._variant_bytes(repo2, "Q4_0", freed = True)
+            == files2["ideogram4-Q4_0.gguf"][2]
+        )
+        deletion._delete_gguf_variant_from_repos(
+            "someone/ideogram-4-gguf", "Q4_0", [repo2], None, root = hub2
+        )
+        assert not files2["ideogram4-Q4_0.gguf"][0].exists()
+        assert not files2["ideogram4_uncond-Q4_0.gguf"][0].exists()
+        assert files2["shared_store"].exists()
+        assert (
+            files2["other_snap"].exists()
+            and files2["other_snap"].stat().st_size == files2["ideogram4_uncond-Q4_0.gguf"][2]
+        )
 
     hub3 = tmp_path / "hub3"
     snap3 = hub3 / "models--someone--ideogram-4-gguf" / "snapshots" / ("a" * 40)
@@ -1055,34 +1079,35 @@ def test_ideogram4_pair_deletion_safety_and_manifest_cleanup(tmp_path, monkeypat
         repo_b = _scan_one(hub_b)
         assert deletion._staged_ideogram_pair(repo_b, "Q4_0") == frozenset(), blocker
 
-    hub_ext = tmp_path / "hub_ext"
-    _rd_ext, _sn_ext, files_ext = _seed_symlink_pair(hub_ext)
-    outside = tmp_path / "outside.gguf"
-    _write_sparse_gguf(outside, pad = 64)
-    sec_snap = files_ext["ideogram4_uncond-Q4_0.gguf"][0]
-    sec_snap.unlink()
-    os.symlink(outside, sec_snap)
-    assert deletion._staged_ideogram_pair(_scan_one(hub_ext), "Q4_0") == frozenset()
-    assert outside.exists()
+    if symlinks_ok:
+        hub_ext = tmp_path / "hub_ext"
+        _rd_ext, _sn_ext, files_ext = _seed_symlink_pair(hub_ext)
+        outside = tmp_path / "outside.gguf"
+        _write_sparse_gguf(outside, pad = 64)
+        sec_snap = files_ext["ideogram4_uncond-Q4_0.gguf"][0]
+        sec_snap.unlink()
+        os.symlink(outside, sec_snap)
+        assert deletion._staged_ideogram_pair(_scan_one(hub_ext), "Q4_0") == frozenset()
+        assert outside.exists()
 
-    hub_ext_blob = tmp_path / "hub_ext_blob"
-    _rd_eb, _sn_eb, files_eb = _seed_symlink_pair(hub_ext_blob)
-    _eb_snap, eb_blob, _eb_sz, eb_sha = files_eb["ideogram4_uncond-Q4_0.gguf"]
-    outside_named = tmp_path / "outside_dir" / eb_sha
-    _write_sparse_gguf(outside_named, pad = 64)
-    eb_blob.unlink()
-    os.symlink(outside_named, eb_blob)
-    assert deletion._staged_ideogram_pair(_scan_one(hub_ext_blob), "Q4_0") == frozenset()
-    assert outside_named.exists()
+        hub_ext_blob = tmp_path / "hub_ext_blob"
+        _rd_eb, _sn_eb, files_eb = _seed_symlink_pair(hub_ext_blob)
+        _eb_snap, eb_blob, _eb_sz, eb_sha = files_eb["ideogram4_uncond-Q4_0.gguf"]
+        outside_named = tmp_path / "outside_dir" / eb_sha
+        _write_sparse_gguf(outside_named, pad = 64)
+        eb_blob.unlink()
+        os.symlink(outside_named, eb_blob)
+        assert deletion._staged_ideogram_pair(_scan_one(hub_ext_blob), "Q4_0") == frozenset()
+        assert outside_named.exists()
 
-    hub_swap = tmp_path / "hub_swap"
-    rd_swap, _sn_swap, files_swap = _seed_symlink_pair(hub_swap)
-    sec_snap_s = files_swap["ideogram4_uncond-Q4_0.gguf"][0]
-    other_blob_s = rd_swap / "blobs" / ("9" * 64)
-    _write_sparse_gguf(other_blob_s, pad = 64)
-    sec_snap_s.unlink()
-    os.symlink(os.path.relpath(other_blob_s, sec_snap_s.parent), sec_snap_s)
-    assert deletion._staged_ideogram_pair(_scan_one(hub_swap), "Q4_0") == frozenset()
+        hub_swap = tmp_path / "hub_swap"
+        rd_swap, _sn_swap, files_swap = _seed_symlink_pair(hub_swap)
+        sec_snap_s = files_swap["ideogram4_uncond-Q4_0.gguf"][0]
+        other_blob_s = rd_swap / "blobs" / ("9" * 64)
+        _write_sparse_gguf(other_blob_s, pad = 64)
+        sec_snap_s.unlink()
+        os.symlink(os.path.relpath(other_blob_s, sec_snap_s.parent), sec_snap_s)
+        assert deletion._staged_ideogram_pair(_scan_one(hub_swap), "Q4_0") == frozenset()
 
     hub_act = tmp_path / "hub_act"
     _seed_symlink_pair(hub_act)
