@@ -613,6 +613,7 @@ def test_load_progress_stops_rescanning_once_every_byte_is_on_disk(monkeypatch):
     fake = types.SimpleNamespace(
         _loading = loading,
         _state = None,
+        _cancel_event = threading.Event(),
         _cache_bytes = lambda repo: scans.append(repo) or 100,
         _cache_file_bytes = lambda repo, filename: 0,
     )
@@ -638,6 +639,7 @@ def test_load_progress_keeps_scanning_while_downloading():
     fake = types.SimpleNamespace(
         _loading = loading,
         _state = None,
+        _cancel_event = threading.Event(),
         _cache_bytes = lambda repo: scans.append(repo) or 40,
         _cache_file_bytes = lambda repo, filename: 0,
     )

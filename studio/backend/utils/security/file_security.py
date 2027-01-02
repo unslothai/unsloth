@@ -293,6 +293,15 @@ def _hf_cache_snapshot_ref(local_path: str) -> Optional[tuple[str, str, Path]]:
     return None
 
 
+def is_scannable_cache_snapshot(path: Path) -> bool:
+    """Whether the gate, given this path, scans exactly this folder and not nothing or a parent."""
+    ref = _hf_cache_snapshot_ref(str(path))
+    try:
+        return ref is not None and ref[2] == path.resolve()
+    except OSError:
+        return False
+
+
 def _load_relative_path(norm: str, load_subdirs) -> str:
     relative = norm
     for subdir in load_subdirs or ():

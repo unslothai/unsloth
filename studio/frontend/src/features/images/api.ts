@@ -186,6 +186,7 @@ export interface DiffusionLoadProgress {
   bytes_downloaded: number;
   bytes_total: number;
   fraction: number;
+  waiting_for_hub?: boolean;
   error: string | null;
   error_code?: string | null;
 }
