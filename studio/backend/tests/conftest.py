@@ -1602,6 +1602,11 @@ def _outbound_network_guard():
 
         patch.setattr(hf_http, "time", _NoBackoffClock())
 
+    # Nor the pauses of a load that asks a silent Hub again.
+    from core.inference import hub_reachability
+
+    patch.setattr(hub_reachability, "PAUSES_SECONDS", ())
+
     # NO_PROXY keeps Hub traffic off the proxy.
     if any(os.environ.get(name) for name in _PROXY_ENV_VARS):
         combined = no_proxy_with_test_servers(

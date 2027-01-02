@@ -26,6 +26,8 @@ from core.inference import diffusion_memory, diffusion_te_prequant, hub_reachabi
 from core.inference import video as video_mod  # noqa: E402
 from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
 
+# conftest.py takes them away.
+REAL_PAUSES = getattr(hub_reachability, "PAUSES_SECONDS", ())
 COMMIT = "a" * 40
 KLEIN, KLEIN_INT8 = "unsloth/FLUX.2-klein-4B", "unsloth/FLUX.2-klein-4B-FP8"
 KLEIN3, KLEIN3_INT8 = "unsloth/flux-3-image-klein", "unsloth/flux-3-image-klein-FP8"
@@ -441,6 +443,23 @@ def test_two_downloads_at_once_show_the_wait_and_stop_together(hub, card, monkey
     assert not told
 
 
+@pytest.mark.parametrize("why", ["local files only", "offline"])
+@pytest.mark.parametrize("repo, hosted, int8, settings", PICKS)
+def test_a_load_kept_off_the_hub_never_waits(
+    hub, card, monkeypatch, repo, hosted, int8, settings, why
+):
+    """Also with a file missing: no wait and no advice to try again later."""
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (600.0,) * 5)
+    hub.listings = dict.fromkeys(REPOS, (httpx.ConnectError, 10_000))
+    if why == "offline":
+        monkeypatch.setattr(hub_reachability, "offline_mode", lambda: True)
+        hub.files = dict.fromkeys(REPOS[repo], (httpx.ConnectError, 10_000))
+        told, error = _load(monkeypatch, repo, **settings)
+    else:
+        told, error = _load(monkeypatch, repo, local_files_only = True, **settings)
+    assert "Hugging Face does not answer now" not in (error or "")
+
+
 def test_a_file_here_is_not_asked_for_while_the_hub_gives_no_answer(hub, card, monkeypatch):
     from core.inference import hub_pause
 
@@ -455,6 +474,7 @@ def test_a_file_here_is_not_asked_for_while_the_hub_gives_no_answer(hub, card, m
 
 def test_the_pauses_outlast_a_minute_of_errors_and_end(monkeypatch):
     now = [0.0]
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", REAL_PAUSES)
     monkeypatch.setattr(hub_reachability.time, "monotonic", lambda: now[0])
     cancel = threading.Event()
     monkeypatch.setattr(cancel, "wait", lambda s: now.__setitem__(0, now[0] + s))

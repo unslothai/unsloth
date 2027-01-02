@@ -204,8 +204,11 @@ _load: contextvars.ContextVar[Optional[_Load]] = contextvars.ContextVar(
 def no_answer_is_no_file(asks_again: bool = True) -> Iterator[None]:
     """For a load or its plan (which does not ask again): a missing answer does not mean "there is no such file".
 
-    ``silence`` then keeps the 16-bit files from being downloaded instead."""
-    token = _load.set(_Load(asks_again))
+    ``silence`` then keeps the 16-bit files from being downloaded instead. Without the Hub on purpose: as ever."""
+    from .diffusion_prequant import _LOCAL_FILES_ONLY
+
+    stays_here = _LOCAL_FILES_ONLY.get() or offline_mode()
+    token = _load.set(None if stays_here else _Load(asks_again))
     try:
         yield
     finally:

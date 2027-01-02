@@ -15616,8 +15616,7 @@ class VideoBackend:
                     break
                 try:
                     hub_reachability.ask_patiently(
-                        functools.partial(
-                            hf_hub_download_with_xet_fallback,
+                        lambda source = source, name = name: hf_hub_download_with_xet_fallback(
                             source.location,
                             name,
                             hf_token,

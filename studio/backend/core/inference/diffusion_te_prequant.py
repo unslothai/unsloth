@@ -553,6 +553,8 @@ def _auto_pick(te_quant_mode: Any) -> bool:
 _CONFIRMED_TTL_S = 300.0
 _confirmed_cache: dict[tuple, tuple[float, bool]] = {}
 _unanswered: set[tuple] = set()  # the keys above that are False for want of an answer
+# Collects the components whose question got no answer.
+_SILENT: ContextVar[Optional[list]] = ContextVar("unsloth_te_silent", default = None)
 
 
 def _hub_offline() -> bool:
@@ -608,12 +610,15 @@ def te_prequant_sources_confirmed(
         if key not in _unanswered or not still_unanswered(key[0][1]):
             return hit[1]
     silent: list = []
+    collected = _SILENT.set(silent)
     try:
         from huggingface_hub import HfApi
-        found = te_prequant_hub_files(pending, HfApi(), silent_out = silent)
+        found = te_prequant_hub_files(pending, HfApi())
         confirmed = all(c in found for c in pending)
     except Exception:  # noqa: BLE001 - an unanswerable Hub confirms nothing
         confirmed = False
+    finally:
+        _SILENT.reset(collected)
     (_unanswered.add if silent else _unanswered.discard)(key)
     _confirmed_cache[key] = (now, confirmed)
     return confirmed
@@ -2598,7 +2603,6 @@ def te_prequant_hub_files(
     sources: dict[str, "TePrequantSource"],
     api: Any,
     logger: Any = None,
-    silent_out: Optional[list] = None,
 ) -> dict[str, list[tuple[str, int]]]:
     import os
 
@@ -2638,8 +2642,8 @@ def te_prequant_hub_files(
             if hub_unanswered(exc):
                 if (kept := here()) is not None:
                     found[component] = [kept]
-                elif silent_out is not None:
-                    silent_out.append(component)
+                elif (silent := _SILENT.get()) is not None:
+                    silent.append(component)
             continue
         siblings = {s.rfilename: s for s in (info.siblings or [])}
         from .diffusion_prequant import prefer_cached_pickle_twins
