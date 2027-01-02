@@ -788,6 +788,8 @@ def _scan_dir_sizes(entries: Any, suffix: str) -> dict[str, int]:
 
 def unconditional_path_for(path: Any, root_dir: Any = None) -> Optional[str]:
     path = Path(path)
+    if is_unconditional_file(str(path)):
+        return None
     suffix = path.suffix.lower()
     root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
     try:
@@ -802,19 +804,20 @@ def unconditional_path_for(path: Any, root_dir: Any = None) -> Optional[str]:
     if own_size:
         sizes.setdefault(str(path), own_size)
     match = unconditional_file_for(str(path), sizes)
-    if match or root or not root_dir:
+    exact = bool(match and _file_key(match) == _file_key(str(path)))
+    if exact or root or not root_dir:
         return match
     try:
         base = Path(root_dir).expanduser().resolve()
         resolved = path.resolve()
         if not base.is_dir() or base == path.parent.resolve() or not resolved.is_relative_to(base):
-            return None
+            return match
         sizes = _scan_dir_sizes(base.rglob("*"), suffix)
     except (OSError, RuntimeError, ValueError):
-        return None
+        return match
     if own_size:
-        sizes.setdefault(str(path), own_size)
-    return unconditional_file_for(str(path), sizes)
+        sizes.setdefault(str(resolved), own_size)
+    return unconditional_file_for(str(resolved), sizes) or match
 
 
 def unconditional_pick_refusal(filename: Optional[str]) -> Optional[str]:

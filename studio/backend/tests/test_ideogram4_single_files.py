@@ -447,7 +447,26 @@ def test_unconditional_file_for_guards_self_and_prefers_same_folder(tmp_path):
     cond.write_bytes(b"123456")
     uncond.write_bytes(b"123456")
     assert ide.unconditional_path_for(cond) is None
-    assert ide.unconditional_path_for(cond, root_dir = tmp_path) == str(uncond)
+    assert (
+        Path(ide.unconditional_path_for(cond, root_dir = tmp_path) or "").resolve()
+        == uncond.resolve()
+    )
+
+    # Exact or closer-size companion under root_dir beats a wrong-quant fallback in cond/.
+    wrong_sibling = cond.parent / "ideogram4_unconditional-Q8_0.gguf"
+    wrong_sibling.write_bytes(b"x" * 100)
+    assert (
+        Path(ide.unconditional_path_for(cond, root_dir = tmp_path) or "").resolve()
+        == uncond.resolve()
+    )
+    uncond.unlink()
+    closer_root = uncond.parent / "ideogram4_unconditional-iQ4_NL.gguf"
+    closer_root.write_bytes(b"y" * 6)
+    assert (
+        Path(ide.unconditional_path_for(cond, root_dir = tmp_path) or "").resolve()
+        == closer_root.resolve()
+    )
+    assert ide.unconditional_path_for(wrong_sibling, root_dir = tmp_path) is None
 
 
 def test_gguf_listing_plan_and_dependency_key_for_ideogram4(monkeypatch, tmp_path):
