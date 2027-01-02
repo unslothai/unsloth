@@ -254,13 +254,13 @@ def test_process_tree_memory_adds_children_and_skips_vanished_ones():
             Proc(0, psutil.AccessDenied(2)),
         ],
     )
-    assert main._process_tree_rss_mb(root) == 1000
+    assert main._process_tree_memory_mb(root) == 1000
 
     class Locked(Proc):
         def children(self, recursive = False):
             raise psutil.AccessDenied(3)
 
-    assert main._process_tree_rss_mb(Locked(100 * mib)) == 100
+    assert main._process_tree_memory_mb(Locked(100 * mib)) == 100
 
 
 def test_mlx_visible_utilization_carries_apple_telemetry(monkeypatch):
@@ -408,3 +408,35 @@ def test_a_broken_torch_import_is_retried_once_per_detection_epoch(monkeypatch):
     monkeypatch.setattr(hw, "DETECTION_EPOCH", hw.DETECTION_EPOCH + 1)
     assert hw._has_torch() is False
     assert len(attempts) == 2
+
+
+def test_macos_tree_memory_counts_a_swapped_llama_server(monkeypatch):
+    """An idle llama-server measured on an M5: RSS 3 MiB, phys_footprint 1289 MiB (its Metal
+    buffers compressed and swapped). RSS alone put the model under "Other apps"."""
+    import main
+    from utils import process_tree
+
+    mib = 1024**2
+
+    class Proc:
+        def __init__(
+            self,
+            pid,
+            rss,
+            children = (),
+        ):
+            self.pid, self._rss, self._children = pid, rss, list(children)
+
+        def memory_info(self):
+            return types.SimpleNamespace(rss = self._rss)
+
+        def children(self, recursive = False):
+            return self._children
+
+    footprints = {1: 90 * mib, 2: 1289 * mib}
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(process_tree, "darwin_footprint_bytes", lambda pid: footprints[pid])
+    monkeypatch.setattr(process_tree, "linux_descendant_pids", lambda pid: None)
+    main._descendants_cache.clear()
+    root = Proc(1, 100 * mib, children = [Proc(2, 3 * mib)])
+    assert main._process_tree_memory_mb(root) == 100 + 1289

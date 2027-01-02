@@ -121,7 +121,7 @@ def test_a_thread_vanishing_mid_walk_defers_to_psutil(tmp_path, monkeypatch):
 def test_tree_memory_uses_the_walk_and_falls_back_to_psutil(tree, monkeypatch):
     import main
 
-    walked = main._process_tree_rss_mb(tree)
+    walked = main._process_tree_memory_mb(tree)
     monkeypatch.setattr(process_tree, "linux_descendant_pids", lambda pid: None)
-    scanned = main._process_tree_rss_mb(tree)
+    scanned = main._process_tree_memory_mb(tree)
     assert abs(walked - scanned) <= max(8, scanned // 20)
