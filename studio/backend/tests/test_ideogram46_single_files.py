@@ -10,6 +10,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _sparse_file import extend_sparse
+
 import core.inference.diffusion as d
 from core.inference import diffusion_content as dc
 from core.inference import diffusion_families as fams
@@ -72,8 +74,8 @@ def _header_file(path: Path, version: str) -> Path:
         raw = json.dumps(header).encode()
         head, total = struct.pack("<Q", len(raw)) + raw, 8 + len(raw) + offset
     with open(path, "wb") as handle:
-        handle.truncate(total)
         handle.write(head)
+        extend_sparse(handle, total)
     return path
 
 
