@@ -13393,6 +13393,15 @@ def _prepare_model_for_qat(
                 qat_scheme = qat_scheme,
                 base_config_and_filter_fns = [(base_config, filter_fn)],
             )
+        elif qat_scheme == "pq2":
+            from .qat_pq2 import prepare_pq2
+
+            # No torchao packing recipe. The exported format is Prism's PQ2_0 GGUF.
+            torchao_config = TorchAOConfig(
+                qat_scheme = qat_scheme,
+                base_config_and_filter_fns = [],
+                prequantization_transform = prepare_pq2,
+            )
         elif qat_scheme == "fp8-fp8":
             try:
                 from torchao.quantization import (

@@ -88,7 +88,7 @@ def _student(
     )
     if distill is not None:
         qd.set_qat_distill(peft, distill)
-    peft = _prepare_model_for_qat(peft, scheme)
+    peft = _prepare_model_for_qat(peft, scheme, lora_mode = "merged" if scheme == "pq2" else "base")
     return peft, reference
 
 
@@ -106,7 +106,7 @@ def _ids(
     return torch.randint(0, 256, (rows, cols), generator = g)
 
 
-@pytest.mark.parametrize("scheme", ["int4", "int8"])
+@pytest.mark.parametrize("scheme", ["int4", "int8", "pq2"])
 def test_teacher_is_the_exact_16bit_base_and_restores(scheme):
     student, reference = _student(scheme)
     assert sum(1 for _ in _quantizers(student)) > 0
@@ -227,9 +227,10 @@ def _zero(model):
 @pytest.mark.parametrize(
     "beta,temperature,coef", [(0.0, 1.0, 0.5), (0.5, 2.0, 1.0), (1.0, 1.0, 0.3)]
 )
-def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
+@pytest.mark.parametrize("scheme", ["int4", "pq2"])
+def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype, scheme):
     student, _ = _student(
-        "int4", distill = {"coef": coef, "beta": beta, "temperature": temperature}, dtype = dtype
+        scheme, distill = {"coef": coef, "beta": beta, "temperature": temperature}, dtype = dtype
     )
     student.train()
     x = _ids(3, 12, seed = 1)

@@ -11383,6 +11383,11 @@ def _unsloth_save_torchao_with_attached_config(
     token: Optional[Union[str, bool]] = None,
     private: Optional[bool] = None,
 ):
+    if getattr(getattr(model, "_torchao_config", None), "qat_scheme", None) == "pq2":
+        raise ValueError(
+            "Unsloth: PQ2 needs Prism GGUF. Save a merged, unquantized GGUF and call "
+            "unsloth.models.qat_pq2.export_pq2_gguf(input_path, output_path)."
+        )
     if isinstance(model, (PeftModelForCausalLM, PeftModel)):
         # The LoRA merge cannot read in-place quantized int4 layers: merge in 16-bit, then quantize the reload.
         from .models._qat_lora_merged import warn_base_only_qat_export
