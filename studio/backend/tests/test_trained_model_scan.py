@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for Unsloth trained-model discovery used by Chat."""
-
 import json
 from pathlib import Path
 import sys
@@ -87,7 +85,6 @@ def test_lora_identifier_resolves_local_dir_like_the_local_helper(tmp_path: Path
 
 
 def test_lora_identifier_resolves_remote_adapter_base(tmp_path: Path):
-    # Remote adapter: fetch adapter_config.json from the Hub so the gate can scan the base.
     cfg = tmp_path / "adapter_config.json"
     cfg.write_text(json.dumps({"base_model_name_or_path": "unsloth/Llama-3.2-1B-Instruct"}))
 
@@ -111,7 +108,8 @@ def test_lora_identifier_returns_none_for_non_adapter_remote_repo():
     from huggingface_hub.utils import EntryNotFoundError
 
     mock = patch("huggingface_hub.hf_hub_download", side_effect = EntryNotFoundError("404"))
-    with mock as m:
+    # An answer of the probe would skip the download.
+    with patch("utils.hf_probe.hf_file_definitely_absent", return_value = False), mock as m:
         assert get_base_model_from_lora_identifier("unsloth/Llama-3.2-1B-Instruct") is None
     assert m.call_count == 1  # 404 is definitive -> no retry
 
@@ -139,7 +137,7 @@ def test_lora_identifier_retries_transient_then_resolves(tmp_path: Path):
 
 
 def test_lora_identifier_persistent_transient_returns_none():
-    # Two transient errors return None and log at WARNING; a missed base is gated by neither.
+    # A missed base is gated by neither, so this logs at WARNING.
     from utils.models import model_config as _mc
     with (
         patch("huggingface_hub.hf_hub_download", side_effect = RuntimeError("down")),

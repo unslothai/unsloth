@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``datasets``: the training datasets Unsloth Studio has, and getting more."""
+"""The ``datasets`` tool."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pydantic import Field
 
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.gate import MAX_REQUEST_BYTES
-from studio_mcp.inputs import ImageInput, decode_base64, resolve_image
+from studio_mcp.inputs import SKIP_BLANK_IMAGES, ImageInput, decode_base64, resolve_image
 from studio_mcp.outputs import (
     CachedDataset,
     DatasetDownload,
@@ -29,16 +29,13 @@ from studio_mcp.outputs import (
 from studio_mcp.tools import WRITES, as_dict, leaf_name, opt_text, route_json
 
 HUB_DATASETS = "/api/hub/datasets"
-# The training upload route's own list; anything else it answers with a 400.
 UPLOAD_EXTS = (".csv", ".json", ".jsonl", ".parquet")
 IMAGE_EXTS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 STALE_REF = (
     "Unsloth Studio does not know the dataset {ref}. A ref lasts until Unsloth Studio restarts: "
     'call datasets(action="list") for a current one.'
 )
-# The caption route's limit, which sidecars sent with an upload would skip.
 MAX_CAPTION_CHARS = 2000
-# What one upload_images call holds in memory before it sends; the route's own limit can be gigabytes.
 MAX_IMAGE_UPLOAD_BYTES = 64 * 1024 * 1024
 
 
@@ -60,7 +57,7 @@ async def _dataset_id(caller: Caller, name: str) -> str:
 def _upload_file(
     filename: Optional[str], data_base64: Optional[str], rows: Optional[list[dict[str, Any]]]
 ) -> tuple[str, bytes]:
-    """The upload's file name and bytes, refused before any call the route would refuse."""
+    """File name and bytes, checked before any call."""
     if (data_base64 is None) == (rows is None):
         raise ToolError("upload needs exactly one of data_base64 (with filename) or rows.")
     if rows is not None:
@@ -101,6 +98,7 @@ async def datasets(
     images: Annotated[
         Optional[list[ImageInput]],
         Field(max_length = 64, description = "upload_images: PNG, JPEG or WebP images to add."),
+        SKIP_BLANK_IMAGES,
     ] = None,
     captions: Annotated[
         Optional[list[str]],
@@ -108,14 +106,14 @@ async def datasets(
     ] = None,
 ) -> DatasetsResult:
     """Training datasets.
-    "list": datasets uploaded to Unsloth Studio and Hugging Face datasets already downloaded.
+    "list": uploaded datasets and downloaded Hugging Face datasets.
     "check_format" (``name``: a Hub repo id, or a listed or uploaded dataset's id or ref): the detected format, columns and a suggested column mapping.
     "download" (``repo_id``): start downloading a Hub dataset; "status" (``repo_id``): how that download is going.
     "upload": save a .csv, .json, .jsonl or .parquet file sent as ``data_base64`` with its ``filename``, or ``rows`` as JSONL.
     <<start_training: Put a listed or uploaded dataset's ``ref`` in start_training's config.local_datasets.>>
     "upload_images" (``name``, ``images``, optional ``captions``): add captioned images to the image dataset ``name``, creating it if needed.
     <<start_training: Pass that ``name`` as config.data_dir to start_training kind "diffusion".>>
-    A ref lasts until Unsloth Studio restarts; after a restart, list or upload again for a new one.
+    A ref lasts until Unsloth Studio restarts; then list or upload again.
     ``hf_token`` is for gated datasets."""
     caller = current_caller()
     if hf_token:
@@ -222,11 +220,9 @@ async def _upload_images(
     from utils.upload_limits import get_upload_limit_bytes
 
     budget = min(MAX_IMAGE_UPLOAD_BYTES, get_upload_limit_bytes())
-    # Fresh stems each call: a same-named file in a later upload would replace the earlier one.
     batch, files, total = secrets.token_hex(4), [], 0
     for i, image in enumerate(images):
         data, mime = await resolve_image(caller, image)
-        # Stop before holding more than one call may send, captions included.
         total += len(data) + len(captions[i].encode() if captions else b"")
         if total > budget:
             raise ToolError(

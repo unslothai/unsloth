@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Short MoE runs stay without block CUDA graphs: nothing extra is padded or compiled. CPU only; compile, timing and memory stubbed."""
-
 import importlib.util
 import os
 import sys
@@ -201,8 +199,9 @@ ROWS = [
     pytest.param(False, id = "checkpointed", marks = needs_hooks_stack),
 ]
 PLAIN = {("plain", "as is")}
-# Collated before the first forward, as on main: 4 micro batches and one more.
-PADDED_FIRST = 5
+# Collated before the first forward: 4 micro batches and one more. A packed row would get a second document, and every
+# block would compile again for the rows after it.
+PADDED_FIRST = {True: 0, False: 5}
 
 
 @pytest.mark.parametrize("packed", ROWS)
@@ -211,9 +210,10 @@ def test_a_short_run_compiles_and_pads_nothing_extra(monkeypatch, packed, steps)
     run = _Run(monkeypatch, steps, packed = packed)
     auto = run.train(min(steps, 60))
     assert set(run.regions) == PLAIN
-    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST
-    assert all(bc.graph_bucket_length(n) == n for n in run.lengths[:PADDED_FIRST])
-    assert set(run.lengths[PADDED_FIRST:]) <= {100, 130, 170, 200, 250, 300, 140}
+    first = PADDED_FIRST[packed]
+    assert bc.BUCKET_STATS["padded"] == first
+    assert all(bc.graph_bucket_length(n) == n for n in run.lengths[:first])
+    assert set(run.lengths[first:]) <= {100, 130, 170, 200, 250, 300, 140}
     assert auto["phase"] == "off" and auto["why"] == bc._SHORT_RUN_WHY
 
 
@@ -251,7 +251,6 @@ def test_rows_already_at_a_bucket_length_get_graphs(monkeypatch, payback, length
 
 @pytest.mark.parametrize("cuts_pad", [True, False])
 def test_the_routers_loss_trl_turns_on_by_itself(monkeypatch, cuts_pad):
-    """aux_loss_enabled only: rows keep their length until the verdict, later pads come with the real token count."""
     run = _Run(monkeypatch, 3000)
     run.trainer.aux_loss_enabled = True
     monkeypatch.setattr(bc, "_router_mask_cuts_pad", lambda model: cuts_pad)
@@ -294,18 +293,18 @@ def test_a_long_gpu_bound_run_costs_nothing_either(monkeypatch, packed):
     run = _Run(monkeypatch, 3000, packed = packed, gpu = 2 * HOST)
     auto = run.train(12)
     assert auto["phase"] == "off" and auto["why"].startswith("GPU-bound")
-    assert set(run.regions) == PLAIN and bc.BUCKET_STATS["padded"] == PADDED_FIRST
+    assert set(run.regions) == PLAIN and bc.BUCKET_STATS["padded"] == PADDED_FIRST[packed]
 
 
 @pytest.mark.parametrize("packed", ROWS)
-def test_the_blocks_compile_from_mains_first_row_and_later_runs_pad_nothing(monkeypatch, packed):
+def test_the_blocks_compile_from_the_first_row_and_later_runs_pad_nothing(monkeypatch, packed):
     run = _Run(monkeypatch, 6, packed = packed)
     run.train(6)
-    assert bc.graph_bucket_length(run.lengths[0]) == run.lengths[0] == 112
-    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST
+    assert run.lengths[0] == (100 if packed else 112)
+    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST[packed]
     run.start(6)
     run.train(6)
-    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST
+    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST[packed]
 
 
 def test_a_run_that_can_never_pay_is_not_even_probed(monkeypatch):
@@ -351,7 +350,6 @@ def test_the_next_run_in_the_process_decides_again(monkeypatch):
 
 
 def test_unpadded_batches_of_changing_length_stay_plain(monkeypatch):
-    # Loader workers: no batch is ever padded, as before.
     run = _Run(monkeypatch, 3000, workers = 2)
     assert run.train(12)["phase"] == "off"
     assert set(run.regions) == PLAIN
@@ -399,13 +397,13 @@ def _lengths(count):
 
 
 def test_the_switch_on_point_is_past_the_measured_one(monkeypatch):
-    # RTX 4090, 24 blocks, packed rows: graphs cost 19 s once and save 0.16 s per step of 4 passes: 120 steps.
+    # RTX 4090, packed rows: the measured switch-on point is 120 steps of 4 passes.
     for warm in (True, False):
         passes = _switch_on(monkeypatch, 24, 0.25, warm = warm)
         assert 1.2 * 4 * 120 < passes < 2 * 4 * 120
 
 
-# Seconds of a timed forward (launch, GPU) and what a graphed block then saved per pass: 24 blocks, Qwen3 MoE LoRA.
+# Values: (launch s, GPU s, s saved per graphed block per pass); 24 blocks, Qwen3 MoE LoRA.
 _MEASURED = {
     "RTX 3090, 16-bit": (2.115e-3, 0.541e-3, 2.15e-3),
     "RTX 3090, 4-bit": (2.524e-3, 0.848e-3, 2.67e-3),
@@ -424,7 +422,6 @@ def _decided(
     packed_recompute = False,
     shapes = 11,
 ):
-    """_auto_decide with these timings on a card of capability `cap`, then the verdict for `left` passes."""
     layers = [torch.nn.Linear(1, 1) for _ in range(24)]
     for i, layer in enumerate(layers):
         layer.gradient_checkpointing = i < recomputed
@@ -447,7 +444,7 @@ def _decided(
 
 
 def _verdict_without_the_second_estimate(launch, gpu, left, moe, packed_recompute, shapes):
-    """The rule of the cards that had graphs before RTX 30, written out: 24 blocks, each batch length seen 3 times."""
+    """The rule of pre-RTX 30 cards written out: 24 blocks, each batch length seen 3 times."""
     if launch / gpu < 1.0:
         return False
     uses = left * 2.5 / (3 * shapes)

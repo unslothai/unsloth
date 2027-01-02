@@ -16,6 +16,7 @@ export type InferenceGpu = {
   name: string;
   dedicatedMemoryTotalGb: number;
   deviceCount: number;
+  ggufOnlyCount?: number;
   unifiedMemory: boolean;
 };
 
@@ -26,7 +27,6 @@ export type Accelerator = {
   unifiedMemory: boolean;
 };
 
-/** Torch's GPU, else the one llama.cpp runs chat on: a CPU-torch host with a Vulkan build still has a GPU. */
 export function onboardingAccelerator(
   hardware: TorchHardware,
   inference: InferenceGpu,
@@ -42,7 +42,7 @@ export function onboardingAccelerator(
   ) {
     return {
       gpuName: torchName,
-      gpuCount: hardware.gpus.length,
+      gpuCount: hardware.gpus.length + (inference.ggufOnlyCount ?? 0),
       vramGb: hardware.vramTotalGb ?? primary?.vramTotalGb ?? null,
       unifiedMemory: appleSilicon || primary?.unifiedMemory === true,
     };

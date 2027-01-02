@@ -17,7 +17,6 @@ function textOnlyMmprojUnavailableReason(
   return `${label}'s vision projector failed to start, so Unsloth reloaded it in text-only mode. Free memory or update Unsloth, then reload the model before attaching images.`;
 }
 
-/** The chat takes no images at all, so every other image would be refused too. */
 export class ImageInputUnavailableError extends Error {}
 
 export function getImageInputUnavailableReason({
@@ -29,18 +28,18 @@ export function getImageInputUnavailableReason({
   modelLoaded,
   loadError,
   visionDisabledByUser,
+  visionNeedsGpu,
   mmprojFallbackReason,
 }: {
   activeModel?: ChatModelSummary;
   isExternalModel: boolean;
-  // null/undefined means unknown (default-allow); external models are not in runtime.models[].
   externalSupportsVision?: boolean | null;
   externalModelLabel?: string | null;
   loadedIsMultimodal: boolean;
   modelLoaded: boolean;
   loadError?: string | null;
-  // Vision was switched off by the user, not missing a projector.
   visionDisabledByUser?: boolean | null;
+  visionNeedsGpu?: boolean;
   mmprojFallbackReason?: MmprojFallbackReason | null;
 }): string | null {
   if (isExternalModel) {
@@ -74,7 +73,7 @@ export function getImageInputUnavailableReason({
     return fallbackReason;
   }
 
-  // loadedIsMultimodal covers vision or audio; block only when activeModel confirms audio-only.
+  // loadedIsMultimodal includes audio; block only confirmed audio-only.
   if (loadedIsMultimodal) {
     const isAudioOnly =
       Boolean(activeModel?.isAudio || activeModel?.hasAudioInput) &&
@@ -87,6 +86,9 @@ export function getImageInputUnavailableReason({
   if (visionDisabledByUser) {
     return `Vision is turned off for ${label}. Turn it back on in the model's Advanced Settings to attach images.`;
   }
+  if (visionNeedsGpu) {
+    return `${label} reads images only on a GPU, and Unsloth found none here, so it answers text only. Its GGUF version can read images without a GPU.`;
+  }
   const suffix = activeModel?.isGguf
     ? " with a valid mmproj before attaching images."
     : " before attaching images.";
@@ -96,8 +98,7 @@ export function getImageInputUnavailableReason({
   );
 }
 
-/** Owners of the gate's running-flag pulse, which settles compare-mode waiters on refusal.
- *  Fresh per pulse: siblings share the "__default" key and clearing is by owner. */
+/** Fresh owner per pulse: clearing is by owner and siblings share a key. */
 const imageGateRunOwners = new WeakSet<() => void>();
 
 export function createImageGateRunOwner(): () => void {
@@ -106,7 +107,6 @@ export function createImageGateRunOwner(): () => void {
   return owner;
 }
 
-/** An empty owner list is a legacy run and is taken at face value. */
 export function isImageGateRunOnly(
   owners: readonly { owner: () => void }[] | undefined,
 ): boolean {

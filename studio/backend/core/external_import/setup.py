@@ -394,7 +394,7 @@ def import_setup(
             label = sources()[key].label
             merged = f"{memory}\n\n## From {label} ({_label(path)})\n\n{text}" if memory else text
             try:
-                agents_md.write_memory(merged)
+                agents_md.write_memory(merged, base = memory)
                 added_instructions = True
             except ValueError as exc:
                 warnings.append(f"Instructions were not added: {exc}")

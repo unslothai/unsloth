@@ -12,7 +12,7 @@ import pytest
 from core.inference import llama_cpp as L
 from utils import subprocess_compat as SC
 
-WIN = dict(platform = "win32", backend = "cuda", full_offload = True, n_gpus = 1, geforce = True)
+WIN = dict(platform = "win32", backend = "cuda", full_offload = True, n_gpus = 1)
 
 
 def keepalive(env, **over):
@@ -21,9 +21,9 @@ def keepalive(env, **over):
     return L._win_cuda_keepalive_value(env, **kw)
 
 
-def test_keepalive_default_on_for_one_windows_cuda_gpu():
-    assert L._WIN_CUDA_KEEPALIVE_DEFAULT is True
-    assert keepalive({}) == "1"
+def test_keepalive_is_off_until_asked_for():
+    assert keepalive({}) is None
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "auto"}) is None
 
 
 @pytest.mark.parametrize("value", ["0", "off", "OFF", "false", "no", " 0 "])
@@ -31,8 +31,8 @@ def test_keepalive_kill_switch(value):
     assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}) is None
 
 
-@pytest.mark.parametrize("value", ["", "1", "on", "yes", "garbage"])
-def test_keepalive_non_off_values_keep_default(value):
+@pytest.mark.parametrize("value", ["1", "on", "ON", "true", "yes", " 1 "])
+def test_keepalive_opt_in(value):
     assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}) == "1"
 
 
@@ -51,85 +51,14 @@ def test_keepalive_non_off_values_keep_default(value):
         dict(n_gpus = 2),
     ],
 )
-def test_keepalive_gates(over):
-    assert keepalive({}, **over) is None
-
-
-@pytest.mark.parametrize("over", [dict(platform = "linux"), dict(full_offload = False), dict(n_gpus = 2)])
-@pytest.mark.parametrize("geforce", [True, False])
-def test_keepalive_opt_in_keeps_the_other_gates(over, geforce):
-    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "1"}, geforce = geforce, **over) is None
-
-
-def test_keepalive_default_skips_non_geforce_cards():
-    assert keepalive({}, geforce = False) is None
-    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "auto"}, geforce = False) is None
-
-
-@pytest.mark.parametrize("value", ["1", "on", "ON", "true", "yes", " 1 "])
-def test_keepalive_explicit_opt_in_on_any_card(value):
-    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}, geforce = False) == "1"
-
-
-@pytest.mark.parametrize("value", ["0", "off"])
-def test_keepalive_kill_switch_on_any_card(value):
-    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}, geforce = False) is None
-
-
-@pytest.mark.parametrize(
-    "name, geforce",
-    [
-        ("NVIDIA GeForce RTX 5090", True),
-        ("NVIDIA GeForce RTX 4090 Laptop GPU", True),
-        ("NVIDIA GeForce RTX 3060", True),
-        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
-        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", False),
-        ("NVIDIA RTX 6000 Ada Generation", False),
-        ("NVIDIA RTX A6000", False),
-        ("Quadro RTX 8000", False),
-        ("NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)", False),
-        ("NVIDIA L40S", False),
-    ],
-)
-def test_keepalive_card_class(name, geforce):
-    assert bool(L._WIN_CUDA_KEEPALIVE_GPU_RE.search(name.lower())) is geforce
-
-
-@pytest.mark.parametrize(
-    "name, geforce",
-    [
-        ("NVIDIA GeForce RTX 5090", True),
-        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
-    ],
-)
-def test_keepalive_card_class_without_torch(monkeypatch, name, geforce):
-    monkeypatch.setitem(sys.modules, "torch", None)
-    B = L.LlamaCppBackend
-    monkeypatch.setattr(B, "_cuda_device_info", staticmethod(lambda: [("", False, 32 << 30, name)]))
-    monkeypatch.setattr(B, "_resolve_visible_physical_ids", staticmethod(lambda: None))
-    assert (
-        B._all_selected_gpus_match(L._WIN_CUDA_KEEPALIVE_GPU_RE, [0], need_torch = False) is geforce
-    )
-    assert B._all_selected_gpus_match(L._WIN_CUDA_KEEPALIVE_GPU_RE, [0]) is False
-
-
-def test_keepalive_card_class_wired_to_selected_gpus():
-    src = inspect.getsource(L)
-    call = src.index("_win_keepalive = _win_cuda_keepalive_value(\n")
-    seg = src[call : call + 400]
-    assert "LlamaCppBackend._all_selected_gpus_match(" in seg
-    assert "_WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices, need_torch = False" in seg
+def test_keepalive_opt_in_keeps_the_other_gates(over):
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "1"}, **over) is None
 
 
 @pytest.mark.parametrize("user", ["0", "1", ""])
 def test_keepalive_user_value_wins(user):
-    assert keepalive({L._GGML_CUDA_KEEPALIVE_ENV: user}) is None
-
-
-def test_keepalive_default_off_switch(monkeypatch):
-    monkeypatch.setattr(L, "_WIN_CUDA_KEEPALIVE_DEFAULT", False)
-    assert keepalive({}) is None
-    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "1"}) == "1"
+    env = {L._GGML_CUDA_KEEPALIVE_ENV: user, L._WIN_CUDA_KEEPALIVE_ENV: "1"}
+    assert keepalive(env) is None
 
 
 def test_keepalive_wired_inside_windows_full_offload_block():

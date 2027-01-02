@@ -21,6 +21,8 @@ on:
       - 'tests/conftest.py'
       # tests/conftest.py loads it.
       - 'unsloth/_onednn_amx_env.py'
+      # tests/test_installer_interactive_prompts.py scans it.
+      - 'unsloth/_windows_signed_files.py'
       - 'tests/__init__.py'
       - 'tests/test_cli_chat_compare_precision.py'
       - 'tests/test_datasets_audio_fallback.py'
@@ -65,13 +67,16 @@ on:
       - 'studio/backend/utils/claude_desktop.py'
       - 'studio/backend/utils/code_integrity.py'
       - 'studio/backend/utils/coding_agents.py'
+      - 'studio/backend/utils/cpu_threads.py'
       - 'studio/backend/utils/docker_data.py'
       - 'studio/backend/utils/pid_records.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/hf_cache_settings.py'
+      - 'studio/backend/utils/host_memory.py'
       - 'studio/backend/utils/kernel_install.py'
       - 'studio/backend/utils/llama_cpp_changelog.py'
       - 'studio/backend/utils/llama_cpp_path_settings.py'
+      - 'studio/backend/utils/log_redaction.py'
       - 'studio/backend/utils/mlx_repair.py'
       - 'studio/backend/utils/native_path_leases.py'
       - 'studio/backend/utils/node_runtime.py'
@@ -80,6 +85,7 @@ on:
       - 'studio/backend/utils/prebuilt/**'
       - 'studio/backend/utils/rocm_flash_attn.py'
       - 'studio/backend/utils/rocm_pal_env.py'
+      - 'studio/backend/utils/scan_listing.py'
       - 'studio/backend/utils/scan_memo.py'
       - 'studio/backend/utils/subprocess_compat.py'
       - 'studio/backend/utils/tegra.py'
@@ -131,6 +137,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   studio-installer-tests:
@@ -208,7 +218,6 @@ jobs:
 
       - name: Shell installer tests
         if: '!cancelled()'
-        # Auto-discovered; tests/studio/test_ci_shell_suite_coverage.py guards that.
         # Skipped: test_install_rollback_lifecycle.sh (covered by cross-platform-parity-ci.yml).
         run: |
           set -euo pipefail

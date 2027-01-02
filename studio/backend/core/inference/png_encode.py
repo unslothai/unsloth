@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pillow-exact PNG via numpy row filters (large images: strip-parallel deflate); off with UNSLOTH_IMAGE_PNG_FAST=0; probe-gated per mode."""
-
 from __future__ import annotations
 
 import io
 import os
+import random
 import struct
 import threading
 import zlib
@@ -16,7 +15,7 @@ FAST_ENV = "UNSLOTH_IMAGE_PNG_FAST"
 STRIPS_ENV = "UNSLOTH_IMAGE_PNG_STRIPS"
 # mode -> (bytes per pixel, IHDR colour type)
 _MODES = {"L": (1, 0), "LA": (2, 4), "RGB": (3, 2), "RGBA": (4, 6)}
-# Smaller bands made a batch's concurrent encodes queue on the GIL (32 rows of 512 px: 4 at once 1.6x slower).
+# Smaller bands make a batch's concurrent encodes queue on the GIL.
 _BAND_BYTES = 192 * 1024
 _AHEAD = 2
 # At or above this many pixel bytes, rows split into strips deflated side by side (pigz layout).
@@ -93,7 +92,7 @@ def _deflated(pixels: Any, bpp: int, level: int) -> Iterator[bytes]:
         from concurrent.futures import ThreadPoolExecutor
         from itertools import islice
 
-        # Bounded lead: deflate is slower at high levels, an unbounded worker would hold the whole filtered image.
+        # Bounded lead: an unbounded worker would hold the whole filtered image.
         with ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "png-filter") as pool:
             todo = iter(bands)
             futures = deque(
@@ -113,7 +112,7 @@ def _deflated(pixels: Any, bpp: int, level: int) -> Iterator[bytes]:
 
 
 def _adler32_combine(first: int, second: int, second_len: int) -> int:
-    """zlib's adler32_combine: the Adler-32 of A + B from adler32(A), adler32(B) and len(B)."""
+    """Port of zlib's adler32_combine."""
     base = 65521
     rem = second_len % base
     lo = ((first & 0xFFFF) + (second & 0xFFFF) + base - 1) % base
@@ -139,7 +138,7 @@ def _strip(
 
 
 def _strip_deflated(pixels: Any, bpp: int, level: int, threads: int) -> Iterator[bytes]:
-    """zlib stream of the strips; bounds follow the image only, so bytes never depend on ``threads``."""
+    """Strip bounds follow the image only, so the bytes never depend on threads."""
     from concurrent.futures import ThreadPoolExecutor
 
     height, stride = pixels.shape
@@ -177,7 +176,7 @@ def _chunks(data: bytes) -> Optional[list[tuple[bytes, int, int]]]:
 
 
 def _framing(image: Any, mode: str, save_kwargs: dict) -> Optional[tuple[bytes, bytes]]:
-    """Pillow's bytes around the IDATs: a 1x1 crop (keeps ``info``) saved with the same options, real size in IHDR."""
+    """Pillow's bytes around the IDATs, from a 1x1 crop saved with the same options and the real size in IHDR."""
     buffer = io.BytesIO()
     image.crop((0, 0, 1, 1)).save(buffer, format = "PNG", **save_kwargs)
     data = buffer.getvalue()
@@ -257,17 +256,19 @@ def _probe_image(mode: str) -> Any:
     import numpy as np
     from PIL import Image
 
-    rng = np.random.default_rng(20261030)
     bands = len(mode)
     height, width = 224, 1028 // bands + 1
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     smooth = np.stack(
         [128 + 100 * np.sin(xx / (11 + 7 * k) + yy / (23 + 5 * k)) for k in range(bands)], -1
     )
-    pixels = np.clip(smooth + rng.normal(0, 4, smooth.shape), 0, 255).astype(np.uint8)
+    # Not numpy.random: seven more native files.
+    noise = np.frombuffer(random.Random(20261030).randbytes(smooth.size), np.uint8)
+    noise = noise.reshape(smooth.shape)
+    pixels = np.clip(smooth + noise % 17 - 8.0, 0, 255).astype(np.uint8)
     pixels[20:28] = 9
     pixels[40:44] = pixels[39]
-    pixels[60:170] = rng.integers(0, 256, pixels[60:170].shape, dtype = np.uint8)
+    pixels[60:170] = noise[60:170]
     pixels[180:200, :, :] = (np.arange(width) % 256).astype(np.uint8)[None, :, None]
     if bands == 1:
         pixels = pixels[..., 0]
@@ -309,7 +310,7 @@ def encode(
     compress_level: int,
     threads: Optional[int] = None,
 ) -> Optional[bytes]:
-    """``image.save(fp, "PNG", ...)``'s bytes, or None (Pillow encodes); large images use strips (same pixels, other bytes)."""
+    """Returns Pillow's exact PNG bytes, or None to let Pillow encode; large images match in pixels only."""
     global engaged
     mode = getattr(image, "mode", None)
     if (

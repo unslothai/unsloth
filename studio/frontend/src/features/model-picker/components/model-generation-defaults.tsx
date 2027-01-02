@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ParamSlider,
+  latestModelPick,
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
   useChatRuntimeStore,
@@ -27,6 +28,7 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import { REMEMBERED_MAX_TOKENS_MAX } from "@/features/chat/lib/per-model-params";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { noteSavedSampling } from "@/features/chat/lib/saved-sampling-models";
 import { resolveQwenThinkingParams } from "@/features/chat/utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
@@ -41,8 +43,8 @@ import {
 import { useT } from "@/i18n";
 import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
-import { dropFromWindowDraft, setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
-import { useEffect, useId, useMemo, useState } from "react";
+import { dropFromWindowDraft, setWindowDraft, useWindowDraft, useWindowForm } from "@/stores/window-drafts";
+import { useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
@@ -62,15 +64,19 @@ const RECOMMENDED: Sampling = {
   presencePenalty: DEFAULT_INFERENCE_PARAMS.presencePenalty,
 };
 
+type SamplingEdits = SavedSampling & { minPMode?: "custom" | "server-default" };
+type OtherEdits = { prompt?: string; variables?: string; maxTokens?: number; seed?: string };
+
+const writing = new Map<string, Promise<void>>();
+
 export function ModelGenerationDefaults({
   modelId,
   checkpointIds,
   variant = null,
 }: {
-  /** The quant being configured: a low-bit GGUF has its own recommendation. */
   variant?: string | null;
   modelId: string;
-  /** Chat's memory is keyed by the exact checkpoint, the repo id or the snapshot path it loaded. */
+  /** Chat's memory is keyed by the exact checkpoint: repo id or loaded snapshot path. */
   checkpointIds: readonly string[];
 }) {
   const t = useT();
@@ -79,13 +85,15 @@ export function ModelGenerationDefaults({
   const rememberedEntries = useChatRuntimeStore(
     useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
-  // Per field, the id Chat loads first: a partial entry must not hide another alias's fields.
-  const remembered = useMemo(() => {
-    const present = rememberedEntries.filter((entry) => entry !== undefined);
-    return present.length > 0
-      ? (Object.assign({}, ...[...present].reverse()) as PersistedInferenceParams)
-      : undefined;
-  }, [rememberedEntries]);
+  const pick = (key: keyof PersistedInferenceParams) => latestModelPick(checkpointIds, key);
+  const newest = <K extends keyof PersistedInferenceParams>(key: K) => {
+    const latest = pick(key);
+    if (latest) {
+      const value = rememberedEntries[checkpointIds.indexOf(latest.id)]?.[key];
+      if (value !== undefined) return value;
+    }
+    return rememberedEntries.find((entry) => entry?.[key] !== undefined)?.[key];
+  };
   const rememberParamsPerModel = useChatRuntimeStore(
     (state) => state.rememberParamsPerModel,
   );
@@ -95,20 +103,49 @@ export function ModelGenerationDefaults({
 
   // undefined until read: a save before then would null unseen fields.
   const [saved, setSaved] = useState<SavedSampling | null | undefined>();
+  const loaded = saved !== undefined;
   const [recommended, setRecommended] = useState<Sampling>(RECOMMENDED);
   const [busy, setBusy] = useState(false);
-  const [sampling, setSampling] = useState<SavedSampling>({});
-  const [prompt, setPrompt] = useState<string | null>(null);
-  const [variables, setVariables] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState(() => writing.has(modelId));
+  const samplingEdits = useWindowForm<SamplingEdits>(
+    loaded ? `model-sampling:${modelId}` : null,
+    () => ({}),
+    [],
+    () => {
+      const baseline = (key: keyof Sampling) => [saved?.[key], pick(key)?.serial];
+      const minP = [...baseline("minP"), pick("minPMode")?.serial];
+      return {
+        temperature: baseline("temperature"),
+        topP: baseline("topP"),
+        topK: baseline("topK"),
+        minP,
+        minPMode: minP,
+        repetitionPenalty: baseline("repetitionPenalty"),
+        presencePenalty: baseline("presencePenalty"),
+      };
+    },
+    "last-edit",
+  );
+  const { minPMode = null, ...sampling } = samplingEdits.values;
+  const setMinPMode = samplingEdits.field("minPMode")[1];
+  const otherEdits = useWindowForm<OtherEdits>(
+    waiting ? null : `model-defaults:${modelId}`,
+    () => ({}),
+    [],
+    () => ({
+      prompt: pick("systemPrompt")?.serial,
+      variables: pick("systemVariables")?.serial,
+      maxTokens: pick("maxTokens")?.serial,
+      seed: pick("seed")?.serial,
+    }),
+    "last-edit",
+  );
+  const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.values;
+  const setPrompt = otherEdits.field("prompt")[1];
   const [promptEditorOpen, setPromptEditorOpen] = useState(false);
   const promptDraftKey = `model-prompt:${modelId}`;
   const promptEditorDraft =
     useWindowDraft<Partial<SystemPromptEditorValue>>(promptDraftKey);
-  const [maxTokens, setMaxTokens] = useState<number | null>(null);
-  const [seed, setSeed] = useState<string | null>(null);
-  const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
-    null,
-  );
   // The PUT replaces the whole entry, so a failed read is not "none saved".
   const [readFailed, setReadFailed] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
@@ -116,19 +153,11 @@ export function ModelGenerationDefaults({
   useEffect(() => {
     const controller = new AbortController();
     setSaved(undefined);
-    setSampling({});
-    setPrompt(null);
-    setVariables(null);
-    setMaxTokens(null);
-    setSeed(null);
-    setMinPMode(null);
     setReadFailed(false);
     setRecommended(RECOMMENDED);
     const reasoningEnabled = useChatRuntimeStore.getState().reasoningEnabled;
     readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
       .then((read) =>
-        // The status falls back to the resident model, whose recommendation is not this one's;
-        // another quant of the same repo has its own (a low-bit one guards against loops).
         checkpointIds.some((id) => statusServesModel(read.status, id)) &&
         (!variant ||
           (read.status.gguf_variant ?? "").toLowerCase() === variant.toLowerCase())
@@ -157,7 +186,11 @@ export function ModelGenerationDefaults({
         });
       })
       .catch(() => undefined);
-    readSavedSampling(modelId, controller.signal)
+    Promise.resolve(writing.get(modelId))
+      .then(() => {
+        if (!controller.signal.aborted) setWaiting(false);
+        return readSavedSampling(modelId, controller.signal);
+      })
       .then((value) => {
         if (!controller.signal.aborted) setSaved(value);
       })
@@ -167,26 +200,23 @@ export function ModelGenerationDefaults({
     return () => controller.abort();
   }, [modelId, checkpointIds, variant, readAttempt]);
 
-  const loaded = saved !== undefined;
   const value = (key: keyof Sampling): number =>
     sampling[key] ?? saved?.[key] ?? recommended[key];
-  const touch = (key: keyof Sampling) => (next: number) =>
-    setSampling((current) => ({ ...current, [key]: next }));
+  const touch = (key: keyof Sampling) => samplingEdits.field(key)[1];
   const customMinP = minPMode
     ? minPMode === "custom"
     : sampling.minP !== undefined || saved?.minP !== undefined;
 
-  const shownPrompt = prompt ?? remembered?.systemPrompt ?? "";
-  const shownVariables = variables ?? remembered?.systemVariables ?? "";
+  const shownPrompt = prompt ?? newest("systemPrompt") ?? "";
+  const shownVariables = variables ?? newest("systemVariables") ?? "";
   const rememberedCap =
-    remembered?.maxTokens ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
+    newest("maxTokens") ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
   const shownCap = Math.min(maxTokens ?? rememberedCap, MAX_TOKENS_SLIDER_MAX);
-  const rememberedSeed = remembered?.seed ?? null;
+  const rememberedSeed = newest("seed") ?? null;
   const shownSeed =
     seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
   const typedSeed = parseSeed(shownSeed);
 
-  // Enabled while typing: a number commits on blur, which a disabled Save would swallow.
   const [editing, setEditing] = useState(false);
   const dirty =
     Object.keys(sampling).length > 0 ||
@@ -195,21 +225,33 @@ export function ModelGenerationDefaults({
     maxTokens !== null ||
     seed !== null ||
     minPMode !== null;
-  const hasSaved = Boolean(saved) || remembered !== undefined;
+  const hasSaved = Boolean(saved) || rememberedEntries.some((entry) => entry !== undefined);
+
+  const discard = () => {
+    samplingEdits.clear();
+    otherEdits.clear();
+  };
+
+  const track = (write: Promise<void>) => {
+    writing.set(modelId, write.finally(() => writing.delete(modelId)));
+  };
 
   const save = async () => {
     if (!loaded || typedSeed === "invalid" || !dirty) return;
     setBusy(true);
     try {
-      const nextSampling: SavedSampling = { ...saved, ...sampling };
-      if (minPMode === "server-default") nextSampling.minP = undefined;
-      if (Object.keys(sampling).length > 0 || minPMode !== null) {
+      const { minPMode: mode, ...edits } = samplingEdits.getValues();
+      if (Object.keys(edits).length > 0 || mode !== undefined) {
+        const nextSampling: SavedSampling = { ...saved, ...edits };
+        if (mode === "server-default") nextSampling.minP = undefined;
         await writeSavedSampling(modelId, nextSampling);
+        for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
         setSaved(nextSampling);
       }
+      const { minPMode, ...sampling } = samplingEdits.getValues();
+      const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.getValues();
       const patch: PersistedInferenceParams = { ...sampling };
       if (minPMode === "server-default") {
-        // Not minP: undefined, which the live params would take as the slider value; Auto ignores minP.
         delete patch.minP;
         patch.minPMode = "server-default";
       } else if (sampling.minP !== undefined) {
@@ -229,12 +271,7 @@ export function ModelGenerationDefaults({
       for (const id of checkpointIds) {
         setRememberedParamsForModel(id, patch);
       }
-      setSampling({});
-      setPrompt(null);
-      setVariables(null);
-      setMaxTokens(null);
-      setSeed(null);
-      setMinPMode(null);
+      discard();
       toast.success("Saved generation defaults for this model");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -252,6 +289,7 @@ export function ModelGenerationDefaults({
         store.beginForgetRememberedSampling(id);
       }
       await writeSavedSampling(modelId, null);
+      for (const id of checkpointIds) noteSavedSampling(id, null);
       await store.hydratePersistedSettings().catch(() => undefined);
       for (const id of checkpointIds) {
         useChatRuntimeStore
@@ -274,8 +312,7 @@ export function ModelGenerationDefaults({
         }
       }
       setSaved(null);
-      setSampling({});
-      setMinPMode(null);
+      samplingEdits.clear();
       toast.success("Sampling follows the model's recommendation again");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -421,7 +458,6 @@ export function ModelGenerationDefaults({
           }}
           info={t("runSettings.sampling.minPInfo")}
         />
-        {/* Out of flow: in flow, appearing on blur moved Save from under the click. */}
         {customMinP ? (
           <button
             type="button"
@@ -429,7 +465,7 @@ export function ModelGenerationDefaults({
             className="absolute top-full right-0 mt-0.5 text-ui-11 leading-none text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
             onClick={() => {
               setMinPMode("server-default");
-              setSampling(({ minP: _drop, ...rest }) => rest);
+              samplingEdits.field("minP")[1](undefined);
             }}
           >
             Back to Auto
@@ -474,7 +510,7 @@ export function ModelGenerationDefaults({
         max={MAX_TOKENS_SLIDER_MAX}
         step={64}
         disabled={!loaded || busy}
-        onChange={setMaxTokens}
+        onChange={otherEdits.field("maxTokens")[1]}
         format={(v) =>
           v >= MAX_TOKENS_SLIDER_MAX ? t("runSettings.max") : undefined
         }
@@ -495,7 +531,7 @@ export function ModelGenerationDefaults({
           disabled={!loaded || busy}
           aria-invalid={typedSeed === "invalid" || undefined}
           className="h-8 w-32 text-right tabular-nums"
-          onChange={(event) => setSeed(event.target.value.trim())}
+          onChange={(event) => otherEdits.field("seed")[1](event.target.value.trim())}
         />
       </div>
 
@@ -508,7 +544,7 @@ export function ModelGenerationDefaults({
         onDraftChange={(draft) => setWindowDraft(promptDraftKey, draft)}
         onSave={(value) => {
           setPrompt(value.systemPrompt);
-          setVariables(value.systemVariables);
+          otherEdits.field("variables")[1](value.systemVariables);
         }}
         title="Edit System Prompt"
         description="This model's default prompt. Press Save in the panel to keep it."
@@ -524,7 +560,7 @@ export function ModelGenerationDefaults({
           disabled={
             !(loaded && (dirty || editing)) || busy || typedSeed === "invalid"
           }
-          onClick={() => void save()}
+          onClick={() => track(save())}
         >
           {t("common.save")}
         </Button>
@@ -535,21 +571,34 @@ export function ModelGenerationDefaults({
           disabled={
             !(loaded && (saved || Object.keys(sampling).length > 0)) || busy
           }
-          onClick={() => void resetSampling()}
+          onClick={() => track(resetSampling())}
         >
           Reset sampling
         </Button>
-        <p
-          aria-live="polite"
-          className="ml-auto text-ui-11 text-muted-foreground data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
-          data-state={dirty ? "dirty" : undefined}
-        >
-          {dirty
-            ? "Unsaved changes"
-            : hasSaved
-              ? "Saved for this model"
-              : "Using the model's recommended settings"}
-        </p>
+        <div className="ml-auto flex items-center gap-2">
+          <p
+            aria-live="polite"
+            className="text-ui-11 text-muted-foreground data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
+            data-state={dirty ? "dirty" : undefined}
+          >
+            {dirty
+              ? "Unsaved changes"
+              : hasSaved
+                ? "Saved for this model"
+                : "Using the model's recommended settings"}
+          </p>
+          {dirty ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={!loaded || busy}
+              onClick={discard}
+            >
+              {t("common.discard")}
+            </Button>
+          ) : null}
+        </div>
       </div>
     </section>
   );

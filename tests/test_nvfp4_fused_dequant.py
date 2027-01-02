@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fused NVFP4 dequantizer returns torchao's `NVFP4Tensor.dequantize` bit for bit: every packed code byte
-against every E4M3 scale byte (negative, subnormal and NaN scales included), with and without a per-tensor scale,
-into bfloat16, float16 and float32, plain and swizzled scales. The CPU check runs the kernel in the Triton
-interpreter in a subprocess; the CUDA check goes through the public entry point. The per-tensor amax helper
-matches torch.max(torch.abs(t)), NaN and infinities included."""
-
 import os
 import subprocess
 import sys
@@ -38,7 +32,8 @@ CASES = textwrap.dedent(
         return [(q, s), (q2, s2)]
 
     def reference(q, s, pts, dtype):
-        t = NVFP4Tensor(q, s.view(torch.float8_e4m3fn), 16, dtype, pts)
+        # float32: torchao before 0.18 rounds the scales to the tensor's own type first.
+        t = NVFP4Tensor(q, s.view(torch.float8_e4m3fn), 16, torch.float32, pts)
         return t.dequantize(dtype)
 
     def same(a, b):

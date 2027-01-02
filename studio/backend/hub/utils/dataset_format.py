@@ -11,9 +11,18 @@ from utils.datasets.format_detection import (
     detect_dataset_format,
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
+    hidden_option_columns,
     is_plain_text_dataset,
+    only_empty_image_lists,
 )
+from utils.datasets.recipe_columns import recipe_mapping
 from utils.datasets.pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
+
+
+_AUDIO_IN_CHATS = (
+    "This dataset holds audio inside its chats, which Studio cannot train on. Put each clip into a column "
+    "named audio and its text into a column named text."
+)
 
 
 def _first_row(dataset) -> Optional[dict]:
@@ -31,7 +40,13 @@ def _column_names(dataset, sample: Optional[dict] = None) -> list[str]:
     return list((sample or {}).keys())
 
 
-def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
+def check_dataset_format(
+    dataset,
+    is_vlm: bool = False,
+    more_rows: bool = False,
+    source: Optional[str] = None,
+    pictures = None,
+) -> dict:
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
     multimodal_info = detect_multimodal_dataset(dataset)
@@ -43,8 +58,7 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
     }
 
     if is_plain_text_dataset(dataset):
-        # Before the VLM branch: text-only data trains as raw text on a vision model too.
-        # Media flags off: a name match (a "speech" column) would route an audio model to its audio path.
+        # Media flags off, else name matches misroute audio models.
         return {
             "requires_manual_mapping": False,
             "detected_format": "raw",
@@ -60,10 +74,18 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
         }
 
     if is_vlm:
-        vlm_structure = detect_vlm_dataset_structure(dataset)
-        requires_mapping = vlm_structure["format"] == "unknown"
-        warning = None
-        if requires_mapping:
+        vlm_structure = detect_vlm_dataset_structure(dataset, pictures)
+        if (
+            more_rows
+            and vlm_structure["format"] == "unknown"
+            and only_empty_image_lists(list(dataset))
+        ):
+            # Training looks for the pictures in the later rows.
+            vlm_structure = {"format": "sharegpt_with_images", "image_column": "images"}
+        audio_in_chats = is_audio and not multimodal_info.get("audio_columns")
+        requires_mapping = vlm_structure["format"] == "unknown" or audio_in_chats
+        warning = _AUDIO_IN_CHATS if audio_in_chats else vlm_structure.get("warning")
+        if requires_mapping and not warning:
             missing = []
             if not (vlm_structure.get("image_column") or vlm_structure.get("video_column")):
                 missing.append("image")
@@ -83,6 +105,7 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
             "detected_text_column": vlm_structure.get("text_column"),
             "is_image": multimodal_info["is_image"],
             "multimodal_columns": multimodal_info.get("multimodal_columns"),
+            "chat_column": vlm_structure.get("messages_column"),
             "warning": warning,
             **audio_fields,
         }
@@ -99,18 +122,26 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
             "detected_text_column": detected_text,
             "is_image": False,
             "multimodal_columns": multimodal_info.get("audio_columns"),
+            "warning": None if detected_audio else _AUDIO_IN_CHATS,
             **audio_fields,
         }
 
     detected = detect_dataset_format(dataset)
     if detected["format"] == "unknown":
-        heuristic_mapping = detect_custom_format_heuristic(dataset)
+        heuristic_mapping = recipe_mapping(source, dataset) or detect_custom_format_heuristic(
+            dataset
+        )
         if heuristic_mapping:
+            hidden = hidden_option_columns(dataset, sample, heuristic_mapping)
             return {
                 "requires_manual_mapping": False,
                 "detected_format": "custom_heuristic",
                 "columns": columns,
                 "suggested_mapping": heuristic_mapping,
+                "warning": hidden
+                and f"The answer names one of the options in {', '.join(hidden)}, but the model does not see them. "
+                "Write the options into the question column."
+                or None,
                 "detected_image_column": None,
                 "detected_text_column": None,
                 "is_image": multimodal_info["is_image"],
@@ -172,8 +203,7 @@ _ROLE_MAP = {
 
 
 def _normalize_role_alias(role: Any) -> str:
-    """Match aliases the way the trainer does: `role.strip().lower()`, as
-    `standardize_data_formats` compares them (unslothai/unsloth-zoo#1225)."""
+    """Match aliases as the trainer does (unsloth-zoo#1225)."""
     if role is None:
         return ""
     return str(role).strip().lower()

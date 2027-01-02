@@ -582,8 +582,10 @@ def _lora_state(pipe: Any, skips_denoisers: bool = False) -> Any:
                 )
             )
     try:
-        return _plain(loras)
-    except TypeError:
+        files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
+        stamps = [files.get(entry[1]) for entry in loras] if files else ()
+        return _plain((loras, stamps) if any(stamps) else loras)
+    except (TypeError, IndexError):
         return None
 
 
@@ -592,6 +594,62 @@ def _embedding_state(pipe: Any) -> Any:
         return _plain(tuple(pipe.__dict__.get("_unsloth_embeddings", ()) or ()))
     except (AttributeError, TypeError):
         return None
+
+
+_LOAD_ATTR = "_unsloth_prompt_cache_load"
+# First pipeline -> workflow pipelines whose encode_prompt gives the same result; a test compares their code.
+_SAME_ENCODE = {
+    "FluxPipeline": ("FluxImg2ImgPipeline", "FluxInpaintPipeline"),
+    "Flux2KleinPipeline": ("Flux2KleinInpaintPipeline",),
+    "QwenImagePipeline": (
+        "QwenImageImg2ImgPipeline",
+        "QwenImageInpaintPipeline",
+        "QwenImageControlNetPipeline",
+    ),
+    "StableDiffusionXLPipeline": (
+        "StableDiffusionXLImg2ImgPipeline",
+        "StableDiffusionXLInpaintPipeline",
+        "StableDiffusionXLControlNetPipeline",
+    ),
+    "ZImagePipeline": ("ZImageImg2ImgPipeline", "ZImageInpaintPipeline"),
+}
+_SAME_ENCODE_DIFFUSERS = ("0.39.0", "0.41.0", "0.42.1", "0.43.0")
+_ENCODE_METHODS = (
+    "encode_prompt",
+    "_encode_prompt",
+    "_get_clip_prompt_embeds",
+    "_get_qwen3_prompt_embeds",
+    "_get_qwen_prompt_embeds",
+    "_get_t5_prompt_embeds",
+)
+
+
+def _wrappers(pipe: Any, name: str) -> Any:
+    """Code of the wrappers between this cache and the class's own method; unequal to all when that is not under them."""
+    fn, out = getattr(pipe, name, None), []
+    while hasattr(fn, "__wrapped__"):
+        ours = fn.__code__.co_filename == _wrappers.__code__.co_filename
+        out = [] if ours else [*out, fn.__code__]
+        fn = fn.__wrapped__
+    stock = inspect.getattr_static(type(pipe), name, None)
+    return out if getattr(fn, "__func__", fn) is getattr(stock, "__func__", stock) else object()
+
+
+def _encodes_like(pipe: Any, owner: Any) -> bool:
+    """``pipe`` gets the result ``owner`` gets for the same arguments, encoders and LoRAs (both are in the key)."""
+    first, workflow = type(owner).__name__, type(pipe).__name__
+    if workflow not in _SAME_ENCODE.get(first, ()):
+        return False
+    import diffusers
+
+    return (
+        diffusers.__version__ in _SAME_ENCODE_DIFFUSERS
+        and all(isinstance(p, getattr(diffusers, n)) for p, n in ((owner, first), (pipe, workflow)))
+        and all(
+            getattr(pipe, a, None) is getattr(owner, a, None) for a in ("tokenizer", "tokenizer_2")
+        )
+        and all(_wrappers(pipe, n) == _wrappers(owner, n) for n in _ENCODE_METHODS)
+    )
 
 
 def _hash(payload: dict) -> str:
@@ -634,6 +692,7 @@ def install(
         return False
     try:
         pipe._unsloth_prompt_cache = cache
+        setattr(pipe, _LOAD_ATTR, load_fp)
     except Exception as exc:  # noqa: BLE001
         _warn(logger, "attach", exc)
         return False
@@ -713,6 +772,8 @@ def _wrap_encode_prompt(
         embeddings = _embedding_state(pipe)
         if embeddings:
             payload["embeddings"] = embeddings
+        elif pipe is not lora_owner and _encodes_like(pipe, lora_owner):
+            payload["load"] = getattr(lora_owner, _LOAD_ATTR, load_fp)
         return _hash(payload), bound.arguments.get("device")
 
     def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:
@@ -972,7 +1033,7 @@ def _register_h3(pipe: Any, cache: PromptCache, load_fp: Any, logger: Any) -> bo
             shim = _make_h3_shim(original, logger)
             setattr(module, _H3_FUNC, shim)
         try:
-            _H3_REGISTRY[text_encoder] = (cache, load_fp)
+            _H3_REGISTRY[text_encoder] = (cache, load_fp, getattr(pipe, "tokenizer", None))
         except TypeError:
             return False
     return True
@@ -1008,6 +1069,8 @@ def _vision_fingerprint(vision: Any) -> list:
 
 
 def _make_h3_shim(original: Any, logger: Any) -> Any:
+    from .video_minimax_h3_shared_encode import encode_beside_queue
+
     try:
         signature = inspect.signature(original)
     except (TypeError, ValueError):
@@ -1026,7 +1089,7 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
             registered = None
         if registered is None:
             return original(*args, **kwargs)
-        cache, load_fp = registered
+        cache, load_fp, tokenizer = registered
         if fresh_only():
             cache.stats["bypassed"] += 1
             return original(*args, **kwargs)
@@ -1054,7 +1117,18 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
             return original(*args, **kwargs)
         if hit is not None:
             return hit
-        result = original(*args, **kwargs)
+
+        def text_key(token_ids: list) -> str:
+            text_only = {k: v for k, v in payload.items() if k != "vision"}
+            return _hash({**text_only, "token_ids": _plain(list(token_ids))})
+
+        result = encode_beside_queue(
+            lambda: original(*args, **kwargs),
+            arguments,
+            tokenizer,
+            known = lambda ids: text_key(ids) == key or cache.contains(text_key(ids)),
+            put = lambda ids, embeds: cache.put(text_key(ids), embeds),
+        )
         cache.stats["misses"] += 1
         try:
             cache.put(key, result)

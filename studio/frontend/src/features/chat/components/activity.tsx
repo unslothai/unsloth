@@ -16,7 +16,7 @@ import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { formatWorkedFor } from "@/lib/format-worked-for";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -24,7 +24,6 @@ import {
   Alert02Icon,
   Brain03Icon,
   BubbleChatIcon,
-  CheckmarkCircle02Icon,
   Clock01Icon,
   CodeIcon,
   ComputerTerminal01Icon,
@@ -33,7 +32,6 @@ import {
   InternetIcon,
   LibrariesIcon,
   Scroll01Icon,
-  StopCircleIcon,
   Telescope02Icon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
@@ -44,24 +42,37 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import { cancelResearchRun } from "../api/research-api";
+import {
+  backgroundHandoffOutput,
+  stopBackgroundTask,
+  useBackgroundTask,
+} from "../background-tasks";
 import {
   type ActivityGroup,
   type ActivityKind,
+  type ActivityState,
   type ActivityTranslate,
   type ToolActivity,
   type ToolDetail,
   arrangeActivity,
   chatToolActivity,
   chunkFromOldest,
+  clip,
   describeActivity,
   describeGroup,
   groupActivity,
   researchState,
   sameGroups,
+  taskActivityState,
+  tasksWithoutCall,
   toolDetail,
   withoutResearchCall,
 } from "../lib/activity";
@@ -71,16 +82,29 @@ import { useChatActive } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useResearchRunStore } from "../stores/research-run-store";
 import { RowAction } from "./edits";
-import { useSideChatRunning } from "./side-chat";
+import { stopSideChats, useSideChatRunning } from "./side-chat";
+import {
+  type ChatTask,
+  StopTask,
+  TaskTime,
+  rereadChatTasks,
+  stopTask,
+  useChatTasks,
+  useChatTasksPoll,
+  useChatTasksThread,
+} from "./task-controls";
 import { PlanSection, useTaskList, useTaskListRunning } from "./task-list";
 
 export type ActivityEntry = Pick<
   ToolActivity,
-  "id" | "kind" | "subject" | "path" | "action" | "files" | "delta" | "state"
+  "id" | "kind" | "subject" | "path" | "action" | "files" | "delta" | "task" | "state"
 > & {
   tool?: string;
   text?: string;
-  open: () => void;
+  since?: number;
+  took?: number;
+  stop?: () => Promise<unknown>;
+  open?: () => void;
   detail?: () => ToolDetail | null;
 };
 type Item = ActivityEntry;
@@ -104,9 +128,11 @@ const useAnyOpen = (items: readonly { id: string }[]) =>
   useOpenStore((state) => items.some(({ id }) => state.open[id]));
 
 export function useToolsRunning(): boolean {
-  return useToolActivityStore((state) =>
+  const tasks = useChatTasks();
+  const calls = useToolActivityStore((state) =>
     state.items.some((item) => item.state === "running"),
   );
+  return calls || tasks.some((task) => task.state === "running");
 }
 
 function useActivityTranslate(): ActivityTranslate {
@@ -117,14 +143,6 @@ function useActivityTranslate(): ActivityTranslate {
   );
 }
 
-export function useRunningActivityLine(): string | null {
-  const tr = useActivityTranslate();
-  const item = useToolActivityStore((state) =>
-    state.items.find((entry) => entry.state === "running"),
-  );
-  return item ? describeActivity(item, tr) : null;
-}
-
 export function useHasToolActivity(): boolean {
   return useToolActivityStore((state) => state.items.length > 0);
 }
@@ -132,6 +150,7 @@ export function useHasToolActivity(): boolean {
 let readPart: (messageId: string, part: number) => unknown = () => null;
 
 const firstSeen = new Map<string, number>();
+const tookSeconds = new Map<string, number>();
 
 export function ActivityBridge() {
   const aui = useAui();
@@ -142,13 +161,22 @@ export function ActivityBridge() {
   });
   // Compare keeps this runtime mounted, hidden.
   const shown = useChatActive();
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  useChatTasksPoll(
+    shown ? (threadId ?? null) : null,
+    calls.flatMap(({ task }) => task ?? []).join(),
+  );
   useEffect(() => {
     const items = shown ? [...calls] : [];
     const running = new Set(
       items.filter((item) => item.state === "running").map((item) => item.id),
     );
-    for (const id of firstSeen.keys())
-      if (!running.has(id)) firstSeen.delete(id);
+    for (const [id, since] of firstSeen) {
+      if (running.has(id)) continue;
+      if (items.some((item) => item.id === id))
+        tookSeconds.set(id, (Date.now() - since) / 1000);
+      firstSeen.delete(id);
+    }
     for (const id of running)
       if (!firstSeen.has(id)) firstSeen.set(id, Date.now());
     useToolActivityStore.setState({ items });
@@ -191,49 +219,108 @@ const KIND_ICONS: Partial<Record<ActivityKind, IconSvgElement>> = {
   background: Clock01Icon,
 };
 
-function StateIcon({ item }: { item: Pick<Item, "kind" | "state"> }) {
-  if (item.state === "running") return <Spinner className="size-4 shrink-0" />;
-  let icon = KIND_ICONS[item.kind] ?? CheckmarkCircle02Icon;
-  if (item.state === "failed") icon = Alert02Icon;
-  else if (item.state === "stopped") icon = StopCircleIcon;
+const HOVER_ACTION =
+  "hidden shrink-0 group-focus-within/row:flex group-hover/row:flex [@media(any-pointer:coarse)]:flex";
+const CARD =
+  "rounded-[calc(11px*var(--ui-space-scale,1))] bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]";
+const ROW =
+  "group/row relative flex h-[calc(42px*var(--ui-space-scale,1))] items-center gap-2 rounded-[inherit] pe-3.5";
+const ROW_BUTTON =
+  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[inherit] ps-3.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
+const MONO =
+  "font-mono text-ui-12p5 leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground select-text";
+
+function RowText({ text, state, open }: { text: string; state: ActivityState; open?: boolean }) {
   return (
-    <HugeiconsIcon
-      icon={icon}
-      strokeWidth={1.75}
-      className={cn(
-        "size-4 shrink-0",
-        item.state === "failed" ? "text-destructive" : "text-muted-foreground",
+    <>
+      {state === "failed" ? (
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-4 shrink-0 text-destructive" />
+      ) : null}
+      <span
+        dir="auto"
+        className={cn(
+          "min-w-0 truncate text-left text-ui-14",
+          state === "failed" && "text-destructive",
+          (state === "stopped" || state === "denied") && "text-muted-foreground",
+        )}
+      >
+        {text}
+      </span>
+      {open === undefined ? null : (
+        <HugeiconsIcon
+          icon={open ? ChevronDownStandardIcon : ChevronRightStandardIcon}
+          strokeWidth={1.75}
+          className="size-3.5 shrink-0 text-muted-foreground rtl:-scale-x-100"
+        />
       )}
-    />
+    </>
   );
 }
 
-const ROW =
-  "group/row relative flex items-center rounded-full transition-colors hover:bg-accent";
-const ROW_BUTTON =
-  "peer flex min-h-menu-row min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
-
-const OPEN_CORNERS = "rounded-sm";
-
-function Elapsed({ id }: { id: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const since = firstSeen.get(id);
-  const seconds = since === undefined ? 0 : Math.floor((now - since) / 1000);
-  if (seconds < 1) return null;
+function Output({ text }: { text: string }) {
+  const pane = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new output keeps the end in view
+  useLayoutEffect(() => {
+    const { current } = pane;
+    if (current && atEnd.current) current.scrollTop = current.scrollHeight;
+  }, [text]);
   return (
-    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-      {formatWorkedFor(seconds)}
-    </span>
+    <pre
+      ref={pane}
+      onScroll={({ currentTarget }) => {
+        const { scrollHeight, scrollTop, clientHeight } = currentTarget;
+        atEnd.current = scrollHeight - scrollTop - clientHeight < 40;
+      }}
+      className={cn("max-h-60 overflow-auto", MONO)}
+    >
+      {text}
+    </pre>
+  );
+}
+
+function DetailBody({ item, detail }: { item: Item; detail: ToolDetail }) {
+  const t = useT();
+  const { input, output } = detail;
+  const receipt =
+    (item.kind === "edit" || item.kind === "create") &&
+    item.state === "done" &&
+    /^@@ /m.test(output);
+  if (receipt)
+    return (
+      <div dir="ltr" data-activity-detail="" className="max-h-80 overflow-auto pb-2">
+        <DiffView diff={output} name={item.subject} wrap={true} className="py-0" />
+      </div>
+    );
+  return (
+    <div dir="ltr" data-activity-detail="" className="flex flex-col gap-2.5 px-3.5 pb-3.5">
+      {input?.language === "bash" ? (
+        <pre className={cn("max-h-60 overflow-auto", MONO)}>$ {input.text}</pre>
+      ) : input ? (
+        <div className="max-h-60 overflow-auto">
+          <CodeSourceView
+            code={input.text}
+            language={input.language}
+            className="h-auto overflow-visible [&_[data-streamdown=code-block-header]]:hidden"
+          />
+        </div>
+      ) : null}
+      <div className="border-t border-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] pt-2.5">
+        {output ? (
+          <Output text={output} />
+        ) : (
+          <p dir="auto" className="text-ui-13 text-muted-foreground">
+            {t(item.state === "running" ? "browser.surfaces.noOutputYet" : "browser.surfaces.noOutput")}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 
 const DETAIL_REFRESH_MS = 1000;
 
-function Detail({ item }: { item: Item }) {
+function CallDetail({ item }: { item: Item }) {
   const [detail, setDetail] = useState(() => item.detail?.() ?? null);
   useEffect(() => {
     const read = () => setDetail(item.detail?.() ?? null);
@@ -242,75 +329,51 @@ function Detail({ item }: { item: Item }) {
     const timer = window.setInterval(read, DETAIL_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [item]);
-  if (!detail) return null;
-  const { input, output } = detail;
-  const receipt =
-    (item.kind === "edit" || item.kind === "create") &&
-    item.state === "done" &&
-    /^@@ /m.test(output);
+  return detail ? <DetailBody item={item} detail={detail} /> : null;
+}
+
+const TASK_LINES = 200;
+
+function TaskDetail({ item, label }: { item: Item; label: string }) {
+  const threadId = useChatTasksThread();
+  const { lookup } = useBackgroundTask(threadId, label, TASK_LINES);
+  const call = item.detail?.() ?? null;
+  const task = lookup.status === "ready" ? lookup.task : null;
   return (
-    <div
-      dir="ltr"
-      data-activity-detail=""
-      className="mt-0.5 mb-2 flex flex-col gap-1.5"
-    >
-      {input && !receipt ? (
-        <div className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2">
-          <CodeSourceView
-            code={input.text}
-            language={input.language}
-            className="h-auto overflow-visible [&_[data-streamdown=code-block-header]]:hidden"
-          />
-        </div>
-      ) : null}
-      {receipt ? (
-        <div className="max-h-80 overflow-auto rounded-sm bg-muted/50">
-          <DiffView
-            diff={output}
-            name={item.subject}
-            wrap={true}
-            className="py-0"
-          />
-        </div>
-      ) : output ? (
-        <pre className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground/80 select-text">
-          {output}
-        </pre>
-      ) : null}
-    </div>
+    <DetailBody
+      item={item}
+      detail={{
+        input: call?.input ?? null,
+        output: task ? task.tail || task.note : backgroundHandoffOutput(call?.output ?? ""),
+      }}
+    />
   );
 }
 
-const Row = memo(function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
+const Row = memo(function Row({
+  item,
+  tr,
+  inGroup = false,
+}: { item: Item; tr: ActivityTranslate; inGroup?: boolean }) {
   const t = useT();
   const open = useOpenStore((state) => state.open[item.id] ?? false);
   const text = item.text ?? describeActivity(item, tr);
   const expandable = Boolean(item.detail);
+  const running = item.state === "running";
   return (
-    <li className="flex flex-col" data-activity-row={item.state}>
-      <div className={cn(ROW, open && OPEN_CORNERS)}>
+    <li className={inGroup ? undefined : CARD} data-activity-row={item.state}>
+      <div className={cn(ROW, inGroup && "h-[calc(34px*var(--ui-space-scale,1))]")}>
         <button
           type="button"
           aria-expanded={expandable ? open : undefined}
           onClick={expandable ? () => setOpen(item.id, !open) : item.open}
           onMouseEnter={titleWhenCut(text)}
-          className={cn(ROW_BUTTON, open && OPEN_CORNERS)}
+          className={ROW_BUTTON}
         >
-          <StateIcon item={item} />
-          <span
-            dir="auto"
-            className={cn(
-              "min-w-0 flex-1 truncate text-left text-sm",
-              item.state === "failed" && "text-destructive",
-              item.state === "stopped" && "text-muted-foreground",
-            )}
-          >
-            {text}
-          </span>
-          {item.state === "running" ? <Elapsed id={item.id} /> : null}
+          <RowText text={text} state={item.state} open={expandable ? open : undefined} />
         </button>
-        {expandable ? (
-          <div className="absolute inset-y-0 end-1.5 flex items-center rounded-full bg-accent opacity-0 transition-opacity peer-focus-visible:opacity-100 focus-within:opacity-100 group-hover/row:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:bg-transparent [@media(any-pointer:coarse)]:opacity-100">
+        {expandable && item.open ? (
+          <div className={HOVER_ACTION}>
             <RowAction
               icon={BubbleChatIcon}
               label={t("chatExtras.edits.showInChat")}
@@ -318,8 +381,24 @@ const Row = memo(function Row({ item, tr }: { item: Item; tr: ActivityTranslate 
             />
           </div>
         ) : null}
+        <TaskTime
+          since={running ? item.since : undefined}
+          took={item.took}
+          className="text-ui-13"
+        />
+        {running && item.stop ? (
+          <span className="-me-1.5 flex">
+            <StopTask item={item} name={text} />
+          </span>
+        ) : running ? (
+          <Spinner className="size-3.5 shrink-0" />
+        ) : null}
       </div>
-      {open ? <Detail item={item} /> : null}
+      {open && item.task ? (
+        <TaskDetail item={item} label={item.task} />
+      ) : open ? (
+        <CallDetail item={item} />
+      ) : null}
     </li>
   );
 });
@@ -340,7 +419,7 @@ function GroupRow({
   const open = useOpenStore((state) => state.open[key]) ?? stepOpen;
   const text = describeGroup(items, tr, locale);
   return (
-    <li className="flex flex-col">
+    <li className={CARD}>
       <div className={ROW}>
         <button
           type="button"
@@ -349,24 +428,13 @@ function GroupRow({
           onMouseEnter={titleWhenCut(text)}
           className={ROW_BUTTON}
         >
-          <StateIcon item={items[0] as Item} />
-          <span
-            dir="auto"
-            className="min-w-0 flex-1 truncate text-left text-sm text-foreground"
-          >
-            {text}
-          </span>
-          <HugeiconsIcon
-            icon={open ? ChevronDownStandardIcon : ChevronRightStandardIcon}
-            strokeWidth={2}
-            className="size-3.5 shrink-0 text-muted-foreground rtl:-scale-x-100"
-          />
+          <RowText text={text} state="done" open={open} />
         </button>
       </div>
       {open ? (
-        <ul className="flex flex-col ps-[calc(26px*var(--ui-space-scale,1))]">
+        <ul className="flex flex-col border-t border-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] py-1">
           {items.map((item) => (
-            <Row key={item.id} item={item} tr={tr} />
+            <Row key={item.id} item={item} tr={tr} inGroup={true} />
           ))}
         </ul>
       ) : null}
@@ -378,12 +446,9 @@ type ChunkProps = { groups: readonly ActivityGroup<Item>[]; tr: ActivityTranslat
 
 const CHUNK_ROWS = 20;
 const FIRST_CHUNKS = 3;
-const ROW_HEIGHT = "round(up, 1lh + 16px * var(--ui-space-scale, 1), 1px)";
+const CARD_HEIGHT = "50px * var(--ui-space-scale, 1)";
 // WebKit before Safari 26 cannot find text in a skipped chunk.
 const SKIP_FAR_CHUNKS = engineFindsSkippedContent();
-// Keeps its width while it takes no room, so unfolding reuses the rows' layout. The margin undoes the section's gap.
-const FOLDED =
-  "hidden supports-[content-visibility:hidden]:-mt-1 supports-[content-visibility:hidden]:block supports-[content-visibility:hidden]:h-0 supports-[content-visibility:hidden]:overflow-hidden supports-[content-visibility:hidden]:[content-visibility:hidden]";
 
 const sameChunk = (a: ChunkProps, b: ChunkProps) =>
   a.tr === b.tr && a.locale === b.locale && sameGroups(a.groups, b.groups);
@@ -392,11 +457,12 @@ const FinishedChunk = memo(function FinishedChunk({ groups, tr, locale }: ChunkP
   return (
     <div
       role="none"
+      className="flex flex-col gap-2"
       style={
         SKIP_FAR_CHUNKS
           ? {
               contentVisibility: "auto",
-              containIntrinsicBlockSize: `auto calc(${groups.length} * ${ROW_HEIGHT})`,
+              containIntrinsicBlockSize: `auto calc(${groups.length} * ${CARD_HEIGHT})`,
             }
           : undefined
       }
@@ -412,13 +478,12 @@ const FinishedChunk = memo(function FinishedChunk({ groups, tr, locale }: ChunkP
   );
 }, sameChunk);
 
-/** Every tool call folds and unfolds this list, so it stays mounted once shown. */
-function FinishedList({ groups, shown, tr, locale }: ChunkProps & { shown: boolean }) {
+function FinishedList({ groups, tr, locale }: ChunkProps) {
   const [all, setAll] = useState(false);
   useEffect(() => startTransition(() => setAll(true)), []);
   const chunks = chunkFromOldest(groups, CHUNK_ROWS);
   return (
-    <ul className={shown ? undefined : FOLDED}>
+    <ul className="flex flex-col gap-2">
       {(all ? chunks : chunks.slice(0, FIRST_CHUNKS)).map((chunk, at) => (
         <FinishedChunk key={chunks.length - at} groups={chunk} tr={tr} locale={locale} />
       ))}
@@ -434,6 +499,8 @@ function toolItem(tool: ToolActivity): Item {
   if (!item) {
     item = {
       ...tool,
+      since: firstSeen.get(tool.id),
+      took: tookSeconds.get(tool.id),
       open: () =>
         requestJumpToMessage(tool.messageId, (message) =>
           findChatOutputTarget(message, {
@@ -449,32 +516,74 @@ function toolItem(tool: ToolActivity): Item {
   return item;
 }
 
+const itemsOfTask = new WeakMap<ChatTask, Item>();
+
+function taskItem(task: ChatTask, call?: ToolActivity): Item {
+  let item = itemsOfTask.get(task);
+  if (!item) {
+    const python = task.kind === "python";
+    const state = taskActivityState(task);
+    const named = !python && (state === "running" || state === "done");
+    item = {
+      id: `task:${task.id}`,
+      kind: python ? "python" : "terminal",
+      subject: python ? "" : clip(task.command, 60),
+      detail: () => ({
+        input: { text: task.command, language: python ? "python" : "bash" },
+        output: "",
+      }),
+      ...(call && toolItem(call)),
+      task: task.label,
+      state,
+      ...(named && { text: clip(task.command, 160) }),
+      since: task.since,
+      took: task.elapsedS,
+      stop: () => stopBackgroundTask(task.id).then(rereadChatTasks),
+    };
+    itemsOfTask.set(task, item);
+  }
+  return item;
+}
+
 function useActivityItems(chat: string): Item[] {
   const t = useT();
   const tools = useToolActivityStore((state) => state.items);
+  const tasks = useChatTasks();
   const threadId = useChatRuntimeStore((state) => state.activeThreadId);
   const runId = useResearchRunStore((state) =>
     threadId ? state.latestRunByThreadId[threadId] : undefined,
   );
-  const runStatus = useResearchRunStore((state) =>
-    runId ? state.sessions[runId]?.run.status : undefined,
-  );
-  const runTitle = useResearchRunStore((state) =>
-    runId ? state.sessions[runId]?.run.plan?.title : undefined,
-  );
-  const runMessageId = useResearchRunStore((state) =>
-    runId ? state.sessions[runId]?.run.assistantMessageId : undefined,
+  const run = useResearchRunStore(
+    useShallow((state) => {
+      const found = runId ? state.sessions[runId]?.run : undefined;
+      return {
+        status: found?.status,
+        title: found?.plan?.title,
+        messageId: found?.assistantMessageId,
+        attempt: found?.retryCount,
+        startedAt: found?.startedAt ?? found?.createdAt,
+        completedAt: found?.completedAt,
+      };
+    }),
   );
   const sideRunning = useSideChatRunning(chat);
   return useMemo(() => {
-    const calls = runStatus ? withoutResearchCall(tools, runMessageId) : tools;
-    const items = calls.map(toolItem);
-    if (runId && runStatus) {
+    const calls = run.status ? withoutResearchCall(tools, run.messageId) : tools;
+    const items = calls.map((call) => {
+      const task = call.task && tasks.find(({ label }) => label === call.task);
+      return task ? taskItem(task, call) : toolItem(call);
+    });
+    for (const task of tasksWithoutCall(tasks, calls)) items.push(taskItem(task));
+    if (runId && run.status) {
+      const { startedAt, completedAt } = run;
       items.push({
         id: `research:${runId}`,
-        state: researchState(runStatus),
+        state: researchState(run.status),
         kind: "research",
-        subject: runTitle ?? t("browser.surfaces.research"),
+        subject: run.title ?? t("browser.surfaces.research"),
+        since: startedAt,
+        took: startedAt && completedAt ? (completedAt - startedAt) / 1000 : undefined,
+        stop: () => cancelResearchRun(runId, run.attempt),
         open: () =>
           useBrowserStore
             .getState()
@@ -488,27 +597,46 @@ function useActivityItems(chat: string): Item[] {
         kind: "tool",
         subject: "",
         text: t("chatExtras.activity.side"),
+        stop: async () => stopSideChats(chat),
         open: () => useBrowserStore.getState().openSurface({ surface: "side" }),
       });
     }
     return items;
-  }, [tools, runId, runStatus, runTitle, runMessageId, sideRunning, t]);
+  }, [tools, tasks, runId, run, chat, sideRunning, t]);
 }
 
-export function useFinishedSteps(): { finished: number; failed: number } {
-  const items = useActivityItems(useBrowserStore((state) => state.chat));
-  const { finished, failed } = arrangeActivity(items, NONE);
-  return { finished: finished.length, failed };
+export type RunningTask = {
+  item: Item;
+  text: string;
+  icon: IconSvgElement;
+};
+
+export function useBackgroundWork(): { running: RunningTask[]; finished: number; failed: number } {
+  const tr = useActivityTranslate();
+  const chat = useBrowserStore((state) => state.chat);
+  const items = useActivityItems(chat);
+  const cleared = useClearedStore((state) => state.cleared[chat]) ?? NONE;
+  const { running, finished, failed } = arrangeActivity(items, cleared);
+  return {
+    running: running.map((item) => ({
+      item,
+      text: item.text ?? describeActivity(item, tr),
+      icon: KIND_ICONS[item.kind] ?? ComputerTerminal01Icon,
+    })),
+    finished: finished.length,
+    failed,
+  };
 }
 
-const GROUP_LABEL = "px-3 text-ui-12 font-medium text-muted-foreground";
+const HEADING = "text-ui-14 text-muted-foreground";
+const HEADING_BUTTON =
+  "cursor-pointer rounded-full transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Heading({ children }: { children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-1">
-      <h3 className={GROUP_LABEL}>{title}</h3>
+    <div className="flex min-h-[calc(28px*var(--ui-space-scale,1))] items-center justify-between gap-2 px-1">
       {children}
-    </section>
+    </div>
   );
 }
 
@@ -538,15 +666,17 @@ export function ActivityView({
   const t = useT();
   const cleared = useClearedStore((state) => state.cleared[chat]) ?? NONE;
   const { running, finished, failed } = arrangeActivity(items, cleared);
-  const finishedOpen = useAnyOpen(finished);
-  const showFinished =
-    useClearedStore((state) => state.unfolded[chat]) ??
-    (running.length === 0 || finishedOpen);
-  const [mounted, setMounted] = useState(showFinished);
-  if (showFinished && !mounted) setMounted(true);
+  const showFinished = useClearedStore((state) => state.unfolded[chat]) ?? true;
   const setShowFinished = (shown: boolean) =>
     useClearedStore.setState((state) => ({
       unfolded: { ...state.unfolded, [chat]: shown },
+    }));
+  const clear = () =>
+    useClearedStore.setState((state) => ({
+      cleared: {
+        ...state.cleared,
+        [chat]: new Set([...cleared, ...finished.map((item) => item.id)]),
+      },
     }));
   const tr = useActivityTranslate();
   const locale = useLocale();
@@ -557,75 +687,66 @@ export function ActivityView({
       </div>
     );
   }
+  const stoppable = running.filter((item) => item.stop);
   return (
     <div className="flex size-full min-h-0 flex-col bg-background">
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 py-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 py-3">
         {plan ? <PlanSection items={plan} running={planRunning} /> : null}
         {running.length > 0 ? (
-          <Section title={t("browser.surfaces.activityRunning")}>
-            <ul className="flex flex-col">
+          <section data-activity-section="running" className="flex flex-col gap-1.5">
+            <Heading>
+              <h3 className={cn(HEADING, "tabular-nums")}>
+                {t("browser.surfaces.activityRunning")} {running.length.toLocaleString(locale)}
+              </h3>
+              {stoppable.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    for (const item of stoppable) void stopTask(item);
+                  }}
+                  className={cn(HEADING, HEADING_BUTTON)}
+                >
+                  {t("browser.surfaces.stopAll")}
+                </button>
+              ) : null}
+            </Heading>
+            <ul className="flex flex-col gap-2">
               {running.map((item) => (
                 <Row key={item.id} item={item} tr={tr} />
               ))}
             </ul>
-          </Section>
+          </section>
         ) : null}
         {finished.length > 0 ? (
-          <section className="flex flex-col gap-1">
-            <div className="flex items-center gap-1 pe-1">
-              <button
-                type="button"
-                aria-expanded={showFinished}
-                onClick={() => setShowFinished(!showFinished)}
-                className={cn(
-                  GROUP_LABEL,
-                  "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full py-1 text-start transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                )}
-              >
-                <HugeiconsIcon
-                  icon={
-                    showFinished
-                      ? ChevronDownStandardIcon
-                      : ChevronRightStandardIcon
-                  }
-                  strokeWidth={2}
-                  className="size-3.5 shrink-0 rtl:-scale-x-100"
-                />
-                {t("browser.surfaces.activityFinished", {
-                  count: finished.length,
-                })}
-                {failed > 0 ? (
-                  <span className="text-destructive">
-                    · {t("browser.surfaces.activityFailed", { count: failed })}
+          <section data-activity-section="finished" className="flex flex-col gap-1.5">
+            <Heading>
+              <h3 className="min-w-0">
+                <button
+                  type="button"
+                  aria-expanded={showFinished}
+                  onClick={() => setShowFinished(!showFinished)}
+                  className={cn(HEADING, HEADING_BUTTON, "flex max-w-full items-center gap-1.5 tabular-nums")}
+                >
+                  <span className="truncate">
+                    {t("browser.surfaces.finished")} {finished.length.toLocaleString(locale)}
+                    {failed > 0 ? (
+                      <span className="text-destructive">
+                        {" · "}
+                        {t("browser.surfaces.activityFailed", { count: failed })}
+                      </span>
+                    ) : null}
                   </span>
-                ) : null}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  useClearedStore.setState((state) => ({
-                    cleared: {
-                      ...state.cleared,
-                      [chat]: new Set([
-                        ...cleared,
-                        ...finished.map((item) => item.id),
-                      ]),
-                    },
-                  }))
-                }
-                className="shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-ui-12 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {t("browser.surfaces.activityClear")}
-              </button>
-            </div>
-            {mounted ? (
-              <FinishedList
-                key={chat}
-                groups={groupActivity(finished)}
-                shown={showFinished}
-                tr={tr}
-                locale={locale}
-              />
+                  <HugeiconsIcon
+                    icon={showFinished ? ChevronDownStandardIcon : ChevronRightStandardIcon}
+                    strokeWidth={1.75}
+                    className="size-3.5 shrink-0 rtl:-scale-x-100"
+                  />
+                </button>
+              </h3>
+              <RowAction icon={TrashIcon} label={t("browser.surfaces.activityClear")} onClick={clear} />
+            </Heading>
+            {showFinished ? (
+              <FinishedList key={chat} groups={groupActivity(finished)} tr={tr} locale={locale} />
             ) : null}
           </section>
         ) : null}

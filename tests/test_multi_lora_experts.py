@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Batched expert LoRA on a fused-experts MoE: each adapter's rows match a lone PEFT run of that adapter."""
-
 from __future__ import annotations
 
 import copy
@@ -26,7 +24,7 @@ RANKS, ALPHAS = [2, 4, 3], [4.0, 8.0, 3.0]
 T = 6
 
 
-# Zoo's MoE forward launches Triton whenever CUDA is up, so on a GPU host everything runs on the GPU.
+# Zoo's MoE forward launches Triton whenever CUDA is up, so GPU hosts run on the GPU.
 DEVICE = "cuda" if has_real_cuda() else "cpu"
 TOL = 1e-4 if DEVICE == "cuda" else 1e-5
 
@@ -34,7 +32,11 @@ TOL = 1e-4 if DEVICE == "cuda" else 1e-5
 @pytest.fixture(scope = "module")
 def base():
     from huggingface_hub import snapshot_download
+
     path = snapshot_download(REPO)
+    # Transformers 5.5 finds no expert weights in this checkpoint and draws them: with a tie in the router,
+    # rounding then sends one token of the batch to another expert than in the lone run.
+    torch.manual_seed(0)
     return Qwen3_5Moe.from_pretrained(path, torch_dtype = torch.float32).eval().to(DEVICE)
 
 
@@ -53,7 +55,6 @@ def _batched(base):
 
 
 def _lone(base, model, u):
-    """Adapter ``u`` exported, loaded into a plain PEFT model of the base, as a lone job would run it."""
     cfg = peft.LoraConfig(
         r = RANKS[u],
         lora_alpha = ALPHAS[u],
@@ -77,13 +78,11 @@ MODES = ["grouped", "stash", "fold"]
 
 
 def _need_grouped(dtype = torch.float32):
-    """Skip where this torch / device has no native grouped GEMM in ``dtype`` (the module then runs per adapter)."""
     if not ml._grouped_supported(torch.device(DEVICE), dtype):
         pytest.skip(f"no native grouped GEMM in {dtype} on {DEVICE} with torch {torch.__version__}")
 
 
 def _use_mode(monkeypatch, mode):
-    """grouped: every adapter in one pass; stash / fold: one adapter at a time, through Zoo's stash or folded."""
     if mode == "grouped":
         _need_grouped()
     if mode == "grouped":
@@ -111,7 +110,7 @@ def test_each_adapter_matches_its_lone_peft_run(base, monkeypatch, mode):
         lone = _lone(base, model, u)
         ref = lone(input_ids = ids[u : u + 1], use_cache = False).logits[0]
         moved = (ref - base(input_ids = ids[u : u + 1]).logits[0]).abs().max()
-        assert moved > 1e-3  # the adapter really changes the output
+        assert moved > 1e-3
         torch.testing.assert_close(out[u], ref, atol = TOL, rtol = 1e-4)
 
 
@@ -175,9 +174,7 @@ def test_another_adapter_cannot_move_a_row(base, monkeypatch, mode):
     after = model(input_ids = ids, use_cache = False).logits.detach()
     assert _modes(model) == {mode}
     assert (after[0] - before[0]).abs().max() > 1e-3
-    # Adapter 0's attention LoRA reroutes its tokens, so in grouped mode the other adapters' rows sit at other
-    # positions of each expert's base GEMM. GPU kernels are row-position independent (bit-exact); AVX2 / NEON CPU
-    # BLAS tails round a row by an ulp or two depending on where it falls, so allow that much there.
+    # AVX2 / NEON CPU BLAS tails round a row by an ulp or two depending on its position.
     atol = 1e-6 if mode == "grouped" and DEVICE == "cpu" else 0
     torch.testing.assert_close(after[1:], before[1:], atol = atol, rtol = 0)
 
@@ -185,7 +182,7 @@ def test_another_adapter_cannot_move_a_row(base, monkeypatch, mode):
 @pytest.mark.parametrize("mode", ["grouped", "fold"])
 def test_non_reentrant_checkpointing(base, monkeypatch, mode):
     _use_mode(monkeypatch, mode)
-    # A Zoo stash store that this forward never fills: the experts fall back to folding.
+    # A Zoo stash store this forward never fills: the experts fall back to folding.
     monkeypatch.setattr(ml, "_zoo_stash_read_store", lambda experts: {})
     model, _ = _batched(base)
     ids = _ids()
@@ -216,7 +213,6 @@ def test_absent_adapters_stay_in_the_graph(base, monkeypatch, mode):
     with torch.no_grad():
         ml.set_multi_lora_batch(model, torch.tensor([0, 1, 1], device = DEVICE), seq_len = T)
         clean = model(input_ids = ids, use_cache = False).logits
-        # A diverged absent adapter must not reach the others' outputs.
         for m in model.modules():
             if isinstance(m, ml.MultiLoraExperts):
                 for adapter in m.adapters.values():
@@ -240,7 +236,6 @@ def test_absent_adapters_stay_in_the_graph(base, monkeypatch, mode):
 
 @pytest.fixture(scope = "module")
 def input_major(base):
-    """The same experts stored input-major and flagged as Zoo's grouped-mm format (Qwen3-VL-MoE, GPT-OSS)."""
     model = copy.deepcopy(base)
     flagged = 0
     for module in model.modules():
@@ -265,7 +260,6 @@ def test_input_major_grouped_mm_experts_match_their_lone_peft_run(
 ):
     _use_mode(monkeypatch, mode)
     ids = _ids()
-    # Zoo's forward reads the flag: the relaid experts compute what the original ones do.
     torch.testing.assert_close(
         input_major(input_ids = ids).logits, base(input_ids = ids).logits, atol = TOL, rtol = 1e-4
     )
@@ -294,7 +288,7 @@ def test_autocast_matches_the_lone_run(base, monkeypatch, mode):
         ]
     assert _modes(model) == {mode}
     for u in range(3):
-        # One bf16 ulp of the logits; the bf16 fold was off by about 0.1.
+        # One bf16 ulp of the logits.
         torch.testing.assert_close(out[u].float(), refs[u].float(), atol = 3e-2, rtol = 0)
 
 
@@ -310,7 +304,7 @@ def test_experts_read_directly_by_their_parent_are_refused():
             super().__init__()
             self.experts = Experts()
 
-        def forward(self, x):  # a grouped-GEMM fast path that never calls self.experts
+        def forward(self, x):
             return x @ self.experts.gate_up_proj[0]
 
     with pytest.raises(ValueError, match = "reads experts.gate_up_proj itself"):
@@ -318,7 +312,7 @@ def test_experts_read_directly_by_their_parent_are_refused():
 
 
 class _Experts(torch.nn.Module):
-    """Fused experts in transformers' layout and eager forward: gate_up_proj (E, 2I, H), down_proj (E, H, I)."""
+    """transformers layout: gate_up_proj (E, 2I, H), down_proj (E, H, I)."""
 
     def __init__(
         self,
@@ -356,7 +350,7 @@ def _routes(
     E,
     seed = 0,
 ):
-    """Skewed routing: most routes on expert 0, expert E-2 never hit, one dropped route (id E)."""
+    """Expert E-2 is never hit; id E is a dropped route."""
     g = torch.Generator().manual_seed(seed)
     index = torch.randint(0, E, (T, k), generator = g)
     index[torch.rand(T, k, generator = g) < 0.5] = 0
@@ -381,7 +375,6 @@ def _wrapped(module, ranks, alphas, rslora, ids):
 
 
 def _oracle(experts, hidden, index, weights, ids, rslora):
-    """float64, route by route: base plus the token's own adapter delta (scale alpha / r or alpha / sqrt(r))."""
     base = experts.base_layer
     E = base.gate_up_proj.shape[0]
     factors = {
@@ -403,7 +396,8 @@ def _oracle(experts, hidden, index, weights, ids, rslora):
                     A, B = factors[name][u]
                     r = A.shape[1]
                     scale = ALPHAS[u] / (r**0.5 if rslora else r)
-                    W = W + scale * B[e] @ A[e]
+                    delta = scale * B[e] @ A[e]
+                    W = W + (delta.t() if experts.transposed else delta)
                 return x @ W.t()
 
             gate, up = proj("gate_up_proj", hidden[t]).chunk(2, dim = -1)
@@ -422,7 +416,6 @@ def test_grouped_matches_a_float64_oracle(monkeypatch, rslora, present):
     if present == "no_adapter_1":
         ids[ids == 1] = 2
     experts = _wrapped(_Experts(E), RANKS, ALPHAS, rslora, ids)
-    assert not experts.transposed and not experts.reversed_io
     index, weights = _routes(T, k, E)
     hidden = torch.randn(T, 20, generator = torch.Generator().manual_seed(2))
     hidden64, weights64 = hidden.double().requires_grad_(), weights.double().requires_grad_()
@@ -457,7 +450,6 @@ def test_grouped_matches_a_float64_oracle(monkeypatch, rslora, present):
 
 @pytest.mark.parametrize("U", [2, 3])
 def test_grouped_is_one_pass_on_zoo_gemms(monkeypatch, U):
-    """Every adapter in one pass: 2 base GEMMs through Zoo's base path and 4 LoRA grouped GEMMs, whatever U is."""
     _need_grouped()
     from unsloth_zoo.temporary_patches import moe_utils
 
@@ -474,7 +466,7 @@ def test_grouped_is_one_pass_on_zoo_gemms(monkeypatch, U):
 
     def count(kind, fn):
         def wrapper(*args, **kwargs):
-            # LoRA GEMMs are the ones on the stacked (E * (U + 1), ...) factors; Zoo's base path may call the same op.
+            # LoRA GEMMs use the stacked (E * (U + 1), ...) factors; Zoo's base path may call the same op.
             if kind == "base" or args[1].shape[0] == E * (U + 1):
                 calls[kind] += 1
             return fn(*args, **kwargs)
@@ -487,8 +479,57 @@ def test_grouped_is_one_pass_on_zoo_gemms(monkeypatch, U):
     assert calls == {"base": 2, "lora": 4}
 
 
+@pytest.mark.parametrize("off", [False, True])
+def test_a_small_lora_is_not_rounded_away(monkeypatch, off):
+    """The bf16 base product starts from the LoRA term, so a small change of the LoRA reaches the output."""
+    _need_grouped(torch.bfloat16)
+    if DEVICE == "cuda" and not torch.cuda.is_bf16_supported(including_emulation = False):
+        pytest.skip("no bfloat16 on this GPU")
+    from unsloth_zoo.temporary_patches import moe_utils
+
+    if not hasattr(moe_utils, "base_mm_from_lora"):
+        pytest.skip("this Unsloth Zoo adds the LoRA afterwards")
+    monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
+    monkeypatch.setenv("UNSLOTH_LORA_FIRST_PEFT", "0" if off else "1")
+    T, k, E, H, I = 192, 2, 4, 64, 32
+    module = _Experts(E, H, I).to(torch.bfloat16).requires_grad_(False)
+    ids = torch.arange(T, device = DEVICE) % 3
+    experts = _wrapped(module, RANKS, ALPHAS, False, ids).to(DEVICE)
+    index = torch.randint(0, E, (T, k), generator = torch.Generator().manual_seed(0)).to(DEVICE)
+    weights = torch.full((T, k), 0.5, dtype = torch.bfloat16, device = DEVICE)
+    hidden = torch.randn(T, H, generator = torch.Generator().manual_seed(2))
+    hidden = hidden.to(DEVICE, torch.bfloat16)
+    joined, real = [], moe_utils.base_mm_from_lora
+
+    def spy(*args):
+        out = real(*args)
+        joined.append(out is not None)
+        return out
+
+    monkeypatch.setattr(moe_utils, "base_mm_from_lora", spy)
+    signs = [torch.sign(B.detach()) for B in experts.adapters["down_proj"].lora_B]
+
+    def moved(size):
+        out = []
+        for s in (size, -size):
+            with torch.no_grad():
+                for B, sign in zip(experts.adapters["down_proj"].lora_B, signs):
+                    B.copy_(s * sign)
+                for B in experts.adapters["gate_up_proj"].lora_B:
+                    B.zero_()
+            out.append(experts(hidden, index, weights).detach().double())
+        return out[0] - out[1]
+
+    small, large = moved(1e-3), moved(1e-1) / 100
+    assert experts.mode == "grouped"
+    share = float((small * large).sum() / large.square().sum())
+    if not all(joined) and not off:
+        pytest.skip("Unsloth's kernel does not run this product on this GPU")
+    assert not (off and any(joined))
+    assert (share < 0.8) if off else share == pytest.approx(1.0, abs = 0.1), share
+
+
 def test_one_present_adapter_runs_its_own_pass(monkeypatch):
-    """A batch with one adapter's tokens has nothing to fuse: that call runs per adapter, with the same result."""
     _need_grouped()
     monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
     T, k, E = 24, 2, 5
@@ -572,7 +613,7 @@ def test_grouped_reads_bnb_4bit_stacks_through_zoo(monkeypatch):
     )
     out = experts(hidden, index, weights)
     assert experts.mode == "grouped" and out.dtype == torch.float32
-    # Zoo's provider dequantizes both stacks in forward and, where Zoo recomputes, again in backward.
+    # Zoo dequantizes both stacks in forward and, where it recomputes, again in backward.
     forward_reads = len(seen)
     assert forward_reads >= 2
     out.sum().backward()
@@ -581,7 +622,7 @@ def test_grouped_reads_bnb_4bit_stacks_through_zoo(monkeypatch):
     float_module = _Experts(E, H = 32, I = 16)
     with torch.no_grad():
         for name in ("gate_up_proj", "down_proj"):
-            # The oracle reads the stack as Zoo's provider does (CPU bitsandbytes slices differ from full reads).
+            # Read the stack as Zoo's provider does: CPU bitsandbytes slices differ from full reads.
             param = getattr(experts.base_layer, name)
             getattr(float_module, name).copy_(get_base(param, torch.bfloat16).float())
     reference = _wrapped(float_module, RANKS, ALPHAS, False, ids)
@@ -592,7 +633,6 @@ def test_grouped_reads_bnb_4bit_stacks_through_zoo(monkeypatch):
 
 def test_grouped_dropped_route_never_poisons_gradients(monkeypatch):
     _need_grouped()
-    # A dropped route (expert id E) with a NaN weight must add exactly nothing, forward and backward.
     monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
     T, k, E = 8, 2, 5
     ids = torch.tensor([0, 1, 2, -1, 0, 1, 2, 0])
@@ -642,7 +682,7 @@ def test_grouped_empty_top_k_gives_zeros(monkeypatch):
 
 
 class _StaticExperts(_Experts):
-    """The same experts with a data-independent forward (every expert, masked), so it traces with fullgraph."""
+    """Data-independent forward, so it traces with fullgraph."""
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
         out = torch.zeros_like(hidden_states)
@@ -655,7 +695,7 @@ class _StaticExperts(_Experts):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_grouped_under_torch_compile(monkeypatch, dtype):
-    # Grouped GEMM only traces in bfloat16; other dtypes take the per-adapter path inside a compiled graph.
+    # Grouped GEMM only traces in bfloat16; other dtypes run per adapter in a compiled graph.
     _need_grouped(dtype)
     monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
     T, k, E = 16, 2, 5
@@ -678,7 +718,7 @@ def test_grouped_under_torch_compile(monkeypatch, dtype):
     eager = experts(hidden, index, weights)
     assert experts.mode == "grouped"
     torch._dynamo.reset()
-    # fullgraph on CUDA, where Zoo's grouped GEMM traces as a custom op; on CPU it is a compile-disabled loop.
+    # Zoo's grouped GEMM traces as a custom op on CUDA; on CPU it is a compile-disabled loop.
     compiled = torch.compile(experts, backend = "eager", fullgraph = DEVICE == "cuda")(
         hidden, index, weights
     )

@@ -26,6 +26,7 @@ import { setTrainingCompareHandoff } from "@/features/chat";
 import { tryFineTuneInDecisionApi } from "@/features/settings";
 import {
   getTrainingMethodLabel,
+  shownWarmupSteps,
   type TrainingViewData,
   useDuplicateTrainingRun,
   useTrainingActions,
@@ -121,7 +122,7 @@ export function ProgressSection({
       learningRate: state.learningRate,
       maxSteps: state.maxSteps,
       contextLength: state.contextLength,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       optimizerType: state.optimizerType,
       loraRank: state.loraRank,
       loraAlpha: state.loraAlpha,
@@ -172,11 +173,15 @@ export function ProgressSection({
   const eta = data.etaSeconds ?? derivedEta;
 
   const stepsPerSecond =
-    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
-    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
+    isHistorical && data.sessionStartStep == null
+      ? null
+      : etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+        sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
-  const showCompletedHint = data.phase === "completed" && !data.isDecision;
+  // The hint offers a chat, which an embedding or a decision model cannot hold.
+  const showCompletedHint =
+    data.phase === "completed" && !data.isDecision && !data.isEmbedding;
   const handleCompareInChat = async () => {
     setTrainingCompareHandoff(data.modelName, data.outputDir);
     await navigate({ to: "/chat" });
@@ -191,9 +196,9 @@ export function ProgressSection({
     !data.resumedLater &&
     data.artifactsAvailable !== false &&
     (data.phase === "completed" || data.phase === "stopped");
-  const canExportGguf = hasFinishedOutput && !data.isDecision;
+  const canExport = hasFinishedOutput && !data.isDecision;
   const canUseInDecisionApi = hasFinishedOutput && !!data.isDecision && isOwner;
-  const handleExportGguf = () => {
+  const handleExport = () => {
     if (!exportRunName) return;
     void navigate({ to: "/export", search: { run: exportRunName } });
   };
@@ -299,15 +304,19 @@ export function ProgressSection({
       className="shadow-border border border-border/60 bg-card/90 ring-0 backdrop-blur-sm"
       headerAction={
         <div className="flex items-center gap-2">
-          {canExportGguf && (
+          {canExport && (
             <Button
               size="sm"
               variant="outline"
               className="gap-1.5 text-xs"
-              onClick={handleExportGguf}
+              onClick={handleExport}
             >
               <HugeiconsIcon icon={FolderExportIcon} className="size-3.5" />
-              {t("studio.progress.exportGguf")}
+              {t(
+                data.isEmbedding
+                  ? "studio.training.exportModel"
+                  : "studio.progress.exportGguf",
+              )}
             </Button>
           )}
           {canUseInDecisionApi && (
@@ -476,7 +485,8 @@ export function ProgressSection({
                       value: stepsPerSecond.toFixed(2),
                     })}
                 </span>
-                {data.currentNumTokens != null && (
+                {/* 0 is no count: runs saved by older versions stored it. */}
+                {!!data.currentNumTokens && (
                   <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
                 )}
               </>
@@ -533,8 +543,7 @@ function LiveGpuPanel({
             <select
               value={selectedGpuIndex}
               onChange={(e) => setSelectedGpu(Number(e.target.value))}
-              // At the 16px coarse-pointer floor a 24px box clips descenders, and a long
-              // device name widens the row past the viewport.
+              // At the 16px coarse-pointer floor, h-6 clips descenders and long device names overflow the viewport.
               className="h-6 cursor-pointer rounded-full border border-border bg-popover px-1.5 py-0.5 text-ui-11 text-popover-foreground outline-none hover:bg-muted focus:border-ring transition-colors font-medium appearance-none pointer-coarse:h-auto pointer-coarse:min-w-0 pointer-coarse:max-w-full"
               title="Select GPU"
             >

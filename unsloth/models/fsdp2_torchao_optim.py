@@ -3,8 +3,10 @@
 
 """Fixes torchao/torch bugs: state views drop dtype; AOTAutograd cache mixes state classes. Never imports torchao."""
 
+import dataclasses
 import hashlib
 import sys
+import types
 
 import torch
 
@@ -93,11 +95,108 @@ def _key_dtensor_by_local_class():
             if isinstance(t, torch.Tensor)
         ]
         extra = f"{local_class.__module__}.{local_class.__qualname__}|{names}|{attributes}|{inner}"
+        own = getattr(local_class, "_stable_hash_for_caching", None)
+        if own is not None:  # torchao_8bit_floor: a step compiled before that patch must not run
+            extra += "|" + own(local)
         return hashlib.blake2b((key + extra).encode(), digest_size = 16).hexdigest()
 
     setattr(_stable_hash_for_caching, _MARK, True)
     DTensor._stable_hash_for_caching = _stable_hash_for_caching
     return True
+
+
+def keep_state_dtype(optimizer):
+    """Make a loaded DTensor's spec match its local dtype: older torchao keeps float32 moments under a bf16 spec, which breaks the compiled step."""
+    from torch.distributed.tensor import DTensor
+    for entry in optimizer.state.values():
+        for key, value in entry.items():
+            local, spec = getattr(value, "_local_tensor", None), getattr(value, "_spec", None)
+            if not hasattr(local, "__tensor_flatten__") or spec.tensor_meta.dtype == local.dtype:
+                continue
+            meta = spec.tensor_meta._replace(dtype = local.dtype)
+            spec = dataclasses.replace(spec, tensor_meta = meta)
+            entry[key] = DTensor(local, spec, requires_grad = False)
+
+
+def _on_host(p):
+    """A shard kept in RAM by FSDP2's CPU offload: its mesh is the GPUs'."""
+    local, mesh = getattr(p, "_local_tensor", None), getattr(p, "device_mesh", None)
+    return local is not None and local.device.type == "cpu" and mesh.device_type != "cpu"
+
+
+def _step_host_shards(optimizer):
+    """accelerate moves the learning rate tensor to the GPU, and torchao's compiled step then stops on a shard in RAM.
+    The update is elementwise, so such shards step as the plain tensors they are; torchao steps the rest."""
+    mark = _MARK + "_host_step"
+    if getattr(optimizer, mark, False):
+        return
+    if not any(_on_host(p) for group in optimizer.param_groups for p in group["params"]):
+        return
+    fn = getattr(sys.modules.get(type(optimizer).__module__), "single_param_adam", None)
+    raw = getattr(type(optimizer).step, "__wrapped__", None)
+    if fn is None or raw is None:
+        return
+    from torch.distributed.tensor import DTensor
+
+    compiled = torch.compile(fn, fullgraph = True, dynamic = False)
+
+    def one(self, group, p, grad):
+        state = self.state[p]
+        weight = p._local_tensor.detach()
+        if len(state) == 0:
+            state["step"] = torch.tensor(0.0)
+            for key, signed in (("exp_avg", True), ("exp_avg_sq", False)) + (
+                (("max_exp_avg_sq", False),) if group["amsgrad"] else ()
+            ):
+                state[key] = DTensor(self._new_buffer(weight, signed), p._spec, requires_grad = False)
+        # accelerate and a resume place both scalars on the GPU.
+        state["step"] = state["step"].cpu() + 1
+        if weight.numel() == 0:
+            return
+        compiled(
+            weight,
+            grad._local_tensor,
+            state["step"],
+            *(
+                getattr(state.get(key), "_local_tensor", None)
+                for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq")
+            ),
+            group["lr"].cpu(),
+            group["betas"][0],
+            group["betas"][1],
+            group["weight_decay"],
+            group["eps"],
+            self.is_adamw,
+            bool(self.bf16_stochastic_round) and p.dtype is torch.bfloat16,
+        )
+
+    def step(self, closure = None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        host = [
+            (group, p, p.grad)
+            for group in self.param_groups
+            for p in group["params"]
+            if p.grad is not None and _on_host(p)
+        ]
+        with torch.no_grad(), torch._dynamo.utils.disable_cache_limit():
+            for group, p, grad in host:
+                one(self, group, p, grad)
+        # torchao skips a weight without a gradient.
+        for _, p, _ in host:
+            p.grad = None
+        try:
+            raw(self)
+        finally:
+            for _, p, grad in host:
+                p.grad = grad
+        return loss
+
+    # torch's own hook wrapper, so optimizer hooks run once around both parts.
+    optimizer.step = types.MethodType(torch.optim.Optimizer.profile_hook_step(step), optimizer)
+    setattr(optimizer, mark, True)
 
 
 def prepare_torchao_dtensor_optimizer(optimizer):
@@ -107,4 +206,5 @@ def prepare_torchao_dtensor_optimizer(optimizer):
         return False
     _patch_state_views()
     _key_dtensor_by_local_class()
+    _step_host_shards(optimizer)
     return True

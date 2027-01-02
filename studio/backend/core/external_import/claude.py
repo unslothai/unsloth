@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claude Code: ``~/.claude/projects/<encoded-path>/<session>.jsonl``."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ from core.external_import import (
 _COMMAND = re.compile(r"<command-(?:name|message|args)>")
 _TYPED_COMMAND = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.DOTALL)
 _LOCAL_STDOUT = re.compile(r"</?local-command-stdout>")
-# The app's notes to the model, wrapped around or prepended to what the user typed.
 _INJECTED = re.compile(
     r"<(system-reminder|local-command-caveat)>.*?</\1>|^\s*\[Request interrupted by user[^\]]*\]\s*$",
     re.DOTALL | re.MULTILINE,
@@ -43,14 +40,11 @@ _INJECTED = re.compile(
 _BASH_INPUT = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
 _BASH_OUTPUT = re.compile(r"<bash-(?:stdout|stderr)>(.*?)</bash-(?:stdout|stderr)>", re.DOTALL)
 _TASK_NOTIFICATION = re.compile(r"^\s*<task-notification>")
-# Ledger revision: "" counted turns before typed commands and pasted images were imported;
-# "commands" before the app's injected notes, shell output and task notifications were dropped.
-_REVISION = "notes"
+_REVISION = "queued"
 NO_FOLDER_SLUG = "no-folder"
 
 
 def _read_cwd(path: Path) -> str:
-    """The folder a session ran in; a ``relocated`` record moves it. Byte checks spare parsing every line."""
     cwd = relocated = ""
     with path.open("rb") as handle:
         for line in handle:
@@ -101,7 +95,7 @@ def list_projects(home: Path) -> list[SourceProject]:
             elif folder and (folder != cwd or dashed(folder).lower() == entry.name.lower()):
                 slug, name = dashed(folder), folder_name(folder)
             else:
-                # The folder name stays the key, so projects made by earlier builds keep their id.
+                # The folder name stays the key, so projects from earlier builds keep their id.
                 slug, name = entry.name, folder_name(cwd) if cwd else display_name(entry.name)
             project = projects.get(slug)
             if project is None:
@@ -127,7 +121,7 @@ def count_sessions(home: Path) -> int:
 
 
 def _user_text(text: str, expanded: bool) -> str:
-    # Only commands that expanded into a prompt are the user's; command output can trail a prompt.
+    # Only commands that expanded into a prompt are the user's.
     if _COMMAND.search(text):
         if not expanded:
             return ""
@@ -136,7 +130,6 @@ def _user_text(text: str, expanded: bool) -> str:
 
 
 def _shell_turn(text: str) -> str:
-    """A ``!`` shell run as the user typed it, its output fenced; other text loses the app's notes."""
     text = _INJECTED.sub("", text)
     if typed := _BASH_INPUT.search(text):
         output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
@@ -147,8 +140,19 @@ def _shell_turn(text: str) -> str:
     return clean_text(text)
 
 
+def _queued_prompt(attachment: Any) -> str | list | None:
+    if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+        return None
+    origin = attachment.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") != "human":
+        return None
+    if attachment.get("commandMode") != "prompt" or attachment.get("isMeta"):
+        return None
+    prompt = attachment.get("prompt")
+    return prompt if isinstance(prompt, (str, list)) else None
+
+
 def _visible(parts: list[dict], record: dict) -> list[dict]:
-    """What the user saw: background-task notices are not turns, and injected notes are not prompts."""
     if record.get("type") != "user":
         return parts
     origin = record.get("origin")
@@ -192,7 +196,7 @@ def _result(content: Any) -> str | dict:
 def _parts(
     record: dict, message_id: str, expanded: bool
 ) -> tuple[list[dict], dict[str, str | dict], bool]:
-    """Parts, ``{tool_use_id: result}`` this record answers, and whether revision "" kept it. Thinking is dropped."""
+    """Returns (parts, {tool_use_id: result}, whether revision "" kept the record)."""
     content = record.get("message", {}).get("content")
     if isinstance(content, str):
         content = [{"type": "text", "text": content}]
@@ -225,16 +229,15 @@ def _parts(
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     file_created, file_updated = file_times_ms(path)
-    # file order preserves the append-only import ledger
-    # attachments and system lines link ancestry; compact_boundary inherits prior if logicalParentUuid is absent or forward.
-    records: list[tuple[dict[str, Any], int | None, int | None]] = []
+    # File order preserves the append-only import ledger.
+    records: list[tuple[dict[str, Any], int | None, int | None, bool]] = []
     parents: list[int | None] = []
     latest: dict[str, int] = {}
     # a line can be written before its parent; it waits for the parent's line.
     waiting: dict[str, list[int]] = {}
     previous_node = None
     expanded = set()
-    # /rename wins over the generated title, which keeps being appended after a rename; an empty rename clears it.
+    # /rename beats the AI title, which keeps being appended; an empty rename clears it.
     custom_title = ai_title = ""
     titles = set()
     for line in read_jsonl(path):
@@ -260,17 +263,22 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             if parent_node is None and parent_uuid:
                 waiting.setdefault(parent_uuid, []).append(node)
             previous_node = node
-        if line.get("isMeta") and line.get("type") == "user":
+        kind = line.get("type")
+        if line.get("isMeta") and kind == "user":
             expanded.add(line.get("parentUuid"))
-        if (
-            line.get("type") in ("user", "assistant")
-            and isinstance(line.get("message"), dict)
-            and not line.get("isSidechain")
-            and not line.get("isMeta")
-        ):
-            records.append((line, node, parent_node))
+        if line.get("isSidechain") or line.get("isMeta"):
+            continue
+        if kind == "attachment":
+            if not (prompt := _queued_prompt(line.get("attachment"))):
+                continue
+            line["type"] = "user"
+            line["message"] = {"role": "user", "content": prompt}
+        elif kind not in ("user", "assistant") or not isinstance(line.get("message"), dict):
+            continue
+        records.append((line, node, parent_node, kind == "attachment"))
     imported: dict[int, str] = {}
-    # parallel tool results hang off their own call; continue from the reply's last block, not a fork.
+    forward: list[tuple[int, int]] = []
+    # Parallel tool results hang off their own call; continue from the reply's last block.
     tail_of: dict[int, int] = {}
     active_reply = None
     active_blocks: list[int] = []
@@ -278,8 +286,9 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     messages: list[dict] = []
     legacy_ends = [0]
     command_ends = [0]
+    note_ends = [0]
     first_prompt = ""
-    for index, (record, node, parent_node) in enumerate(records):
+    for index, (record, node, parent_node, queued) in enumerate(records):
         if node is not None:
             parent_node = parents[node]
         uuid = str(record.get("uuid") or "")
@@ -291,7 +300,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 seen.add(ancestor)
                 ancestor = parents[ancestor]
             continues_reply = ancestor == active_blocks[-1]
-        if not continues_reply:
+        if not queued and not continues_reply:
             if active_blocks:
                 tail_of.update((block, active_blocks[-1]) for block in active_blocks)
             active_reply = reply
@@ -304,10 +313,14 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if not first_prompt and record["type"] == "user":
             first_prompt = next((p["text"] for p in kept if p["type"] == "text"), "")
         parts = _visible(kept, record)
+        if kept and not queued:
+            end = len(messages) + bool(parts)
+            if legacy:
+                legacy_ends.append(end)
+            command_ends.append(end)
+            if parts:
+                note_ends.append(end)
         if not parts:
-            # Older readers kept it: their turn counts still step past it.
-            legacy_ends += [len(messages)] * legacy
-            command_ends += [len(messages)] * bool(kept)
             continue
         open_calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
         # use the nearest imported ancestor so rewinds stay on their original branch.
@@ -315,6 +328,12 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         while parent is not None and parent not in imported and parent not in seen:
             seen.add(parent)
             parent = parents[parent]
+        if (
+            node is not None
+            and parent not in seen
+            and ((queued and active_blocks) or (seen and max(seen) > node))
+        ):
+            forward.append((len(messages), node))
         parent = tail_of.get(parent, parent)
         timestamp = iso_ms(record.get("timestamp"))
         messages.append(
@@ -328,15 +347,24 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 "metadata": {"importedFrom": "claude", "claudeSessionId": session_id},
             }
         )
-        if legacy:
-            legacy_ends.append(len(messages))
-        command_ends.append(len(messages))
         if node is not None:
             imported[node] = message_id
             if reply:
                 active_blocks.append(node)
     if active_blocks:
         tail_of.update((block, active_blocks[-1]) for block in active_blocks)
+    # A queued prompt can precede its parent in the file.
+    forward_parents = {}
+    for index, node in forward:
+        parent = parents[node]
+        while parent is not None and parent not in imported:
+            parent = parents[parent]
+        if parent is None:
+            continue
+        message = messages[index]
+        if parent > node or message["role"] == "user":
+            message["parentId"] = imported[tail_of.get(parent, parent)]
+        forward_parents[message["id"]] = message["parentId"]
     fallback = title_from(first_user_text(messages), "Claude session")
     return Transcript(
         session_id = session_id,
@@ -346,7 +374,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
         revision = _REVISION,
-        earlier = {"": legacy_ends, "commands": command_ends},
+        forward_parents = forward_parents,
+        earlier = {"": legacy_ends, "commands": command_ends, "notes": note_ends},
         auto_titles = frozenset(
             {fallback, title_from(first_prompt, "Claude session"), *titles} - {""}
         ),

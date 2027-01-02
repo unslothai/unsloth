@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The synthesis recovery pass must not destroy the report it exists to rescue."""
-
 from __future__ import annotations
 
 import asyncio
+import csv
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +15,7 @@ from storage import studio_db
 
 FIRST_DRAFT = "## Findings\n\n" + ("The evidence says a great deal. " * 120).strip()
 SHORTER_DRAFT = "## Findings\n\nToo little."
-# One gathered source: a run that gathers nothing fails before synthesis.
+# A run that gathers no source fails before synthesis.
 SEARCH_RESULT = (
     "Title: What happened\nURL: https://example.test/what-happened\n"
     "Snippet: It happened on a Tuesday."
@@ -103,13 +102,96 @@ def _run_synthesis(monkeypatch, *, synthesis, recovery) -> dict:
             return synthesis
         if phase == "synthesis_recovery":
             return recovery
-        return "not json", "", "stop", None
+        return "not json", "", "stop", {"prompt_tokens": 70, "completion_tokens": 7}
 
     monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
     asyncio.run(supervisor._research(claimed))
     finished = research_db.get_run("run-1")
     finished["phases"] = phases
     return finished
+
+
+@pytest.mark.parametrize(
+    ("recovery_finish", "recovery_usage", "expected"),
+    [
+        ("length", {"prompt_tokens": 8, "completion_tokens": 2}, ["998", "5", "1003"]),
+        ("stop", {"prompt_tokens": 8, "completion_tokens": 2}, ["8", "2", "10"]),
+        ("stop", None, None),
+    ],
+)
+def test_account_counts_only_the_delivered_report(
+    research_home, monkeypatch, recovery_finish, recovery_usage, expected
+):
+    from storage.profile_stats_db import compute_profile_stats, export_usage_csv
+
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (FIRST_DRAFT, "", "length", {"prompt_tokens": 998, "completion_tokens": 5}),
+        recovery = (SHORTER_DRAFT, "", recovery_finish, recovery_usage),
+    )
+    message_id = finished["assistantMessageId"]
+    message = studio_db.get_chat_message("thread-1", message_id)
+    assert "contextUsage" not in message["metadata"]
+    if expected is None:
+        assert "researchUsage" not in message["metadata"]
+        assert len(export_usage_csv().splitlines()) == 1
+        return
+
+    def check_usage():
+        stats = compute_profile_stats(days = 1)
+        assert stats["totals"]["chatTokens"] == stats["daily"][0]["tokens"] == int(expected[2])
+        assert stats["totals"]["apiTokens"] == 0
+        _, row = csv.reader(export_usage_csv().splitlines())
+        assert row[2:] == ["chat", "local-model", *expected, "0"]
+
+    check_usage()
+    studio_db.fork_chat_thread(
+        "thread-1", message_id, "copy", message["createdAt"] + 1, iter(["u", "a"]).__next__
+    )
+    # A fork drops researchRunId, so synthesis counts must stay out of context calibration.
+    copy = studio_db.get_chat_message("copy", "a")
+    assert "contextUsage" not in copy["metadata"]
+    assert copy["metadata"]["researchUsage"] == message["metadata"]["researchUsage"]
+    check_usage()
+    studio_db.delete_chat_threads(["copy", "thread-1"])
+    check_usage()
+
+
+@pytest.mark.parametrize(
+    ("synthesis_text", "recovery_text", "recovery_finish", "counted"),
+    [
+        (FIRST_DRAFT, SHORTER_DRAFT, "length", [10]),
+        (FIRST_DRAFT, SHORTER_DRAFT, "stop", [1003]),
+        ("", "", "stop", [1003, 10]),
+    ],
+    ids = ["first draft kept", "recovery kept", "neither usable"],
+)
+def test_a_report_call_that_was_not_delivered_is_still_counted(
+    research_home, monkeypatch, synthesis_text, recovery_text, recovery_finish, counted
+):
+    from storage import api_usage_db
+
+    receipts = []
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", receipts.append)
+    first = {"prompt_tokens": 998, "completion_tokens": 5, "cached_tokens": 600}
+    try:
+        _run_synthesis(
+            monkeypatch,
+            synthesis = (synthesis_text, "", "length", first),
+            recovery = (
+                recovery_text,
+                "",
+                recovery_finish,
+                {"prompt_tokens": 8, "completion_tokens": 2},
+            ),
+        )
+    except ValueError:
+        assert not synthesis_text
+    assert sorted(r.total_tokens for r in receipts) == sorted(counted)
+    assert {(r.model, r.origin) for r in receipts} == {("local-model", "app")}
+    assert [r.cached_tokens for r in receipts if r.total_tokens == 1003] == [600] * (
+        1003 in counted
+    )
 
 
 def test_an_empty_recovery_does_not_discard_the_report_it_was_rescuing(research_home, monkeypatch):
@@ -183,7 +265,6 @@ def test_attempts_emptied_by_validation_still_fail_the_run(research_home, monkey
 
 
 def test_a_complete_recovery_beats_a_longer_truncated_first_draft(research_home, monkeypatch):
-    """A length finish is unfinished text, so a complete recovery beats a longer truncated draft."""
     complete = "## Findings\n\nDemand outran supply.\n\n## Conclusion\n\nDone."
 
     finished = _run_synthesis(
@@ -214,8 +295,7 @@ def test_only_an_explicit_stop_lets_a_shorter_recovery_outrank_the_draft(
 
 
 def test_a_filtered_recovery_does_not_outrank_a_longer_draft(research_home, monkeypatch):
-    """`content_filter` is external_provider's mapping for a refusal and for Gemini's
-    SAFETY/RECITATION stops, so that text is a fragment, not a finished report."""
+    """external_provider maps refusals and Gemini SAFETY/RECITATION stops to content_filter."""
     refusal = "I can't help with that."
 
     finished = _run_synthesis(
@@ -230,8 +310,7 @@ def test_a_filtered_recovery_does_not_outrank_a_longer_draft(research_home, monk
 
 
 def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_home, monkeypatch):
-    """_validate_report_sources deletes a model-authored source list after the draft is
-    chosen, so counting it would trade a real report for one that reduces to nothing."""
+    """_validate_report_sources deletes a model-authored source list after the draft is chosen."""
     padding = "## Sources\n\n" + "".join(f"- [ref {n}](https://e.test/{n})\n" for n in range(200))
 
     finished = _run_synthesis(
@@ -240,7 +319,6 @@ def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_ho
         recovery = (SHORTER_DRAFT + "\n\n" + padding, "", "length", {"completion_tokens": 16384}),
     )
 
-    # The padded recovery would win a raw-length tiebreak, which is the whole point.
     assert len(SHORTER_DRAFT + "\n\n" + padding) > len(FIRST_DRAFT)
     assert finished["status"] == "completed"
     assert FIRST_DRAFT in finished["report"]
@@ -397,8 +475,7 @@ def test_retained_sections_still_validate_their_links(research_home, monkeypatch
 def test_the_notice_leads_the_report_whatever_the_truncation_left_open(
     research_home, monkeypatch, tail
 ):
-    """A report that ran out of budget stops wherever it happened to be, so anything put
-    UNDER it can land inside an unterminated container. The first line is inside nothing."""
+    """Anything put under a cut-off report can land inside an unterminated container."""
     finished = _run_synthesis(
         monkeypatch,
         synthesis = (f"## Findings\n\n{tail}", "", "length", {"completion_tokens": 16384}),
@@ -413,8 +490,7 @@ def test_the_notice_leads_the_report_whatever_the_truncation_left_open(
 def test_a_recovery_padded_with_invented_citations_does_not_win_on_length(
     research_home, monkeypatch
 ):
-    """The validators strip citations the catalogs do not back, so counting them would
-    trade a substantive draft for one that shrinks the moment it is validated."""
+    """The validators strip citations the catalogs do not back."""
     invented = "\n\n".join(f"See [ref {n}](https://invented-{n}.test/page)" for n in range(90))
 
     finished = _run_synthesis(
@@ -429,8 +505,7 @@ def test_a_recovery_padded_with_invented_citations_does_not_win_on_length(
 
 
 def test_a_refused_report_budget_falls_back_rather_than_losing_the_run(research_home, monkeypatch):
-    """None of the ways a connection can refuse are knowable when the budget is resolved, so
-    the last attempt is made at the budget every run had before the ceiling was read."""
+    """Connection refusals are unknowable at budget time, so the last attempt uses the old default budget."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
@@ -459,7 +534,6 @@ def test_a_refused_report_budget_falls_back_rather_than_losing_the_run(research_
 
 
 def test_a_cancelled_run_is_not_retried_at_the_old_budget(research_home, monkeypatch):
-    """The fallback covers a refused budget, not a run the user stopped."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
@@ -483,8 +557,7 @@ def test_a_cancelled_run_is_not_retried_at_the_old_budget(research_home, monkeyp
 
 
 def test_a_failed_recovery_keeps_the_draft_it_was_called_to_rescue(research_home, monkeypatch):
-    """Its prompt carries instructions the first did not, so an endpoint counting prompt plus
-    output against one window can refuse it at a budget the first request fit inside."""
+    """The recovery prompt is longer, so a shared prompt+output window can refuse it at the same budget."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
@@ -514,7 +587,6 @@ def test_a_failed_recovery_keeps_the_draft_it_was_called_to_rescue(research_home
 
 
 def test_a_cancel_during_recovery_still_stops_the_run(research_home, monkeypatch):
-    """The rescue covers a refused request, not a run the user stopped."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))

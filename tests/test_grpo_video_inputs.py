@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL builds forward kwargs from image / images only, so video prompts were scored as text."""
-
 import inspect
 import types
 
@@ -36,7 +34,6 @@ def test_arrow_none_keys_are_stripped_from_video_prompts_only():
         {"type": "text", "text": "What happens?"},
     ]
     assert video[0]["content"][1]["video"] is None, "the dataset row was mutated"
-    # a text row of a column that also holds videos carries the key too
     text_row = [{"role": "user", "content": [{"type": "text", "text": "hi", "video": None}]}]
     assert _unsloth_grpo_clean_video_prompts([text_row])[0][0]["content"] == [
         {"type": "text", "text": "hi"}
@@ -46,8 +43,7 @@ def test_arrow_none_keys_are_stripped_from_video_prompts_only():
 
 
 class _Processor:
-    """apply_chat_template stand in: video v of a prompt gets grid (1, 2, 2) * (v + 1) rows
-    filled with the prompt's id, so the expansion order can be read back."""
+    """Video v of a prompt gets grid (1, 2, 2) * (v + 1), rows filled with the prompt's id."""
 
     def __init__(self):
         self.calls = []
@@ -83,7 +79,6 @@ def _trainer(processor, use_vllm = False):
 
 @pytest.fixture
 def zoo_with_video_keys(monkeypatch):
-    """The helper refuses a zoo whose key tuple lacks video; present one that has it."""
     zoo = pytest.importorskip("unsloth_zoo.rl_replacements")
     keys = tuple(getattr(zoo, "GRPO_VISION_KEYS", ()))
     if "pixel_values_videos" not in keys:
@@ -125,7 +120,7 @@ def test_each_distinct_prompt_is_decoded_once_and_repeated_per_generation(zoo_wi
     ]
     zoo = pytest.importorskip("unsloth_zoo.rl_replacements")
     if hasattr(zoo, "grpo_video_bank_supported"):
-        # One copy per distinct prompt; every per-sample video indexes into it.
+        # The bank holds one copy per distinct prompt.
         assert out["pixel_values_videos"][:, 0].tolist() == [1.0] * 4 + [2.0] * 12
         assert out["video_bank_rows"].tolist() == [[0, 4], [0, 4], [4, 8], [8, 16], [4, 8], [8, 16]]
         owners = zoo.grpo_vision_chunks(out, 4, 4)[0]["pixel_values_videos"][:, 0].tolist()
@@ -206,11 +201,14 @@ def test_an_old_zoo_is_refused_rather_than_training_on_text(monkeypatch):
 
 def test_video_rows_survive_the_shuffle_and_the_slice():
     trl_utils = pytest.importorskip("trl.trainer.utils")
+    if not hasattr(trl_utils, "unsplit_pixel_values_by_grid"):
+        pytest.skip("TRL 1.21 keeps the pictures of a row as a list and splits no tensors")
     from unsloth.models.rl_replacements import (
         _unsloth_grpo_split_vision_by_sample,
         _unsloth_grpo_unsplit_vision,
     )
 
+    unsplit_pictures = getattr(trl_utils, "unsplit_pixel_values_by_grid", dict)
     # sample 0: one 4 row video, sample 1: 4 + 8 rows, sample 2: one 4 row video
     grid = torch.tensor([[1, 2, 2], [1, 2, 2], [1, 2, 4], [1, 2, 2]])
     owners = torch.tensor([0] * 4 + [1] * 12 + [2] * 4)
@@ -227,7 +225,7 @@ def test_video_rows_survive_the_shuffle_and_the_slice():
     assert isinstance(split["pixel_values_videos"], list)
     shuffled = trl_utils.shuffle_sequence_dict(split)
     for half in trl_utils.split_tensor_dict(shuffled, 3):
-        restored = _unsloth_grpo_unsplit_vision(trl_utils.unsplit_pixel_values_by_grid(half))
+        restored = _unsloth_grpo_unsplit_vision(unsplit_pictures(half))
         sample = restored["prompt_ids"].item()
         n = restored["num_videos"][0]
         assert n == [1, 2, 1][sample]
@@ -256,12 +254,22 @@ def test_the_trl_trainer_gets_the_videos_merged_into_its_forward_kwargs():
         if isinstance(n, ast.FunctionDef) and n.name == "_generate_and_score_completions"
     )
     source = "    " + ast.get_source_segment(module_source, node)
-    if "forward_kwargs = {}" not in source:
+    listed = 'output["images"] = images' in source
+    if "forward_kwargs = {}" not in source and not listed:
         pytest.skip("this TRL has no forward_kwargs (< 0.24.0)")
     patched = grpo_trainer__generate_and_score_completions(
         "_generate_and_score_completions", source
     )
     assert "prompts = _unsloth_grpo_clean_video_prompts(prompts, self)" in patched
+    if listed:
+        assert "_unsloth_video_kwargs = _unsloth_grpo_video_batch(" in patched
+        assert patched.count("self._unsloth_video_rollout = [prompts, None]\n") == 1
+        calls = patched.count("self._get_per_token_logps_and_entropies(")
+        assert calls == patched.count("**forward_kwargs,") == 3
+        assert patched.index("forward_kwargs = dict(_unsloth_video_kwargs or {})") < patched.index(
+            "_get_per_token_logps_and_entropies("
+        )
+        return
     assert "_unsloth_video_kwargs = _unsloth_grpo_video_inputs(" in patched
     merge = patched.index("forward_kwargs = {**forward_kwargs, **_unsloth_video_kwargs}")
     old_logps = patched.index("_get_per_token_logps_and_entropies(")

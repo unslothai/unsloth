@@ -61,10 +61,8 @@ test("the status parse tolerates missing and malformed fields", () => {
   assert.equal(s.download.download_id, "abc");
   assert.equal(segmenterDownloadFraction(s.download), 0.25);
   assert.equal(segmenterNeedsDownload(s), true);
-  // A download in flight is not ready even once the files report downloaded.
   assert.equal(segmenterReady({ ...s, downloaded: true }), false);
   assert.equal(segmenterReady({ ...s, downloaded: true, download: { ...s.download, downloading: false } }), true);
-  // Negative or non-numeric sizes read as unknown.
   assert.equal(parseSegmenterStatus({ size_bytes: -1 }).size_bytes, null);
   assert.equal(segmenterDownloadFraction({ ...s.download, bytes_total: null }), null);
   assert.equal(segmenterDownloadFraction({ ...s.download, bytes_total: 10, bytes_done: 50 }), 1);
@@ -117,11 +115,9 @@ test("the prompt parser matches ComfyUI's SAM 3 syntax", () => {
   assert.deepEqual(parseMaskPrompt("a : 4 "), [["a", 4]]);
   assert.deepEqual(parseMaskPrompt(" , sofa,, ,"), [["sofa", 1]]);
   assert.deepEqual(parseMaskPrompt(""), []);
-  // A colon not followed by a number stays part of the concept.
   assert.deepEqual(parseMaskPrompt("note: red"), [["note: red", 1]]);
   // Python's round() (half to even), as the backend parses it.
   assert.deepEqual(parseMaskPrompt("a:2.5, b:3.5, c:0.5"), [["a", 2], ["b", 4], ["c", 1]]);
-  // Not a number: the whole part is the concept.
   assert.deepEqual(parseMaskPrompt("v:2.5.1"), [["v:2.5.1", 1]]);
   assert.deepEqual(parseMaskPrompt("grain:5000"), [["grain", 200]]);
 });
@@ -158,22 +154,13 @@ test("the overlay tint keeps black transparent and colours white", () => {
   assert.deepEqual([...tintMaskPixels(layer, MASK_OVERLAY_RGBA.paint).slice(4, 8)], [255, 255, 255, 255]);
 });
 
-test("both painters take a text mask and the page renders the panel for inpaint and mask or paint edits", () => {
-  const page = readSrc("features/images/images-page.tsx");
-  const localized = readSrc("features/images/localized-edit-canvas.tsx");
-  const apply = readSrc("features/images/mask-apply.ts");
-  assert.match(page, /function MaskCanvas\([\s\S]*?applyMask\?: AppliedMask \| null;/);
-  assert.match(localized, /applyMask\?: AppliedMask \| null;/);
-  // Not for annotate: its layer is coloured outlines, not a mask.
-  assert.match(localized, /mode === "annotate"\) return;/);
-  assert.match(page, /onMaskChange=\{setMaskImage\}\s*applyMask=\{textMask\}\s*\/>\s*<\/Field>\s*<MaskFromTextPanel image=\{initImage\}/);
-  assert.match(page, /applyMask=\{textMask\}\s*\/>\s*\{localizedMode !== "annotate" && \(\s*<MaskFromTextPanel/);
-  // Replace clears to black first; additive unions with "lighten".
-  assert.match(apply, /if \(!additive\) \{[\s\S]*?fillRect/);
-  assert.match(apply, /globalCompositeOperation = "lighten"/);
-  // Each painter replays only results that arrive after it mounted.
-  assert.equal((page.match(/useRef<number \| null>\(applyMask\?\.key \?\? null\)/g) ?? []).length, 1);
-  assert.equal((localized.match(/useRef<number \| null>\(applyMask\?\.key \?\? null\)/g) ?? []).length, 1);
+test("a mask reaches only the picture and the kind of painter it was made for", async () => {
+  const { maskBelongs } = await import("../src/features/images/lib/mask-from-text.ts");
+  const mask = { image: "a", dataUrl: "m", additive: false };
+  assert.equal(maskBelongs(mask, "a", false), true);
+  assert.equal(maskBelongs(mask, "b", false), false);
+  assert.equal(maskBelongs(mask, "a", true), false);
+  assert.equal(maskBelongs({ ...mask, marks: true }, "a", true), true);
 });
 
 test("the panel releases the segmenter on unmount and uses the shared download idioms", () => {
@@ -187,85 +174,9 @@ test("the panel releases the segmenter on unmount and uses the shared download i
   for (const src of [panel, api]) assert.ok(!/—/.test(src), "no em dashes in UI copy");
 });
 
-test("a text mask that went stale while it decoded never touches the reused canvases", async () => {
-  const { applyMaskToLayer } = await import("../src/features/images/mask-apply.ts");
-  const g = globalThis as Record<string, unknown>;
-  const saved = { Image: g.Image, ImageData: g.ImageData };
-  // The decode resolves on a later tick, as a real <img> does.
-  g.Image = class {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    set src(_v: string) {
-      setTimeout(() => this.onload?.(), 0);
-    }
-  };
-  g.ImageData = class {
-    data: Uint8ClampedArray;
-    constructor(data: Uint8ClampedArray) {
-      this.data = data;
-    }
-  };
-  const calls: string[] = [];
-  const ctx = new Proxy(
-    {},
-    {
-      get: (_t, key) =>
-        key === "getImageData"
-          ? () => ({ data: new Uint8ClampedArray(4) })
-          : typeof key === "string" && /^[a-z]+[A-Z]|^(save|restore|fillRect|drawImage)$/.test(key)
-            ? () => calls.push(key)
-            : undefined,
-      set: (_t, key) => {
-        calls.push(`set:${String(key)}`);
-        return true;
-      },
-    },
-  );
-  const canvas = () =>
-    ({ width: 1, height: 1, getContext: () => ctx, toDataURL: () => "data:image/png;base64,AA==" }) as unknown as HTMLCanvasElement;
-  try {
-    let live = true;
-    const stale = applyMaskToLayer({
-      layer: canvas(),
-      display: canvas(),
-      dataUrl: MASK,
-      additive: false,
-      overlay: "mask",
-      isCurrent: () => live,
-    });
-    live = false; // Clear, a new source or a newer mask before the decode finished
-    assert.equal(await stale, null);
-    // Not deepEqual(calls, []): strict assert narrows calls to never[] after it, so the later includes() checks
-    // stop typechecking.
-    assert.equal(calls.length, 0);
-    const fresh = await applyMaskToLayer({
-      layer: canvas(),
-      display: canvas(),
-      dataUrl: MASK,
-      additive: false,
-      overlay: "mask",
-      isCurrent: () => true,
-    });
-    assert.equal(fresh, "data:image/png;base64,AA==");
-    assert.ok(calls.includes("drawImage") && calls.includes("putImageData"));
-  } finally {
-    g.Image = saved.Image;
-    g.ImageData = saved.ImageData;
-  }
-  // Both painters pass their effect's liveness.
-  assert.match(readSrc("features/images/images-page.tsx"), /overlay: "mask",\s*isCurrent: \(\) => live,/);
-  assert.match(readSrc("features/images/localized-edit-canvas.tsx"), /isCurrent: \(\) => live,/);
-});
-
-test("a Replace that found nothing leaves both painters holding no mask", () => {
+test("a Replace that found nothing is marked empty", () => {
   const panel = readSrc("features/images/mask-from-text-panel.tsx");
-  const page = readSrc("features/images/images-page.tsx");
-  const localized = readSrc("features/images/localized-edit-canvas.tsx");
-  // The canvas still clears (the black PNG is applied), but the result is flagged as selecting nothing...
   assert.match(panel, /onMask\(\{ dataUrl: result\.mask, additive, empty: result\.instances\.length === 0 \}\)/);
-  // ...so the logical value stays null and the page's !maskImage / !localizedLayer checks still refuse Generate.
-  assert.match(page, /onMaskChange\(applyMask\.empty \? null : url\)/);
-  assert.match(localized, /dirty\.current = !applyMask\.empty;\s*onLayerChange\(applyMask\.empty \? null : url\)/);
 });
 
 test("the status parse reads the active variant, and an older backend reads as SAM 3", () => {
@@ -313,7 +224,6 @@ test("the download notice names the precision it would fetch", () => {
     segmenterDownloadNotice({ label: "SAM 3.1", gated: false, precision: "bf16" }, null).text,
     "Mask from text uses SAM 3.1 (BF16), which is not downloaded yet.",
   );
-  // An unknown or missing precision (an older backend) keeps the plain notice.
   assert.equal(
     segmenterDownloadNotice({ label: "SAM 3.1", gated: false, precision: "nf4" }, "1.7 GB").text,
     "Mask from text uses SAM 3.1 (1.7 GB), which is not downloaded yet.",

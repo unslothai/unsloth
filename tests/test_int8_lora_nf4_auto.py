@@ -12,6 +12,7 @@ from unsloth.kernels.fp8_lora import _is_transposed
 from unsloth.models import float8_training as f8t
 
 GIB = 1 << 30
+_SINGLE_CUDA_DEVICE = f8t._single_cuda_device
 
 
 class Params4bit(torch.nn.Parameter):
@@ -56,6 +57,7 @@ def _qlora_model(
 def geforce(monkeypatch):
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
+    monkeypatch.delenv("RANK", raising = False)
     state = {"name": "NVIDIA GeForce RTX 5090", "cap": (12, 0), "free": 64 * GIB, "offload": True}
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
@@ -115,6 +117,77 @@ def test_qlora_base_stays_4bit_elsewhere(geforce, change, said):
     assert said in f8t.int8_lora_auto_reason(model)
     assert f8t.int8_lora_from_env(model) is None
     assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+
+
+def test_asking_for_int8_keeps_the_automatic_switch_of_a_4bit_base(geforce, monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    model = _qlora_model()
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+    assert model._unsloth_int8_lora_auto is True
+    assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_PENDING
+    assert "ignored" not in capsys.readouterr().out
+    # Where the automatic switch says no, the reason is printed.
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "0")
+    model = _qlora_model()
+    assert f8t.int8_lora_from_env(model) is None
+    assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+    assert "stays 4-bit (UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change, kwargs",
+    [
+        ({}, {}),
+        (dict(name = "NVIDIA L4", cap = (8, 9)), {}),
+        (dict(name = "Tesla T4", cap = (7, 5)), {}),
+        (dict(free = 1 * GIB), {}),
+        ({}, dict(full_finetuning = True)),
+        ({}, dict(qat_scheme = "int4")),
+        ({}, dict(fast_inference = True)),
+    ],
+)
+def test_asking_for_int8_decides_a_4bit_base_as_with_nothing_set(
+    geforce, monkeypatch, capsys, change, kwargs
+):
+    geforce.update(change)
+    plain, asked = _qlora_model(), _qlora_model()
+    recipe = f8t.int8_lora_from_env(plain, **kwargs)
+    assert "ignored" not in capsys.readouterr().out
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    assert f8t.int8_lora_from_env(asked, **kwargs) == recipe
+    for flag in ("_unsloth_int8_lora_auto", "_unsloth_int8_lora_nf4"):
+        assert getattr(asked, flag, None) == getattr(plain, flag, None)
+    assert capsys.readouterr().out.count("ignored") == (recipe is None)
+
+
+@pytest.mark.parametrize("devices", [{"0": 0, "1": 1}, {"0": 0, "1": "cpu"}])
+def test_asking_for_int8_keeps_a_split_4bit_base_4bit_and_says_so_once(
+    geforce, monkeypatch, capsys, devices
+):
+    monkeypatch.setattr(f8t, "_single_cuda_device", _SINGLE_CUDA_DEVICE)
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    for rank, lines in (("0", 1), ("1", 0)):
+        monkeypatch.setenv("RANK", rank)
+        model = _qlora_model()
+        model.hf_device_map = devices
+        assert f8t.int8_lora_from_env(model) is None
+        assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+        assert capsys.readouterr().out.count("not on one CUDA device") == lines
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_layers_offloaded_one_by_one_get_no_line_about_a_16bit_base(
+    geforce, monkeypatch, capsys, asked
+):
+    model = _qlora_model()
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    if asked:
+        monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    assert f8t.int8_lora_from_env(model) is None
+    out = capsys.readouterr().out
+    assert "16 bit" not in out and "turns it on" not in out
+    # Nothing to tell a user who set nothing; one who asked for int8 reads why the base stays 4-bit.
+    assert ("ignored here: the base stays 4-bit" in out) == asked and bool(out) == asked
 
 
 def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):
@@ -213,6 +286,66 @@ def test_first_step_keeps_4bit_for_a_small_micro_batch_or_unknown_memory(settle)
     state["reserve"] = None
     assert f8t.settle_int8_lora_auto(model, _ids(4, 2048)) == f8t.INT8_LORA_NF4_OFF
     assert calls["enable"] == []
+
+
+def _columns(**shapes):
+    return {name: torch.zeros(shape, dtype = torch.long) for name, shape in shapes.items()}
+
+
+_ORPO = _columns(
+    prompt_input_ids = (2, 60),
+    chosen_input_ids = (2, 300),
+    rejected_input_ids = (2, 512),
+    chosen_labels = (2, 300),
+    rejected_labels = (2, 512),
+)
+
+
+@pytest.mark.parametrize(
+    "inputs, batch",
+    [
+        (_ORPO, (4, 512)),  # CPO has the same columns
+        (  # DPO before TRL 1.0: the prompt is not part of the answers
+            _columns(
+                prompt_input_ids = (2, 60), chosen_input_ids = (2, 300), rejected_input_ids = (2, 512)
+            ),
+            (4, 572),
+        ),
+        (_columns(completion_input_ids = (3, 400), prompt_input_ids = (3, 60)), (3, 400)),  # KTO, BCO
+        (_columns(input_ids = (4, 128), chosen_input_ids = (2, 300)), (4, 128)),
+    ],
+)
+def test_the_batch_of_a_preference_trainer_is_known(inputs, batch):
+    assert tuple(f8t._whole_batch(inputs)["input_ids"].shape) == batch
+
+
+def test_orpo_converts_at_the_first_step_and_grpo_stays_4bit(settle):
+    model, state, calls = settle
+    assert f8t.settle_int8_lora_auto(model, _ORPO) == f8t.INT8_LORA_NF4_ON
+    model._unsloth_int8_lora_auto = True
+    model._unsloth_int8_lora_nf4 = f8t.INT8_LORA_NF4_PENDING
+    # GRPO gets a list of prompts: rollouts on the int8 base were measured slower.
+    assert f8t.settle_int8_lora_auto(model, [{"prompt": "a"}] * 4) == f8t.INT8_LORA_NF4_OFF
+    assert calls["enable"] == [f8t.INT8_LORA_NF4_ON]
+
+
+def test_every_gpu_of_an_orpo_run_counts_its_whole_batch(monkeypatch):
+    from types import SimpleNamespace
+
+    from unsloth.models import int8_lora_ddp
+
+    seen = []
+
+    def facts(trainer, model, inputs):
+        seen.append(tuple(inputs["input_ids"].shape))
+        return [1, 0, 0, -1, 0]
+
+    monkeypatch.setattr(int8_lora_ddp, "_facts", facts)
+    monkeypatch.setattr(int8_lora_ddp, "_recorded_layers", lambda trainer: -1)
+    monkeypatch.setattr(int8_lora_ddp, "_highest", lambda ddp, values: list(values))
+    trainer = SimpleNamespace(model = SimpleNamespace(peft_config = {"default": 1}))
+    int8_lora_ddp.settle(trainer, None, _ORPO)
+    assert seen == [(4, 512)]
 
 
 def test_out_of_memory_while_converting_goes_back_to_4bit(settle, monkeypatch):
@@ -384,3 +517,14 @@ def test_a_base_moved_off_the_gpu_keeps_the_4bit_path(monkeypatch):
     monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: seen.append(x) or x)
     x = torch.randn(2, 256)
     assert int8_lora._int8_nf4_base_forward(lora.base_layer, x) is x and seen == [x]
+
+
+@pytest.mark.parametrize("most", [None, 1])
+def test_a_resumed_run_has_no_more_layers_in_int8_than_before(settle, most):
+    model, state, calls = settle
+    bases = f8t._nf4_int8_candidates(model, exact = ())
+    assert len(bases) > 1
+    f8t._settle_int8_lora_nf4(model, _ids(4, 2048), floor = 0, most = most)
+    part = f8t._fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_nf4_part")
+    assert part == (None if most is None else frozenset({id(bases[0])}))
+    assert calls["enable"] == [f8t.INT8_LORA_NF4_ON]

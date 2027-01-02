@@ -12,6 +12,7 @@ import {
 } from "../src/features/images/train/dataset-files.ts";
 
 import { readSrcAsync } from "./helpers/kit.ts";
+import { effect } from "./helpers/page-code.ts";
 
 const source = await readSrcAsync(
   "features/images/train/diffusion-train-panel.tsx",
@@ -100,9 +101,9 @@ test("a failed initial or stale set-list request can be retried without enabling
 test("the initial upload form replaces an occupied default name after inventory loads", () => {
   assert.match(
     source,
-    /setUploadName\(\(current\) =>\s+existingDatasetName\(current, occupiedDatasets\)\s+\? freeDatasetName\(occupiedDatasets\)\s+: current/,
+    /setUploadName\(\(current\) =>\s+existingDatasetName\(current, occupiedDatasets\) \|\| !current\.startsWith\(`my-\$\{things\}`\)\s+\? freeDatasetName\(occupiedDatasets, things\)\s+: current/,
   );
-  assert.match(source, /\[uploadMode, continuingUploadName, occupiedDatasets\]/);
+  assert.match(source, /\[uploadMode, continuingUploadName, occupiedDatasets, things\]/);
 });
 
 test("the new-set form does not upload into a set that already exists", () => {
@@ -130,7 +131,7 @@ test("the new-set form does not upload into a set that already exists", () => {
 
   assert.match(newSet, /void uploadTo\(uploadName\.trim\(\), files, createsDataset\)/);
   assert.match(newSet, /pickFolder\(uploadName\.trim\(\), createsDataset\)/);
-  assert.match(source, /uploadDiffusionDataset\(name, chunks\[0\], createOnly\)/);
+  assert.match(source, /uploadDiffusionDataset\(name, chunks\[0\], createOnly, replaceCaptions\)/);
   assert.match(apiSource, /form\.append\("create_only", createOnly \? "true" : "false"\)/);
 });
 
@@ -171,4 +172,32 @@ test("a name the user typed is never replaced by a generated one", () => {
   const form = source.slice(source.indexOf("{uploadMode ? ("));
   const newSet = form.slice(0, form.indexOf(") : ("));
   assert.match(newSet, /uploadNameEdited\.current = true;\s+setUploadName\(e\.target\.value\);/);
+});
+
+test("the form for a new set is still there when you come back to Train, and so is a set you picked", async () => {
+  let picked = "__upload__";
+  let sets: { name: string }[] | null = datasets;
+  const scope = {
+    active: true,
+    UPLOAD_DATASET: "__upload__",
+    preselected: { current: false },
+    refreshInfo: async () => sets && { datasets: sets },
+    setDataset: (next: (current: string) => string) => {
+      picked = next(picked);
+    },
+  };
+  const openTrain = async () => {
+    effect("features/images/train/diffusion-train-panel.tsx", "setDataset((cur)", scope)();
+    await new Promise((done) => setImmediate(done));
+    return picked;
+  };
+  assert.equal(await openTrain(), "my-images");
+  picked = "__upload__";
+  assert.equal(await openTrain(), "__upload__");
+  picked = "Dogs";
+  assert.equal(await openTrain(), "Dogs");
+  sets = null;
+  assert.equal(await openTrain(), "Dogs");
+  sets = [{ name: "Cats" }];
+  assert.equal(await openTrain(), "Cats");
 });

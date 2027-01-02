@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 from hub.utils.hf_tokens import normalize_token
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 HOSTED_VAE_ENV = "UNSLOTH_DIFFUSION_HOSTED_VAE"
 HOSTED_VAE_SNAPSHOT_ENV = "UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT"
 HOSTED_VAE_COMPONENT = "vae"
@@ -50,7 +52,6 @@ def _is_bf16(dtype: Any) -> bool:
 
 
 def hosted_vae_source(fam: Any, base: Optional[str]) -> Optional[tuple[str, str]]:
-    """``(repo_id, filename)`` of the hosted bf16 VAE for ``base`` in ``fam``, or None. Pure, never raises."""
     try:
         from .diffusion_families import canonical_base
 
@@ -96,7 +97,7 @@ def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> O
     staged = _CACHED_HOSTED_VAE.get()
     key = (repo_id, filename)
     if staged is not None and key in staged:
-        # A removed, truncated or altered pinned snapshot entry fails closed rather than following a new ref.
+        # A removed or altered pinned snapshot entry fails closed rather than following a new ref.
         try:
             return _valid_qwen21_vae(staged[key])
         except Exception:  # noqa: BLE001
@@ -132,9 +133,7 @@ def hosted_vae_plan_files(
     cache_dir: Optional[str] = None,
     logger: Any = None,
 ) -> dict[str, tuple[str, list[tuple[str, int]]]]:
-    """``{"vae": (repo_id, [(filename, size)])}`` when the plan may drop the base's dense ``vae/`` weights, else {}.
-
-    Only a Hub-listed pipeline file or a verified cached GGUF companion earns the drop."""
+    """Only a Hub-listed pipeline file or a verified cached GGUF companion lets the plan drop vae/."""
     src = hosted_vae_wanted(fam, base, kind = kind, dtype = dtype)
     if src is None or local_files_only:
         return {}
@@ -159,7 +158,6 @@ def hosted_vae_plan_files(
 def _vae_config(
     source: str, *, hf_token: Optional[str], local_files_only: bool, cache_dir: Optional[str]
 ) -> dict:
-    """The base's ``vae/config.json``, from a staged / local folder or the Hub cache."""
     import json
 
     local = os.path.join(os.path.expanduser(source), "vae", "config.json")
@@ -214,9 +212,7 @@ def hosted_vae_pipe_kwargs(
     dense_staged: bool = True,
     logger: Any = None,
 ) -> dict[str, Any]:
-    """``{"vae": module}`` for ``from_pretrained``, or {} to let it read the base's ``vae/``.
-
-    ``dense_staged`` False: the plan dropped ``vae/``, so a failure must load the base VAE itself, never return {}."""
+    """When dense_staged is False the plan dropped vae/, so a failure must load the base VAE, never return {}."""
     src = hosted_vae_wanted(fam, base, kind = kind, dtype = dtype)
     source = config_source or str(base)
     path = None
@@ -303,6 +299,7 @@ def hosted_vae_pipe_kwargs(
             )
         return {HOSTED_VAE_COMPONENT: vae}
     except Exception as exc:  # noqa: BLE001 -- fall back to the base repo's VAE
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "diffusion.hosted_vae: %s/%s not used (%s); loading the base vae/ instead",
@@ -322,7 +319,7 @@ def _dense_vae_kwargs(
     local_files_only: bool,
     cache_dir: Optional[str],
 ) -> dict[str, Any]:
-    """The base's own ``vae/`` read by id, so the Hub cache supplies (or downloads) the weights the plan left out."""
+    """The base's own vae/, read by id so the Hub cache supplies or downloads the weights the plan left out."""
     import diffusers
 
     config = _vae_config(

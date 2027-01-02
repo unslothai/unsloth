@@ -6,6 +6,8 @@ import {
   useSidebarOrganizationStore, type SidebarCustomSection, type SidebarOrganizationState,
 } from "./stores/sidebar-organization-store.ts";
 
+export const SIDEBAR_SECTIONS_IMPORTED_EVENT = "unsloth-sidebar-sections-imported";
+
 export interface SidebarLayout {
   sections: Record<string, Omit<SidebarCustomSection, "id">>;
   sectionByChatId: Record<string, string>;
@@ -61,7 +63,7 @@ export function compactSidebarEdit(
       before[row] !== section || unpinFilings.has(row),
     ));
     previous[field] = Object.fromEntries(Object.entries(before).filter(([row, section]) => {
-      // Deleting a section already clears its assignments, including rows unseen by this browser.
+      // Deleting a section already clears its assignments, including rows unseen here.
       if (Object.hasOwn(base.sections, section) && !Object.hasOwn(layout.sections, section) && !Object.hasOwn(after, row)) {
         return false;
       }
@@ -88,8 +90,7 @@ export function applySidebarLayout(state: SidebarOrganizationState, layout: Side
   };
 }
 
-// A storage event rehydrates a peer's in-progress view, sometimes between creating a section
-// and filing its first chat. Only the tab making those changes should submit them.
+// Storage rehydration shows a peer's unfinished changes; only that tab should submit them.
 export function observeSidebarLayout(
   onChange: (fromStorage: boolean) => void,
 ): () => void {

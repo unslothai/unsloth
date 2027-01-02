@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dictation lifecycle goes through one place, shared with the orchestrator."""
-
 import pytest
 import threading
 
@@ -89,7 +87,6 @@ def test_load_releases_the_other_engines_after_the_target_loads(monkeypatch):
     target = sidecars["mtmd"]
     target.load = lambda model, request_cancel_event = None, device = None: order.append("load:mtmd")
     monkeypatch.setattr(stt_registry, "sidecar_for", lambda name: sidecars[name])
-    # Not on disk: the load must answer before anything is released.
     monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda engine, model: False)
 
     stt_registry.load("qwen3-asr-0.6b", "mtmd")
@@ -195,7 +192,7 @@ def test_load_never_blocks_on_an_engine_that_is_serving_a_request(monkeypatch):
 
 
 def test_a_busy_sidecar_keeps_its_model_and_an_idle_one_releases_it():
-    """wait=False declines a busy sidecar; RLock.locked() is 3.14-only and mtmd drops _lock."""
+    """RLock.locked() is 3.14-only and mtmd drops _lock."""
     from core.inference.stt_ggml_sidecar import get_ggml_stt_sidecar
     from core.inference.stt_mtmd_sidecar import get_mtmd_stt_sidecar
 
@@ -224,7 +221,6 @@ def test_a_busy_sidecar_keeps_its_model_and_an_idle_one_releases_it():
 
 
 def test_a_failed_load_leaves_the_engine_the_user_was_using(monkeypatch):
-    """The sidecars order preflight before release for this reason; so does the registry."""
     sidecars = {name: _Sidecar(name) for name in stt_registry.STT_ENGINES}
 
     def refuse(
@@ -245,8 +241,7 @@ def test_a_failed_load_leaves_the_engine_the_user_was_using(monkeypatch):
 
 
 def test_a_non_curated_whisper_cache_row_cannot_chat():
-    """_hidden_stt comes from the config sniff, covering distil-whisper and user fine-tunes;
-    can_chat gates auto-load and the picker, which ignore the task."""
+    """can_chat gates auto-load and the picker, which ignore the task."""
     from hub.services.models.cache_inventory import _cache_inventory_fields
 
     fields = _cache_inventory_fields(
@@ -259,8 +254,7 @@ def test_a_non_curated_whisper_cache_row_cannot_chat():
 
 
 def test_a_wait_false_unload_rechecks_active_requests_under_the_lock():
-    """transcribe claims _active_requests while holding _lock, so a request starting between
-    the unlocked probe and the acquire would have llama-server killed underneath it."""
+    """transcribe claims _active_requests under _lock, so unload must recheck it under that lock."""
     import threading
 
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -296,7 +290,7 @@ def test_a_wait_false_unload_rechecks_active_requests_under_the_lock():
 
 
 def test_a_downloaded_switch_releases_the_old_engine_before_allocating(monkeypatch):
-    """Holding two engines across the load is what OOMs a device that fits either alone."""
+    """Holding two engines across the load OOMs a device that fits either alone."""
     from core.inference import stt_registry
 
     order = []
@@ -323,7 +317,6 @@ def test_a_downloaded_switch_releases_the_old_engine_before_allocating(monkeypat
 
 
 def test_an_undownloaded_switch_keeps_the_resident_engine_until_the_load_succeeds(monkeypatch):
-    """A 409 for a model that was never downloaded must not cost the engine in use."""
     from core.inference import stt_registry
 
     order = []
@@ -350,7 +343,6 @@ def test_an_undownloaded_switch_keeps_the_resident_engine_until_the_load_succeed
 
 
 def _racing_sidecar():
-    """An MtmdSttSidecar stripped to the fields unload() touches."""
     import threading
 
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -368,8 +360,6 @@ def _racing_sidecar():
 
 
 def test_a_blocking_unload_drains_a_request_that_started_during_the_acquire():
-    """The under-lock recheck only guarded wait=False; a blocking unload could reap llama-server
-    under a new transcription and lose the recording."""
     import threading
 
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -402,7 +392,7 @@ def test_a_blocking_unload_drains_a_request_that_started_during_the_acquire():
 
 
 def test_a_blocking_unload_still_gives_up_after_the_drain_window(monkeypatch):
-    """Training needs the VRAM, so a stuck request must not turn the drain window into a hang."""
+    """Training needs the VRAM, so a stuck request must not turn the drain into a hang."""
     from core.inference import stt_mtmd_sidecar
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
 
@@ -414,7 +404,6 @@ def test_a_blocking_unload_still_gives_up_after_the_drain_window(monkeypatch):
 
 
 def test_an_implicit_transcribe_load_releases_the_other_engines(monkeypatch):
-    """Transcribe loads must release the other engine's model, or alternating clients hold both."""
     import asyncio
 
     import routes.inference as ri
@@ -455,7 +444,6 @@ def test_an_implicit_transcribe_load_releases_the_other_engines(monkeypatch):
 
 
 def test_the_registry_load_is_what_frees_the_other_engines(monkeypatch):
-    """Registry load must free the other engines (single residency), not only allocate."""
     from core.inference import stt_registry
 
     released: list = []
@@ -475,8 +463,7 @@ def test_the_registry_load_is_what_frees_the_other_engines(monkeypatch):
 
 
 def test_a_scoped_unload_leaves_another_surfaces_newer_model_alone():
-    """The caller decides ownership; a queued Eject can arrive after another surface switched the
-    engine, so compare under the sidecar's lock, where the answer cannot go stale."""
+    """A queued Eject can arrive after a model switch, so compare under the sidecar's lock."""
     import threading
 
     from core.inference.stt_sidecar import WhisperSttSidecar
@@ -497,7 +484,7 @@ def test_a_scoped_unload_leaves_another_surfaces_newer_model_alone():
 
 
 def test_a_scoped_unload_accepts_the_short_key_the_client_sends():
-    """Clients name the sidecar key ("small"), which the sidecar stores resolved."""
+    """Clients send the short key ("small"), but the sidecar stores it resolved."""
     import threading
 
     from core.inference.stt_sidecar import WhisperSttSidecar, resolve_model_id
@@ -626,7 +613,6 @@ def test_the_unload_route_reports_a_model_it_kept(monkeypatch):
 
 
 def test_the_unload_route_reports_a_replacement_as_kept(monkeypatch):
-    # Another surface swaps in a new model between the route's snapshot and the sidecar lock.
     sidecar = _resident_audiocpp()
     unload = sidecar.unload
     other = "audio-cpp/audio.cpp-gguf/Whisper-Large-v3-GGUF"
@@ -666,3 +652,190 @@ def test_registry_forwards_voice_context_only_to_mtmd(monkeypatch, engine):
         assert calls[0]["context_length"] == 4096
     else:
         assert "context_length" not in calls[0]
+
+
+@pytest.fixture
+def voice(monkeypatch):
+    sidecar = _Sidecar("transformers")
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("transformers",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+
+    def load(model, **kwargs):
+        sidecar.loaded_model = model
+
+    sidecar.load = load
+    return sidecar
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_last_temporary_user_releases_the_model_once(voice, reverse):
+    owners = [stt_registry.load("small", "transformers", temporary = True) for _ in range(2)]
+    if reverse:
+        owners.reverse()
+    owners[0]()
+    owners[0]()
+    assert not voice.unloaded
+    owners[1]()
+    assert voice.unload_expected == ["small"]
+    assert voice.unload_waits == [False]
+
+
+@pytest.mark.parametrize("downloaded", [True, False])
+def test_failed_edit_load_cannot_retire_another_request(voice, monkeypatch, downloaded):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: downloaded)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("cannot start")
+
+    voice.load = fail
+    with pytest.raises(RuntimeError, match = "cannot start"):
+        stt_registry.load("large", "transformers", temporary = True)
+    assert not voice.unloaded
+    release()
+    assert voice.unload_expected == ["small"]
+
+
+def test_edit_does_not_claim_a_load_already_in_progress(voice):
+    voice._loading = True
+    assert stt_registry.load("small", "transformers", temporary = True) is None
+    assert not voice.unloaded
+
+
+def test_a_new_load_invalidates_an_older_temporary_release(voice):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    stt_registry.load("small", "transformers")
+    release()
+    assert not voice.unloaded
+    assert stt_registry.load("small", "transformers", temporary = True) is None
+    old = stt_registry.load("large", "transformers", temporary = True)
+    voice.loaded_model = None  # Ejected and loaded again under the same name.
+    new = stt_registry.load("large", "transformers", temporary = True)
+    old()
+    assert not voice.unloaded
+    new()
+    assert voice.unload_expected == ["large"]
+
+
+def test_release_does_not_wait_for_another_model_to_start(voice, monkeypatch):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    other = _Sidecar("gguf")
+    starting, resume, released = threading.Event(), threading.Event(), threading.Event()
+
+    def start(*args, **kwargs):
+        starting.set()
+        assert resume.wait(5)
+
+    # The other load may evict this engine too; only the owner names its model.
+    voice.unload = lambda wait, expected_model: expected_model == "small" and released.set()
+    other.load = start
+    monkeypatch.setattr(stt_registry, "sidecar_for", {"transformers": voice, "gguf": other}.get)
+    loader = threading.Thread(target = stt_registry.load, args = ("large", "gguf"))
+    loader.start()
+    try:
+        assert starting.wait(5)
+        caller = threading.Thread(target = release)
+        caller.start()
+        caller.join(2)
+        assert not caller.is_alive()
+        assert not released.is_set()
+    finally:
+        resume.set()
+        loader.join(5)
+    assert released.wait(5)
+
+
+def test_edit_borrowing_an_audio_cpp_alias_does_not_eject_it(monkeypatch):
+    sidecar = _resident_audiocpp(loaded_as = "audiocpp-qwen3-asr-0.6b")
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("audiocpp",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+    monkeypatch.setattr(sidecar, "load", lambda *a, **k: setattr(sidecar, "_loaded_as", _ACM_ID))
+    assert stt_registry.load(_ACM_ID, "audiocpp", temporary = True) is None
+    assert sidecar.loaded_model == _ACM_ID
+
+
+@pytest.mark.parametrize("case", ["success", "error", "disconnect", "cancel-load", "cancel-decode"])
+def test_temporary_transcription_releases_after_the_worker_finishes(voice, monkeypatch, case):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from core.inference import orchestrator
+    from core.inference.stt_sidecar import SttAudioDecodeError, SttTranscriptionCancelledError
+    from routes import inference as ri
+
+    backend = None if case == "success" else object.__new__(orchestrator.InferenceOrchestrator)
+    monkeypatch.setattr(orchestrator, "peek_inference_backend", lambda: backend)
+    monkeypatch.setattr(ri, "_resolve_serving_stt_engine", lambda _: "transformers")
+    monkeypatch.setattr(ri, "_prepare_runtime_fallback_checkpoint", lambda *_: None)
+    monkeypatch.setattr(ri, "_log_stt_engine_fallback", lambda *_: None)
+    notes = []
+    monkeypatch.setattr(ri.account_access, "note_resident_account", lambda *a: notes.append(a))
+    entered, resume, released = threading.Event(), threading.Event(), threading.Event()
+    load, unload = voice.load, voice.unload
+
+    def pause():
+        entered.set()
+        assert resume.wait(5)
+
+    def start(*a, **k):
+        load(*a, **k)
+        if case == "cancel-load":
+            pause()
+
+    def decode(raw, model, language, fast, event, *, preloaded):
+        assert preloaded
+        if case == "error":
+            raise SttAudioDecodeError("bad clip")
+        if case == "cancel-decode":
+            pause()
+        if case == "disconnect":
+            assert event.wait(3)
+            raise SttTranscriptionCancelledError("cancelled")
+        return {"text": "hello"}
+
+    def stop(**kwargs):
+        unload(**kwargs)
+        released.set()
+
+    async def disconnected():
+        return case == "disconnect"
+
+    voice.load, voice.transcribe, voice.unload = start, decode, stop
+    voice.cancel_transcription = lambda event: event.set()
+
+    async def run():
+        task = asyncio.create_task(
+            ri._transcribe_audio_result(
+                b"audio",
+                "small",
+                None,
+                False,
+                "gguf",
+                SimpleNamespace(is_disconnected = disconnected),
+                temporary = True,
+            )
+        )
+        if case.startswith("cancel-"):
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert not released.is_set()
+            finally:
+                resume.set()
+            assert await asyncio.to_thread(released.wait, 3)
+        elif case == "success":
+            assert await task == {"text": "hello"}
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await task
+            assert exc.value.status_code == (499 if case == "disconnect" else 400)
+        assert released.is_set()
+
+    asyncio.run(run())
+    assert notes == [("stt:transformers", "small")]
+    assert voice.unload_expected == ["small"]

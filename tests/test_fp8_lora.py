@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FP8 LoRA on a frozen 16-bit base (float8_training with LoRA, kernels/fp8_lora.py), on CPU: torch's CPU
-_scaled_mm runs the same fp8 GEMMs, so numerics, caching, the LoRA kernels' backward routing, refusals and
-torch.compile tracing are all checked without a GPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -15,6 +11,7 @@ from unsloth import precision as P
 from unsloth.kernels import fp8_lora as FL
 from unsloth.kernels import fast_lora as FLK
 from unsloth.models import float8_training as f8t
+from own_model_classes import use_own_model_classes
 from real_accelerator import has_real_cuda
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
@@ -87,6 +84,12 @@ def _cos(a, b):
 def _stats():
     FL.reset_fp8_lora_stats()
     yield
+
+
+@pytest.fixture(autouse = True)
+def _own_classes(monkeypatch):
+    for model_type in ("qwen3", "llama"):
+        use_own_model_classes(monkeypatch, model_type)
 
 
 def _weight(
@@ -207,8 +210,7 @@ def test_linear_fallback_counts_its_input_gradient_once():
 
 
 def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):
-    # The fused LoRA kernels call lora_first / dgrad_accum, not matmul / dgrad: a 16-bit fallback there must
-    # show in the engagement counters too, or a run that never touches fp8 reads as fp8 with no fallback.
+    # Fused LoRA kernels' 16-bit fallbacks must be counted too.
     W = _weight()
     state = FL.Fp8LoRABaseState(W)
     r = 8
@@ -427,13 +429,14 @@ def _loss_and_grads(model):
 @needs_cpu_scaled_mm
 def test_enable_fp8_lora_on_a_peft_model():
     model = _tiny_qwen3_peft()
+    model.enable_input_require_grads()
     loss_ref, grads_ref = _loss_and_grads(model)
     f8t.mark_fp8_lora(model.base_model.model, f8t.FP8_LORA_RECIPE)
     converted = f8t.enable_fp8_lora(model, allow_cpu = True)
     assert len(converted) == 2 * 7
     assert P.engaged(model)[f8t.FP8_LORA_RECIPE]["modules"] == 14
     loss, grads = _loss_and_grads(model)
-    assert FL.FP8_LORA_STATS["fwd"] == 14 and FL.FP8_LORA_STATS["dgrad"] == 11
+    assert FL.FP8_LORA_STATS["fwd"] == 14 and FL.FP8_LORA_STATS["dgrad"] == 14
     assert abs(loss - loss_ref) / loss_ref < 0.01
     assert grads.keys() == grads_ref.keys()
     for name, g in grads.items():
@@ -596,8 +599,7 @@ def test_fp8_loss_route_preserves_installed_transformers_decorators(monkeypatch,
 
     model = _tiny_qwen3_peft()
     owner = model.get_base_model()
-    # After import unsloth, zoo's fused forward serves only models Unsloth loaded (unsloth-zoo #2768):
-    # mark this one as a real load does, and fail plainly if the marker is not enough.
+    # zoo's fused forward serves only Unsloth-loaded models (unsloth-zoo #2768), so mark this one.
     from unsloth.models._utils import _mark_unsloth_model
 
     _mark_unsloth_model(owner)
@@ -952,7 +954,9 @@ def test_generation_restores_exact_base_then_training_reenables_fp8(
     api = owner.FastLlamaModel if backend == "llama" else owner.FastBaseModel
     monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "0")
     monkeypatch.setattr(
-        owner, "enable_fp8_lora", lambda model: f8t.enable_fp8_lora(model, allow_cpu = True)
+        owner,
+        "enable_fp8_lora_for_training",
+        lambda model: f8t.enable_fp8_lora(model, allow_cpu = True),
     )
     model = _tiny_qwen3_peft().eval()
     ids = torch.randint(0, 256, (1, 32))

@@ -3,18 +3,23 @@
 
 """Builds the next batches on a background thread; accelerate, devices and collectives stay on the main thread."""
 
+import contextlib
+import contextvars
 import functools
 import os
 import random
 import sys
 import threading
 import time
+import weakref
 from collections import deque
 
 import torch
 
+# The thread competes with the main thread, which launches the step from Python: 17 to 28 ms per small batch, measured.
 MIN_WAIT_SHARE = 0.01
-MIN_WAIT_SECONDS = 0.005
+MIN_WAIT_SECONDS = 0.025  # per batch
+WAITING_STEPS = 3  # in a row: one slow read is no reason to start
 MAX_RAM_SHARE = 0.1
 IDLE_SECONDS = 30.0
 _WATCHED_BATCHES = 64
@@ -33,6 +38,32 @@ def _mode():
     return {"0": "off", "false": "off", "off": "off", "1": "on", "true": "on", "on": "on"}.get(
         value, "auto"
     )
+
+
+def _steps_stay_on_the_card(trainer):
+    """False when a step computes in RAM, where a shorter wait has no proven gain: AdamW there, or a weight that is not
+    on the GPU. Asked at the first batch, when the optimizer is made."""
+    from ..optimizers.cpu_offload_step import cpu_optimizer_step_enabled
+
+    if cpu_optimizer_step_enabled() or _on_cpu(trainer):
+        return False
+    if getattr(trainer, "_unsloth_cpu_optimizer_step", None) is not None:
+        return False
+    return all(p.device.type == "cuda" for p in trainer.model.parameters())
+
+
+def _short_openmp_wait(run):
+    """CPU threads that prepared pictures would spin through the next steps on Windows."""
+    if sys.platform != "win32":
+        return contextlib.nullcontext()
+    if run.short_wait is None:
+        trainer = run.trainer and run.trainer()
+        run.short_wait = trainer is not None and _steps_stay_on_the_card(trainer)
+    if not run.short_wait:
+        return contextlib.nullcontext()
+    from .._windows_openmp_wait import short_openmp_wait
+
+    return short_openmp_wait()
 
 
 def _rng_marks(with_torch = True):
@@ -91,7 +122,10 @@ class _Run:
         mode,
         depth,
         on_cpu = False,
+        trainer = None,
     ):
+        self.trainer = trainer and weakref.ref(trainer)
+        self.short_wait = None
         self.mode = mode
         self.most = self.depth = max(1, depth)
         self.on_cpu = on_cpu
@@ -99,7 +133,8 @@ class _Run:
         self.refused = None
         self.last_step = False
         self.waited = 0.0
-        self.batches = 0
+        self.waiting_steps = 0
+        self.batches = self.batches_before = 0
         self.largest = 0
         self.step_began = None
         self.iterator = None
@@ -137,17 +172,21 @@ class _Run:
         guard_tokenizers()
         self.engaged = True
 
-    def step_end(self, state):
+    def step_end(self, last_step = False):
         now = time.perf_counter()
-        self.last_step = 0 < state.max_steps <= state.global_step + 1
+        self.last_step = last_step
         if self.iterator is not None:
             self.iterator.wait_idle()
         if self.step_began is not None and not self.engaged and self.mode == "auto":
             step = now - self.step_began
-            if self.waited >= max(MIN_WAIT_SECONDS, MIN_WAIT_SHARE * step):
+            taken = self.batches - self.batches_before
+            waits = self.waited >= max(MIN_WAIT_SECONDS * taken, MIN_WAIT_SHARE * step)
+            self.waiting_steps = self.waiting_steps + 1 if waits and taken else 0
+            if self.waiting_steps >= WAITING_STEPS:
                 self.engage()
         STATS["verdict"] = self.refused or ("ahead" if self.engaged else "inline")
         self.waited = 0.0
+        self.batches_before = self.batches
         self.step_began = now
 
     def close(self):
@@ -216,7 +255,8 @@ class BatchesAhead:
         marks = _rng_marks() if watch else None
         began = time.perf_counter()
         try:
-            batch = next(self._source)
+            with _short_openmp_wait(run):
+                batch = next(self._source)
         except BaseException:
             self._ended = True
             raise
@@ -238,8 +278,12 @@ class BatchesAhead:
         if self._thread is None:
             # A new thread would start on device 0 and open a context there: pin it to this rank's device.
             device = torch.cuda.current_device() if torch.cuda.is_initialized() else None
+            # Studio keeps the account a run belongs to in a context variable.
             self._thread = threading.Thread(
-                target = self._produce, args = (device,), name = "unsloth-batch-prefetch", daemon = True
+                target = contextvars.copy_context().run,
+                args = (self._produce, device),
+                name = "unsloth-batch-prefetch",
+                daemon = True,
             )
             STATS["threads"] += 1
             self._thread.start()
@@ -265,7 +309,8 @@ class BatchesAhead:
             try:
                 # A CPU step draws from torch's generator itself, so there only the other two tell.
                 marks = _rng_marks(not run.on_cpu)
-                item = next(self._source)
+                with _short_openmp_wait(run):
+                    item = next(self._source)
                 run.note(item, marks != _rng_marks(not run.on_cpu))
             except BaseException as error:
                 item = _Raised(error)
@@ -375,12 +420,22 @@ def _callback(run):
             self.loader = train_dataloader if attach(train_dataloader, run) else None
 
         def on_step_end(self, args, state, control, **kwargs):
-            run.step_end(state)
+            run.step_end(0 < state.max_steps <= state.global_step + 1)
 
         def on_train_end(self, args, state, control, **kwargs):
             run.close()
 
     return BatchPrefetchCallback()
+
+
+def _evaluation_callback(run):
+    from transformers import TrainerCallback
+    class EvaluationBatchPrefetchCallback(TrainerCallback):
+        def on_prediction_step(self, args, state, control, **kwargs):
+            # The thread is idle from here to the next batch: compute_metrics may use the tokenizer then.
+            run.step_end()
+
+    return EvaluationBatchPrefetchCallback()
 
 
 def _wanted(trainer):
@@ -391,6 +446,38 @@ def _wanted(trainer):
     if mode == "auto" and getattr(getattr(args, "device", None), "type", "cpu") == "cpu":
         return None
     return mode
+
+
+def _on_cpu(trainer):
+    return getattr(getattr(trainer.args, "device", None), "type", "cpu") == "cpu"
+
+
+def _evaluation_with_prefetch(evaluation_loop):
+    @functools.wraps(evaluation_loop)
+    def evaluation_loop_with_prefetch(self, dataloader, *args, **kwargs):
+        mode = _wanted(self)
+        if (
+            mode is None
+            or getattr(self, "callback_handler", None) is None
+            or hasattr(_torch_loader(dataloader), "_unsloth_prefetch_run")
+        ):
+            return evaluation_loop(self, dataloader, *args, **kwargs)
+        run = _Run(mode, 1, on_cpu = _on_cpu(self), trainer = self)
+        if not attach(dataloader, run):
+            return evaluation_loop(self, dataloader, *args, **kwargs)
+        callback = _evaluation_callback(run)
+        callbacks = self.callback_handler.callbacks
+        callbacks.insert(0, callback)
+        try:
+            return evaluation_loop(self, dataloader, *args, **kwargs)
+        finally:
+            run.close()
+            detach(dataloader)
+            if callback in callbacks:
+                callbacks.remove(callback)
+
+    evaluation_loop_with_prefetch._unsloth_batch_prefetch = True
+    return evaluation_loop_with_prefetch
 
 
 def install(Trainer = None):
@@ -409,7 +496,8 @@ def install(Trainer = None):
         run = _Run(
             mode,
             int(getattr(self.args, "gradient_accumulation_steps", 1) or 1),
-            on_cpu = getattr(getattr(self.args, "device", None), "type", "cpu") == "cpu",
+            on_cpu = _on_cpu(self),
+            trainer = self,
         )
         callback = _callback(run)
         callbacks = self.callback_handler.callbacks
@@ -424,6 +512,7 @@ def install(Trainer = None):
                 callbacks.remove(callback)
 
     Trainer.train = train_with_prefetch
+    Trainer.evaluation_loop = _evaluation_with_prefetch(Trainer.evaluation_loop)
     Trainer._unsloth_batch_prefetch = True
 
     skip = getattr(module, "skip_first_batches", None)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An MTP llama-server stopped from outside respawns as planned; one that crashed reloads without
-speculation but keeps the context and slots it served with."""
-
 from __future__ import annotations
 
 import threading
@@ -12,7 +9,7 @@ import time
 import pytest
 from dataclasses import replace
 
-from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend, _ReloadWithoutDrafter
 
 IDLE_TAIL = ["39.33.587.864 I srv  update_slots: all slots are idle"] * 3
 
@@ -46,7 +43,7 @@ def _backend(proc, tail = IDLE_TAIL):
     b._mtp_runtime_fallback_active = True
     b._process = proc
     b._stdout_lines = list(tail)
-    # Auto asked for the native context and 4 default slots; with the drafter it served 1 x 104,192.
+    # Auto asked native context and 4 slots; with the drafter it served 1 x 104,192.
     b._last_load_intent = GgufLoadIntent(
         model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
         n_ctx = 1048576,
@@ -70,7 +67,6 @@ def _record_loads(monkeypatch, b):
         loads.append(intent)
         b._last_load_intent = intent
         b._crash_pinned_ask_n_ctx = None
-        # A pinned load cuts nothing, so the real commit clears both flags.
         b._slots_cut_for_drafter = b._slots_cut_for_host_ram = False
         done.set()
         return True
@@ -104,7 +100,7 @@ def test_a_stop_from_outside_is_not_an_mtp_crash(code):
         (-6, IDLE_TAIL),  # SIGABRT
         (3, IDLE_TAIL),  # MSVC abort()
         (0xC0000005, IDLE_TAIL),  # access violation
-        (-9, IDLE_TAIL),  # SIGKILL: an OOM kill, so the drafter may be why
+        (-9, IDLE_TAIL),  # SIGKILL: may be an OOM kill
         (1, IDLE_TAIL + ["12.03.340.052 E llama_decode: failed to decode, ret = -3"]),
         (
             1,
@@ -121,13 +117,12 @@ def test_a_crash_exit_or_an_error_in_the_log_still_counts(code, tail):
 def test_a_stopped_server_is_left_to_the_respawn_with_mtp(monkeypatch):
     b = _backend(_Proc(0xFFFFFFFF))
     loads, _ = _record_loads(monkeypatch, b)
-    assert b._maybe_recover_from_mtp_crash() is False  # the watchdog then calls _respawn_if_dead
+    assert b._maybe_recover_from_mtp_crash() is False
     assert loads == []
     assert b._mtp_runtime_fallback_in_progress is False
 
 
 def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monkeypatch):
-    # Socket already closed, exit status lands a beat later: the async path decides.
     # Alive at the gate even on a loaded host, dead well inside _recover's 5 s wait.
     b = _backend(_Proc(0xFFFFFFFF, alive_for = 2.0))
     monkeypatch.setattr(b, "_server_socket_is_open", lambda: False)
@@ -138,6 +133,121 @@ def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monk
     assert respawned.wait(timeout = 10)
     _settle(b)
     assert loads == []
+
+
+@pytest.mark.parametrize("alive_for", [0.0, 2.0])
+def test_a_memory_crash_is_left_to_the_respawn_that_keeps_more_free(monkeypatch, alive_for):
+    proc = _Proc(-6, alive_for = alive_for)
+    b = _backend(proc, IDLE_TAIL + ["0.10.543.233 E CUDA error: out of memory"])
+    b._gpu_oom_process = proc
+    monkeypatch.setattr(b, "_server_socket_is_open", lambda: False)
+    loads, _ = _record_loads(monkeypatch, b)
+    respawned = threading.Event()
+    monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.set() or True)
+    recovers = b._maybe_recover_from_mtp_crash(RuntimeError("peer closed"))
+    assert recovers is bool(alive_for)
+    assert not recovers or respawned.wait(timeout = 10)
+    _settle(b)
+    assert loads == []
+
+
+@pytest.mark.parametrize("respawns, extras_kept", [(2, True), (3, False)])
+def test_memory_crashes_end_up_dropping_a_drafter_from_the_extra_args(
+    monkeypatch, respawns, extras_kept
+):
+    monkeypatch.delenv("UNSLOTH_GPU_OOM_MAX_RESPAWNS", raising = False)
+    extras = ("--spec-type", "draft-mtp", "--top-k", "5")
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._speculative_type = None
+    b._last_load_intent = replace(b._last_load_intent, extra_args = extras)
+    b._gpu_oom_process = proc
+    b._gpu_oom_respawns = respawns
+    b._gpu_oom_device = (proc, 0)
+    loads, done = _record_loads(monkeypatch, b)
+    records, kept_free = b.load_model, []
+
+    def load_model(intent):
+        kept_free.append(b._gpu_oom_recovery)
+        return records(intent)
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert (b._maybe_recover_from_mtp_crash() or b._respawn_if_dead()) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    (restart,) = loads
+    assert tuple(restart.extra_args) == (extras if extras_kept else ("--top-k", "5"))
+    # Either way the restart is planned against this crash, with more kept free on its card.
+    assert b._gpu_oom_strikes == (b._metal_oom_key(restart), 1)
+    ((key, margins, headroom),) = kept_free
+    assert key == b._metal_oom_key(restart) and min(*margins.values(), headroom) >= 1024
+    assert b._gpu_oom_recovery is None
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_memory_crash_gives_up_the_drafter_or_context_not_both(monkeypatch, starts):
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._gpu_oom_process = proc
+    crashed = b._last_load_intent
+    loads, _ = _record_loads(monkeypatch, b)
+    records, headroom = b.load_model, []
+
+    def load_model(intent):
+        headroom.append(b._gpu_oom_headroom_mib(intent))
+        if b._gpu_oom_can_drop_drafter:
+            raise _ReloadWithoutDrafter(["llama-server", "-c", "41472"], {}, 0)
+        return starts and records(intent)
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert b._maybe_recover_from_mtp_crash() is False
+    assert b._respawn_if_dead() is starts
+    assert headroom[0] > 0 and headroom[1] == headroom[0]
+    assert b._gpu_oom_can_drop_drafter is False
+    if not starts:
+        assert b._gpu_oom_strikes == (b._metal_oom_key(crashed), 1)
+        return
+    (restart,) = loads
+    assert (restart.speculative_type, restart.n_ctx, restart.n_parallel) == ("off", 104192, 1)
+    assert restart.max_seq_length_auto_derived is True
+    assert b.asked_n_ctx == 1048576 and b._slots_cut_for_drafter is True
+    assert b._spec_fallback_reason == "runtime_error"
+
+
+def test_an_unload_during_the_planning_stops_the_reload_without_the_drafter(monkeypatch):
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._gpu_oom_process = proc
+    loads = []
+
+    def load_model(intent):
+        loads.append(intent)
+        b._cancel_event.set()
+        raise _ReloadWithoutDrafter([], {}, 0)
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert b._respawn_if_dead() is False
+    assert len(loads) == 1
+
+
+@pytest.mark.parametrize(
+    "restart, costs",
+    [
+        # Gemma 4 26B UD-Q2_K_XL, RTX 4090, 15,400 MiB free: the plan without this rule.
+        (["-c", "41472", "--parallel", "4", "--kv-unified"], True),
+        (["-c", "150000", "--parallel", "1"], True),
+        (["-c", "187392", "--parallel", "4", "--kv-unified"], False),
+        (["-c", "50688", "--spec-type", "draft-mtp"], False),
+        (["-c", "200000", "--parallel", "4"], True),
+    ],
+)
+def test_a_restart_that_costs_the_drafter_and_context(restart, costs):
+    b = LlamaCppBackend()
+    b._gpu_oom_crashed_launch = (
+        ["llama-server", "-c", "187392", "--parallel", "1", "--spec-type", "draft-mtp"],
+        {},
+    )
+    assert b._gpu_oom_costs_drafter_and_context(["llama-server", *restart], {}) is costs
 
 
 @pytest.mark.parametrize("cut_by", ["drafter", "host_ram"])
@@ -151,13 +261,10 @@ def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by
     _settle(b)
     (fallback,) = loads
     assert fallback.speculative_type == "off"
-    # Auto provenance kept: the OOM halving retry still applies to the pinned size.
     assert (fallback.n_ctx, fallback.max_seq_length_auto_derived) == (104192, True)
     assert (fallback.n_parallel, fallback.n_parallel_from_default) == (1, False)
-    # The user's own ask stays recorded, so their next request matches this server.
     assert b._requested_n_ctx == 1048576
     assert b._requested_n_parallel == 4
-    # Either cut keeps an explicit 4-slot ask from matching this 1-slot server.
     assert (b._slots_cut_for_drafter, b._slots_cut_for_host_ram) == (
         cut_by == "drafter",
         cut_by == "host_ram",
@@ -166,7 +273,6 @@ def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by
 
 
 def test_a_quiet_crash_loop_falls_back_after_two_respawns(monkeypatch):
-    # Exit 1 with an idle tail every time: past the cap it is treated as an MTP failure.
     b = _backend(_Proc(1))
     loads, done = _record_loads(monkeypatch, b)
     for _ in range(2):
@@ -188,7 +294,6 @@ def test_the_same_dead_child_counts_once(monkeypatch):
 
 
 def test_the_crash_reload_restores_the_requested_ctx_as_it_was(monkeypatch):
-    # A refit replay records what launched as the request; the reload must not swap in the intent's.
     b = _backend(_Proc(-6))
     b._requested_n_ctx = 104192
     loads, done = _record_loads(monkeypatch, b)
@@ -208,10 +313,8 @@ def test_oom_strikes_and_the_asked_context_follow_the_pinned_reload(monkeypatch)
     assert done.wait(timeout = 5)
     _settle(b)
     pinned = b._metal_oom_key(b._last_load_intent)
-    # A second Metal OOM on the pinned server is the terminal strike, not a fresh first one.
     assert b._metal_oom_strikes == (pinned, 1)
     assert b._gpu_oom_strikes == (pinned, 1)
-    # API aliases compare against the ask, not the pinned served context.
     assert b._last_load_intent.n_ctx == 104192
     assert b.asked_n_ctx == 1048576
 
@@ -232,13 +335,12 @@ def test_the_pinned_reload_fits_with_the_earned_gpu_oom_headroom(monkeypatch):
     assert done.wait(timeout = 5)
     _settle(b)
     assert seen and seen[0] > 0
-    # A reload that never started hands the strikes back to the load that earned them.
     assert b._gpu_oom_strikes == (snapshot_key, 2)
 
 
 def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch):
     b = _backend(_Proc(-6))
-    b._requested_n_ctx = 0  # Auto
+    b._requested_n_ctx = 0
     loads, done = _record_loads(monkeypatch, b)
     assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
     assert done.wait(timeout = 5)
@@ -246,7 +348,6 @@ def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch
     pinned = b._last_load_intent
 
     def commit(intent):
-        # What a real commit does to the requested state of the replayed pinned intent.
         b._last_load_intent = intent
         b._requested_n_ctx = int(intent.n_ctx)
         b._requested_n_parallel = int(intent.n_parallel)
@@ -256,7 +357,7 @@ def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch
         return True
 
     monkeypatch.setattr(b, "load_model", commit)
-    # A compatible GPU request rewrites the committed intent's pin; the ask must still come back.
+    # A compatible GPU request rewrites the intent's pin; the ask must still come back.
     b._last_load_intent = pinned = replace(pinned, gpu_ids = (0,))
     b._process = _Proc(-9)
     b._mtp_runtime_fallback_active = False

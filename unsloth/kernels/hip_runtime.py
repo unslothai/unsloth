@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Kernels in HIP C++ for AMD Radeon, built at the first use by the runtime compiler that comes with torch's ROCm wheels:
-nothing is installed, no file Windows could refuse. The result is kept on disk (UNSLOTH_HIP_CACHE_DIR)."""
+"""Kernels in HIP C++ for AMD Radeon, built at first use and cached on disk (UNSLOTH_HIP_CACHE_DIR)."""
 
 import contextlib
 import ctypes
@@ -13,6 +12,8 @@ import tempfile
 import threading
 
 import torch
+
+from .._triton_dual_issue import affected_arch, enabled
 
 __all__ = ["MATRIX_OPS", "arch", "check", "function", "library"]
 
@@ -213,8 +214,6 @@ def _build(source, options):
 
 
 def function(kernels, key, index, name, source, defines):
-    """The kernel `name` of `source` on card `index`, from the dict `kernels` once built. defines: macro -> value; GFX (11
-    or 12) is added."""
     found = kernels.get(key)
     if found is not None:
         return found
@@ -229,6 +228,9 @@ def function(kernels, key, index, name, source, defines):
                 f"-DGFX={12 if name_of_arch.startswith('gfx12') else 11}",
                 *(f"-D{macro}={int(value)}" for macro, value in defines.items()),
             ]
+            if enabled() and affected_arch(name_of_arch):
+                # Disables dual issue, which can read stale registers here (see _triton_dual_issue).
+                options += ["-mllvm", "-amdgpu-enable-vopd=0"]
             data = _build(source, options)
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
             check(

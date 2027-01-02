@@ -73,6 +73,20 @@ test("without an estimate, or without a known GPU, the llama.cpp rule still deci
   );
 });
 
+test("a model on another card than PyTorch's is not judged by PyTorch's card", () => {
+  const elsewhere = yue2.map((v) => ({ ...v, estimated_resident_gb: 0 }));
+  const rule = (bytes: number) => classifyGgufFit(bytes, { gpuGb: 4, systemRamGb: 0 });
+  for (const variant of elsewhere) {
+    assert.equal(classifyVariantFitOnCard(rule, variant, 4), "fits");
+    assert.equal(classifyVariantFitOnCard(rule, variant, 0), rule(variant.size_bytes));
+  }
+  const row = { id: "audio-cpp/YuE2-GGUF", isGguf: true, estimatedSizeBytes: 9 * GB };
+  const card = { memoryTotalGb: 4, systemRamAvailableGb: 0 };
+  assert.equal(hfModelFitsDevice({ ...row, estimatedResidentGb: 0, smallestResidentGb: 0 }, card), true);
+  assert.equal(hfModelFitsDevice(row, card), false);
+  assert.equal(recommendedQuantForDevice(elsewhere, rule, elsewhere[1], 4)?.quant, "Q8_0");
+});
+
 test("the fits-on-device filter keeps a row when any of its quants fits the card", () => {
   const row = {
     id: "audio-cpp/YuE2-GGUF",

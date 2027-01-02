@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors _DIFFUSION_DATASET_IMAGE_EXTS, _CLIP_EXTS and _TEXT_EXTS in backend/routes/training.py.
+// Mirrors backend/routes/training.py.
 export const DATASET_IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
 export const DATASET_CLIP_EXTS = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"];
 export const DATASET_MEDIA_EXTS = [...DATASET_IMAGE_EXTS, ...DATASET_CLIP_EXTS];
@@ -12,10 +12,10 @@ const ACCEPTED = new Set([...DATASET_MEDIA_EXTS, ...DATASET_TEXT_EXTS]);
 
 const METADATA_SCAN_BYTES = 1024 * 1024;
 
-// starlette caps a multipart body at 1000 file parts, so send in slices.
+// starlette caps multipart at 1000 file parts.
 export const DATASET_UPLOAD_CHUNK = 500;
 
-/** Casefold-equal names stay in one request (the backend only compares within one) and go first. */
+/** Casefold-equal names must share a request. */
 export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
   const groups = new Map<string, File[]>();
   for (const file of files) {
@@ -24,7 +24,6 @@ export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
     if (group) group.push(file);
     else groups.set(key, [file]);
   }
-  // Case-variant sets go first so the backend refusal lands before anything is committed.
   const all = [...groups.values()];
   const chunks: File[][] = [];
   let current: File[] = [];
@@ -45,7 +44,6 @@ export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
   return chunks;
 }
 
-/** Uploads accumulate, so a 413'd chunk leaves earlier chunks on disk. */
 export function oversizedChunk(chunks: File[][], maxBytes: number): string | null {
   for (const chunk of chunks) {
     if (chunk.reduce((sum, f) => sum + f.size, 0) > maxBytes) return destinationName(chunk[0]);
@@ -53,7 +51,6 @@ export function oversizedChunk(chunks: File[][], maxBytes: number): string | nul
   return null;
 }
 
-/** A folder pick flattens the tree, so rows keyed on subfolder paths match no caption. */
 export async function metadataKeyedOnSubfolders(files: File[]): Promise<string | null> {
   for (const file of files) {
     if (!file.name.toLowerCase().endsWith(".jsonl")) continue;
@@ -83,21 +80,18 @@ export async function metadataKeyedOnSubfolders(files: File[]): Promise<string |
   return null;
 }
 
-// Matches Python str.strip() (str.isspace() over the BMP), which differs from trim(). NUL is
-// stripped separately.
+// Matches Python str.strip(), unlike trim().
 const PY_SPACE_CLASS =
   "\\t\\n\\v\\f\\r\\u001c-\\u001f\\u0020\\u0085\\u00a0\\u1680" +
   "\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const PY_STRIP = new RegExp(`^[${PY_SPACE_CLASS}]+|[${PY_SPACE_CLASS}]+$`, "g");
 
-/** Matches the normalisation in training.py. */
 export function destinationName(file: File): string {
   const base = file.name.replace(/\\/g, "/").split("/").pop() ?? "";
   // biome-ignore lint/suspicious/noControlCharactersInRegex: the backend strips nulls here too
   return base.replace(PY_STRIP, "").replace(/\0/g, "");
 }
 
-// Mirrors Path(name).suffix.lower(): ".png" has no suffix.
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot < 1 ? "" : name.slice(dot).toLowerCase();
@@ -118,13 +112,13 @@ function isHidden(name: string): boolean {
   return name.startsWith(".");
 }
 
-// A dataset folder holds a .thumbs cache whose jpegs would re-upload as training images.
+// Keeps .thumbs jpegs out of training images.
 function inHiddenPath(file: File): boolean {
   const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
   return relative ? relative.split("/").slice(1).some(isHidden) : false;
 }
 
-/** Mirrors `_shares_sidecar`: only an extension-case pair of one spelling is exempt. */
+// Mirrors routes/training.py _shares_sidecar.
 function sharesSidecar(other: string, name: string): boolean {
   const otherExt = extensionOf(other);
   if (other === name || !DATASET_MEDIA_EXTS.includes(otherExt)) return false;
@@ -167,7 +161,6 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
       skipped += 1;
       continue;
     }
-    // Matched exactly: only the backend knows whether the filesystem folds case.
     const path = displayPath(file);
     const previous = seen.get(storedName(dest));
     if (previous !== undefined) {
@@ -176,7 +169,7 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
     }
     const isImage = DATASET_IMAGE_EXTS.includes(ext);
     const isClip = DATASET_CLIP_EXTS.includes(ext);
-    // Every accepted variant is compared, since the exemption is not transitive.
+    // Check all variants: exemption isn't transitive.
     if (isImage || isClip) {
       const key = dest.slice(0, dest.length - ext.length).toLowerCase();
       const variants = mediaStems.get(key) ?? [];
@@ -198,7 +191,6 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
   return { files, imageCount, clipCount, captionCount, skipped, collisions };
 }
 
-/** On a chunked top-up the backend 400 lands after earlier slices were already written. */
 export function existingStemClash(files: File[], existing: string[]): DatasetCollision | null {
   for (const file of files) {
     const dest = destinationName(file);
@@ -207,6 +199,85 @@ export function existingStemClash(files: File[], existing: string[]): DatasetCol
     if (clash !== undefined) return { kind: "stem", first: clash, second: displayPath(file) };
   }
   return null;
+}
+
+/** `foldCase`: the server's disk holds one file for `a.jpg` and `A.JPG`. */
+export function replacedItems(files: File[], held: string[], foldCase: boolean): string[] {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const taken = new Map(held.map((name) => [key(name), name]));
+  return files.flatMap((file) => taken.get(key(destinationName(file))) ?? []);
+}
+
+interface HeldDataset {
+  images: { filename: string; caption: string | null; caption_source: string }[];
+  caption_files?: string[];
+  metadata_names?: string[];
+}
+
+export async function replacedCaptions(files: File[], held: HeldDataset, foldCase: boolean): Promise<File[]> {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const stem = (name: string) => key(name.slice(0, name.length - extensionOf(name).length));
+  const names = new Set(held.caption_files?.map((name) => key(storedName(name))));
+  const items = new Map(held.images.map((item) => [stem(item.filename), item]));
+  const replaced: File[] = [];
+  for (const file of files) {
+    const name = storedName(destinationName(file));
+    const ext = extensionOf(name);
+    if (!DATASET_TEXT_EXTS.includes(ext)) continue;
+    const item = items.get(stem(name));
+    // The order in which the server reads captions: .txt, .caption, metadata.
+    const isRead = ext === ".txt" || (ext === ".caption" && item?.caption_source === "metadata");
+    const differs =
+      isRead && typeof item?.caption === "string"
+        ? (await file.text()).replace(/\r\n?/g, "\n").replace(PY_STRIP, "") !== item.caption.replace(PY_STRIP, "")
+        : names.has(key(name)) || (name === "captions.jsonl" && names.has("metadata.jsonl"));
+    if (differs) replaced.push(file);
+  }
+  return replaced;
+}
+
+export async function keepingCaptions(
+  files: File[],
+  left: File[],
+  held: HeldDataset,
+  foldCase: boolean,
+): Promise<File[]> {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const stem = (name: string) => name.slice(0, name.length - extensionOf(name).length);
+  const sent = files.filter((file) => !left.includes(file));
+  const sentNames = sent.map((file) => storedName(destinationName(file)));
+  const taken = new Set([...sentNames, ...(held.caption_files ?? []).map(storedName)].map(key));
+  const captioned = new Set(held.images.filter((i) => i.caption_source !== "none").map((i) => key(i.filename)));
+  const inMetadata = new Set(held.metadata_names);
+  const open = new Set(
+    [...sentNames, ...held.images.map((i) => i.filename)].filter(
+      (name) =>
+        DATASET_MEDIA_EXTS.includes(extensionOf(name)) &&
+        !captioned.has(key(name)) &&
+        !inMetadata.has(name) &&
+        !taken.has(key(`${stem(name)}.txt`)) &&
+        !taken.has(key(`${stem(name)}.caption`)),
+    ),
+  );
+  const captions = new Map<string, string>();
+  // The server's order: a row in captions.jsonl wins.
+  for (const metadata of ["metadata.jsonl", "captions.jsonl"]) {
+    const file = files.find((f) => storedName(destinationName(f)) === metadata);
+    const isSent = file && !left.includes(file);
+    for (const line of file ? (await file.text()).split("\n") : []) {
+      let row: Record<string, unknown> | null;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const name = String(row?.file_name || row?.video || row?.image || row?.file || "");
+      if (!open.has(name) || row?.text == null) continue;
+      if (isSent) captions.delete(name);
+      else captions.set(name, String(row.text));
+    }
+  }
+  return [...sent, ...[...captions].map(([name, text]) => new File([text], `${stem(name)}.txt`))];
 }
 
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
@@ -221,21 +292,21 @@ export function datasetNamesForCreation(info: {
   return info?.dataset_names?.map((name) => ({ name })) ?? info?.datasets ?? [];
 }
 
-// exact spelling: the upload sends the typed name, and a case variant is a separate folder on a
-// case-sensitive filesystem.
 export function isDatasetContinuation(name: string, continuationName: string | null): boolean {
   return continuationName !== null && name.trim() === continuationName;
 }
 
-export function freeDatasetName(datasets: { name: string }[]): string {
-  let name = "my-images";
+export function freeDatasetName(
+  datasets: { name: string }[],
+  things: "images" | "clips" = "images",
+): string {
+  let name = `my-${things}`;
   for (let i = 2; existingDatasetName(name, datasets); i += 1) {
-    name = `my-images-${i}`;
+    name = `my-${things}-${i}`;
   }
   return name;
 }
 
-// readEntries yields at most 100 entries per call and ends with an empty batch.
 function readAllEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
   return new Promise((resolve, reject) => {
     const all: FileSystemEntry[] = [];
@@ -281,13 +352,12 @@ export async function filesFromDataTransfer(transfer: DataTransfer): Promise<Fil
     const entry = item.webkitGetAsEntry?.();
     if (entry) entries.push(entry);
   }
-  // Must run synchronously: the drag data store is protected once drop yields.
+  // Stay synchronous: drag data is protected once drop yields.
   if (entries.length === 0) return Array.from(transfer.files ?? []);
   if (entries.length < fileItems) {
     throw new Error("Some dropped items could not be read.");
   }
   const out: File[] = [];
-  // No partial result: a half-walked folder would upload as if it were the whole dataset.
   for (const entry of entries) await walkEntry(entry, out);
   return out;
 }

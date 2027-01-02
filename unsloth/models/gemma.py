@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -18,6 +10,7 @@ from .llama import (
 )
 from .._gc_passes import collect_garbage
 from . import _decode_graphs
+from ..kernels.fast_lora import has_gelu_activation
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, embedding_applies_scale
@@ -62,20 +55,23 @@ except:
     GemmaFlashAttention2 = GemmaAttention
 
 
-torch_nn_functional_gelu = torch.nn.functional.gelu
+torch_gelu_ = torch._C._nn.gelu_
 
 
 def fast_geglu_inference(self, X):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X)
     up = fast_linear_forward(self.up_proj, X)
-    gate = torch_nn_functional_gelu(gate, approximate = "tanh")
-    gate *= up
+    if has_gelu_activation(self) or getattr(self, "act_fn", None) is None:
+        gate = torch_gelu_(gate, approximate = "tanh")
+        gate *= up
+    else:
+        gate = (self.act_fn(gate) * up).to(up.dtype)
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(
-        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+        self.down_proj, gate, out = narrow_scratch(up, hd) if up.shape[-1] >= hd else None
     )
     return down
 
@@ -147,9 +143,7 @@ def GemmaDecoderLayer_fast_forward(
         hidden_states = fast_rms_layernorm(
             self.post_attention_layernorm, hidden_states, gemma = True, save_output = True
         )
-        # residual + mlp(x) is this layer's output (no post-MLP norm, unlike Gemma 2), so a checkpoint
-        # replay of it can skip the down projection.
-        # A compiled block replay of exactly this layer passes _unsloth_skip_down (block_skip_down_eligible).
+        # No post-MLP norm, so a checkpoint replay can skip the down projection.
         if _unsloth_skip_down:
             hidden_states = self.mlp(hidden_states, _unsloth_skip_down = True)
         else:
@@ -294,9 +288,7 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
                 dim = int((config.hidden_size // config.num_attention_heads))
             device = "cuda"
             max_position_embeddings = config.max_position_embeddings
-            # Since transformers 4.48 GemmaModel builds this rotary from the config, so
-            # patch_linear_scaling never installs the scaled subclass: read linear scaling here,
-            # before _init_rope_cache_state copies it for the compiled path.
+            # transformers 4.48+ builds this from config, bypassing patch_linear_scaling.
             scaling = _rope_scaling_as_dict(
                 getattr(config, "rope_scaling", None)
                 or getattr(config, "rope_parameters", None)

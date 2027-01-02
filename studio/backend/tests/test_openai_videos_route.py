@@ -181,8 +181,7 @@ def _wait_terminal(
 
 
 def _reference_image_bytes(fmt: str, size: tuple[int, int] = (8, 8)) -> bytes:
-    """A real, decodable image. The route decodes the reference before any model
-    switch, so a magic-byte stub is refused before it can reach begin_generate."""
+    """The route decodes the image before any switch."""
     import io
 
     from PIL import Image
@@ -515,6 +514,23 @@ def test_completed_job_keeps_its_submission_time_after_restart(client, backend, 
     restarted = client.get(f"/v1/videos/{job['id']}").json()
     assert restarted["status"] == "completed"
     assert restarted["created_at"] == job["created_at"] == 100
+
+
+def test_a_video_is_never_created_after_it_completed(client, backend, monkeypatch):
+    clock = [100]
+    monkeypatch.setattr(video_routes._time, "time", lambda: clock[0])
+    begin = backend.begin_generate
+
+    def begin_that_returns_late(**kwargs):
+        result = begin(**kwargs)
+        clock[0] = 105
+        return result
+
+    monkeypatch.setattr(backend, "begin_generate", begin_that_returns_late)
+    job = _create(client, {"prompt": "done before the start call returned"}).json()
+    done = _wait_terminal(client, job["id"])
+    assert done["created_at"] == job["created_at"] == 100
+    assert done["completed_at"] >= 100
 
 
 def test_studio_delete_and_clear_remove_unpolled_openai_jobs(client, backend):
@@ -865,7 +881,7 @@ def test_a_reference_only_checkpoint_is_refused_before_the_model_switch(
     resp = _create(client, {"prompt": "text only", "model": "MiniMax-H3-Ref2VA"})
     assert resp.status_code == 400, resp.json()
     assert resp.json()["error"]["param"] == "input_reference"
-    assert "Ref2VA partition" in resp.json()["error"]["message"]
+    assert "loaded for references" in resp.json()["error"]["message"]
     assert switched["completed"] is False, "the model was switched before the refusal"
 
 

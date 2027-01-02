@@ -1470,6 +1470,21 @@ def test_research_budget_defaults_support_long_runs():
     )
 
 
+def test_a_run_takes_an_assistants_whole_prompt():
+    from core.characters.cards import MAX_FIELD_CHARS
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    prompt = "x" * (MAX_FIELD_CHARS + 1_000)
+    payload = CreateResearchRun(
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        inferenceRequest = {"model": "local-model"},
+        instructions = prompt,
+    )
+
+    assert _sanitize_config(payload, {"modelId": "local-model"})["instructions"] == prompt
+
+
 def test_research_budget_limits_allow_unlimited_model_requests():
     from fastapi import HTTPException
     from routes.research_runs import CreateResearchRun, _sanitize_config
@@ -1777,16 +1792,12 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     assert research_db.retry("run-1") == "planning"
 
 
+@pytest.mark.parametrize("model", ["Marco-DeepResearch-8B", "local-model"])
 @pytest.mark.parametrize(
-    "model,recovers,attempts,expected_status",
-    [
-        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
-        ("Marco-DeepResearch-8B", False, 2, "failed"),
-        ("local-model", True, 1, "failed"),
-    ],
+    "recovers,expected_status", [(True, "awaiting_approval"), (False, "failed")]
 )
-def test_planner_retries_marco_placeholder_steps(
-    research_home, monkeypatch, model, recovers, attempts, expected_status
+def test_planner_retries_placeholder_steps(
+    research_home, monkeypatch, model, recovers, expected_status
 ):
     supervisor, _ = _shared_setup_1()
     planning = research_db.claim_next(supervisor.worker_id)
@@ -1803,11 +1814,10 @@ def test_planner_retries_marco_placeholder_steps(
     asyncio.run(supervisor._process(planning))
     planned = research_db.get_run("run-1")
 
-    assert len(prompts) == attempts
+    assert len(prompts) == 2
     assert planned["status"] == expected_status
-    if attempts == 2:
-        assert prompts[1].startswith(prompts[0])
-        assert "Do not use punctuation placeholders." in prompts[1]
+    assert prompts[1].startswith(prompts[0])
+    assert "Do not use punctuation placeholders." in prompts[1]
     if expected_status == "awaiting_approval":
         assert planned["plan"] == _plan()
 
@@ -2119,11 +2129,7 @@ _SCRAPE_BUDGETS = {
 
 
 def _patch_web_rank(monkeypatch, *, retrieve = None):
-    """Stub the ephemeral web-RAG so loop-integration tests need no sqlite/vec store: by
-    default each scraped page renders as one ``<chunk>`` block, mirroring the real
-    ``retrieve_web_chunks`` output (whose retrieval/ranking is covered in test_web_rank.py)."""
     from core.rag import web_rank
-
     def default_retrieve(
         pages,
         query,
@@ -3107,6 +3113,60 @@ def test_terminal_sse_event_contains_report_and_complete_snapshot(research_home)
     assert payload["run"]["sources"][0]["url"] == "https://example.com/final"
 
 
+def _replay(after = 0) -> list[tuple[str, dict]]:
+    from routes.research_runs import research_events
+
+    class FakeRequest:
+        async def is_disconnected(self):
+            return False
+
+    async def consume():
+        response = await research_events(
+            "run-1", FakeRequest(), after = after, last_event_id = None, current_subject = "alice"
+        )
+        return "".join([chunk async for chunk in response.body_iterator])
+
+    events = []
+    for block in asyncio.run(consume()).split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "data" in lines:
+            events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+@pytest.mark.parametrize("batch", [1000, 7])
+def test_a_replay_sends_the_run_once_per_batch(research_home, monkeypatch, batch):
+    """Every event carried the whole run, so opening a finished research downloaded it dozens of times."""
+    from routes.research_runs import _DELTA_ONLY_EVENTS
+
+    _shared_setup_2()
+    for n in range(12):
+        research_db.append_event("run-1", "reasoning.updated", {"delta": "x", "offset": n})
+        research_db.upsert_source("run-1", 0, f"https://example.com/{n}", f"Source {n}", "Evidence")
+    research_db.finish("run-1", "worker-1", "completed", event_payload = {"report": "Done"})
+    run = json.loads(json.dumps(research_db.get_run("run-1")))
+    real = research_db.list_events
+    monkeypatch.setattr(
+        research_db, "list_events", lambda run_id, after = 0: real(run_id, after, batch)
+    )
+
+    events = _replay()
+
+    assert len(events) == run["lastEventSeq"]
+    # What followResearchRun makes of it: an event without a run keeps the last one.
+    current = None
+    for kind, data in events:
+        current = data.get("run", current)
+        if kind not in _DELTA_ONLY_EVENTS:
+            assert current == run, kind
+    assert events[-1][0] == "run.completed" and events[-1][1]["run"] == run
+    batches = -(-len(events) // batch)
+    assert sum("run" in data for _, data in events) <= batches + 1
+    # A reader that comes back halfway gets it at once too.
+    later = next(data for kind, data in _replay(9) if kind not in _DELTA_ONLY_EVENTS)
+    assert later["run"] == run
+
+
 @pytest.mark.parametrize(
     ("cancelled", "expected_status", "text"),
     [
@@ -3384,6 +3444,92 @@ def test_update_assistant_still_waits_for_an_active_generation(research_home):
 
     with pytest.raises(studio_db.ChatMessageProtectedError):
         _update_assistant(run, "final report", "completed")
+
+
+def _finish_report(run, usage):
+    from core.research_runs import _report_usage
+    return research_db.finish(
+        "run-1", "worker-1", "completed", report_usage = _report_usage(run, usage)
+    )
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_report_usage_counts_once_the_run_completes(research_home, stopped):
+    from core.research_runs import _update_assistant
+    from storage.profile_stats_db import export_usage_csv
+
+    run = _hand_off_from_generation("completed")
+    research_db.claim_next("worker-1")
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    handoff = {
+        # A recovered chat reply can name the cache folder of the same model.
+        "modelId": "/hub/models--qa--Alpha-GGUF/snapshots/abc123",
+        "promptTokens": 10,
+        "completionTokens": 2,
+        "cachedTokens": 4,
+    }
+    message["metadata"]["contextUsage"] = handoff
+    studio_db.upsert_chat_message(message, allow_research_update = True)
+    handoff_only = export_usage_csv()
+    usage = {
+        "model": "qa/Alpha-GGUF",
+        "prompt_tokens": 998,
+        "completion_tokens": 5,
+        "total_tokens": 1003,
+        "cached_tokens": 600,
+    }
+
+    _update_assistant(run, "final report", "completed")
+    assert export_usage_csv() == handoff_only
+    if stopped:
+        research_db.request_cancel("run-1")
+    assert _finish_report(run, usage) == ("cancelled" if stopped else "completed")
+
+    saved = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert saved["contextUsage"] == handoff
+    if stopped:
+        assert export_usage_csv() == handoff_only
+    else:
+        _, row = export_usage_csv().splitlines()
+        assert row.endswith(",chat,qa/Alpha-GGUF,1008,7,1015,604")
+
+
+def test_handoff_and_report_tokens_stay_with_their_own_models(research_home):
+    from storage.profile_stats_db import _better_usage, _usage_json
+    from storage.profile_stats_db import compute_profile_stats, export_usage_csv
+
+    run = _hand_off_from_generation("completed")
+    research_db.claim_next("worker-1")
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    message["metadata"].update(
+        contextUsage = {"modelId": "alias", "promptTokens": 10, "completionTokens": 2},
+        responseDetails = {"responseModelId": "qa/Alpha"},
+        timing = {"tokensPerSecond": 50},
+    )
+    studio_db.upsert_chat_message(message, allow_research_update = True)
+    usage = {"prompt_tokens": 90, "completion_tokens": 8, "cached_tokens": 60, "model": "qa/Beta"}
+    _finish_report(run, usage)
+
+    def check():
+        stats = compute_profile_stats(days = 1)
+        assert stats["speed"]["bestTokensPerSecondModel"] == "Alpha"
+        assert {m["id"]: m["tokens"] for m in stats["models"]} == {"qa/Alpha": 12, "qa/Beta": 98}
+        assert stats["totals"]["chatTokens"] == 110
+        assert stats["totals"]["assistantMessages"] == 1
+        rows = [line.split(",")[2:] for line in export_usage_csv().splitlines()[1:]]
+        assert rows == [
+            ["chat", "qa/Alpha", "10", "2", "12", "0"],
+            ["chat", "qa/Beta", "90", "8", "98", "60"],
+        ]
+
+    check()
+    # A backup taken before the report must not replace the finished counts.
+    older = _usage_json(json.dumps(message["metadata"]), message["createdAt"])
+    saved = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    finished = _usage_json(json.dumps(saved), message["createdAt"])
+    assert _better_usage(older, finished) == _better_usage(finished, older) == finished
+    studio_db.delete_chat_threads(["thread-1"])
+    check()
 
 
 def test_update_assistant_replaces_report_parts_without_duplication(research_home):
@@ -4304,6 +4450,26 @@ def test_route_still_refuses_a_second_run_while_one_is_going(research_home):
     assert caught.value.status_code == 409
 
 
+def test_a_plan_stopped_before_it_ran_stays_marked_as_stopped_without_its_run(research_home):
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    research_db.set_plan("run-1", _plan())
+    cancel_research_run(
+        "run-1",
+        SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace())),
+        current_subject = "alice",
+    )
+    ids = iter(["copy-1", "copy-2"])
+    studio_db.fork_chat_thread("thread-1", "assistant-1", "fork-1", 30, lambda: next(ids))
+    assert _rebind(_new_user_message()) is not None
+
+    for thread_id, message_id in (("fork-1", "copy-2"), ("thread-1", "assistant-1")):
+        reply = studio_db.get_chat_message(thread_id, message_id)
+        assert reply["content"] == []
+        assert reply["metadata"] == {"incomplete": {"reason": "cancelled"}}
+
+
 def test_repointing_unbinds_the_reply_it_leaves_behind(research_home):
     _create()
     _cancel_run()
@@ -4690,8 +4856,7 @@ def tools_off(request):
 
 
 def test_no_run_is_set_going_while_tools_are_off(research_home, tools_off):
-    """The worker runs web_search and search_knowledge_base outside the request, so the caller's
-    tool policy is applied by the routes that hand it a run."""
+    """The worker runs tools outside the request, so routes must apply the caller's tool policy."""
     from fastapi import HTTPException
     from routes import research_runs as research_route
 
@@ -4861,11 +5026,12 @@ def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generatio
     assert research_db.get_run("run-1")["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("via_api_key", [True, False])
 @pytest.mark.parametrize("started", [True, False])
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
 def test_recovered_preamble_requires_the_generations_successful_handoff(
-    research_home, started, status, recovered_id
+    research_home, started, status, recovered_id, via_api_key
 ):
     conn = studio_db.get_connection()
     try:
@@ -4874,8 +5040,8 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
                (id, owner_subject, thread_id, user_message_id, assistant_message_id,
                 request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
                VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
-                       'hash', '{}', 'token', ?, 3, 4, 4)""",
-            (status,),
+                       'hash', ?, 'token', ?, 3, 4, 4)""",
+            (json.dumps({"api_monitor_via_api_key": via_api_key}), status),
         )
         event = {
             "type": "tool_end",
@@ -4920,7 +5086,9 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
             research_db.create_run(**kwargs)
         assert not research_db.has_thread_claim("thread-1")
         return
-    research_db.create_run(**kwargs)
+    run = research_db.create_run(**kwargs)
+    assert run["config"].get("viaApiKey", False) is via_api_key
+    assert ("namedSites" in run["config"]) is not via_api_key
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["generationSettled"] is True
     assert metadata["generationStatus"] == status
@@ -4963,3 +5131,107 @@ def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
     assert (
         cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
     )
+
+
+def _claims(monkeypatch, poll_seconds, act):
+    from core import research_runs as worker
+
+    app = SimpleNamespace(state = SimpleNamespace(server_port = 1))
+    supervisor = worker.ResearchSupervisor(app, **poll_seconds)
+    taken, looks = [], []
+    claim = supervisor._claim_account_run
+    monkeypatch.setattr(supervisor, "_claim_account_run", lambda: looks.append(1) or claim())
+
+    async def process(run):
+        taken.append(run["id"])
+        research_db.finish(run["id"], supervisor.worker_id, "failed", "done")
+
+    monkeypatch.setattr(supervisor, "_process", process)
+
+    async def main():
+        task = asyncio.create_task(supervisor._loop())
+        try:
+            await act(supervisor, taken, looks)
+        finally:
+            task.cancel()
+
+    asyncio.run(main())
+    return taken, looks
+
+
+async def _until(condition, seconds):
+    for _ in range(int(seconds / 0.01)):
+        if condition():
+            return True
+        await asyncio.sleep(0.01)
+    return condition()
+
+
+def test_an_idle_supervisor_rests_until_a_route_wakes_it(research_home, monkeypatch):
+    async def act(supervisor, taken, looks):
+        await asyncio.sleep(1.8)
+        assert len(looks) == 1
+        await asyncio.to_thread(_create)
+        await asyncio.to_thread(supervisor.wake)
+        await asyncio.to_thread(supervisor.wake)
+        assert await _until(lambda: taken, 1)
+
+    taken, _looks = _claims(monkeypatch, {}, act)
+    assert taken == ["run-1"]
+
+
+def test_a_run_from_another_process_is_found_without_a_wake(research_home, monkeypatch):
+    async def act(supervisor, taken, looks):
+        assert await _until(lambda: looks, 1)
+        await asyncio.to_thread(_create)
+        assert await _until(lambda: taken, 5)
+
+    assert _claims(monkeypatch, {"poll_seconds": 0.2}, act)[0] == ["run-1"]
+
+
+def test_a_wake_during_a_look_is_not_lost(research_home, monkeypatch):
+    async def act(supervisor, taken, looks):
+        assert await _until(lambda: looks, 1)
+        real, late = supervisor._claim_account_run, []
+
+        def created_just_after():
+            found = real()
+            if not late:
+                late.append(1)
+                _create()
+                supervisor.wake()
+            return found
+
+        supervisor._claim_account_run = created_just_after
+        supervisor.wake()
+        assert await _until(lambda: taken, 2)
+
+    assert _claims(monkeypatch, {}, act)[0] == ["run-1"]
+
+
+def test_wake_before_the_loop_and_after_it_does_nothing():
+    from core import research_runs as worker
+
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    supervisor.wake()
+
+    async def main():
+        task = asyncio.create_task(supervisor._loop())
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(main())
+    supervisor.wake()
+
+
+def test_half_an_emoji_in_a_plan_is_replaced_before_it_is_hashed(research_home):
+    _create()
+    half, shown = "cut \ud83d", "cut \ufffd"
+    plan = {"title": half, "steps": [{"title": half, "query": half}]}
+    saved = research_db.set_plan("run-1", plan)
+    assert saved["plan"] == {"title": shown, "steps": [{"title": shown, "query": shown}]}
+    run = research_db.get_run("run-1")
+    assert (run["plan"], run["planHash"]) == (saved["plan"], saved["planHash"])
+    json.dumps(research_db.list_events("run-1"), ensure_ascii = False).encode()
+    assert research_db.canonical_plan(run["plan"])[1] == run["planHash"]
+    assert research_db.approve("run-1", saved["planRevision"], saved["planHash"]) == "queued"

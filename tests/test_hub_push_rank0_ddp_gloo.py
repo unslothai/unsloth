@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain DDP: Hub uploads run on rank 0 only; local saves run on every rank."""
-
 import multiprocessing
 import os
 
@@ -55,7 +53,48 @@ def _case(rank, world, tmp):
         "save_local": save(model, os.path.join(tmp, "local")),
     }
     out["calls"] = calls
+    out["sentence"] = _sentence_uploads(torch.nn.Linear(2, 2), tmp)
     return out
+
+
+def _sentence_uploads(model, tmp):
+    import types
+
+    import unsloth.models.sentence_transformer as st
+    import unsloth.save as save
+
+    uploads = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def create_repo(self, repo_id, **kwargs):
+            uploads.append(("create", repo_id))
+
+        def upload_folder(self, folder_path, repo_id, **kwargs):
+            uploads.append((repo_id, sorted(os.listdir(folder_path))))
+
+    st.HfApi = save.HfApi = Api
+    st._encoder_dir = lambda self, folder: folder
+    tempfile.tempdir = tmp
+
+    @st._one_process_writes
+    def save_pretrained_merged(self, save_directory, *args, **kwargs):
+        if kwargs.pop("push_to_hub", False):
+            return self.push_to_hub_merged(save_directory, *args, **kwargs)
+        open(os.path.join(save_directory, "weights"), "w").close()
+
+    model.save_pretrained_merged = types.MethodType(save_pretrained_merged, model)
+    model.push_to_hub_merged = types.MethodType(st._push_to_hub_merged, model)
+    model.save_pretrained_torchao = types.MethodType(st._save_pretrained_torchao, model)
+    model.push_to_hub_merged("u/a", token = "x")
+    model.save_pretrained_merged("u/b", push_to_hub = True, token = "x")
+    # Only the upload is under test, so the local export of the quantized route is the stub above.
+    upload = model.save_pretrained_torchao
+    model.save_pretrained_torchao = lambda folder, *args: model.save_pretrained_merged(folder)
+    upload("u/c", push_to_hub = True, token = "x")
+    return uploads
 
 
 def _worker(rank, world, port, tmp):
@@ -105,10 +144,14 @@ def test_plain_ddp_uploads_from_rank0_only():
     assert rank0["push"] == "pushed" and rank0["save_push"] == "saved"
     assert rank1["calls"] == [("save_pretrained", False)], rank1
     assert rank1["push"] is None and rank1["save_push"] is None
+    assert rank0["sentence"] == [
+        step for repo in ("u/a", "u/b", "u/c") for step in (("create", repo), (repo, ["weights"]))
+    ]
+    assert rank1["sentence"] == []
 
 
 def test_fsdp1_models_keep_the_all_rank_save(monkeypatch):
-    # FSDP1's state dict hooks all-gather on every rank: skipping the save on rank 1 would hang rank 0.
+    # FSDP1 state dict hooks all-gather on every rank, so skipping rank 1's save would hang rank 0.
     import torch
     import torch.distributed as dist
     import torch.distributed.fsdp as fsdp

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled MoE on Windows CUDA pins past the RAM share cap while max(4 GiB, 15%) stays free."""
-
 import types
 
 import pytest
@@ -77,7 +75,6 @@ def test_the_switch_restores_the_share_cap(backend, monkeypatch):
 
 
 def test_the_share_cap_is_skipped_only_after_the_availability_check(backend, monkeypatch):
-    # The growth must still fit the available RAM: that check runs first and is untouched.
     calls = []
 
     def fit(**kw):
@@ -91,8 +88,6 @@ def test_the_share_cap_is_skipped_only_after_the_availability_check(backend, mon
 
 
 def _guarded(backend, monkeypatch, *, avail_mib, total_mib, need_mib):
-    """The fit pins when the RAM it is granted (avail_mib less its headroom) holds need_mib."""
-
     def fit(**kw):
         granted = kw.get("avail_mib")
         granted = avail_mib if granted is None else granted
@@ -107,27 +102,26 @@ def _guarded(backend, monkeypatch, *, avail_mib, total_mib, need_mib):
 
 
 def test_the_pin_past_the_share_leaves_the_free_floor(backend, monkeypatch):
-    # 64 GB host, 40 GB available: the floor is 15% of 64 GB (9.6 GB). 25 GB pins (past the 40% share),
-    # 34 GB would leave under the floor and falls back to the share cap, which refuses it.
+    # The floor is 15% of 64 GB: 25 GB pins past the share cap, but 34 GB would break the floor.
     assert _guarded(backend, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 25600)
     assert not _guarded(backend, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 34816)
 
 
 @pytest.mark.parametrize("total_mib", [15 * 1024 + 800, 16384])
 def test_a_16_gb_host_keeps_the_share_cap(backend, monkeypatch, total_mib):
-    # 7 GB fits avail less the floor but is over 40% of 16 GB: the share cap still refuses it.
+    # 7 GB fits available less the floor but is over 40% of 16 GB.
     assert not _guarded(backend, monkeypatch, avail_mib = 14336, total_mib = total_mib, need_mib = 7168)
     assert _guarded(backend, monkeypatch, avail_mib = 14336, total_mib = total_mib, need_mib = 6144)
 
 
 def test_a_24_gb_host_keeps_six_gib_free(backend, monkeypatch):
-    # 15% of 24 GB is 3.6 GB, so the 6 GiB floor applies: 20 GB available pins up to 14 GB.
+    # 15% of 24 GB is 3.6 GB, so the 6 GiB floor applies.
     assert _guarded(backend, monkeypatch, avail_mib = 20480, total_mib = 24576, need_mib = 14336)
     assert not _guarded(backend, monkeypatch, avail_mib = 20480, total_mib = 24576, need_mib = 15360)
 
 
 def test_a_pin_the_share_cap_refused_now_loads(monkeypatch):
-    # 64 GB host, 40 GB available, 29.3 GB to pin: over the 40% share (25.6 GB), under avail less 15%.
+    # 29.3 GB to pin is over the 40% share but under available less 15%.
     monkeypatch.delenv("UNSLOTH_WIN_MOE_PIN", raising = False)
     monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
     monkeypatch.setattr(
@@ -141,8 +135,6 @@ def test_a_pin_the_share_cap_refused_now_loads(monkeypatch):
 
 
 def _cache_cap(backend, monkeypatch, *, avail_mib, total_mib, host_mib, planned_mib):
-    """Cache sizing on a pinned load: host_mib pinned plus the cache and the server baseline."""
-
     def fit(**kw):
         granted = kw.get("avail_mib")
         granted = avail_mib if granted is None else granted
@@ -159,8 +151,7 @@ def _cache_cap(backend, monkeypatch, *, avail_mib, total_mib, host_mib, planned_
 
 
 def test_a_grown_prompt_cache_keeps_the_free_floor(backend, monkeypatch):
-    # 32 GiB host, 30 GiB available, 14 GiB pinned: a 13 GiB cache would leave 2 GiB free; the cap
-    # keeps 6 GiB (30 - 6 - 14 - 1 server = 9 GiB of cache).
+    # The cap keeps 6 GiB free: 30 - 6 - 14 pinned - 1 server = 9 GiB of cache.
     got = _cache_cap(
         backend, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
     )
@@ -479,13 +470,11 @@ def test_windows_rocm_apu_dense_and_switch_keep_the_share_cap(monkeypatch, tmp_p
 @pytest.mark.parametrize(
     "total_mib, avail_mib, need_mib, env, expected_pin, expected_past_share",
     [
-        # #24172: 47.9 GiB Windows host, 40 GiB available, 21 GiB host side (>40% = 19.16 GiB).
+        # #24172: the 21 GiB host side is over the 40% share (19.16 GiB).
         (49049, 40960, 21504, None, True, True),
-        # Within 40% share cap stays unflagged.
         (49049, 40960, 14336, None, True, False),
-        # Leaves below 15% + 4 GiB ROCm margin -> falls back to 40% share cap, which refuses 30 GiB.
+        # This leaves less than 15% + 4 GiB ROCm margin, so the 40% share cap applies and refuses.
         (49049, 40960, 30720, None, False, False),
-        # Kill switch restores the 40% cap on Windows ROCm.
         (49049, 40960, 21504, "off", False, False),
     ],
 )
@@ -509,3 +498,30 @@ def test_windows_rocm_48gb_load_mode_and_cache_cap(
         None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
     )
     assert got_cap == expected_cap
+
+
+@pytest.mark.parametrize(
+    "platform, commit_mib, growth_mib, keeps",
+    [
+        ("win32", 34000, 100000, True),
+        ("win32", 60000, 0, True),
+        ("win32", 34000, 0, False),
+        ("win32", None, 0, False),
+        ("linux", 60000, 0, False),
+    ],
+)
+def test_the_rocm_load_margin_goes_where_windows_has_the_commit(
+    monkeypatch, tmp_path, platform, commit_mib, growth_mib, keeps
+):
+    """#28293: 48 GB of RAM, 35 GB free, 27.5 GB needed: 7.5 GB stay free, the 15% floor is 7.2 GB."""
+    build = _windows_build if platform == "win32" else _linux_build
+    build(monkeypatch, tmp_path, _WIN_ROCM if platform == "win32" else _ROCM)
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit_mib)
+    monkeypatch.setattr(
+        lc, "_windows_pagefile_state", lambda: lc._WindowsPagefile("system", growth_mib)
+    )
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    b._rocm_pin_past_share = False
+    kept = _guarded(b, monkeypatch, avail_mib = 35840, total_mib = 49049, need_mib = 28160)
+    assert kept is keeps

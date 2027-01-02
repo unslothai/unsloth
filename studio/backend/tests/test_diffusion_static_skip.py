@@ -15,6 +15,7 @@ from core.inference import diffusion_cache as dcache
 from core.inference import diffusion_cuda_graph as cg
 from core.inference import diffusion_step_skip as ss
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401 - fake_runtime is a fixture
     _FakePipe,
     _load_into,
@@ -624,7 +625,7 @@ def test_static_load_keeps_the_uncached_graph_decisions(
         "install_static_step_skip",
         lambda pipe, logger = None: installs.append(pipe) or dcache.TC_STATIC,
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     status = _load_into(backend, tmp_path, speed_mode = "default", transformer_cache = request_cache)
     assert seen["speed"]["cache_active"] is False
@@ -646,7 +647,7 @@ def test_fbcache_load_still_breaks_the_graph(fake_runtime, tmp_path, monkeypatch
 
     seen = _record_speed(monkeypatch, dmod)
     monkeypatch.setattr(dmod, "apply_step_cache", lambda pipe, mode = None, **k: mode)
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     _load_into(backend, tmp_path, speed_mode = "default", transformer_cache = "fbcache")
     assert seen["speed"]["cache_active"] is True
@@ -667,7 +668,7 @@ def test_auto_load_never_installs_static(fake_runtime, tmp_path, monkeypatch, re
     monkeypatch.setattr(
         dmod, "install_static_step_skip", lambda *a, **k: pytest.fail("auto picked static")
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     _load_into(backend, tmp_path, transformer_cache = request_cache)
     assert len(modes) == 1 and modes[0] in (None, dcache.TC_FBCACHE)
@@ -740,7 +741,7 @@ class _LoopPipe(_FakePipe):
 def _static_backend(tmp_path, monkeypatch):
     from core.inference import diffusion as dmod
 
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     _load_into(backend, tmp_path)
     pipe = _LoopPipe()
@@ -796,7 +797,7 @@ def test_generate_arms_the_schedule_with_the_effective_steps(fake_runtime, tmp_p
 def test_generate_fbcache_still_bypasses_and_resets(fake_runtime, tmp_path, monkeypatch):
     from core.inference import diffusion as dmod
 
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     _load_into(backend, tmp_path)
     bypass, resets = [], []
@@ -927,8 +928,7 @@ def test_status_route_shows_skip_counts_only_to_their_producer(monkeypatch, scop
         "stats": {"calls": 25, "computed": 16, "skipped": 9},
     }
     status = {"loaded": True, "transformer_cache": "static", "transformer_cache_stats": stats}
-    # The caller gets the view's snapshot, not the earlier status() read. The route reads the
-    # engine's own status() (paired with its load id), so the fake engine answers it.
+    # The route reads the engine's own status(), so the fake engine answers it.
     fresh = {**stats, "stats": {"calls": 30, "computed": 19, "skipped": 11}}
     engine = types.SimpleNamespace(status = lambda: status, static_skip_view = lambda: (owner, fresh))
     monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
@@ -966,11 +966,9 @@ def test_planned_skips_survive_the_post_render_reset():
 def test_a_forced_eager_scope_survives_the_per_chunk_graph_reset(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """generate() re-arms the graphs before every chunk (set_bypass False without a step cache): the race's eager arm
-    must still run eager through the real chunk path."""
     from core.inference import diffusion as dmod
 
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     _load_into(backend, tmp_path)
     seen = []

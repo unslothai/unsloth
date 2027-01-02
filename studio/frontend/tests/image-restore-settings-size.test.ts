@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Restored sizes must stay within the 256..2048 ImageGenerationPresetParams allows, or preset PUTs 422.
+// Restored sizes must stay within the preset schema's 256..2048, or preset PUTs return 422.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { GalleryImage } from "../src/features/images/api.ts";
 import {
+  DEFAULT_SIZE_LIMITS,
   MAX_DIM,
   MIN_DIM,
   restorableSize,
   snapDim,
 } from "../src/features/images/image-size.ts";
+import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -28,10 +31,10 @@ const ratio = ({ width, height }: { width: number; height: number }) =>
 
 test("a size the gallery can record always restores inside the preset schema", () => {
   const recorded = [
-    [4032, 3024], // Edit on a phone photo: no clamp, only _snap_to_multiple
-    [1024, 208], // Transform a 1920x400 source with the sliders at 1024
-    [4096, 4096], // decode_b64_image's ceiling
-    [2048, 256], // already legal
+    [4032, 3024],
+    [1024, 208],
+    [4096, 4096],
+    [2048, 256],
     [1024, 1024],
   ];
   for (const [width, height] of recorded) {
@@ -83,15 +86,9 @@ const restoreSettingsBody = () => {
 
 test("restoreSettings puts the record through restorableSize", () => {
   const body = restoreSettingsBody();
-  assert.match(
-    body,
-    /restorableSize\(base\.width, base\.height, image\.workflow, sizeLimits\)/,
-  );
-  // A Hires fix record restores its base pass, an X/Y grid its cell size, every other record its own size.
-  assert.match(
-    body,
-    /const base = hiresBaseSize\(image\) \?\? xyGridCellSize\(image\) \?\? \{ width: image\.width, height: image\.height \}/,
-  );
+  assert.match(body, /const shown = recipeForm\(image, limits, status\?\.hires\);/);
+  const image = { width: 4032, height: 3024, workflow: "txt2img" } as GalleryImage;
+  assert.deepEqual(recipeForm(image, DEFAULT_SIZE_LIMITS, null).size, restorableSize(4032, 3024, "txt2img"));
   assert.doesNotMatch(
     body,
     /setWidth\(image\.width\)|setHeight\(image\.height\)/,
@@ -131,8 +128,7 @@ const transform = (
 };
 
 test("restoring a Transform record reproduces it as exactly as an unscaled restore would", () => {
-  // Not an absolute round trip: _snap_to_multiple makes Transform imperfectly self-reproducing.
-  // The scale only owes never reproducing WORSE than the unscaled restore.
+  // _snap_to_multiple makes Transform round trips imperfect, so only require no worse than unscaled.
   for (const source of [
     [1920, 400],
     [1920, 320],
@@ -168,7 +164,6 @@ test("restoring a Transform record reproduces it as exactly as an unscaled resto
 });
 
 test("scaling a Transform record as a pair would NOT reproduce it", () => {
-  // The img2img branch exists because the shared scale is wrong for this workflow.
   const recorded = transform([1920, 400], 1024, 1024);
   assert.deepEqual(recorded, [1024, 208]);
   const asTransform = restorableSize(1024, 208, "img2img");

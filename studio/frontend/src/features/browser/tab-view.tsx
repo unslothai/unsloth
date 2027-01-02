@@ -52,7 +52,7 @@ import { LineBox } from "@/components/ui/line-box";
 
 type LoadState =
   | { status: "loading" }
-  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean; sizeLimit?: number | null }
+  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean; sizeLimit?: number | null; harmful?: boolean }
   | { status: "ready"; page: BrowserPage };
 
 const resubmits = new WeakSet<BrowserEntry>();
@@ -82,7 +82,7 @@ function pageAddress(tab: BrowserTab | undefined): string | undefined {
   return tab && entry?.kind === "web" ? (tab.displayUrl ?? entry.url) : undefined;
 }
 
-// Per tab, whether its current load began beside a temporary chat: a reload keeps its entry.
+// Per tab, whether the current load began beside a temporary chat.
 const temporaryLoads = new Map<string, boolean>();
 
 function loadTemporary(tabId: string, entry: BrowserEntry): boolean {
@@ -120,7 +120,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           if (!site || !entry) break;
           const temporary = loadTemporary(tabId, entry) || undefined;
           if ("url" in message) {
-            // Pages can post any address: only one on the page's own site saves, as in a browser.
+            // Pages can post any address: only one on the page's own site saves.
             if (!origin || !sameOrigin(message.url, origin)) break;
             const atClick = agentDownloadRule(tabId, site, message.url);
             const agentRule = (fileUrl: string) => stricterDownloadRule(atClick, agentDownloadRule(tabId, site, fileUrl));
@@ -146,7 +146,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           const tab = store.tabs.find((candidate) => candidate.id === tabId);
           const entry = tab ? currentEntry(tab) : null;
           const favicon = safeFavicon(message.favicon);
-          // Kept by site, so Recents, History and Suggested show it once the tab is gone.
+          // Icons are kept by site, so they still show once the tab is gone.
           if (favicon && tab && entry?.kind === "web") {
             useBrowserHistoryStore.getState().recordIcon(hostOf(tab.displayUrl ?? entry.url), favicon, loadTemporary(tabId, entry));
           }
@@ -231,7 +231,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
             else if (key === "r") store.reload(tabId);
             else if (key === "d") store.bookmarkPage();
           };
-          // A full screen page covers the panel; leave it first so the shortcut's result shows.
+          // A full screen page covers the panel; leave it first so the result shows.
           if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined).then(run);
           else run();
           break;
@@ -257,6 +257,7 @@ function PageError({
   botCheck = false,
   resubmit = false,
   sizeLimit = null,
+  harmful = false,
   onRetry,
 }: {
   url: string;
@@ -264,6 +265,7 @@ function PageError({
   botCheck?: boolean;
   resubmit?: boolean;
   sizeLimit?: number | null;
+  harmful?: boolean;
   onRetry: () => void;
 }) {
   const t = useT();
@@ -278,6 +280,8 @@ function PageError({
       <p className="text-sm text-muted-foreground">
         {resubmit
           ? t("browser.error.resubmit")
+          : harmful
+            ? t("browser.blockHarmfulSettingDescription")
           : tooLarge
             ? t("browser.error.tooLargeDescription", { host: hostOf(url), limit: formatSize(sizeLimit, locale) })
           : botCheck && !isTauri
@@ -304,16 +308,18 @@ function PageError({
                 host: hostOf(url),
               })}
       </p>
-      {message && !tooLarge ? (
+      {message && !tooLarge && !harmful ? (
         <LineBox as="p" className="break-all bg-muted/60 px-3 py-2 font-mono text-xs text-muted-foreground">{message}</LineBox>
       ) : null}
       <div className="mt-1 flex gap-2">
         <Button type="button" variant={elsewhere ? "ghost" : "outline"} size="sm" onClick={onRetry}>
           {t("browser.error.retry")}
         </Button>
-        <Button type="button" variant={elsewhere ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
-          {t("browser.openExternal")}
-        </Button>
+        {harmful ? null : (
+          <Button type="button" variant={elsewhere ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
+            {t("browser.openExternal")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -339,7 +345,7 @@ function WebPage({
   const blocked = state.status === "error" && state.resubmit === true;
   const pageOrigin = state.status === "ready" ? new URL(state.page.url).origin : null;
   const onFrameMessage = useFrameMessages(tab.id, pageOrigin, entry);
-  // A notice's action opens the tab's current address, so it goes with the page it is about.
+  // A notice's action opens the tab's current address, so dismiss it with its page.
   useEffect(
     () => () => {
       for (const type of ["upload", "scriptNavigation", "needsBrowser"] as const) {
@@ -390,18 +396,19 @@ function WebPage({
     }
     const controller = new AbortController();
     updateTab(tab.id, { loading: true });
-    // Now, not when the file arrives: a slow download can outlast the agent's run.
+    // Read now: a slow download can outlast the agent's run.
     const agentRuleAtStart = agentDownloadRule(tab.id, entry.from ?? url, url);
-    fetchBrowserPage({ url, method, body, errorPage: true, initiator: entry.from }, controller.signal)
+    const { blockAds, blockHarmful } = useBrowserPrefsStore.getState();
+    fetchBrowserPage({ url, method, body, errorPage: true, initiator: entry.from, blocking: { blockAds, blockHarmful } }, controller.signal)
       .then((page) => {
         cachePage(entry, page);
         setState({ status: "ready", page });
         show(page);
-        // unsupported files download only on fresh loads, so revisiting the tab does not prompt again.
+        // Unsupported files download only on fresh loads, so revisits don't prompt again.
         if (page.kind === "raw") {
           const name = page.fileName ?? fileNameFromUrl(page.url);
           if (savesFile(name, page.contentType, page.attachment)) {
-            // use the sender or requested address, not the redirect target, so another site's permission cannot apply.
+            // Site is the sender or requested URL, so a redirect target's permission can't apply.
             void saveBrowserDownload({ blob: page.blob, name, contentType: page.contentType, url: page.url, site: entry.from ?? url, temporary: loadTemporary(tab.id, entry) || undefined, agentRule: stricterDownloadRule(agentRuleAtStart, agentDownloadRule(tab.id, entry.from ?? url, page.url)) });
             if (entry.kind === "web" && entry.from) useBrowserStore.getState().leaveDownload(tab.id, entry);
           }
@@ -414,6 +421,7 @@ function WebPage({
           message: error instanceof Error ? error.message : String(error),
           botCheck: error instanceof BrowserFetchError && error.botCheck,
           sizeLimit: error instanceof BrowserFetchError ? error.sizeLimit : null,
+          harmful: error instanceof BrowserFetchError && error.harmful,
         });
         updateTab(tab.id, { loading: false, title: hostOf(url), pageError: true });
       });
@@ -426,7 +434,7 @@ function WebPage({
   useEffect(
     () => () => {
       const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
-      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false });
+      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false, typedAt: undefined });
     },
     [tab.id, entry, reloadKey, updateTab],
   );
@@ -440,6 +448,7 @@ function WebPage({
         botCheck={state.botCheck}
         resubmit={state.resubmit}
         sizeLimit={state.sizeLimit}
+        harmful={state.harmful}
         onRetry={() => {
           if (state.resubmit) resubmits.add(entry);
           reload(tab.id);
@@ -468,6 +477,7 @@ function WebPage({
       ownBase={page.ownBase === true}
       anyOrigin={page.anyOrigin === true}
       siteCookies={page.siteCookies === true}
+      block={page.block}
       refresh={page.refresh}
       title={tab.title || hostOf(page.url)}
       tabId={tab.id}
@@ -541,7 +551,7 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
           <WebPage key={`${entryKey(entry)}:${tab.reloadKey}`} tab={tab} entry={entry} />
         )
       ) : entry.kind === "internal" ? (
-        <InternalPageView page={entry.page} tabId={tab.id} />
+        <InternalPageView page={entry.page} tabId={tab.id} active={active} />
       ) : entry.kind === "surface" ? (
         <SurfaceTabIdContext.Provider value={tab.id}>
           <SurfaceTabView entry={entry} active={active} />

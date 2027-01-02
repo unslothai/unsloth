@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -159,8 +160,7 @@ function ownWrite(
   return { threadId, thread, history };
 }
 
-// A poll's first baseline can count a write the freshly loaded view lacks; own writes are skipped
-// only once a re-read has synced the view. Drives one change from elsewhere and its re-read.
+// Own writes are skipped only once a re-read has synced the view.
 async function syncOnce(
   sync: ReturnType<typeof createRemoteHistorySync>,
   setServer: (value: RemoteHistoryRevision) => void,
@@ -310,7 +310,7 @@ test("own writes to a chat that is not open do not hide its changes later", asyn
   sync.noteOwnWrite(ownWrite("b", [7, 8], [10, 11]));
   open = "b";
   server.value = { revision: 11, threads: { b: 8 } };
-  await sync.poll(); // baseline for b
+  await sync.poll();
   server.value = { revision: 12, threads: { b: 9 } };
   await sync.poll();
   assert.equal(recovered, 1);
@@ -330,7 +330,7 @@ test("a failed re-read is retried even if this tab wrote meanwhile", async () =>
     },
   });
   await sync.poll();
-  server.value = { revision: 11, threads: { a: 4 } }; // another device
+  server.value = { revision: 11, threads: { a: 4 } };
   await sync.poll();
   assert.equal(recovered, 1);
   sync.noteOwnWrite(ownWrite("a", [4, 5], [11, 12]));
@@ -386,7 +386,6 @@ test("a poll answered after this tab's own write does not roll the baseline back
   assert.equal(recovered, 0);
   assert.equal(historyChanges, 0);
 
-  // A later write from elsewhere is still read.
   snapshot = { revision: 12, threads: { a: 5 } };
   await sync.poll();
   assert.equal(recovered, 1);
@@ -394,7 +393,7 @@ test("a poll answered after this tab's own write does not roll the baseline back
 });
 
 test("a write from elsewhere the first poll already counted is read after this tab's own write", async () => {
-  // The view loaded at a: 3; another device wrote (a: 4) before this tab's first poll for the chat.
+  // The view loaded at a: 3; another device wrote a: 4 before this tab's first poll.
   const { sync, server } = harness({ revision: 11, threads: { a: 4 } });
   let recovered = 0;
   sync.watch({
@@ -418,9 +417,65 @@ test("a write from elsewhere the first poll already counted is read after this t
     "the first own write after opening still re-reads, as before",
   );
 
-  // Synced now: later own writes are skipped.
   sync.noteOwnWrite(ownWrite("a", [6, 8], [13, 15]));
   server.value = { revision: 15, threads: { a: 8 } };
   await sync.poll();
   assert.equal(recovered, 1);
+});
+
+test("a session with more open chats than one request allows keeps syncing", async () => {
+  const route = readFileSync(
+    new URL("../../backend/routes/chat_history.py", import.meta.url),
+    "utf8",
+  );
+  const limit = Number(/^_REVISION_THREADS_MAX = (\d+)$/m.exec(route)?.[1]);
+  assert.ok(limit > 0);
+  const ids = Array.from({ length: 2 * limit + 1 }, (_, i) => `t${i}`);
+  ids[0] = "__proto__";
+  const revisions = new Map(ids.map((id) => [id, 1]));
+  let revision = 1;
+  const requests: string[][] = [];
+  let historyChanges = 0;
+  const recovered: string[] = [];
+  const sync = createRemoteHistorySync({
+    fetchRevision: async (asked) => {
+      requests.push([...asked]);
+      if (asked.length > limit) throw new Error("400");
+      return {
+        revision,
+        threads: Object.fromEntries(
+          asked.map((id) => [id, revisions.get(id) ?? 0]),
+        ),
+      };
+    },
+    onHistoryChanged: () => {
+      historyChanges += 1;
+    },
+    isVisible: () => true,
+  });
+  for (const id of ids) {
+    sync.watch({
+      threadId: () => id,
+      onThreadChanged: async () => {
+        recovered.push(id);
+        return true;
+      },
+    });
+  }
+  await sync.poll();
+  assert.deepEqual(requests.flat(), ids);
+  assert.deepEqual(
+    requests.map((asked) => asked.length),
+    [limit, limit, 1],
+  );
+
+  for (const id of [ids[0], ids[limit], ids[2 * limit]]) {
+    revision += 1;
+    revisions.set(id, revision);
+    await sync.poll();
+    assert.equal(recovered.at(-1), id);
+  }
+  await sync.poll();
+  assert.equal(recovered.length, 3);
+  assert.equal(historyChanges, 3);
 });

@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Reuse `importlib.metadata.packages_distributions()` while `import unsloth` runs.
-
-transformers >= 5 and TRL >= 1 both scan every distribution at import. A repeat call returns a copy
-of the first result while sys.path, each entry's mtime and the distribution finders are unchanged:
-the same mtimes key importlib.metadata's own FastPath.lookup cache, so installs are still seen.
-Stdlib only: Studio loads this file by path, without running unsloth/__init__.py.
-"""
-
+import csv
 import importlib.metadata as _metadata
 import os
+import re
 import sys
 import threading
+import types
 
 __all__ = ["install", "uninstall"]
 
@@ -25,7 +20,6 @@ def _fingerprint():
         root = entry
         try:
             if not entry:
-                # "" is the current directory, which can change between two calls.
                 root = os.getcwd()
             mtime = os.stat(root).st_mtime_ns
         except (OSError, TypeError, ValueError):
@@ -41,6 +35,53 @@ def _fingerprint():
 
 def _copy(mapping):
     return {name: list(dists) for name, dists in mapping.items()}
+
+
+_SKIPS_MISSING = sys.version_info >= (3, 12)
+_NAME = re.compile(r"^name:[ \t]*([\w.-]+)[ \t]*$", re.IGNORECASE)
+
+
+class _Distribution:
+    def __init__(self, dist):
+        self._dist = dist
+
+    def __getattr__(self, name):
+        return getattr(self._dist, name)
+
+    @property
+    def files(self):
+        record = self._dist.read_text("RECORD")
+        if not record:
+            return self._dist.files
+        seen, files = set(), []
+        for row in csv.reader(record.splitlines()):
+            folder, inside, rest = row[0].partition("/")
+            kind = (folder, os.path.splitext(rest)[1]) if inside and folder != "." else row[0]
+            if kind not in seen:
+                path = _metadata.PackagePath(row[0])
+                if not _SKIPS_MISSING or self._dist.locate_file(path).exists():
+                    seen.add(kind)
+                    files.append(path)
+        return files
+
+    @property
+    def metadata(self):
+        if "_named" not in self.__dict__:
+            headers = (self._dist.read_text("METADATA") or "").partition("\n\n")[0]
+            names = [x for x in map(_NAME.match, headers.splitlines()) if x]
+            self._named = {"Name": names[0][1]} if len(names) == 1 else self._dist.metadata
+        return self._named
+
+
+def _scan(original):
+    if getattr(original, "__module__", None) != _metadata.__name__ or not isinstance(
+        original, types.FunctionType
+    ):
+        return original()
+    names = dict(
+        vars(_metadata), distributions = lambda: map(_Distribution, _metadata.distributions())
+    )
+    return types.FunctionType(original.__code__, names, closure = original.__closure__)()
 
 
 def _live(scope):
@@ -64,7 +105,6 @@ def _close(wrapper):
 
 
 def install(owner = None):
-    """Returns a token for `uninstall`, else None. If `owner`'s import raises, the wrapper closes itself."""
     with _lock:
         original = getattr(_metadata, "packages_distributions", None)
         # Left by an earlier import that raised: never stack on it.
@@ -91,7 +131,7 @@ def install(owner = None):
                 hit = cache[0]
             if hit is not None and hit[0] == key:
                 return _copy(hit[1])
-            result = original()
+            result = _scan(original)
             # Keyed on the state before the call: a change while it ran misses next time.
             with _lock:
                 if scope["open"]:

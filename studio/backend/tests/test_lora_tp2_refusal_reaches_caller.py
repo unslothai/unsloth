@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A TP-2 adapter refusal leaves _apply_loras as LoraSelectionError (a 400 on loras); other load failures stay wrapped."""
-
 from __future__ import annotations
 
 import threading
@@ -39,7 +37,7 @@ def _backend(
     monkeypatch.setattr(diffusion, "_set_lora_fuse_status", lambda *a, **k: None)
     monkeypatch.setattr(diffusion, "_lora_weights_only_change", lambda *a, **k: False)
     monkeypatch.setattr(diffusion, "_lora_file_sigs", lambda d: ())
-    monkeypatch.setattr(diffusion, "restore_unfused_projections", lambda *a, **k: None)
+    monkeypatch.setattr(diffusion, "unfuse_qkv", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(
         diffusion, "invalidate_cfg_replica", lambda *a, **k: calls.append("replica")

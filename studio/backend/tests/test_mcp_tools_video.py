@@ -99,6 +99,7 @@ def test_generate_video_starts_a_job_with_string_fields(monkeypatch):
             "seconds": "4",
             "size": "704x480",
             "input_reference": "data:image/png;base64," + base64.b64encode(PNG).decode(),
+            "input_reference_is_first_frame": True,
         }
     ]
     assert call_to(studio, "/v1/videos")[2]["x-unsloth-hf-token"] == "hf_h"

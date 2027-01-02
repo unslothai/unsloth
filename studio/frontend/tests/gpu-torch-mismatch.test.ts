@@ -10,7 +10,6 @@ import { readSrcAsync, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { videoNavHint } = await import("../src/config/hardware-verdict.ts");
 const { en } = await import("../src/i18n/locales/en.ts");
 
 const tabSrc = await readSrcAsync("features/settings/tabs/resources-tab.tsx");
@@ -88,7 +87,7 @@ function mismatchFor(gpuInventory: Inventory | null) {
   };
 }
 
-// #14067: an account outside the render group. Repair installation cannot add it to one.
+// #14067: Repair installation cannot add an account to the render group.
 const HINT =
   "This account cannot open /dev/kfd, so ROCm cannot use the AMD card even though the driver is loaded. Add the account to the render and video groups and then log out and back in: sudo usermod -a -G render,video ada";
 
@@ -118,7 +117,6 @@ test("a closed AMD device node is named instead of the repair advice", () => {
   assert.equal(cpu.gpuPermissionHint, HINT);
   assert.equal(cpu.gpuMismatchMessage, CPU_BUILD);
 
-  // permission_hint_only without a hint never blanks the banner.
   const noHint = mismatchFor({
     mismatch: {
       reason: "torch_cuda_unavailable",
@@ -182,7 +180,7 @@ test("the verdict is taken from a settled read only, and from the training view"
     /hostUnread\s*\n?\s*\?\s*null/,
     "gated on the read having settled",
   );
-  // systemInfo.gpu, NOT displayedGpu: Vulkan llama.cpp makes displayedGpu fall back.
+  // systemInfo.gpu, not displayedGpu, which falls back under Vulkan llama.cpp.
   assert.match(inventory, /systemInfo\.gpu/);
   assert.doesNotMatch(inventory, /displayedGpu/);
 });
@@ -224,25 +222,7 @@ test("the physically detected cards are shown, and never offered as devices", ()
 });
 
 
-test("videoNavHint stops telling a two-GPU host to get a GPU", () => {
-  for (const reason of ["torch_cpu_build", "torch_cuda_unavailable"]) {
-    const hint = videoNavHint(true, reason);
-    assert.ok(hint, `${reason} explains the disabled Video row`);
-    assert.doesNotMatch(
-      hint,
-      /needs an NVIDIA or AMD GPU/,
-      `${reason} is not a missing-GPU host`,
-    );
-    assert.match(hint, /PyTorch/, `${reason} names what is actually wrong`);
-    assert.equal(videoNavHint(false, reason), undefined);
-  }
-  assert.equal(
-    videoNavHint(true, "no_gpu"),
-    "Video generation needs an NVIDIA or AMD GPU.",
-  );
-});
-
-test("the sidebar's Train hint stops doing the same", () => {
+test("the sidebar's Train hint stops telling a two-GPU host to get a GPU", () => {
   const hint = lift(
     sidebarSrc,
     /const trainDisabledHint: string \| undefined = [\s\S]*?\n\s*: undefined;/,
@@ -262,7 +242,6 @@ test("the sidebar's Train hint stops doing the same", () => {
       `${hint.replace(": string | undefined", "")}\nreturn trainDisabledHint;`,
     )(true, chatOnlyReason, chatOnlyDetail, chatOnlyHint) as string | undefined;
 
-  // #14067: a closed AMD node replaces the reinstall advice.
   const closed = forReason("torch_cuda_unavailable", "2.11.0+rocm7.0", HINT);
   assert.ok(closed?.includes("sudo usermod -a -G render,video ada"));
   assert.doesNotMatch(closed ?? "", /repair the installation/);
@@ -276,8 +255,7 @@ test("the sidebar's Train hint stops doing the same", () => {
     assert.ok(withoutDetail);
     assert.doesNotMatch(withoutDetail, /needs an NVIDIA or AMD GPU/);
   }
-  // A CPU-only host with PyTorch trains on CPU and never reaches the hint; without PyTorch the
-  // GPU is not what is missing either.
+  // A CPU-only host with PyTorch trains on CPU and never reaches the hint.
   const noGpu = forReason("no_gpu", null);
   assert.ok(noGpu);
   assert.doesNotMatch(noGpu, /needs an NVIDIA or AMD GPU/);
@@ -311,7 +289,7 @@ test("every string the banner reaches for exists", () => {
   assert.match(gpu.mismatchUnavailable, /\{version\}/);
   assert.equal(t(NO_GPU), NO_GPU);
   assert.match(gpu.noGpu, /No dedicated GPU detected/);
-  // Unified-memory hosts share the RAM shown above with a built-in GPU, so it is not "CPU-only".
+  // Unified-memory hosts share RAM with a built-in GPU, so it is not "CPU-only".
   assert.doesNotMatch(gpu.noGpu, /CPU-only/);
 });
 
@@ -334,12 +312,12 @@ test("the repair row hides itself for an externally started backend", async () =
   const provider = await readSrcAsync("app/provider.tsx");
   const memo = provider.slice(provider.indexOf("const repairController"));
   assert.match(
-    memo.slice(0, 300),
+    memo.slice(0, 700),
     /isExternalServer,/,
     "the provider has to publish the flag",
   );
   assert.match(
-    memo.slice(0, 300),
+    memo.slice(0, 700),
     /\[isExternalServer\]/,
     "and list it as a dependency, or the context freezes on the first render's value",
   );

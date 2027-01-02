@@ -3,7 +3,6 @@
 
 import type { GgufVariantDetail, GgufVariantsResponse } from "@/features/chat";
 
-/** Hub-only state the disk answer cannot know: a newer revision or a companion the Hub added. */
 function withHubState<V extends GgufVariantDetail>(
   local: V,
   published: V | undefined,
@@ -13,6 +12,7 @@ function withHubState<V extends GgufVariantDetail>(
     ...published,
     ...local,
     update_available: published?.update_available ?? local.update_available,
+    task_default: published?.task_default ?? local.task_default,
     pending_drafter_filename: drafter?.pending_drafter_filename,
     pending_drafter_size_bytes: drafter?.pending_drafter_size_bytes,
     ...(published
@@ -21,7 +21,7 @@ function withHubState<V extends GgufVariantDetail>(
           download_size_bytes: published.download_size_bytes,
         }
       : {}),
-    // A newer revision's reading wins, even 0; else local, with the Hub filling an unread 0.
+    // An update's value wins, even 0.
     lookup_table_bytes: published?.update_available
       ? (published.lookup_table_bytes ?? 0)
       : published
@@ -49,7 +49,7 @@ export async function loadPickerGgufVariants<T extends GgufVariantsResponse>(
     return list(false);
   }
   onCached(cached);
-  // Remote discovery still runs with All quantizations off: update badges come only from the Hub.
+  // Discover even with All quantizations off: update badges need the Hub.
   if (options.signal?.aborted || !options.canDiscoverRemote()) {
     return cached;
   }
@@ -68,9 +68,9 @@ export async function loadPickerGgufVariants<T extends GgufVariantsResponse>(
       variants: [...variants.values()],
       has_vision: cached.has_vision || remote.has_vision,
       default_variant: remote.default_variant ?? cached.default_variant,
+      extras_pending: cached.extras_pending || remote.extras_pending,
     };
   } catch {
-    // A remote error must not replace the usable disk answer.
     return cached;
   }
 }

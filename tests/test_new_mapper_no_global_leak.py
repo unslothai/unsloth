@@ -1,4 +1,4 @@
-"""Do not exec the fetched mapper into loader_utils globals, or its FP8 tables rebind installed ones."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import os
@@ -30,24 +30,19 @@ def _extract_get_new_mapper(namespace):
 
 
 class _FakeRaw:
-    """`read1` over a fixed list of chunks, returning b"" at the end."""
-
     def __init__(self, chunks):
         self._chunks = iter(chunks)
 
     decode_content = False
 
     def read1(self, amount = -1):
-        # requests decodes gzip only in iter_content; a raw read hands ast.parse compressed bytes.
+        # requests decodes gzip only in iter_content, not in a raw read.
         if not self.decode_content:
             return b"not-decoded"
         return next(self._chunks, b"")
 
 
 class _FakeResponse:
-    """The streaming half of `requests.Response`: the probe caps while READING and
-    follows redirects by hand, so a fake without status and headers hides both."""
-
     def __init__(
         self,
         text,
@@ -107,7 +102,7 @@ def test_get_new_mapper_does_not_rebind_the_installed_fp8_tables(monkeypatch):
 
     int_to_float, float_to_int, map_to_16bit, fp8_block, fp8_row = get_new_mapper()
 
-    # _get_new_mapper swallows every exception, so assert it actually ran.
+    # _get_new_mapper swallows every exception.
     assert int_to_float and float_to_int and map_to_16bit, "the fetch/exec path did not run"
 
     assert fp8_block and fp8_row
@@ -131,8 +126,6 @@ def test_get_new_mapper_leaves_no_helpers_behind(monkeypatch):
 
 
 def test_the_byte_cap_stops_the_read_instead_of_measuring_it_afterwards(monkeypatch):
-    """A cap applied after `requests.get` returns measures what is already in memory;
-    this pins it to the READ, where the probe stops pulling chunks."""
     served = []
 
     def endless():
@@ -146,13 +139,11 @@ def test_the_byte_cap_stops_the_read_instead_of_measuring_it_afterwards(monkeypa
     get_new_mapper = _extract_get_new_mapper({})
 
     assert get_new_mapper() == ({}, {}, {}, {}, {})
-    # At 64KB a chunk the cap is a few dozen chunks.
     assert len(served) < 200, len(served)
 
 
 def test_a_redirect_body_is_bounded_too(monkeypatch):
-    """requests drains an intermediate 3xx body inside get, before stream=True hands anything over,
-    so a redirect was a way around the cap and deadline; the probe follows redirects itself."""
+    """requests drains a 3xx body inside get, so the probe follows redirects itself."""
     served = []
 
     def endless():
@@ -180,7 +171,6 @@ def test_a_redirect_body_is_bounded_too(monkeypatch):
 
 
 def test_a_redirect_loop_ends(monkeypatch):
-    """A peer that redirects forever must not keep the probe going forever."""
     hops = []
 
     module = types.ModuleType("requests")
@@ -204,12 +194,9 @@ def test_a_redirect_loop_ends(monkeypatch):
 
 
 def test_a_trickled_body_ends_at_the_deadline_not_at_the_chunk_size(monkeypatch):
-    """iter_content yields only after a whole chunk arrives, so check the deadline per read."""
     clock = {"now": 0.0}
 
     class _Trickling:
-        """One byte per read at two seconds each, endlessly."""
-
         encoding = "utf-8"
         status_code = 200
         headers: dict = {}
@@ -241,5 +228,4 @@ def test_a_trickled_body_ends_at_the_deadline_not_at_the_chunk_size(monkeypatch)
 
     get_new_mapper = _extract_get_new_mapper({})
     assert get_new_mapper() == ({}, {}, {}, {}, {})
-    # A 10s deadline at 2s a read is a handful of reads.
     assert clock["now"] < 60, clock["now"]

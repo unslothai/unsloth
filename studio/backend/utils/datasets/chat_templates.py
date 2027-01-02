@@ -2,12 +2,21 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import os
 import warnings as python_warnings
 
-from .cells import cell_text, content_text, join_question_options, only_text_parts, system_cells
+from .cells import (
+    cell_text,
+    content_text,
+    join_question_options,
+    only_text_parts,
+    paragraph_needs_options,
+    system_cells,
+)
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
+from .tool_text import tool_text_forms, writes_tools_as_text
 from loggers import get_logger
 logger = get_logger(__name__)
 
@@ -62,8 +71,7 @@ _CUSTOM_PROMPT_TEMPLATE_ERROR = (
 
 
 def _map_with_pickle_fallback(dataset, function, map_kwargs):
-    """Retries dataset.map in one process when workers cannot pickle the function: a remote-code
-    tokenizer pickled by value can drag in unpicklable state, e.g. an SSLContext."""
+    """Retry in one process if workers cannot pickle the function, e.g. over a remote-code tokenizer's state."""
     try:
         return dataset.map(function, **map_kwargs)
     except Exception as exc:
@@ -97,10 +105,20 @@ def _chat_template_kwargs() -> dict:
     }
 
 
-def get_tokenizer_chat_template(tokenizer, model_name):
-    """Apply a chat template to ``tokenizer``, using Unsloth's get_chat_template when ``model_name`` (a model class name such as "Gemma3ForCausalLM") is in the mapper. Returns the tokenizer with the template applied."""
+def _import_chat_template():
+    from utils.security.dataset_media import restore_after_unsloth_import
+
     try:
         from unsloth.chat_templates import get_chat_template
+
+        return get_chat_template
+    finally:
+        restore_after_unsloth_import()
+
+
+def get_tokenizer_chat_template(tokenizer, model_name):
+    try:
+        get_chat_template = _import_chat_template()
     except ImportError:
         return tokenizer
 
@@ -151,7 +169,7 @@ def get_training_chat_template(tokenizer, model_name, final_format):
     if final_format != "alpaca":
         return tokenizer
     try:
-        from unsloth.chat_templates import get_chat_template
+        get_chat_template = _import_chat_template()
         tokenizer = get_chat_template(
             tokenizer,
             chat_template = "alpaca",
@@ -180,6 +198,29 @@ def allow_null_thinking(tokenizer):
         _set_chat_template(
             tokenizer, template.replace('"thinking" in message', "message.thinking is string")
         )
+
+
+def with_loader_repairs(tokenizer, loaded = None):
+    """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later."""
+    lora = loaded is not None and os.path.isfile(os.path.join(loaded, "adapter_config.json"))
+    try:
+        if _is_mlx_runtime():
+            # tokenizer_utils needs TRL and PEFT, which a Mac does not have.
+            from core._chat_template_repairs import repaired_model_template
+            template = getattr(tokenizer, "chat_template", None)
+            if isinstance(template, str):
+                # A processor has no name of its own.
+                name = getattr(tokenizer, "name_or_path", None) or getattr(
+                    getattr(tokenizer, "tokenizer", None), "name_or_path", None
+                )
+                _set_chat_template(tokenizer, repaired_model_template(template, name, lora = lora))
+            return tokenizer
+        from unsloth.tokenizer_utils import _apply_post_load_template_fixes, _loads_a_lora
+        with _loads_a_lora(lora):
+            return _apply_post_load_template_fixes(tokenizer)
+    except Exception as e:
+        logger.warning(f"Could not repair the tokenizer before formatting: {e}")
+        return tokenizer
 
 
 def _drop_none_values(value):
@@ -221,8 +262,7 @@ def _row_tools(tools):
 
 
 def _sharegpt_tool_turns(conversation, content = "", probe = False,):
-    """Maps ShareGPT function_call/observation turns to OpenAI tool turns; with probe, arguments and
-    results become markers. Returns the conversation as is without either role."""
+    """Map ShareGPT function_call/observation turns to OpenAI tool turns; probe swaps args and results for markers."""
     if not any(
         isinstance(message, dict) and message.get("role") in ("observation", "function_call")
         for message in conversation
@@ -514,6 +554,27 @@ def _render_messages(tokenizer, conversation, tools = None, fallback_without_too
     raise first_error
 
 
+def _render_tool_text(tokenizer, turns, tools, results_as_user = True):
+    """The text of a row that writes its tools as text, or None where the row is right as it is."""
+    if not writes_tools_as_text(turns):
+        return None
+    forms = tool_text_forms(tokenizer, _render_messages, turns, tools, results_as_user)
+    while True:
+        try:
+            form, schemas = next(forms)
+        except Exception:
+            return None
+        try:
+            return _render_messages(
+                tokenizer,
+                _system_in_last_user_turn(tokenizer, form),
+                schemas,
+                fallback_without_tools = False,
+            )
+        except Exception:
+            continue
+
+
 def _call_probe(conversation):
     # Mark names only on assistant calls: a name may also appear in user text or the tools catalog.
     if not isinstance(conversation, list):
@@ -537,6 +598,11 @@ def _call_probe(conversation):
 
 
 def _template_render_stats(tokenizer, rows):
+    def render(conversation, tools = None):
+        # Results as user text fit any template, so they must not speak for one.
+        text = _render_tool_text(tokenizer, conversation, tools, results_as_user = False)
+        return _render_conversation(tokenizer, conversation, tools) if text is None else text
+
     rendered = 0
     preserved = 0
     required = 0
@@ -544,17 +610,17 @@ def _template_render_stats(tokenizer, rows):
         probe, markers = _call_probe(conversation)
         required += bool(tools) + bool(markers)
         try:
-            text = _render_conversation(tokenizer, conversation, tools)
+            text = render(conversation, tools)
             rendered += 1
             if tools:
                 try:
-                    without_tools = _render_conversation(tokenizer, conversation)
+                    without_tools = render(conversation)
                 except Exception:
                     preserved += 1
                 else:
                     preserved += text != without_tools
             if markers:
-                marked = _render_conversation(tokenizer, probe, tools)
+                marked = render(probe, tools)
                 preserved += all(marker in marked for marker in markers)
         except Exception:
             pass
@@ -881,8 +947,10 @@ def apply_chat_template_to_dataset(
             warnings.append(f"Applying custom format mapping: {custom_format_mapping}")
             is_user_provided = dataset_info.get("custom_format_mapping") is not None
 
+            paragraph = paragraph_needs_options(dataset, custom_format_mapping)
+
             def _apply_custom_mapping(examples):
-                examples = join_question_options(examples, custom_format_mapping)
+                examples = join_question_options(examples, custom_format_mapping, paragraph)
                 conversations = []
                 num_examples = len(examples[list(examples.keys())[0]])
 
@@ -976,8 +1044,7 @@ def apply_chat_template_to_dataset(
             return _render_messages(tokenizer, turns)
 
         def _probe_content_parts():
-            # A list-only template given strings renders empty turns.
-            # Strings first: a string template on a processor prints a parts list as its repr.
+            # Try strings first: a string template on a processor prints a parts list as its repr.
             probe = "unsloth-studio-alpaca-probe"
             for parts in (False, True):
                 try:
@@ -1155,12 +1222,14 @@ def apply_chat_template_to_dataset(
                     with_system = _training_turns(convo, system)
                     tools = _row_tools(tools)
                     try:
-                        text = _render_conversation(
-                            tokenizer,
-                            with_system,
-                            tools,
-                            fallback_without_tools = with_system is convo,
-                        )
+                        text = _render_tool_text(tokenizer, _with_system_turn(convo, system), tools)
+                        if text is None:
+                            text = _render_conversation(
+                                tokenizer,
+                                with_system,
+                                tools,
+                                fallback_without_tools = with_system is convo,
+                            )
                     except Exception:
                         # unsupported system turns are omitted so the original conversation renders.
                         if with_system is convo:

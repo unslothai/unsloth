@@ -1,24 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed GDN: fla's fwd / bwd signature is read once per function, not on every layer call."""
 
-import importlib.util
 import os
-import sys
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+from kernel_copy import load_kernel_copy  # noqa: E402
+
 _PATH = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "models", "_gdn_op.py")
 
 
 def _load():
-    spec = importlib.util.spec_from_file_location("_ugdn_sigcache._gdn_op", _PATH)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return load_kernel_copy(_PATH, "_ugdn_sigcache")
 
 
 def test_varlen_kwargs_reads_each_signature_once(monkeypatch):

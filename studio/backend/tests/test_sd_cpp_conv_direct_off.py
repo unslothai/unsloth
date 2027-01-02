@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rejected direct conv must reach sd.cpp master-963+ as explicit ``--conv-direct off`` (``off,vae=auto`` on
-Vulkan): an omitted flag there means auto, which enables it on HIP MMA / Vulkan."""
+"""Before sd.cpp master-963 an omitted --conv-direct meant off; since then auto, so send off."""
 
 from __future__ import annotations
 
@@ -78,7 +77,6 @@ def test_rejected_backend_sends_explicit_off_to_an_auto_build(tmp_path, accelera
         (["--backend", "diffusion=Vulkan0,te=Vulkan0,vae=Vulkan0"], "vulkan", "off,vae=auto"),
         (["--backend", "diffusion=Vulkan0,te=cpu,vae=cpu"], "vulkan", "off,vae=auto"),
         (["--vae-on-cpu"], "vulkan", "off,vae=auto"),
-        # HIP VAE or denoiser: off.
         (["--backend", "diffusion=Vulkan0,vae=ROCm0"], "vulkan", "off"),
         ([], "rocm", "off"),
         (["--backend", "diffusion=ROCm0,vae=cpu"], "rocm", "off"),

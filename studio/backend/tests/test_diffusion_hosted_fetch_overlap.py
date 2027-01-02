@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cold image loads stage hosted denoiser, hosted text-encoder, hosted BF16 VAE, GGUF and companion files side by side
-through ``diffusion_download_pool.run_downloads`` outside ``DiffusionBackend._lock``, so per-stream Xet caps overlap
-and UI Cancel / Unload preempts multi-GB hosted text-encoder downloads before ``load_pipeline`` evicts a resident model."""
-
 from __future__ import annotations
 
 import threading
@@ -13,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.inference import diffusion as dmod
-from core.inference import diffusion_download_pool
+from core.inference import diffusion_download_pool, diffusion_prequant
 from core.inference.diffusion import DiffusionBackend, _LoadingState
 from utils import hf_xet_fallback
 
@@ -105,6 +101,13 @@ def test_pipeline_hosted_denoiser_encoder_and_vae_download_side_by_side(monkeypa
         vae_files = {"vae": (HOSTED_REPO, [(VAE_FILE, 250)])},
     )
 
+    asked_as_a_load: list[bool] = []
+
+    def planned(self, *_a, **_k):
+        asked_as_a_load.append(diffusion_prequant._DOWNLOAD_FOLLOWS.get())
+        return HOSTED_REPO, DIT_FILE, 700
+
+    monkeypatch.setattr(DiffusionBackend, "_dit_prequant_plan_source", planned)
     barrier = threading.Barrier(3)
     lock = threading.Lock()
     met: dict[str, bool] = {}
@@ -156,6 +159,7 @@ def test_pipeline_hosted_denoiser_encoder_and_vae_download_side_by_side(monkeypa
         _cancel_event = load_cancel,
     )
 
+    assert asked_as_a_load == [True] and not diffusion_prequant._DOWNLOAD_FOLLOWS.get()
     assert met == {DIT_FILE: True, TE_FILE: True, VAE_FILE: True}
     assert set(seen["before_load"]) == {
         (HOSTED_REPO, DIT_FILE),

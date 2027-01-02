@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An fp16 pipeline load reads the repo's ``.fp16`` twins (SDXL: 6.5 GB instead of the 12.9 GB fp32 defaults), and the
-download plan, prefetch, size estimates and completeness checks agree with what it reads."""
-
 from __future__ import annotations
 
 import json
@@ -94,8 +91,7 @@ def _snapshot(
     return snap
 
 
-# Backend CI has neither diffusers nor transformers, and an unresolvable class keeps the defaults (conservative):
-# resolve the classes these tests name from a table, and check the real lookup separately where the libraries exist.
+# Backend CI lacks diffusers and transformers, so test classes are resolved from a table.
 _PINS_FP32 = {
     "UNet2DConditionModel": False,
     "AutoencoderKL": False,
@@ -167,7 +163,7 @@ def test_a_component_not_read_from_the_repo_needs_no_twin():
 
 
 def test_a_class_that_pins_fp32_modules_keeps_the_defaults():
-    # T5EncoderModel keeps ``wo`` in fp32 at an fp16 load: a twin would upcast fp16-rounded weights.
+    # T5EncoderModel keeps `wo` in fp32 at an fp16 load; a twin would upcast fp16-rounded weights.
     index = {**SDXL_INDEX, "text_encoder_2": ["transformers", "T5EncoderModel"]}
     assert fv.plan_fp16_twins([*SDXL_DEFAULTS, *SDXL_TWINS], index) is None
     unknown = {**SDXL_INDEX, "unet": ["diffusers", "NoSuchModel"]}
@@ -208,7 +204,6 @@ def test_defaults_only_snapshot_never_asks_for_the_variant(tmp_path):
 
 
 def test_twins_only_snapshot_loads_the_twins_at_any_dtype(tmp_path):
-    # Twins-only snapshot: without the variant nothing loads.
     import torch
     snap = _snapshot(tmp_path, [*SDXL_CONFIGS, *SDXL_TWINS])
     assert fv.local_fp16_variant(str(snap), load_dtype = torch.bfloat16) == "fp16"
@@ -302,7 +297,6 @@ def test_an_fp16_plan_stages_the_twins_instead_of_the_defaults(monkeypatch, tmp_
     assert resident == SDXL_TWINS
     configs = sum(s for n, s in SDXL_CONFIGS.items() if n.endswith((".json", ".txt")))
     assert total == sum(SDXL_TWINS.values()) + configs
-    # Twins price 1:1.
     twins_resident = resident_bytes_from_declared(SDXL, resident.items())
     assert twins_resident == sum(SDXL_TWINS.values())
     assert (
@@ -315,6 +309,97 @@ def test_a_bf16_plan_is_unchanged(monkeypatch, tmp_path):
     total, files, resident = _plan(False)
     assert set(SDXL_DEFAULTS) <= files and not (set(SDXL_TWINS) & files)
     assert resident == SDXL_DEFAULTS
+
+
+def _picked(
+    monkeypatch,
+    repo = SDXL,
+    dtype = "torch.bfloat16",
+    device = "cuda",
+):
+    backend = DiffusionBackend()
+    target = types.SimpleNamespace(
+        device = device,
+        backend = device,
+        dtype = dtype,
+        ordinal = None,
+        is_cuda_torch_device = device == "cuda",
+    )
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a, **k: target)
+    monkeypatch.setattr(diffusion_mod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    plan = backend.download_plan(repo, model_kind = "pipeline", memory_verdict = False)
+    files = {f for entry in plan["entries"] for f in entry["files"]}
+    return files & {*SDXL_DEFAULTS, *SDXL_TWINS}
+
+
+@pytest.mark.parametrize("device", ["cuda", "mps"])
+@pytest.mark.parametrize("dtype", ["torch.bfloat16", "torch.float16"])
+@pytest.mark.parametrize("repo", [SDXL, "stabilityai/sdxl-turbo"])
+def test_sdxl_downloads_the_half_size_files_on_every_16_bit_device(
+    monkeypatch, tmp_path, repo, dtype, device
+):
+    _stub_hub(monkeypatch, tmp_path)
+    assert _picked(monkeypatch, repo, dtype, device) == set(SDXL_TWINS)
+
+
+def test_sdxl_in_32_bit_and_the_kill_switch_read_the_32_bit_files(monkeypatch, tmp_path):
+    _stub_hub(monkeypatch, tmp_path)
+    assert _picked(monkeypatch, dtype = "torch.float32") == set(SDXL_DEFAULTS)
+    monkeypatch.setenv(fv.FP16_VARIANT_ENV, "0")
+    assert _picked(monkeypatch) == set(SDXL_DEFAULTS)
+
+
+def test_sdxl_files_already_here_are_kept_on_a_bf16_card(monkeypatch, tmp_path):
+    _stub_hub(monkeypatch, tmp_path, cached = SDXL_DEFAULTS)
+    assert not _picked(monkeypatch) & set(SDXL_TWINS)
+
+
+@pytest.mark.parametrize(
+    "family, dtype, twins",
+    [
+        ("sdxl", "torch.bfloat16", True),
+        ("z-image", "torch.bfloat16", False),
+        ("z-image", "torch.float16", True),
+        ("sdxl", "torch.float32", False),
+        (None, "torch.bfloat16", False),
+    ],
+)
+def test_only_sdxl_reads_twins_in_bf16(family, dtype, twins):
+    assert fv.load_takes_twins(family, dtype) is twins
+
+
+@pytest.mark.parametrize(
+    "older, kept",
+    [("same blobs", True), ("same copies", True), ("changed", False)],
+)
+def test_files_of_an_older_commit_count_only_if_unchanged(monkeypatch, tmp_path, older, kept):
+    _stub_hub(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "huggingface_hub.try_to_load_from_cache",
+        lambda repo_id, filename, revision = None, **k: (
+            f"/cache/{filename}" if revision is None and filename in SDXL_DEFAULTS else None
+        ),
+    )
+    monkeypatch.setattr(diffusion_mod, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        diffusion_mod, "_sibling_blob_key", lambda s: "new-" + s.rfilename.replace("/", "-")
+    )
+    blobs = tmp_path / f"models--{SDXL.replace('/', '--')}" / "blobs"
+    blobs.mkdir(parents = True)
+    for name in SDXL_DEFAULTS:
+        prefix = "new-" if older == "same blobs" else "old-"
+        (blobs / (prefix + name.replace("/", "-"))).write_bytes(b"0")
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_reusable_from_older_snapshot",
+        staticmethod(
+            lambda repo, names, *a: (
+                set(names) & set(SDXL_DEFAULTS) if older == "same copies" else set()
+            )
+        ),
+    )
+    files = _plan(True)[1] & {*SDXL_DEFAULTS, *SDXL_TWINS}
+    assert files == set(SDXL_DEFAULTS if kept else SDXL_TWINS)
 
 
 def test_cached_defaults_are_not_downloaded_again_as_twins(monkeypatch, tmp_path):
@@ -345,7 +430,7 @@ def test_resident_estimate_ignores_a_twin_beside_its_default():
 
 def test_prefetch_reads_the_twins_the_load_reads(tmp_path):
     snap = _snapshot(tmp_path, [*SDXL_CONFIGS, *SDXL_DEFAULTS, *SDXL_TWINS])
-    rel = lambda paths: sorted(p[len(str(snap)) + 1 :] for p in paths)  # noqa: E731
+    rel = lambda paths: sorted(Path(p).relative_to(snap).as_posix() for p in paths)  # noqa: E731
     assert rel(fl.pipeline_component_files(str(snap), skip_denoiser = False)) == sorted(SDXL_DEFAULTS)
     assert rel(
         fl.pipeline_component_files(str(snap), skip_denoiser = False, variant = "fp16")
@@ -370,7 +455,7 @@ def test_a_twins_only_snapshot_is_complete(tmp_path):
 
 
 def test_a_mix_of_twins_and_defaults_the_loader_cannot_open_is_incomplete(tmp_path, monkeypatch):
-    # unet only as a twin, every other component only as a default: no pipeline-wide variant reads both.
+    # No pipeline-wide variant can read a mix of lone twins and lone defaults.
     mixed = [t for t in SDXL_TWINS if t.startswith("unet/")]
     mixed += [d for d in SDXL_DEFAULTS if not d.startswith("unet/")]
     snap = _snapshot(tmp_path, [*SDXL_CONFIGS, *mixed])
@@ -401,7 +486,6 @@ def test_local_pricing_reads_twins_only_where_no_default_sits(tmp_path, monkeypa
 
 
 def test_a_supplied_component_unblocks_the_twins_its_cached_default_blocked(tmp_path):
-    # vae cached only as its default file, every other component staged as a twin: the vae is supplied.
     files = [*SDXL_CONFIGS, "vae/diffusion_pytorch_model.safetensors"]
     files += [t for t in SDXL_TWINS if not t.startswith("vae/")]
     snap = _snapshot(tmp_path, files)

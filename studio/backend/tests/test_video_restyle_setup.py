@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Restyle setup from the UI: engine install, weight fetch, shard merge, VAE rename, refusals."""
-
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -58,14 +57,12 @@ def clean_env(tmp_path, monkeypatch):
     monkeypatch.delenv(vr.MODEL_ENV, raising = False)
     monkeypatch.delenv(vr.VAE_ENV, raising = False)
     monkeypatch.setenv(rs.DIR_ENV, str(tmp_path / "restyle"))
-    # _FakeHub serves its files from tmp_path/hub, standing in for Studio's Hub cache entry of the repo.
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None, raising = False)
+    # _FakeHub serves files from tmp_path/hub, standing in for Studio's Hub cache entry.
     monkeypatch.setattr(rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: tmp_path / "hub")
     # The fake VAE has 2 tensors, not the release's 196.
     monkeypatch.setattr(rs, "VAE_TENSORS", 2)
     return tmp_path / "restyle"
-
-
-# ---- merge and rename -----------------------------------------------------------------------------------------
 
 
 def test_merge_matches_the_fork_converter(tmp_path):
@@ -86,7 +83,7 @@ def test_merge_matches_the_fork_converter(tmp_path):
     seen = []
     payload = rs.merge_shards([a, b], out, on_bytes = seen.append)
     got = _read_st(out)
-    # Sorted, the two unused tensors dropped, bytes unchanged.
+    # The merge sorts keys and drops the two unused tensors.
     assert list(got) == ["a.weight", "z.weight"]
     assert got["z.weight"] == ("BF16", [2], b"\x01\x02\x03\x04")
     assert got["a.weight"] == ("F32", [1], b"\x00\x00\x80\x3f")
@@ -149,9 +146,6 @@ def test_convert_vae_refuses_an_out_of_range_weight_or_another_file(tmp_path, mo
     assert not (tmp_path / "out.safetensors").exists()
 
 
-# ---- hardware refusals ----------------------------------------------------------------------------------------
-
-
 def _card(gib: float):
     return ("0000:01:00.0", False, int(gib * _GIB), "card")
 
@@ -195,9 +189,6 @@ def test_hardware_plan_on_a_mac_sizes_from_the_metal_working_set(working_set_gib
         assert plan["refusal"] is None
     else:
         assert refused in plan["refusal"]
-
-
-# ---- availability ---------------------------------------------------------------------------------------------
 
 
 def _cosmos3_server(tmp_path) -> str:
@@ -255,7 +246,6 @@ def test_model_files_prefers_env_then_the_setup_record(tmp_path, clean_env, monk
     files = vr.model_files()
     assert files.diffusion_model == str(clean_env / rs.MODEL_BF16)
     assert files.vae == str(clean_env / rs.VAE_OUT)
-    # A file that changed size since setup is not trusted.
     (clean_env / rs.VAE_OUT).write_bytes(b"v")
     with pytest.raises(vr.RestyleError, match = "Set up Restyle"):
         vr.model_files()
@@ -266,12 +256,7 @@ def test_model_files_prefers_env_then_the_setup_record(tmp_path, clean_env, monk
     assert vr.model_files().diffusion_model == str(own)
 
 
-# ---- the setup job --------------------------------------------------------------------------------------------
-
-
 class _FakeHub:
-    """A repo with two transformer shards, an index and a VAE, served from tmp files."""
-
     def __init__(self, root: Path) -> None:
         snap = root / "hub" / "snapshots" / "rev"
         self.paths = {
@@ -365,11 +350,10 @@ def test_setup_installs_fetches_merges_and_records(tmp_path, clean_env, monkeypa
     assert list(merged) == ["blocks.0.w", "blocks.1.w"]
     assert sorted(_read_st(Path(vae))) == ["conv1.weight", "decoder.head.2.bias"]
     assert vr.model_files().diffusion_model == model
-    # The verified outputs replaced what setup downloaded (shards and the fp32 VAE); the index stays.
+    # Setup drops the downloaded shards and fp32 VAE; the index stays.
     assert not hub.paths["transformer/diffusion_pytorch_model-00001-of-00002.safetensors"].exists()
     assert not hub.paths[rs.VAE_FILE].exists()
     assert hub.paths[rs.TRANSFORMER_INDEX].exists()
-    # A second run with the record in place downloads nothing.
     hub.calls.clear()
     assert runner.start(need_engine = False, background = False)["phase"] == "done"
     assert hub.calls == []
@@ -464,6 +448,7 @@ def test_ensure_engine_uses_studios_installer(monkeypatch, tmp_path):
 
     monkeypatch.setattr("core.inference.sd_cpp_backend.ensure_sd_server_binary", ensure)
     monkeypatch.setattr(rs, "install_accelerator", lambda: "cuda")
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None, raising = False)
     assert rs._ensure_engine(threading.Event()) == binary
     assert calls == [(True, "cuda")]
     plain = tmp_path / "plain" / "sd-server"
@@ -542,17 +527,17 @@ def test_setup_keeps_shards_that_were_cached_before_it_ran(tmp_path, clean_env, 
     hub = _FakeHub(tmp_path)
     first = "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"
     second = "transformer/diffusion_pytorch_model-00002-of-00002.safetensors"
-    # The Hub's record of an earlier download of `first`, in the cache holding the fake repo dir.
+    # The Hub's record of an earlier download of `first`, in the fake repo's cache.
     earlier = tmp_path / ("models--" + rs.MODEL_ID.replace("/", "--")) / "snapshots" / "rev" / first
     earlier.parent.mkdir(parents = True)
     earlier.write_bytes(b"x")
     assert _runner(hub).start(background = False)["phase"] == "done"
-    # The user's own earlier download stays; only what setup fetched is dropped.
+    # The user's earlier download stays; only what setup fetched is dropped.
     assert hub.paths[first].exists() and not hub.paths[second].exists()
 
 
 def test_was_cached_looks_in_the_given_cache(tmp_path):
-    # Not the Hub's import-time cache, which Studio stops using after a cache-home change.
+    # Studio stops using the Hub's import-time cache after a cache-home change.
     shard = tmp_path / "hub" / "models--o--r" / "snapshots" / "abc" / "s.safetensors"
     shard.parent.mkdir(parents = True)
     shard.write_bytes(b"x")
@@ -578,6 +563,92 @@ def test_setup_cleans_only_the_cache_it_checked(tmp_path, clean_env, monkeypatch
     assert all(p.exists() for p in hub.paths.values())
 
 
+class _StoredHub(_FakeHub):
+    def __init__(
+        self,
+        tmp_path,
+        monkeypatch,
+        links = True,
+    ):
+        super().__init__(tmp_path)
+        from huggingface_hub import file_download
+
+        self.shared = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+        self.link = file_download._create_symlink
+        self.cache, self.links = tmp_path / "cache", links
+        if not links:
+            monkeypatch.setattr(file_download, "are_symlinks_supported", lambda _dir = None: False)
+        monkeypatch.setattr(rs, "_hub_repo_dir", self.repo_dir)
+
+    def repo_dir(self, repo = rs.MODEL_ID):
+        return self.cache / ("models--" + repo.replace("/", "--"))
+
+    def store(self, repo, revision, filename, content):
+        key = hashlib.sha256(content).hexdigest()
+        blob = self.repo_dir(repo) / "blobs" / key
+        blob.parent.mkdir(parents = True, exist_ok = True)
+        if not blob.exists():
+            blob.write_bytes(content)
+        shared = self.links and self.shared.publish_blob_to_shared_store(
+            blob_path = str(blob), xet_hash = key, cache_dir = self.cache, expected_size = len(content)
+        )
+        assert shared == self.links
+        path = self.repo_dir(repo) / "snapshots" / revision / filename
+        path.parent.mkdir(parents = True, exist_ok = True)
+        self.link(str(blob), str(path), new_blob = not shared)
+        return path
+
+    def download(self, repo, filename, token, *, revision, cancel_event):
+        source = Path(super().download(repo, filename, token, revision = revision, cancel_event = None))
+        if filename == rs.TRANSFORMER_INDEX:
+            return str(source)
+        return str(self.store(repo, revision, filename, source.read_bytes()))
+
+    def payloads(self):
+        own = (".lock", ".refs", ".huggingface-shared-blobs")
+        files = (p for p in self.cache.rglob("*") if p.is_file() and not p.is_symlink())
+        return sorted(
+            p.stat().st_size for p in files if not p.name.endswith(own) and p.parent.name != "refs"
+        )
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+@pytest.mark.parametrize("peer", [None, "revision", "repo"])
+def test_setup_frees_only_what_it_fetched(tmp_path, clean_env, monkeypatch, links, peer):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    vae = hub.paths[rs.VAE_FILE].read_bytes()
+    kept = None
+    if peer == "revision":
+        kept = hub.store(rs.VAE_REPO, "older", "other-name.pth", vae)
+    elif peer == "repo":
+        kept = hub.store("someone/else", "main", "vae.pth", vae)
+    assert _runner(hub).start(background = False)["phase"] == "done"
+    assert rs.installed_files()
+    assert hub.payloads() == ([len(vae)] if peer else [])
+    assert kept is None or kept.read_bytes() == vae
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+def test_a_source_that_is_being_read_does_not_fail_the_setup(
+    tmp_path, clean_env, monkeypatch, links
+):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    fetch, readers = hub.download, []
+
+    def download(*args, **kwargs):
+        path = fetch(*args, **kwargs)
+        readers.append(open(path, "rb"))
+        return path
+
+    hub.download = download
+    try:
+        assert _runner(hub).start(background = False)["phase"] == "done"
+        assert readers[-1].read() == hub.paths[rs.VAE_FILE].read_bytes()
+    finally:
+        for reader in readers:
+            reader.close()
+
+
 def test_remove_cached_drops_only_this_repos_unshared_blobs(tmp_path):
     repo = tmp_path / "models--nvidia--Cosmos3-Nano-Sim-Transfer"
     blob = repo / "blobs" / "abc"
@@ -595,7 +666,7 @@ def test_remove_cached_drops_only_this_repos_unshared_blobs(tmp_path):
     )  # r2 still links it
     rs._remove_cached(str(links[1]), repo)
     assert not blob.exists()
-    # A file served from another cache root (the user's own) is never touched.
+    # A file from the user's own cache root is never touched.
     elsewhere = tmp_path / "user_cache" / "s.safetensors"
     elsewhere.parent.mkdir()
     elsewhere.write_bytes(b"y")
@@ -621,7 +692,7 @@ def test_remove_cached_keeps_a_blob_another_revision_links_under_another_name(tm
 
 
 def test_remove_cached_through_a_symlinked_cache_root(tmp_path):
-    # Studio's cache path has a symlinked ancestor; the Hub hands back the shard under the resolved one.
+    # Studio's cache path has a symlinked ancestor; the Hub returns the resolved path.
     real = tmp_path / "disk" / "hub"
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / "hub").symlink_to(real, target_is_directory = True)
@@ -637,13 +708,12 @@ def test_remove_cached_through_a_symlinked_cache_root(tmp_path):
         links[rev, name] = link
     repo = tmp_path / "home" / "hub" / "models--x"
     rs._remove_cached(str(links["r1", "a"]), repo)
-    assert not os.path.lexists(links["r1", "a"]) and shared.exists()  # r2 still links it
+    assert not os.path.lexists(links["r1", "a"]) and shared.exists()
     rs._remove_cached(str(links["r2", "a"]), repo)
     assert not os.path.lexists(links["r2", "a"]) and not shared.exists()
     # The unresolved spelling of the same cache is Studio's too.
     rs._remove_cached(str(repo / "snapshots" / "r1" / "b"), repo)
     assert not os.path.lexists(links["r1", "b"]) and not own.exists()
-    # Another cache with the same layout is not Studio's.
     other = tmp_path / "other" / "models--x" / "snapshots" / "r1" / "c"
     other.parent.mkdir(parents = True)
     other.write_bytes(b"z")
@@ -669,8 +739,103 @@ def test_a_failure_after_the_merge_leaves_no_orphaned_outputs(tmp_path, clean_en
     assert hub.paths["transformer/diffusion_pytorch_model-00001-of-00002.safetensors"].exists()
 
 
+@pytest.mark.parametrize("ended", ["closed", "closed early", "link", "full disk", "cancel"])
+def test_a_setup_that_ended_in_the_8bit_copy_can_be_repeated(
+    tmp_path, clean_env, monkeypatch, ended
+):
+    from core.inference import sd_cpp_engine
+
+    work = clean_env / (rs.MODEL_Q8 + ".partial")
+    outside = tmp_path / "outside" / rs.MODEL_Q8
+    outside.parent.mkdir()
+    outside.write_bytes(b"keep")
+    clean_env.mkdir()
+    stops = {
+        "full disk": OSError(28, "No space left on device"),
+        "cancel": sd_cpp_engine.SdCppCancelled("cancelled"),
+    }
+    stop = stops.get(ended)
+    if ended == "link":
+        work.symlink_to(outside.parent, target_is_directory = True)
+    elif stop is None:
+        work.mkdir()
+        if ended == "closed":
+            (work / rs.MODEL_Q8).write_bytes(b"half")
+
+    def convert(self, cmd, out, **kwargs):
+        nonlocal stop
+        Path(out).write_bytes(b"half" if stop else b"GGUF")
+        if stop:
+            stopped, stop = stop, None
+            raise stopped
+
+    monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: "/x/sd-cli")
+    monkeypatch.setattr(sd_cpp_engine.SdCppEngine, "_run", convert)
+    hub = _StoredHub(tmp_path, monkeypatch)
+    runner = _runner(
+        hub,
+        plan = lambda: rs.hardware_plan(platform = "linux", devices = [(0, "test", 32 * _GIB)]),
+    )
+    if stop:
+        phase = "cancelled" if ended == "cancel" else "error"
+        assert runner.start(background = False)["phase"] == phase
+        assert [p.name for p in clean_env.iterdir()] == [rs.FETCHED_NAME]
+        assert len(hub.payloads()) == 3
+    assert runner.start(background = False)["phase"] == "done"
+    assert not os.path.lexists(work) and (clean_env / rs.MODEL_Q8).read_bytes() == b"GGUF"
+    assert outside.read_bytes() == b"keep"
+    assert hub.payloads() == [] and not (clean_env / rs.FETCHED_NAME).exists()
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+@pytest.mark.parametrize("between", ["fetched again", "named", "elsewhere", "damaged", "foreign"])
+def test_a_repeated_setup_keeps_what_the_user_got_meanwhile(
+    tmp_path, clean_env, monkeypatch, links, between
+):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    cache, note = hub.cache, clean_env / rs.FETCHED_NAME
+    monkeypatch.setattr(
+        rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: cache / hub.repo_dir(repo).name
+    )
+    if between == "elsewhere":
+        hub.cache = tmp_path / "other"
+    fail = [True]
+
+    def quantize(src, out, cancel):
+        if fail:
+            raise rs.SetupError(fail.pop())
+        out.write_bytes(b"GGUF")
+
+    runner = _runner(
+        hub, plan = lambda: {"weights": "q8_0", "vram_gib": 39.4, "refusal": None}, quantize = quantize
+    )
+    assert runner.start(background = False)["phase"] == "error"
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"keep")
+    if between in ("fetched again", "elsewhere"):
+        hub.cache = cache
+        shutil.rmtree(cache, ignore_errors = True)
+        for name in [n for n in hub.paths if n != rs.TRANSFORMER_INDEX]:
+            vae = name == rs.VAE_FILE
+            repo, rev = (rs.VAE_REPO, "vae-rev") if vae else (rs.MODEL_ID, "rev")
+            hub.store(repo, rev, name, hub.paths[name].read_bytes())
+    elif between == "named":
+        # huggingface_hub notes a download by branch name here; the setup asks by commit.
+        for repo, rev in ((rs.MODEL_ID, "rev"), (rs.VAE_REPO, "vae-rev")):
+            ref = hub.repo_dir(repo) / "refs" / "main"
+            ref.parent.mkdir()
+            ref.write_text(rev)
+    elif between == "damaged":
+        note.write_text(note.read_text()[:-9])
+    else:
+        note.write_text(json.dumps([1, None, [str(tmp_path), "", outside.name, None]]))
+    assert runner.start(background = False)["phase"] == "done"
+    assert len(hub.payloads()) == 3 and outside.read_bytes() == b"keep"
+    assert not note.exists()
+
+
 def test_leftover_outputs_are_removed_before_the_disk_check(tmp_path, clean_env, monkeypatch):
-    """A failed run's outputs would sit beside their .partial replacements, so they are removed, not counted free."""
+    """A failed run's outputs are removed before the disk check, not counted as free."""
     clean_env.mkdir(parents = True)
     leftovers = [clean_env / rs.MODEL_BF16, clean_env / (rs.VAE_OUT + ".partial")]
     for path in leftovers:

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp prebuilt update routes: GET /api/llama/update-status, GET /api/llama/update-changelog,
-POST /api/llama/update; fail open; old top-level fields keep shape so older clients work; whisper
-and audio.cpp chain as phases."""
+"""llama.cpp update routes fail open; old top-level fields keep their shape."""
 
 from __future__ import annotations
 
@@ -12,11 +10,12 @@ import threading
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth import policy
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.llama_cpp_update import (
     get_backend_status,
     get_update_changelog,
@@ -68,6 +67,10 @@ class WhisperSubStatus(BaseModel):
             "(up_to_date | local_link | source_build | not_installed | ...)."
         ),
     )
+    withdrawn: bool = Field(
+        False,
+        description = "True when the installed release was taken back and latest_tag replaces it.",
+    )
 
 
 class AudioCppSubStatus(WhisperSubStatus):
@@ -92,6 +95,13 @@ class LlamaUpdateStatusResponse(BaseModel):
     update_component: Optional[Literal["llama", "whisper", "audio"]] = Field(
         None,
         description = "Component whose versions the combined update banner should display.",
+    )
+    withdrawn: bool = Field(
+        False,
+        description = (
+            "True when the installed llama.cpp release was taken back, so the update returns to "
+            "the older latest_tag."
+        ),
     )
     stale: bool = Field(
         False, description = "Update available AND install older than the staleness threshold."

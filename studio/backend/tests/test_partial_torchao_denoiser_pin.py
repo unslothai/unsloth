@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PC with 16 GB of RAM keeps the hosted int8 denoiser: host RAM has to pin only the blocks that stream every step,
-not the ones the card holds. Pricing the whole denoiser sent these PCs to the released bf16 shards (twice the download,
-twice the bytes per step)."""
+"""Host RAM need pin only the int8 denoiser blocks that stream every step."""
 
 import functools
 import inspect
@@ -31,8 +29,13 @@ QWEN = "Qwen/Qwen-Image-2.1-Turbo"
 
 
 @pytest.fixture
+def real_fast_pin():
+    return dm._fast_pin_supported
+
+
+@pytest.fixture
 def host(monkeypatch):
-    """A Linux PC with an NVIDIA card; ``available`` is its free RAM in MiB."""
+    """``available`` is free RAM in MiB."""
     state = {"available": 10_500, "total": RAM_16GB}
     for name in (
         "UNSLOTH_DIFFUSION_PARTIAL_DENOISER_PIN",
@@ -61,7 +64,7 @@ def _planned(
     card_mib,
     speed_mode = None,
 ):
-    """What Auto plans for ``repo`` on a ``card_mib`` card: the real planner, only the card and the Hub are faked."""
+    """The real planner runs; only the card and the Hub are faked."""
     fam = detect_family_for_pick(repo, None, None)
     backend = DiffusionBackend()
     target = DiffusionDeviceTarget(
@@ -121,6 +124,7 @@ def test_blocks_the_host_cannot_pin_still_decline(host, monkeypatch):
 
 def test_a_family_with_no_measured_peak_keeps_the_whole_pin_rule(host, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM", "0")
+    monkeypatch.delitem(dm._MEASURED_IMAGE_PEAK_MIB, "krea-2")
     assert _planned(monkeypatch, "krea/Krea-2-Turbo", 12_282) == PIPELINE_SEED_DECLINED
 
 
@@ -162,7 +166,7 @@ def test_only_the_streamed_int8_blocks_get_a_pinned_copy(host, monkeypatch):
     monkeypatch.setenv(dm.LATE_PARTIAL_PIN_ENV, "0")
     assert dm._mark_partial_denoiser_pins(types.SimpleNamespace(), [model], None) is False
     assert dm._mark_partial_denoiser_pins(pipe, [model], None) is True
-    # keeps the copy stream instead of the unstreamed fallback
+    # Keeps the copy stream, not the unstreamed fallback.
     kwargs = {"use_stream": True, "record_stream": True, "low_cpu_mem_usage": True}
     assert dm._torchao_group_offload_kwargs(model, kwargs, [0]) == kwargs
     assert dm._late_denoiser_pin_enabled(model, True)
@@ -200,7 +204,7 @@ class _NoMove(torch.nn.Linear):
 )
 @pytest.mark.parametrize("tier", ["group", "group, encoders on the card", "streaming"])
 def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier, why):
-    """The plan promised a whole pin, then the int8 weights built during the load took that RAM themselves."""
+    """The int8 weights built during the load can take the RAM a planned whole pin needs."""
     pytest.importorskip("diffusers")
     applied, deferred = [], []
     for name, value in {
@@ -243,7 +247,7 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
     kw = next(k for m, k in applied if m is dit)
     streams = why in ("planned", "less RAM than planned")
     if why != "planned" and tier == "group, encoders on the card":
-        # pinned whole: that replaces weights built in RAM one by one and takes no RAM beside them
+        # A whole pin replaces weights built in RAM one by one, taking no RAM beside them.
         assert kw["use_stream"] and not kw.get("low_cpu_mem_usage") and not deferred
         return
     assert kw["use_stream"] is streams
@@ -254,7 +258,6 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
 
 
 def test_the_reserve_holds_through_the_first_picture(host, monkeypatch):
-    """The first pictures took 2.2 GiB beside the loaded model: 3.15 GiB were left of the 4.7 GiB the pins keep free."""
     monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *_a: None)
     module, pipe = torch.nn.Linear(2, 2), types.SimpleNamespace()
     before = dm._late_image_encoder_pin_cap(pipe, module)()
@@ -304,7 +307,7 @@ def test_the_retry_after_an_oom_starts_without_the_mark(host, monkeypatch):
 def test_an_encoder_pinned_whole_leaves_the_first_picture_its_ram(
     host, monkeypatch, tier, available, whole
 ):
-    """9300 MiB free: 4500 to pin. Blocks (2000) and encoder (2400) fit, not the 2560 for the first picture."""
+    """4500 MiB to pin: blocks (2000) and encoder (2400) fit, but not with the first picture's 2560."""
     pytest.importorskip("diffusers")
     deferred = {}
     dit, te = _int8_blocks(), torch.nn.Sequential(_NoMove(4, 4))
@@ -346,3 +349,135 @@ def test_an_encoder_pinned_whole_leaves_the_first_picture_its_ram(
     assert dm._first_render_reserve_mib(pipe) == 2_560
     assert callable(deferred[id(dit)]["byte_cap"])
     assert (deferred[id(te)]["byte_cap"] is None) is whole
+
+
+def _pins(
+    monkeypatch,
+    host,
+    tier,
+    available,
+    dit_mib,
+    encoder_mib,
+    planned = True,
+    dit = None,
+    slabs = False,
+):
+    """MiB a 16 GB PC page-locks for the denoiser and for the encoder, and MiB set aside before the top-level weights."""
+    pytest.importorskip("diffusers")
+    order, caps, aside = [], {}, []
+    dit = _int8_blocks() if dit is None else dit
+    te = torch.nn.Sequential(_NoMove(4, 4))
+    te.to = lambda *_a, **_k: te
+    size = {id(dit): dit_mib, id(te): encoder_mib}
+
+    def defer(
+        pipe,
+        module,
+        *_a,
+        byte_cap = None,
+        **_k,
+    ):
+        order.append(module)
+        pinner = types.SimpleNamespace(
+            module = module,
+            byte_cap = byte_cap,
+            outstanding_bytes = lambda: size[id(module)] << 20 if module not in done else 0,
+        )
+        pipe.__dict__.setdefault(dm._PENDING_PINS_ATTR, []).append(pinner)
+        return True
+
+    done = []
+    for name, value in {
+        "_module_pin_mib": lambda m: size[id(m)],
+        "_module_weight_mib": lambda m: size[id(m)],
+        "_module_registered_mib": lambda m: size[id(m)],
+        "_encoder_background_pin_wanted": lambda *_a: True,
+        "_apply_group_offloading_packed": lambda *_a, **_k: None,
+        "_encoder_slab_pins": lambda: slabs,  # what Windows does in place of a prefix
+        "_pin_top_level_group": lambda _m, _log, mib, **_k: aside.append(mib[0]) or True,
+        "install_group_prefetch": lambda *_a, **_k: 0,
+        "install_group_pin_wait": lambda: True,
+        "_keep_groups_resident": lambda *_a, **_k: 0,
+        "_keep_token_table_on_host": lambda *_a, **_k: None,
+        "trim_host_heap_after_load": lambda *_a: None,
+        "_defer_pinning": defer,
+    }.items():
+        monkeypatch.setattr(dm, name, value)
+    import diffusers.hooks
+
+    from core.inference import diffusion_offload_prefetch as prefetch
+
+    real = diffusers.hooks.apply_group_offloading
+    monkeypatch.setattr(prefetch, "install_group_prefetch", lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        diffusers.hooks, "apply_group_offloading", functools.wraps(real)(lambda *_a, **_k: None)
+    )
+    host.update(available = available, total = RAM_16GB)
+    pipe = types.SimpleNamespace(transformer = dit, text_encoder = te, vae = _NoMove(4, 4))
+    pipe.components = {"transformer": dit, "text_encoder": te, "vae": pipe.vae}
+    setattr(pipe, dm._PARTIAL_PIN_ATTR, planned)
+    if tier == "group":
+        assert dm._apply_group_offload(pipe, "cuda", None, stream_text_encoders = True)
+    else:
+        dm._apply_streaming_offload(pipe, "cuda", None)
+    # each pin starts when the ones before it are done and takes what its cap leaves it
+    for pinner in list(pipe.__dict__.get(dm._PENDING_PINS_ATTR, ())):
+        if pinner.byte_cap is None:  # locked whole, whoever comes first
+            caps[id(pinner.module)] = size[id(pinner.module)]
+            host["available"] -= caps[id(pinner.module)]
+            done.append(pinner.module)
+    for pinner in list(pipe.__dict__.get(dm._PENDING_PINS_ATTR, ())):
+        if pinner.byte_cap is not None:
+            take = min(size[id(pinner.module)], pinner.byte_cap() >> 20)
+            caps[id(pinner.module)] = take
+            host["available"] -= take
+            done.append(pinner.module)
+    return caps.get(id(dit), 0), caps.get(id(te), 0), aside[0]
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_the_denoiser_every_step_reads_is_locked_before_the_encoder(host, monkeypatch, tier):
+    """RTX 3060 PC with 13.5 GB: 1.6 of 12.4 GiB were locked, 3.3 GiB went to the encoder a prompt reads once."""
+    budget = 10_633 - 4_096
+    assert _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116) == (budget, 0, 0)
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_the_switch_locks_the_encoder_whole_as_before(host, monkeypatch, tier):
+    monkeypatch.setenv(dm.DENOISER_PINS_FIRST_ENV, "0")
+    dit, encoder, _aside = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116)
+    assert encoder == 4_116 and dit == 10_633 - 4_096 - 4_116
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_ram_for_both_locks_both_whole(host, monkeypatch, tier):
+    _dit, encoder, _aside = _pins(monkeypatch, host, tier, 24_000, 12_672, 4_116, planned = False)
+    assert encoder == 4_116
+
+
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_a_16_bit_denoiser_first_still_locks_its_top_level_weights(host, monkeypatch, tier):
+    """The encoder is promised nothing, so nothing is set aside for it."""
+    dit = torch.nn.Module()
+    dit.transformer_blocks = torch.nn.ModuleList(_NoMove(4, 4) for _ in range(2))
+    pins = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116, planned = False, dit = dit)
+    assert pins == (10_633 - 4_096, 0, 0)
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+@pytest.mark.parametrize("system", ["Windows", "WSL2"])
+def test_windows_locks_not_one_mib_more_than_before(real_fast_pin, host, monkeypatch, tier, system):
+    """Page-locked RAM counts against the Windows commit limit, so no share of the denoiser is added there."""
+    with monkeypatch.context() as m:
+        m.setattr(dm.sys, "platform", "win32")
+        assert not real_fast_pin("cuda")
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: False)
+    sizes = (host, tier, 10_633, 12_672, 4_116)
+    now = _pins(monkeypatch, *sizes, slabs = system == "Windows")
+    monkeypatch.setenv(dm.DENOISER_PINS_FIRST_ENV, "0")
+    assert now == _pins(monkeypatch, *sizes, slabs = system == "Windows")
+    assert now[:2] == (0, 4_116)

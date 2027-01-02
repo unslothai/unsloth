@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Training-only: BERT/RoBERTa encoder runs on valid tokens, output re-padded before mean pooling;
-embeddings and pooling stay stock; checkpoints unchanged."""
-
 import os
 from types import MethodType
 
@@ -184,9 +181,7 @@ def disable_sentence_transformer_unpadding(model):
 
 
 def enable_sentence_transformer_unpadding(model, auto = False):
-    """Packs valid tokens for FlashAttention varlen or xFormers in training; returns False (model
-    untouched) unless transformers 5, stock Bert or Roberta with absolute positions and SDPA,
-    mean-only pooling, bidirectional varlen backend"""
+    """Returns False with the model untouched when the model or backend is unsupported."""
     import transformers
 
     if getattr(model, "_unsloth_unpadding_installed", False):
@@ -208,11 +203,13 @@ def enable_sentence_transformer_unpadding(model, auto = False):
         return False
     config = base.config
     head_dim = config.hidden_size // config.num_attention_heads
+    # xformers' attention dropout is wrong in the backward pass (attention_dispatch), so the model stays padded.
+    dropout = getattr(config, "attention_probs_dropout_prob", 0)
     if (
         config.is_decoder
         or config.add_cross_attention
         or head_dim > 256
-        or (backend == "xformers" and head_dim % 8 != 0)
+        or (backend == "xformers" and (head_dim % 8 != 0 or dropout))
         or getattr(config, "position_embedding_type", "absolute") != "absolute"
         or getattr(config, "chunk_size_feed_forward", 0)
         or config._attn_implementation != "sdpa"
@@ -231,7 +228,6 @@ def enable_sentence_transformer_unpadding(model, auto = False):
 
     AttentionInterface.register(_ATTENTION, _sentence_attention)
     # Without a registered mask builder the padded fallback would silently lose its padding mask.
-    # The registry entry, which carries the fully masked row fix (import_fixes).
     AttentionMaskInterface.register(_ATTENTION, ALL_MASK_ATTENTION_FUNCTIONS["sdpa"])
     config._attn_implementation = _ATTENTION
     # None means ST forwards every feature key unfiltered.

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux Ryzen AI PCs: the GPU may use half of the RAM. An image model too large for that half keeps its weights in
-the other half instead of being refused."""
+"""APU pool: oversized models stay in host RAM."""
 
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ import pytest
 import core.inference.diffusion_memory as dm
 from core.inference import diffusion as D
 from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401 - fixture
     _fake_hf_api,
     _FakeSibling,
@@ -64,7 +64,7 @@ def _pc(
 
 def _backend(monkeypatch, tmp_path, *, denoiser_gib, encoder_gib):
     """A real ``load_pipeline`` of a stub checkpoint, priced at the given sizes."""
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = D.DiffusionBackend()
     import torch
 
@@ -106,7 +106,7 @@ def test_a_model_that_fits_the_gpu_half_is_planned_once_and_stays_there(
 REFUSED = {
     "too little RAM for all of it": dict(ram_free_gib = 18),
     "the whole RAM is the GPU's": dict(ram_gib = 16, pool_gib = 15.5),
-    "Windows": dict(platform = "win32"),
+    "Windows, its limit not readable": dict(platform = "win32"),
     "an NVIDIA chip that shares its memory": dict(rocm = False),
 }
 
@@ -279,6 +279,34 @@ def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, gguf_gb, pc, re
     assert (plan["incompatible_code"] == dm.UNIFIED_OVERSIZE_REFUSAL_CODE) is refused
 
 
+def _busy_gpu(monkeypatch, free_gib, pool_gib):
+    import utils.hardware as hardware
+    memory = (int(free_gib * GIB) << 20, int(pool_gib * GIB) << 20)
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: memory)
+
+
+@pytest.mark.parametrize("ram_free_gib, refused", [(34, False), (30, True)])
+def test_a_container_with_a_busy_gpu_is_asked_what_the_load_asks(
+    monkeypatch, ram_free_gib, refused
+):
+    _pc(monkeypatch, ram_gib = 36, pool_gib = 31, ram_free_gib = ram_free_gib)
+    _busy_gpu(monkeypatch, 20, 31)
+    klein = types.SimpleNamespace(headroom = lambda _tiled: 2947)
+    monkeypatch.setattr(dm, "calibrated_image_activation", lambda *_a, **_k: klein)
+    assert (_gguf_plan(monkeypatch, 9)["incompatible_reason"] is not None) is refused
+
+
+def test_room_the_outgoing_model_leaves_on_the_gpu_is_not_room_beside_it(monkeypatch):
+    from core.inference import gpu_residency
+
+    _pc(monkeypatch, ram_gib = 36, pool_gib = 31, ram_free_gib = 34)
+    _busy_gpu(monkeypatch, 20, 31)
+    monkeypatch.setattr(gpu_residency, "media_load_frees_vram_mib", lambda: {0: 11 * GIB})
+    klein = types.SimpleNamespace(headroom = lambda _tiled: 2947)
+    monkeypatch.setattr(dm, "calibrated_image_activation", lambda *_a, **_k: klein)
+    assert _gguf_plan(monkeypatch, 9)["incompatible_reason"] is not None
+
+
 @pytest.mark.parametrize("dtype, refused", [("bfloat16", False), ("float32", True)])
 def test_a_gguf_is_priced_at_the_dtype_its_encoders_load_in(monkeypatch, dtype, refused):
     _pc(monkeypatch, ram_gib = 64, platform = "win32")
@@ -307,6 +335,7 @@ def test_a_request_is_checked_against_the_pool_of_an_offloaded_model():
     [
         ("group", True, 14, False, [0.75, 1.0]),  # 2 held + 14 free - 4 for the system, of 16 GB
         ("group", True, 40, False, [1.0, 1.0]),
+        ("group", True, 3, False, [1 / 16, 1.0]),  # 1 short of the 4: out of what PyTorch holds
         ("none", True, 14, False, []),
         ("group", False, 14, False, []),
         ("group", True, 14, True, []),
@@ -325,7 +354,8 @@ def test_a_picture_leaves_ram_to_the_system(
     monkeypatch.setattr(
         torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
     )
-    seen = []
+    seen, given_back = [], []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: given_back.append(1))
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: seen.append(f))
     if off:
         monkeypatch.setenv(rocm_card_room.ROOM_ENV, "0")
@@ -333,6 +363,7 @@ def test_a_picture_leaves_ram_to_the_system(
     with rocm_card_room.render_room(state):
         assert rocm_card_room.ram_is_limited() is bool(limits)
     assert seen == limits and not rocm_card_room.ram_is_limited()
+    assert bool(given_back) is (ram_free_gib == 3)
 
 
 def test_the_limit_is_set_on_the_models_own_gpu(monkeypatch):

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/utils/padding_choice.py: the padded vs padding-free rule, on CPU.
-
-The measured table is real data (Colab A100 / L4, Kaggle T4, Qwen3 0.6B / 4B LoRA r16 16 bit, 3 reps,
-torch 2.14.1; 4 bit agreed within the A/A band): padded + block compile throughput relative to padding-free. The rule must
-never pick padded where padded lost.
-"""
+"""The rule must never pick padded where padded measured slower than padding-free."""
 
 import importlib.util
 import pathlib
@@ -30,11 +25,11 @@ def _load():
 
 pc = _load()
 
-# Qwen3 LoRA linear FLOPs per token (gradient checkpointing) and attention FLOPs per pair, from mfu.py.
+# Qwen3 LoRA (linear FLOPs per token, attention FLOPs per pair), from mfu.py.
 Q06 = (3.26e9, 9.18e5)
 Q4 = (2.34e10, 2.36e6)
 PEAK = {"A100": 312.0, "L4": 121.0, "T4": 65.0}
-# Rows: gpu, model, padded tokens and pairs, measured gain %; Alpaca and 1-4k token docs.
+# Rows: gpu, model, (padded tokens, pairs), measured gain %.
 ALP2, ALP8, ALP16 = (472, 6.4e4), (2883, 6.6e5), (6665, 1.6e6)
 LONG2, LONG8 = (6176, 9.9e6), (30299, 5.8e7)
 MEASURED = [
@@ -74,8 +69,7 @@ def test_rule_picks_padded_in_clear_host_bound_cells():
         assert not use_pf, (gpu, t, reason)
 
 
-# Colab G4 = RTX PRO 6000 Blackwell Server Edition (sm120, 500 dense TFLOPs), 16 bit, 3 reps; 4 bit
-# agreed within the A/A band. (model, padded tokens / pairs, gain torch 2.14.1 %, gain torch 2.10.0 %)
+# sm120 rows: model, (padded tokens, pairs), gain % on torch 2.14.1, gain % on torch 2.10.0.
 SM120 = (12, 0)
 MEASURED_SM120 = [
     (Q06, ALP2, +5.4, +23.6), (Q06, ALP8, +5.4, +64.5), (Q06, ALP16, -29.2, +59.6),
@@ -93,12 +87,11 @@ def test_sm120_never_picks_padded_where_it_lost(flops, tokens, gain_214, gain_21
     )
     if min(gain_214, gain_210) < 0:
         assert use_pf, (tokens, gain_214, gain_210, reason)
-    if tokens is ALP2:  # the measured wins on both torch versions
+    if tokens is ALP2:
         assert not use_pf, (tokens, reason)
 
 
 def test_sm120_with_the_old_threshold_would_pick_a_losing_cell():
-    # At 0.10 s the old threshold picks the 0.6B Alpaca batch 16 cell (-29% on torch 2.14.1).
     assert pc.choose_padding(*Q06, *ALP16, 500.0, 10**9)[0] is False
     assert pc.choose_padding(*Q06, *ALP16, 500.0, 10**9, capability = SM120)[0] is True
 
@@ -112,13 +105,12 @@ def test_measured_capabilities_keep_their_decisions(gpu, cap):
 
 @pytest.mark.parametrize("cap", [(9, 0), (10, 0), (10, 3), (8, 6), (12, 1)])
 def test_unmeasured_capability_keeps_padding_free(cap):
-    # H100 / B200 / B300 / consumer Ampere: the datasheet peak alone would pick padded here.
+    # The datasheet peak alone would pick padded here.
     use_pf, reason, _ = pc.choose_padding(*Q06, *ALP2, 989.0, 10**9, capability = cap)
     assert use_pf and "not measured" in reason
 
 
 def test_short_runs_keep_padding_free():
-    # 60 steps x grad accum 4 cannot repay the extra block compile.
     use_pf, reason, _ = pc.choose_padding(*Q06, *ALP2, PEAK["A100"], total_microbatches = 240)
     assert use_pf and "too short" in reason
     use_pf, _, _ = pc.choose_padding(*Q06, *ALP2, PEAK["A100"], total_microbatches = 2000)
@@ -158,7 +150,6 @@ def test_effective_max_length_follows_trainer_precedence():
 
 
 def test_default_max_length_does_not_clip_long_rows():
-    # Codex P2 case: default max_length 1024, model loaded at 4096, rows of 2000 / 4000 tokens on A100.
     import dataclasses
 
     @dataclasses.dataclass
@@ -169,9 +160,7 @@ def test_default_max_length_does_not_clip_long_rows():
     _, padded, pairs = pc.estimate_microbatch_tokens([2000, 4000] * 50, 2, cap)
     assert pc.choose_padding(*Q06, padded, pairs, PEAK["A100"], 10**9)[0] is True
     _, padded, pairs = pc.estimate_microbatch_tokens([2000, 4000] * 50, 2, 1024)
-    assert (
-        pc.choose_padding(*Q06, padded, pairs, PEAK["A100"], 10**9)[0] is False
-    )  # the old clipped estimate
+    assert pc.choose_padding(*Q06, padded, pairs, PEAK["A100"], 10**9)[0] is False
 
 
 def test_estimate_microbatch_tokens():
@@ -310,7 +299,7 @@ def test_trainer_wires_the_choice():
 
 @pytest.mark.parametrize("platform, hip, cuda, available, reason", [
     ("linux", "6.2.41133", None, True, "ROCm"),
-    ("win32", None, "13.0", True, "Windows"),
+    ("win32", None, "13.0", True, "Windows (not measured)"),
     ("win32", "6.2", None, True, "ROCm"),
     ("linux", None, None, False, "not an NVIDIA CUDA device"),
     ("darwin", None, None, False, "not an NVIDIA CUDA device"),
@@ -322,5 +311,148 @@ def test_non_cuda_linux_keeps_padding_free(monkeypatch, platform, hip, cuda, ava
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
     monkeypatch.setattr(torch.version, "cuda", cuda, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)
     use_pf, why = pc.decide_auto_padding_free(torch.nn.Linear(2, 2), SimpleNamespace(), None, None)
     assert use_pf is True and reason in why, why
+
+
+# Alpaca rows, 4-bit LoRA, no flash attention: capability, batch, (real, padded) tokens, ms saved per micro batch by
+# padding, seconds saved over 240 cold micro batches. (12, 0): RTX 5090 on Windows; the others on Linux, flash off.
+B1, B2, B4, B8 = (180, 181), (369, 507), (750, 1316), (1544, 3252)
+WITHOUT_FLASH = [
+    ((12, 0), 1, B1, 20.6, -1.7), ((12, 0), 2, B2, 18.1, -0.2), ((12, 0), 2, B2, 36.0, 4.4),
+    ((12, 0), 2, B2, 45.9, 5.3), ((12, 0), 2, B2, 57.3, 6.9),
+    ((8, 6), 1, B1, 63.3, 5.6), ((8, 6), 2, B2, 80.9, 11.7), ((8, 6), 2, B2, 97.2, 18.5),
+    ((8, 6), 2, B2, 65.4, 3.3), ((8, 6), 4, B4, 37.1, -2.3), ((8, 6), 8, B8, -132.8, -59.2),
+    ((8, 9), 1, B1, 32.4, -1.6), ((8, 9), 2, B2, 60.0, 9.1), ((8, 9), 2, B2, 46.6, 6.0),
+    ((8, 9), 2, B2, 47.7, 1.7), ((8, 9), 4, B4, 37.5, 0.7), ((8, 9), 8, B8, -82.6, -35.0),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("cap, batch, tokens, ms, saved", WITHOUT_FLASH)
+@pytest.mark.parametrize("micro", [60, 240, 500, 10_000])
+def test_without_flash_padded_rows_only_where_the_run_ends_sooner(
+    cap, batch, tokens, ms, saved, micro
+):
+    use_pf, why = pc.choose_padding_without_flash(batch, *tokens, micro, cap)
+    gain = saved + (micro - 240) * ms / 1000
+    assert use_pf or gain > 0.01 * micro * ms / 1000, (why, gain)
+    if batch <= 2 and micro == 10_000:
+        assert not use_pf, why
+
+
+@pytest.mark.parametrize("batch, tokens, micro, cap, reason", [
+    (1, B1, None, (12, 0), "too short"),
+    (1, B1, 10_000, (10, 0), "not measured"),
+    (1, B1, 10_000, None, "not measured"),
+    (1, (3000, 3000), 10_000, (12, 0), "padding costs"),
+    (2, (200, 320), 10_000, (12, 0), "padding costs"),
+])  # fmt: skip
+def test_without_flash_everything_else_keeps_padding_free(batch, tokens, micro, cap, reason):
+    use_pf, why = pc.choose_padding_without_flash(batch, *tokens, micro, cap)
+    assert use_pf and reason in why
+
+
+GB = 2**30
+
+
+def _card(
+    monkeypatch,
+    free,
+    total = 32,
+    allocated = 1,
+):
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free * GB, total * GB))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: allocated * GB)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: allocated * GB)
+    monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda device = None: 1.0)
+
+
+@pytest.fixture
+def windows_choice(monkeypatch):
+    """The choice for 8 rows of 200 tokens in batches of 2, on native Windows with an RTX 5090."""
+    torch = pytest.importorskip("torch")
+    datasets = pytest.importorskip("datasets")
+    pc = pytest.importorskip(
+        "unsloth.utils.padding_choice"
+    )  # in its package, for the memory helpers
+    monkeypatch.setenv("UNSLOTH_PADDING_CHOICE", "auto")
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    monkeypatch.setattr(pc.sys, "platform", "win32")
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (12, 0))
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)
+    monkeypatch.setattr(pc, "_block_compile_installed", lambda model: True)
+    _card(monkeypatch, free = 30)
+    rows = datasets.Dataset.from_list([{"input_ids": [1] * 200}] * 8)
+
+    def padded(steps = 200, trained = 0):
+        model = torch.nn.Linear(2, 2).requires_grad_(False)
+        if trained:
+            model.adapter = torch.nn.Parameter(torch.empty(int(trained * GB) // 4, device = "meta"))
+        model.config = SimpleNamespace(hidden_size = 8)
+        args = SimpleNamespace(
+            per_device_train_batch_size = 2,
+            gradient_accumulation_steps = 4,
+            max_steps = steps,
+            max_length = 1024,
+        )
+        return not pc.decide_auto_padding_free(model, args, rows, None)[0]
+
+    return padded
+
+
+@pytest.mark.parametrize(
+    "flash, steps, padded", [(False, 200, True), (False, 20, False), (True, 200, False)]
+)
+def test_windows_asks_for_flash_attention_and_the_length_of_the_run(
+    monkeypatch, windows_choice, flash, steps, padded
+):
+    import torch
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: flash)
+    assert windows_choice(steps) is padded
+
+
+def test_windows_keeps_a_model_split_over_gpus_padding_free(monkeypatch, windows_choice):
+    monkeypatch.setattr("unsloth.utils.padding_choice._on_several_cards", lambda model: True)
+    assert not windows_choice()
+
+
+@pytest.mark.parametrize(
+    "card, trained, padded",
+    [
+        # Measured on 32 GB; the peak of the whole run stands in for the loaded model.
+        (dict(free = 29.4, allocated = 2.4), 0, True),  # Qwen3 0.6B
+        (dict(free = 27.9, allocated = 3.9), 0, True),  # Qwen3 1.7B
+        (dict(free = 4, allocated = 1), 0, False),
+        (dict(free = 12, allocated = 19), 0, False),
+        (dict(free = 5.1, total = 8, allocated = 3), 0, True),
+        (dict(free = 4.9, total = 8, allocated = 3), 0, False),
+        (dict(free = 23, allocated = 8), 0.1, True),
+        (
+            dict(free = 23, allocated = 8),
+            8,
+            False,
+        ),  # full finetuning: gradients and optimizer come later
+    ],
+)
+def test_windows_pads_only_with_room_on_the_card(
+    monkeypatch, windows_choice, card, trained, padded
+):
+    _card(monkeypatch, **card)
+    assert windows_choice(trained = trained) is padded
+
+
+def test_windows_stays_padding_free_when_free_memory_is_unknown(monkeypatch, windows_choice):
+    import torch
+
+    def unreadable(device = None):
+        raise RuntimeError("simulated")
+
+    assert windows_choice()
+    monkeypatch.setattr(torch.cuda, "mem_get_info", unreadable)
+    assert not windows_choice()

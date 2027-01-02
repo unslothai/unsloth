@@ -20,11 +20,11 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal, Optional
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.inference.tools import (
@@ -36,7 +36,9 @@ from core.inference.tools import (
 )
 from core.inference.web_access_policy import normalize_domain
 from loggers import get_logger
+from utils import browser_blocklists
 from utils.account_context import current_account
+from utils.lazy_model import BaseModel
 from routes.browser_cookies import (
     clear_cookies,
     cookie_header,
@@ -44,6 +46,7 @@ from routes.browser_cookies import (
     site_cookie_state,
     store_cookies,
 )
+from routes.browser_blocking import BROWSER_BLOCKED_ELEMENTS_JS, BROWSER_BLOCKING_JS
 from routes.browser_network import BROWSER_NETWORK_JS
 
 # same embedders as the canvas shell.
@@ -81,8 +84,7 @@ _FETCH_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browser-
 _DISCONNECT_POLL_S = 0.25
 # Pages' requests to their own sites (/request); a pool of their own, so a busy page can't hold up page loads.
 _REQUEST_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browser-request")
-# Queued plus running; held until the worker ends, which a disconnect does not cut short, so a page
-# that aborts and resends can't pile request bodies up behind a stalled site.
+# Slots are held until the worker ends, even after a disconnect, bounding queued bodies.
 _PAGE_REQUEST_SLOTS = threading.BoundedSemaphore(64)
 # The same bound for page loads: each queued fetch keeps its request (up to a 1 MB body).
 _FETCH_SLOTS = threading.BoundedSemaphore(64)
@@ -104,8 +106,7 @@ _REQUEST_BODY_HEADERS = frozenset(
 _CORS_SAFELISTED_RESPONSE_HEADERS = frozenset(
     "cache-control content-language content-length content-type expires last-modified pragma".split()
 )
-# Unreadable by any page (Set-Cookie) or about the hop, not the response. Content-Length and
-# Content-Encoding stay: browsers show them with a decoded body too.
+# Content-Length and Content-Encoding stay: browsers show them with a decoded body too.
 _HIDDEN_RESPONSE_HEADERS = frozenset(
     "set-cookie set-cookie2 connection keep-alive proxy-connection te trailer transfer-encoding upgrade".split()
 )
@@ -179,8 +180,7 @@ _MAX_MODULE_BYTES = 2 * 1024 * 1024
 _MODULE_TIMEOUT_S = 8
 # Separate from _FETCH_POOL, whose workers wait on these.
 _MODULE_POOL = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "browser-module")
-# (url, integrity, credentials) -> (expiry, code or None); kept only while the response says fresh, failures never.
-# Keyed on the user agent too: a site may serve each browser its own build.
+# Keyed by user agent too; cached only while fresh, failures never.
 _MODULE_CACHE: "OrderedDict[tuple[str, str, bool, str], tuple[float, Optional[str]]]" = (
     OrderedDict()
 )
@@ -190,8 +190,7 @@ _MODULE_CACHE_ENTRIES = 128
 _MODULE_CACHE_CHARS = 16 * 1024 * 1024
 _module_cache_chars = 0
 
-# https only: http could hit local services (WebKit lacks local network protection).
-# The sandbox (no allow-same-origin) isolates pages.
+# https only: http could reach local services. The sandbox (no allow-same-origin) isolates pages.
 _FRAME_CSP = (
     "default-src https: data: blob:; "
     "script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; "
@@ -416,9 +415,7 @@ _PAGE_STORAGE_JS = r"""
         } catch {}
 """
 
-# Page shell: injects <base> and a script turning navigations into panel messages. The page is a
-# srcdoc child; the shell then sets frame-src 'none' on itself so the child can't be navigated
-# (it keeps its own policy copy, so embeds still load), independent of the embedder's policy.
+# Page is a srcdoc child; the shell then sets frame-src 'none' so it can't be navigated.
 _FRAME_HTML = r"""<!doctype html>
 <html>
   <head>
@@ -430,7 +427,8 @@ _FRAME_HTML = r"""<!doctype html>
   </head>
   <body>
     <script>
-      const boot = (cfg) => {
+      /* BROWSER_BLOCKING_JS */
+      const boot = (cfg, blocking) => {
         const inputChannel = new MessageChannel();
         const edited = inputChannel.port1.postMessage.bind(inputChannel.port1);
         parent.postMessage({ source: "unsloth-browser-input" }, "*", [inputChannel.port2]);
@@ -454,6 +452,8 @@ _FRAME_HTML = r"""<!doctype html>
         };
         // URLs built from location point at this shell; map them to the page's site.
         const toPage = (url) => {
+          // vue-router joins location.protocol, "//" and location.host, which gives "about:///path" here.
+          if (cfg.url && /^about:\/\/\//.test(url.href)) return new URL(new URL(pageUrl).origin + url.href.slice(8)).href;
           if (!cfg.url || url.origin !== shellOrigin) return url.href;
           return new URL(url.pathname + url.search + url.hash, pageUrl).href;
         };
@@ -553,6 +553,7 @@ _FRAME_HTML = r"""<!doctype html>
         for (const type of ["fullscreenerror", "webkitfullscreenerror"]) {
           document.addEventListener(type, () => { if (!document.fullscreenEnabled) tellRefused(); }, true);
         }
+        /* BROWSER_BLOCKED_ELEMENTS_JS */
         /* BROWSER_NETWORK_JS */
         const shellPathname = location.pathname;
         // Throttle to 200 ms: some sites replaceState per scroll.
@@ -620,7 +621,7 @@ _FRAME_HTML = r"""<!doctype html>
             let next = raw !== null ? resolve(raw) : null;
             // A router that builds its URL from location.pathname gets "srcdoc": put the page's path back.
             // Next.js cuts location.href past "about://" and gets "cdoc", which its state keeps for Back.
-            const fromShell = raw !== null && (/^(?:about:)?srcdoc(?=[?#]|$)/.exec(raw) || /^\/?cdoc(?=[?#]|$)/.exec(raw));
+            const fromShell = raw !== null && (/^(?:about:(?:\/\/)?)?srcdoc(?=[?#]|$)/.exec(raw) || /^\/?cdoc(?=[?#]|$)/.exec(raw));
             if (fromShell && cfg.url) {
               const page = new URL(pageUrl);
               const path = page.pathname + raw.slice(fromShell[0].length);
@@ -1190,14 +1191,15 @@ _FRAME_HTML = r"""<!doctype html>
         }
         // Only the parent may drive the shell, once.
         if (!data || data.type !== "unsloth:browser-html" || typeof data.html !== "string") return;
-        const cfg = { url: data.url || null, ownBase: data.ownBase === true, anyOrigin: data.anyOrigin === true, siteCookies: data.siteCookies === true, cookieWrites: 0, refresh: data.refresh || null, zoom: Number(data.zoom) || 1, muted: data.muted === true, storage: data.storage || null, scroll: data.scroll || null };
+        const cfg = { url: data.url || null, ownBase: data.ownBase === true, anyOrigin: data.anyOrigin === true, siteCookies: data.siteCookies === true, cookieWrites: 0, refresh: data.refresh || null, zoom: Number(data.zoom) || 1, muted: data.muted === true, storage: data.storage || null, scroll: data.scroll || null, block: data.block || null };
         const base = data.base ? `<base href="${escapeAttr(data.base)}">` : "";
-        const script = `<script>(${boot.toString()})(${JSON.stringify(cfg).replace(/</g, "\\u003c")});<\/script>`;
+        const script = `<script>{ const cfg = ${JSON.stringify(cfg).replace(/</g, "\\u003c")}; (${boot.toString()})(cfg, (${blocker.toString()})(cfg)); }<\/script>`;
         page = document.createElement("iframe");
         page.setAttribute("sandbox", "allow-scripts allow-forms");
         page.setAttribute("allow", "clipboard-write");
         page.setAttribute("allowfullscreen", "");
-        page.srcdoc = inject(data.html, base + script);
+        const blocking = blocker(cfg);
+        page.srcdoc = inject(blocking ? blocking.clean(data.html) : data.html, base + script);
         document.body.appendChild(page);
         // A script navigation the page's hooks missed (no Navigation API) hits the lock below; the
         // report only names the origin, so the panel can say what happened but not follow it.
@@ -1223,12 +1225,13 @@ _FRAME_HTML = r"""<!doctype html>
   </body>
 </html>"""
 
+_FRAME_HTML = _FRAME_HTML.replace("/* BROWSER_BLOCKING_JS */", BROWSER_BLOCKING_JS.strip(), 1)
+_FRAME_HTML = _FRAME_HTML.replace(
+    "/* BROWSER_BLOCKED_ELEMENTS_JS */", BROWSER_BLOCKED_ELEMENTS_JS.strip(), 1
+)
 _FRAME_HTML = _FRAME_HTML.replace("/* BROWSER_NETWORK_JS */", BROWSER_NETWORK_JS.strip(), 1)
 _FRAME_HTML = _FRAME_HTML.replace("/* PAGE_STORAGE_JS */", _PAGE_STORAGE_JS.strip(), 1)
 
-# Annotate, the body of a function of `post` that the page shell's `install` runs on the panel's
-# request: while it is on, pointer input is the panel's, and the page only reports the block under
-# the pointer, what a click or drag marks, and where the marks sit as it scrolls.
 _ANNOTATE_JS = r"""
           // Clicks mark these whole; anything else marks the nearest element that holds text itself.
           const BLOCK = "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, img, picture, video, svg, button, label, a[href], input, textarea, select";
@@ -1771,6 +1774,8 @@ class BrowserFetchRequest(BaseModel):
     initiator: Optional[str] = Field(default = None, max_length = 8192)
     # "omit" for a page's subresources (favicons): no cookies sent or kept.
     credentials: Literal["include", "omit"] = "include"
+    block_ads: bool = False
+    block_harmful: bool = False
 
 
 _BOMS = (
@@ -1839,8 +1844,6 @@ def _join(base: str, href: str) -> Optional[str]:
 
 
 def _live_tags(page: str) -> Callable[["re.Match[str]"], bool]:
-    """Whether a tag match is markup the parser acts on, not text inside a comment, script,
-    textarea, noscript or template (``_inert_spans``), where a browser leaves it inert."""
     spans: list[tuple[int, int]] = []
     starts: list[int] = []
     scanned = False
@@ -1859,8 +1862,7 @@ def _live_tags(page: str) -> Callable[["re.Match[str]"], bool]:
 
 
 def _prepare_page(page: str, url: str) -> tuple[str, Optional[str], Optional[dict]]:
-    """Return ``(page, base_url, refresh)`` with <base>, CSP and refresh meta tags removed; ``base_url``
-    is None when the page declares no base."""
+    """base_url is None when the page declares no base."""
     base_url = None
     live = _live_tags(page)
     for match in _BASE_TAG_RE.finditer(page):
@@ -1900,8 +1902,7 @@ def _prepare_page(page: str, url: str) -> tuple[str, Optional[str], Optional[dic
     return _BASE_OR_META_TAG_RE.sub(strip, page), base_url, refresh
 
 
-# unsloth.ai's Cloudflare skips its bot challenge for requests carrying this. Only its own hosts get
-# it: the challenge can't be solved from the proxied frame, and other sites have no use for it.
+# Send only to unsloth.ai hosts, whose Cloudflare skips the bot challenge for it.
 _STUDIO_HEADERS = {"X-Unsloth-Studio": "1"}
 
 
@@ -1974,6 +1975,7 @@ def _fetch_module(
     deadline: float,
     cancel_event: Optional[threading.Event],
     user_agent: str = _DEFAULT_BROWSER_UA,
+    refuses: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
     """A self-contained module's code, safe to inline; None to leave its tag alone."""
     key = (url, integrity, credentials, user_agent)
@@ -1991,6 +1993,7 @@ def _fetch_module(
             meta_out = meta,
             cancel_event = cancel_event,
             host_headers = _studio_headers,
+            on_redirect = lambda to, *_: "Blocked" if refuses and refuses(to) else None,
             proxy_hostname = True,
         )
     except Exception as exc:
@@ -2021,8 +2024,7 @@ def _fetch_module(
 
 
 def _comment_end(page: str, start: int) -> int:
-    """End of the comment whose text starts at ``start`` (after "<!--"), or -1 if unclosed. The
-    tokenizer also ends one at "<!-->", "<!--->" and "--!>" (WHATWG HTML 13.2.5.43-52)."""
+    """End of the comment whose text is at start, or -1; "<!-->", "<!--->", "--!>" end it too (WHATWG 13.2.5.43-52)."""
     if page.startswith(">", start):
         return start + 1
     if page.startswith("->", start):
@@ -2038,8 +2040,7 @@ def _comment_end(page: str, start: int) -> int:
 
 
 def _inert_spans(page: str, tags: bool = True) -> list[tuple[int, int]]:
-    """Spans of ``page`` that are text, not markup, in order, read front to back as the parser does.
-    ``tags``: count every tag's own span too (its attributes are text, not markup)."""
+    """Spans that are text, not markup; tags=True adds each tag's own span, since attributes are text."""
     spans: list[tuple[int, int]] = []
     at = 0
     while match := _INERT_START_RE.search(page, at):
@@ -2067,8 +2068,6 @@ def _inert_spans(page: str, tags: bool = True) -> list[tuple[int, int]]:
 
 
 def _template_close(page: str, start: int) -> "Optional[re.Match[str]]":
-    """The ``</template`` closing the template whose content starts at ``start``, or None. A
-    ``<template>`` written inside a comment or a script string is text, not a nested template."""
     depth = 1
     at = start
     while match := _TEMPLATE_SCAN_RE.search(page, at):
@@ -2120,6 +2119,7 @@ def _inline_module_scripts(
     base_url: str,
     cancel_event: Optional[threading.Event] = None,
     user_agent: str = _DEFAULT_BROWSER_UA,
+    refuses: Optional[Callable[[str], bool]] = None,
 ) -> str:
     """Inline the page's self-contained module scripts, which the sandbox can't load itself."""
     tags: list[tuple[re.Match[str], str, str, bool]] = []
@@ -2134,6 +2134,9 @@ def _inline_module_scripts(
         src = attrs.get("src")
         url = _join(base_url, src) if src else None
         if not url or not url.lower().startswith("https://"):
+            continue
+        # Left as it is, for the frame to refuse.
+        if refuses and refuses(url):
             continue
         # A tag inside text (comment, textarea, style...) stays; inlined code could end that element.
         if inert is None:
@@ -2150,7 +2153,7 @@ def _inline_module_scripts(
     deadline = time.monotonic() + _MODULE_TIMEOUT_S
     codes = list(
         _MODULE_POOL.map(
-            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent), tags
+            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent, refuses), tags
         )
     )
     parts: list[str] = []
@@ -2185,6 +2188,43 @@ def _site(url: str) -> Optional[str]:
     return f"{parsed.scheme}://{host.rstrip('.').lower()}"
 
 
+_HARMFUL_SITE = "Blocked: this site is on a list of harmful sites."
+
+
+def _listed_name(url: str) -> Optional[str]:
+    try:
+        host = unquote(urlsplit(url).hostname or "")
+    except ValueError:
+        return None
+    try:
+        return normalize_domain(host)
+    except ValueError:
+        # Not a valid domain (my_ad.ads.example), but still matched by its suffixes.
+        return host
+
+
+def _harmful(request: BrowserFetchRequest, url: str) -> Optional[str]:
+    if not request.block_harmful:
+        return None
+    host = _listed_name(url)
+    lists = browser_blocklists.current()
+    return _HARMFUL_SITE if host and lists and lists.harmful(host) else None
+
+
+def _page_block(request: BrowserFetchRequest, url: str) -> dict:
+    if not (request.block_ads or request.block_harmful):
+        return {}
+    lists = browser_blocklists.current()
+    host = _listed_name(url)
+    if lists is None or not host:
+        return {}
+    listed = lists.refuser(host, request.block_ads, request.block_harmful)
+    return {
+        "block": {"version": lists.version, "rules": lists.rules_for(host)},
+        "refuses": lambda script: listed(_listed_name(script) or ""),
+    }
+
+
 def _fetch(
     request: BrowserFetchRequest,
     cancel_event: threading.Event,
@@ -2192,6 +2232,10 @@ def _fetch(
     user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> tuple[Optional[str], bytes, str, dict]:
     meta: dict = {}
+    if request.block_ads or request.block_harmful:
+        browser_blocklists.prepare()
+    if error := _harmful(request, request.url):
+        return error, b"", "", meta
     jar = None if request.credentials == "omit" else subject
     site = None if request.initiator is None else (_site(request.initiator) or "")
     at = {"url": request.url, "method": request.method, "cross": False}
@@ -2208,11 +2252,12 @@ def _fetch(
                 headers["Cookie"] = cookies
         return headers
 
-    def on_redirect(url: str, method: str, _has_body: bool, headers) -> None:
+    def on_redirect(url: str, method: str, _has_body: bool, headers) -> Optional[str]:
         if jar is not None:
             store_cookies(jar, at["url"], headers)
         at["url"], at["method"] = url, method
         mark_cross()
+        return _harmful(request, url)
 
     mark_cross()
 
@@ -2308,7 +2353,7 @@ def _build_response(
             )
         page, own_base, refresh = _prepare_page(_decode_html(body, meta.get("charset")), final_url)
         base_url = own_base or final_url
-        page = _inline_module_scripts(page, base_url, cancel_event, user_agent)
+        page = _inline_module_scripts(page, base_url, cancel_event, user_agent, meta.get("refuses"))
         payload = {
             "url": final_url,
             "base": base_url,
@@ -2320,6 +2365,7 @@ def _build_response(
             # HttpOnly ones count: the page's requests go through the backend to carry them.
             "siteCookies": meta.get("site_cookies") is True,
             "refresh": refresh,
+            "block": meta.get("block"),
             "html": page,
         }
         return Response(
@@ -2461,8 +2507,6 @@ def _page_request(
     # Typed addresses can keep non-ASCII text, which no header can carry; a browser sends it encoded.
     page = urlsplit(request.page)
     path = (page.path or "/") + (f"?{page.query}" if page.query else "")
-    # What a browser adds to a same-origin request: Referer (the default policy keeps the whole
-    # address), fetch metadata, and Origin on anything but GET and HEAD.
     added = {
         "Referer": serialized_origin + quote(path, safe = ":/?#[]@!$&'()*+,;=%~"),
         "Sec-Fetch-Site": "same-origin",
@@ -2478,8 +2522,7 @@ def _page_request(
     page_headers = {**added, **own}
     # Whether every hop so far stayed on the page's origin. Once one leaves it, only the page's
     # CORS-safelisted headers go on (Range, never Authorization), since the rest would need a preflight
-    # this can't make; and the request is a CORS one carrying Origin: the page's, or "null" once a hop
-    # went from one other origin to another (Fetch's redirect-taint).
+    # this can't make; and it is a CORS request with Origin, "null" after Fetch's redirect-taint.
     jar = None if request.credentials == "omit" else subject
     hops = {
         "same_origin": True,
@@ -2516,8 +2559,7 @@ def _page_request(
         if hops["last"] == origin and hops["same_origin"]:
             return None
         hops["same_origin"] = False
-        # A browser preflights anything but a bare GET or HEAD to another origin; this can't, so a
-        # write is refused before it is sent rather than after it reached the other site.
+        # We can't preflight, so refuse a cross-origin write before it is sent.
         if hop_method not in ("GET", "HEAD") or has_body:
             return "Redirected a write to another site."
         return None
@@ -2598,8 +2640,7 @@ def _page_request(
         for name, value in meta.get("headers") or []
         if name.lower() not in _HIDDEN_RESPONSE_HEADERS
     ]
-    # Redirected through another site, it is a CORS request, as in a browser: read only with the
-    # consent of the site that answered, and only the headers it exposes.
+    # After a cross-site redirect, apply CORS: consent and exposed headers only.
     if not hops["same_origin"]:
         if not allowed(meta.get("allow_origin")):
             raise HTTPException(status_code = 502, detail = "Redirected to another site.")
@@ -2637,6 +2678,9 @@ def _fetch_and_build(
     user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
     error, body, content_type, meta = _fetch(request, cancel_event, subject, user_agent)
+    if error == _HARMFUL_SITE:
+        raise HTTPException(status_code = 403, detail = {"message": error, "harmful": True})
+    meta.update(_page_block(request, meta.get("url") or request.url))
     return _build_response(request.url, error, body, content_type, meta, cancel_event, user_agent)
 
 
@@ -2714,6 +2758,12 @@ async def browser_fetch(
         http_request,
         slots = _FETCH_SLOTS,
     )
+
+
+@router.get("/blocklists")
+def browser_blocklists_read(current_subject: str = Depends(get_current_subject)):
+    lists = browser_blocklists.current()
+    return {"version": lists.version, **lists.packed} if lists else {"version": ""}
 
 
 @router.post("/request")

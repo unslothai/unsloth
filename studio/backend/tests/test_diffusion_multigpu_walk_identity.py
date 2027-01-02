@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins the single-walk router checks (fingerprint, hook refusal, state mirror) to the verbatim previous implementation."""
-
 from __future__ import annotations
 
 import copy
@@ -12,6 +10,9 @@ import pytest
 import torch
 
 from core.inference import diffusion_multigpu as mg
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard
+
+install_peft_torchao_dispatch_guard()
 
 
 # Verbatim reference: the implementations before the single-walk rewrite.
@@ -120,7 +121,7 @@ class _Dit(torch.nn.Module):
         self.blocks = torch.nn.ModuleList([_Block() for _ in range(blocks)])
         self.blocks[1].shared = self.blocks[0].attn  # one module reachable under two names
         self.out = torch.nn.Linear(4, 4)
-        self.out.weight = self.embed.weight  # tied parameter
+        self.out.weight = self.embed.weight
         self.register_buffer("scale", torch.ones(1))
         self.slot = None
         self.add_module("empty", None)
@@ -195,7 +196,7 @@ def test_fingerprint_identical_through_every_mutation():
     dit.blocks[2].attn._active_adapter = ["other"]
     step()
     pinned = torch.tensor(1.0)
-    dit.blocks[0].ff[2].scaling = {"default": pinned}  # a pinned 0-d scale tensor
+    dit.blocks[0].ff[2].scaling = {"default": pinned}
     step()
     pinned.mul_(0.25)
     step()
@@ -211,7 +212,7 @@ def test_fingerprint_identical_through_every_mutation():
         frozen = torch.ones(2)
     dit.blocks[0].register_buffer("frozen", frozen)  # an inference tensor (no version counter)
     step()
-    # every change moved the fingerprint except the repeat and the callable, exactly as before
+    # Only the repeat and the callable leave the fingerprint unchanged.
     assert [seen.index(s) for s in seen] == [0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 9, 11, 12, 13, 14]
 
 
@@ -287,9 +288,7 @@ def test_hooks_present_identical_through_every_hook_change():
     handles.append(dit.register_forward_hook(_trusted))  # Studio root hook: accepted
     _assert_hooks_same(dit)
     assert mg._hooks_present(dit) is None
-    handles.append(
-        dit.blocks[2].norm.register_forward_hook(_foreign_hook)
-    )  # foreign hook below the root
+    handles.append(dit.blocks[2].norm.register_forward_hook(_foreign_hook))
     _assert_hooks_same(dit)
     assert mg._hooks_present(dit) == "blocks.2.norm._forward_hooks"
     handles.append(
@@ -299,7 +298,7 @@ def test_hooks_present_identical_through_every_hook_change():
     assert mg._hooks_present(dit) == "blocks.0.attn._forward_pre_hooks"
     for handle in handles[2:]:
         handle.remove()
-    handles.append(dit.register_forward_pre_hook(_foreign_hook))  # foreign root hook
+    handles.append(dit.register_forward_pre_hook(_foreign_hook))
     _assert_hooks_same(dit)
     assert "a hook outside Unsloth" in mg._hooks_present(dit)
     handles[-1].remove()
@@ -325,7 +324,7 @@ def test_hooks_present_identical_for_accelerate_registry_and_overrides():
     assert mg._hooks_present(dit) == "blocks.2._hf_hook"
     del dit.blocks[2]._hf_hook
     _assert_hooks_same(dit)
-    dit.blocks[0].ff._diffusers_hook = Registry("first_block_cache")  # step cache registry
+    dit.blocks[0].ff._diffusers_hook = Registry("first_block_cache")
     _assert_hooks_same(dit)
     assert "first_block_cache" in mg._hooks_present(dit)
     dit.blocks[0].ff._diffusers_hook = Registry()
@@ -382,7 +381,7 @@ def test_hook_state_and_mirror_identical_through_every_state_change():
     src = _Dit()
     ref_dst, new_dst = copy.deepcopy(src), copy.deepcopy(src)
     for dst in (ref_dst, new_dst):
-        dst._unsloth_replica_compiled = 0  # kept on the replica
+        dst._unsloth_replica_compiled = 0
         dst.blocks[2].attn._unsloth_stale = True  # stale on the replica: deleted
     ref_pairs, new_pairs = _pairs(src, ref_dst), _pairs(src, new_dst)
 
@@ -403,7 +402,7 @@ def test_hook_state_and_mirror_identical_through_every_state_change():
     src.blocks[0]._unsloth_cache = object()  # not a scalar: never mirrored
     src.blocks[0]._unsloth_name = "x"
     step()
-    del src.blocks[1].ff._unsloth_trim  # removed on the source: deleted on the copy
+    del src.blocks[1].ff._unsloth_trim
     step()
     src.blocks[2].norm.__dict__["a\0_unsloth_b"] = 1  # a separator inside a key
     step()
@@ -413,7 +412,7 @@ def test_hook_state_and_mirror_identical_through_every_state_change():
     with pytest.raises(AttributeError):
         mg._hook_state(new_pairs)
     del src.blocks[2].norm.__dict__[7]
-    new_dst.blocks[0].attn._unsloth_extra = 1.5  # replica-side state the source never had
+    new_dst.blocks[0].attn._unsloth_extra = 1.5
     ref_dst.blocks[0].attn._unsloth_extra = 1.5
     step()
     src._unsloth_null_mask = None

@@ -49,6 +49,11 @@ test("a clone run sends ids only, with the contract's keys", () => {
   assert.doesNotMatch(JSON.stringify(body), PATHLIKE);
 });
 
+test("a part is marked on speech only", () => {
+  const part = (workflow: "speak" | "clone" | "music") => buildAudioRunBody({ workflow, text: "Hi", part: true }).part;
+  assert.deepEqual([part("speak"), part("clone"), part("music")], [true, true, undefined]);
+});
+
 test("a cleared transcript is sent blank, an omitted one is left out", () => {
   const cleared = buildAudioRunBody({
     workflow: "clone",
@@ -269,4 +274,17 @@ test("an edit run sends the source by id and only the edit part's allowed keys",
   assert.equal(editOf({ mode: "bogus" }), undefined);
   const delivery = { mode: "delivery", speed: 1.5, pitch_steps: 3 };
   assert.deepEqual(editOf(delivery), delivery);
+});
+
+test("a run names the model the page shows, on both routes and never on a connection", () => {
+  assert.match(api, /authFetch\(forShownModel\("\/api\/inference\/audio\/generate"\)/);
+  assert.match(api, /authFetch\(forShownModel\("\/api\/inference\/audio\/run"\)/);
+  assert.equal(api.match(/forShownModel\("/g)?.length, 2);
+  const connection = api.slice(api.indexOf("export async function runSpeechOnConnection("));
+  assert.match(connection.slice(0, 900), /authFetch\("\/api\/inference\/audio\/run"/);
+  assert.equal(api.match(/\(noteRefusal\(await readPaddedReply\(response\)\)\)/g)?.length, 2);
+  const page = readSrc("features/audio/audio-page.tsx");
+  assert.match(page, /onAudioModelRefused\(\(\) => void refreshStatus\(\)\)/);
+  assert.match(page, /setAudioSlotModel\(view\.slotModel, view\.slotLabel, view\.status\.model_ref \?\? null\);/);
+  assert.match(page, /useOnReturn\(active && busy === null, refreshStatus\);/);
 });

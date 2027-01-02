@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """DeepSeek-V4.1 LoRA -> GGUF: every pair must give the delta PEFT applies, under the base GGUF's tensor name."""
 
 import importlib.util
@@ -113,11 +103,13 @@ def test_every_pair_is_the_peft_delta_under_the_gguf_name(tmp_path, outtype, tol
 
 
 def test_names_are_the_ones_the_packed_loader_reads():
-    archs = pytest.importorskip("unsloth.models.gguf_packed_archs")
-    try:
-        transforms = archs._deepseek41(None)
-    except NameError:
-        pytest.skip("packed GGUF loading needs transformers 5")
+    from unsloth.models import gguf_packed as gp
+
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from unsloth.models.gguf_packed_archs import _deepseek41
+
+    transforms = _deepseek41(None)
     for module, tensor in {
         **lora_gguf._LAYER_TENSORS,
         "mlp.experts.down_proj": "ffn_down_exps",

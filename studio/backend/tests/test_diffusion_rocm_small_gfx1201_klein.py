@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein on a 16 GB gfx1201 card (RX 9070 / 9070 XT): AUTO reads the hosted INT8-ConvRot file like the 16 GB
-RX 9060 XT; the 32 GB R9700, the same chip, keeps bf16."""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +54,6 @@ def _card(
     arch = "gfx1201",
     total_mib = RX9070_MIB,
 ):
-    """The card as torch reports it: chip name and memory both come from ``get_device_properties``."""
     from core.inference import diffusion_layer_split_plan as lsp
 
     props = types.SimpleNamespace(gcnArchName = arch, total_memory = total_mib << 20)
@@ -78,7 +74,6 @@ def _card(
 
 
 def _planned(monkeypatch, pair = KLEIN):
-    """What the backend plans to fetch and load for an AUTO pipeline load, through its real memory planner."""
     from core.inference import diffusion_prequant as pq
 
     fam = _fam(pair)
@@ -119,10 +114,54 @@ def test_other_cards_keep_what_they_do(monkeypatch, arch, total_mib):
     assert _planned(monkeypatch) is None
 
 
-def test_a_12gb_card_plans_as_before(monkeypatch):
-    """The int8 DiT does not stay on 12 GB (RX 9070 GRE) by the planner's estimate, so the dense route stays."""
-    _card(monkeypatch, total_mib = 12_272)
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
+@pytest.mark.parametrize("total_mib, planned", [(12_272, "int8"), (8_176, "int8"), (6_128, None)])
+def test_a_smaller_card_reads_the_file_and_streams_it(monkeypatch, arch, total_mib, planned):
+    _card(monkeypatch, arch, total_mib)
+    assert _planned(monkeypatch) == planned
+
+
+def test_other_programs_on_a_16gb_card_no_longer_bring_back_the_16_bit_file(monkeypatch):
+    from core.inference import gpu_arbiter, host_pinning
+
+    _card(monkeypatch)
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", 11_000, RX9070_MIB)
+    for name in ("snapshot_device_memory", "settled_snapshot_device_memory"):
+        monkeypatch.setattr(D, name, lambda target, *a, **k: memory)
+    monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *a, **k: False)
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda *a: False)
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {})
+    monkeypatch.setattr(gpu_arbiter, "_chat_occupied", lambda: False)
+    monkeypatch.setattr(gpu_arbiter, "_media_occupied", lambda owner: False)
+    monkeypatch.setattr(gpu_arbiter, "_media_status", lambda owner: None)
+    assert _planned(monkeypatch) == tq.TQ_INT8
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
     assert _planned(monkeypatch) is None
+
+
+@pytest.mark.parametrize("free_mib, policy", [(15_000, "group"), (11_000, "streaming")])
+def test_the_plan_and_the_load_place_the_file_alike(monkeypatch, free_mib, policy):
+    from core.inference.diffusion_rocm_discrete import rocm_hosted_int8_placement
+
+    _card(monkeypatch)
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", free_mib, RX9070_MIB)
+    plan = D.DiffusionBackend()._seeded_pipeline_plan(
+        "int8",
+        _target(),
+        KLEIN[0],
+        _fam(),
+        None,
+        False,
+        repo_id = KLEIN[0],
+        base_local_dir = None,
+        fetch_base = KLEIN[0],
+        device_memory_override = memory,
+    )
+    placed = rocm_hosted_int8_placement(_fam(), _target(), plan)
+    assert placed is not None and placed.offload_policy == policy
+    krea = types.SimpleNamespace(name = "krea-2")
+    streams = not D.plan_keeps_transformer_resident(plan)
+    assert (rocm_hosted_int8_placement(krea, _target(), plan) is None) is streams
 
 
 def test_z_image_stays_off_on_the_small_card(monkeypatch):
@@ -148,7 +187,6 @@ def test_two_cards_the_one_that_is_used_decides(monkeypatch, current, ordinal):
 
 
 def test_offline_with_only_the_16_bit_files_builds_int8_from_them(monkeypatch, tmp_path):
-    """No network and no hosted file on disk: the plan drops the hosted seed, and the load builds int8 itself."""
     from core.inference import diffusion_denoiser_prequant as DP
 
     _card(monkeypatch)
@@ -176,7 +214,6 @@ def test_unreadable_memory_keeps_the_old_build(monkeypatch):
 
 
 def test_the_switch_restores_the_build_from_the_16_bit_files(monkeypatch):
-    """Without the hosted file the card builds weight-only int8 from the 16-bit shards."""
     _card(monkeypatch)
     fam, base, target = _fam(), KLEIN[0], _target()
     build = dict(rdna_auto_w8a8 = None, rdna_explicit_int8 = "compiled")

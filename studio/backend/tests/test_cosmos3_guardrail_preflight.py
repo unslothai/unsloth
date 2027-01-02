@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cosmos3-Nano: the gated guardrail's access is checked before any model download, and the guardrail package can be
-installed into Studio's own environment."""
-
 from __future__ import annotations
 
 import importlib.machinery
@@ -23,7 +20,6 @@ CHECKER_ENV = "UNSLOTH_COSMOS3_SAFETY_CHECKER"
 
 @pytest.fixture
 def guardrail(monkeypatch):
-    """Safety checker turned on, package installed, nothing cached, online; returns the metadata requests made."""
     module = types.ModuleType("cosmos_guardrail")
     module.__spec__ = importlib.machinery.ModuleSpec("cosmos_guardrail", None)
     monkeypatch.setitem(sys.modules, "cosmos_guardrail", module)
@@ -136,7 +132,7 @@ def test_a_cached_guardrail_offline_mode_and_local_only_loads_send_nothing(guard
 def test_only_a_load_that_runs_the_guardrail_is_checked(guardrail, monkeypatch):
     calls, state = guardrail
     state["raise"] = _http_error("GatedRepoError", 401)
-    # The checker is off by default, and 0 keeps it off: no request, whatever the checkpoint ships.
+    # Unset and 0 both keep the checker off, whatever the checkpoint ships.
     for value in (None, "0"):
         if value is None:
             monkeypatch.delenv(CHECKER_ENV)
@@ -152,12 +148,13 @@ def test_only_a_load_that_runs_the_guardrail_is_checked(guardrail, monkeypatch):
 
 
 def test_begin_load_refuses_before_the_worker_downloads(guardrail, monkeypatch):
-    """The UI's one-step download-and-load: the refusal comes before _run_load (which downloads) starts."""
     from core.inference.video import VideoBackend
 
     calls, state = guardrail
     state["raise"] = _http_error("GatedRepoError", 403)
-    fam = types.SimpleNamespace(name = "cosmos3-nano")
+    fam = types.SimpleNamespace(
+        name = "cosmos3-nano", pipeline_class = "Cosmos3OmniPipeline", modular_workflow = None
+    )
     monkeypatch.setattr(VideoBackend, "validate_load_request", lambda self, *a, **k: fam)
     started = []
     monkeypatch.setattr(VideoBackend, "_run_load", lambda self, **kwargs: started.append(kwargs))
@@ -173,7 +170,6 @@ def test_begin_load_refuses_before_the_worker_downloads(guardrail, monkeypatch):
     _assert_refusal(str(refused.value))
     assert started == [] and backend.loading_repo_ids() == ()
     assert [c["token"] for c in calls] == ["hf_settings"]
-    # The same check guards the synchronous path before anything is fetched.
     with pytest.raises(ValueError, match = "no access"):
         backend.load_pipeline(NANO, model_kind = "pipeline", hf_token = "hf_settings")
     assert started == []
@@ -192,6 +188,34 @@ def test_the_load_route_checks_before_evicting(guardrail):
     )
 
 
+@pytest.mark.parametrize("by_user, local, cache_only", [(1, 0, 0), (1, 1, 1), (0, 0, 1)])
+def test_a_video_load_from_the_cache_checks_from_the_cache(monkeypatch, by_user, local, cache_only):
+    import asyncio
+
+    from core.inference import diffusion_compat, video
+    from models.inference import VideoLoadRequest
+    from routes import video as video_routes
+
+    seen = []
+
+    def speech(_repo, _file, _token, allow_network):
+        seen.append(not allow_network)
+
+    def guardrail(_fam, _kind, _repo, _token, local_files_only):
+        seen.append(local_files_only)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(diffusion_compat, "assert_pick_is_not_speech", speech)
+    monkeypatch.setattr(video, "refuse_without_guardrail_access", guardrail)
+    monkeypatch.setattr(video, "assert_video_precision_available", lambda *_a, **_k: None)
+    request = VideoLoadRequest(model_path = NANO, model_kind = "pipeline", local_files_only = bool(local))
+    with pytest.raises(Exception, match = "stop here"):
+        asyncio.run(
+            video_routes.load_video_model_gated(request, "user", user_initiated = bool(by_user))
+        )
+    assert seen == [bool(cache_only)] * 2
+
+
 def test_the_download_plan_route_checks_before_staging(guardrail):
     """The picker stages /video/download-plan before /video/load, so the plan route must refuse first."""
     import inspect
@@ -200,18 +224,15 @@ def test_the_download_plan_route_checks_before_staging(guardrail):
 
     source = inspect.getsource(video_routes.video_download_plan)
     check = source.index("refuse_without_guardrail_access,\n")
-    assert check < source.index("backend.download_plan")
+    assert check < source.index("_plan_video_files")
 
 
 def test_turned_on_the_checker_covers_edge_too(guardrail):
-    # The opt-in turns the checker on for every Cosmos3 checkpoint, Edge (which ships it off) included.
+    # The opt-in covers Edge, which ships with the checker off.
     calls, state = guardrail
     state["raise"] = _http_error("GatedRepoError", 403)
     assert "no access" in vc3.guardrail_access_preflight(EDGE, "hf_x")
     assert [c["token"] for c in calls] == ["hf_x"]
-
-
-# ── install ──────────────────────────────────────────────────────────────────
 
 
 def test_the_manual_command_targets_this_studio_environment(monkeypatch):
@@ -242,7 +263,6 @@ def test_the_refusal_names_the_command(monkeypatch):
     message = vc3.guardrail_refusal(NANO)
     assert f"`{sys.executable} -m pip install cosmos-guardrail`" in message
     assert "Install guardrail on the Video page" in message and f"{CHECKER_ENV}=1" in message
-    # Off by default: nothing to install, nothing refused.
     monkeypatch.delenv(CHECKER_ENV)
     assert vc3.guardrail_refusal(NANO) is None
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Under any interleaving, committed stays within budget except one escape holder; the queue drains."""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +24,6 @@ def _lease(queue, *, tokens, budget, capacity):
 
 
 class _Ceiling:
-    """Watches ``committed`` from another thread and remembers the worst it saw."""
-
     def __init__(self, queue):
         self.queue = queue
         self.peak = 0
@@ -52,13 +48,11 @@ class _Ceiling:
 @pytest.mark.parametrize("seed", range(12))
 @pytest.mark.asyncio
 async def test_random_traffic_never_exceeds_the_cache_and_always_drains(seed):
-    """Many holders, random sizes, random growth, random cancels, all at once."""
     rng = random.Random(seed)
     capacity = rng.choice([1, 2, 4, 8])
     budget = rng.choice([2048, 4096, 65536])
     queue = LlamaAdmissionQueue(f"stress-{seed}")
 
-    # every holder opens at a fitting size, so any excess is the queue's doing
     opening = max(1, budget // max(1, capacity))
     leases = [
         lease
@@ -104,7 +98,6 @@ async def test_random_traffic_never_exceeds_the_cache_and_always_drains(seed):
 @pytest.mark.parametrize("seed", range(6))
 @pytest.mark.asyncio
 async def test_new_arrivals_alongside_growing_holders_still_drain(seed):
-    """Reparkers hold the wait line shut: forgetting to reopen leaves arrivals never granted."""
     rng = random.Random(1000 + seed)
     capacity = 4
     budget = 4096
@@ -170,11 +163,8 @@ async def test_new_arrivals_alongside_growing_holders_still_drain(seed):
 
 @pytest.mark.asyncio
 async def test_a_wait_that_can_never_be_satisfied_gives_up_rather_than_wedging_the_queue():
-    """The blast-radius test. A reparker holds the line shut for everyone, so a wait with
-    no possible end must expire, restore its old figure and let the queue run again."""
     budget = 4096
     queue = LlamaAdmissionQueue("timeout")
-    # all but one token, so the grower is still admitted and the cache is exactly full
     squatter = _lease(queue, tokens = budget - 1, budget = budget, capacity = 4)
     assert squatter is not None
     grower = _lease(queue, tokens = 1, budget = budget, capacity = 4)
@@ -193,8 +183,7 @@ async def test_a_wait_that_can_never_be_satisfied_gives_up_rather_than_wedging_t
 
 @pytest.mark.asyncio
 async def test_release_during_a_wait_does_not_spin_forever():
-    """release() runs from the route's teardown without touching the cancel event, so a
-    wait that only watched the event would spin on a dead lease and hold the line shut."""
+    """release() does not set the cancel event, so a wait watching only it would spin."""
     budget = 4096
     queue = LlamaAdmissionQueue("released")
     squatter = _lease(queue, tokens = budget - 1, budget = budget, capacity = 4)

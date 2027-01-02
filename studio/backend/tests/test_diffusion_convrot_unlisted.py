@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the unlisted-arch dispatch of ``rotq_h16`` (``diffusion_convrot_quant.unlisted_device_ok`` and
-``diffusion_int8_fused._rotated_act_quant``): every CUDA sm80+ arch without a dense ``rotq_i8`` tile gets the fused
-rotation + act quant when it passes the probe and is not slower than the rotation GEMM + act quant. The gate tests mock
-the capability and run anywhere; the kernel tests need NVIDIA CUDA, Triton and torchao."""
+"""Gate tests mock the capability; kernel tests need NVIDIA CUDA, Triton and torchao."""
 
 from __future__ import annotations
 
@@ -210,7 +207,7 @@ def test_auto_after_a_forced_load_runs_the_latency_check(monkeypatch):
     assert cq.unlisted_device_ok(0) and cq._H16_DEVICE[0] == "ieee"
     monkeypatch.delenv(cq.INT8_ROTQUANT_UNLISTED_ENV)
     assert not cq.unlisted_device_ok(0) and 0 not in cq._H16_DEVICE
-    assert not cq.unlisted_device_ok(0)  # repeat auto load: cached, not re-timed
+    assert not cq.unlisted_device_ok(0)
     monkeypatch.setenv(cq.INT8_ROTQUANT_UNLISTED_ENV, "1")
     assert cq.unlisted_device_ok(0) and cq._H16_DEVICE[0] == "ieee"
     assert calls == {"probe": 1, "time": 1}
@@ -232,8 +229,7 @@ def test_arm_rotated_follows_the_gate(monkeypatch):
     [({"h16": 10.0, "stock": 20.0}, "ieee"), ({"h16": 30.0, "stock": 20.0}, False)],
 )
 def test_dense_route_init_keeps_the_unlisted_verdict(monkeypatch, timing, armed_after):
-    # Z-Image order: install_int8_fused arms rotq_h16, then install_int8_gemm's _swap_on runs rotquant_device_config,
-    # which finds no dense tile on an unlisted arch and must not drop the verdict (no later arm_rotated restores it).
+    # A dense-tile lookup on an unlisted arch must keep the rotq_h16 verdict; no later arm_rotated restores it.
     _fake_device(monkeypatch, (8, 6))
     monkeypatch.setattr(cq, "_ROTQ_DEVICE", {})
     monkeypatch.setattr(cq, "_ROTQ_DEVICE_K", {})
@@ -251,9 +247,6 @@ def test_dense_route_init_keeps_the_unlisted_verdict(monkeypatch, timing, armed_
     assert not cq._SWIGLU_DEVICE.get(0)
 
 
-# CUDA
-
-
 def _act(m, k, seed):
     g = torch.Generator().manual_seed(seed)
     x = torch.randn(m, k, generator = g) * (torch.rand(1, k, generator = g) * 4)
@@ -264,7 +257,7 @@ def _act(m, k, seed):
 
 @pytest.fixture
 def armed(monkeypatch):
-    """The unlisted route forced on whatever card runs the tests (the gate's arch check mocked)."""
+    """Forces the unlisted route on any card; the arch check is mocked."""
     monkeypatch.setenv(cq.INT8_ROTQUANT_UNLISTED_ENV, "1")
     monkeypatch.setattr(cq, "unlisted_wanted", lambda cap, mode = None: True)
     monkeypatch.setattr(f8, "_RQ_DEVICES", frozenset())
@@ -308,7 +301,6 @@ def test_latency_check_is_graph_replayed_and_repeatable():
 
 @needs_cuda
 def test_compiled_no_graph_break_no_recompile_and_cuda_graph(armed):
-    """One graph, no recompile across token counts; the CUDA graph replay must equal eager."""
     import torch._dynamo
     from torch._dynamo.utils import counters
 
@@ -361,7 +353,7 @@ def test_unlisted_card_probes_the_swiglu_prologue_once(monkeypatch, sw):
     probes = _swiglu_fakes(monkeypatch, {"h16": 10.0, "stock": 20.0}, sw = sw)
     assert cq.unlisted_device_ok(0)
     assert cq.unlisted_device_ok(0)
-    assert probes == [0]  # once per device
+    assert probes == [0]
     assert cq._SWIGLU_DEVICE[0] is sw
     assert (cq._SWIGLU_HANDLE == "swiglu") is sw
 
@@ -460,14 +452,35 @@ def test_a_changed_toolchain_probes_again(monkeypatch, _saved, field):
     assert runs == ["h16", "latency", "swiglu", "producer"]
 
 
-def test_a_card_the_latency_check_rejects_is_checked_again(monkeypatch, _saved):
-    slow = {"h16": 30.0, "stock": 20.0}
-    for _ in range(2):
-        pending, runs, armed = _start(monkeypatch, slow)
-        assert pending == (True, True) and not armed
-        assert runs == ["h16", "latency"]
+def test_a_card_the_latency_check_rejects_stays_rejected(monkeypatch, _saved):
+    slow = {"h16": 20.1, "stock": 20.0}
+    assert _start(monkeypatch, slow)[1:] == (["h16", "latency"], False)
+    for _ in range(9):
+        assert _start(monkeypatch)[1:] == ([], False)
+    _saved["driver"] = "2"
     assert _start(monkeypatch)[2]
-    assert _start(monkeypatch, slow)[1] == []
+    assert _start(monkeypatch, slow)[1:] == ([], True)
+
+
+@pytest.mark.parametrize("stock", [0.0, float("inf"), float("nan")])
+def test_a_broken_timer_is_no_kept_loss(monkeypatch, _saved, stock):
+    broken = {"h16": float("inf"), "stock": stock}
+    _start(monkeypatch, broken)
+    assert "unlisted_slower" not in cq._verdict_entry(0)
+
+
+def test_a_start_after_a_loss_builds_no_kernels_ahead(monkeypatch, _saved):
+    slow = {"h16": 30.0, "stock": 20.0}
+    assert _start(monkeypatch, slow)[0] == (True, True)
+    assert _start(monkeypatch, slow)[0] == (False, False)
+    monkeypatch.setattr(cq, "unlisted_mode", lambda: "force")
+    _new_process(monkeypatch)
+    assert cq.rotq_probes_pending(0) and cq.producer_probe_pending(0)
+
+
+def test_a_loss_counts_only_against_the_same_stock_side(monkeypatch, _saved):
+    _start(monkeypatch, {"h16": 30.0, "stock": 20.0})
+    assert cq._unlisted_slower(0, None) and not cq._unlisted_slower(0, object())
 
 
 def test_a_forced_pass_is_not_read_by_a_normal_start(monkeypatch, tmp_path):

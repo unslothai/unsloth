@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Family evidence from a Hub single-file header (SDXL only); advisory, the load check stays final;
-remote pipeline picks need no evidence (trusted repos); detect_family_for_pick is network-free;
-prefetch_for_pick only for user requests."""
+"""Advisory Hub single-file header evidence (SDXL, MiniMax-H3 GGUF); prefetch only for user requests."""
 
 from __future__ import annotations
 
@@ -15,16 +13,15 @@ from typing import Any, Optional
 _SINGLE_FILE_SUFFIXES = (".safetensors", ".sft", ".gguf")
 _GGUF_TABLE_BYTES = 1024 * 1024
 
-# (repo id lowercased, filename) -> (monotonic time, family or None); bridges prefetch to validation
-# and load; refresh replaces, never clears first (overlapping reads keep last good value).
+# (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
+_VIDEO_GGUF_HEADERS: dict[tuple[str, str], tuple[float, Any]] = {}
 _LOCK = threading.Lock()
 _MAX_VERDICTS = 1024
 _VERDICT_TTL_S = 600.0
 
 
 def is_hub_id(repo_id: Optional[str]) -> bool:
-    """True for a bare ``owner/name`` that is not a path on this machine."""
     rid = (repo_id or "").strip()
     if rid.count("/") != 1 or "\\" in rid or rid.startswith((".", "/", "~")):
         return False
@@ -43,9 +40,7 @@ def _key(repo_id: str, filename: str) -> tuple[str, str]:
 
 
 def _dit_family(info: Any) -> Optional[str]:
-    """The whole-pipeline family (SDXL) a header classifies as, or None. A denoiser-only file (a bare
-    UNet with no text encoders or VAE) is not evidence: SDXL loads its single file through the WHOLE
-    pipeline's ``from_single_file``."""
+    """A denoiser-only file is not evidence: SDXL loads its single file through the whole pipeline."""
     from .diffusion_content import ROLE_DIT
     from .diffusion_families import detect_family
 
@@ -56,7 +51,6 @@ def _dit_family(info: Any) -> Optional[str]:
 
 
 def _verdict(key: tuple[str, str]) -> tuple[bool, Optional[str]]:
-    """``(known, family)`` for a remembered header read that has not expired."""
     with _LOCK:
         hit = _HEADER_VERDICTS.get(key)
         if hit is None:
@@ -68,17 +62,18 @@ def _verdict(key: tuple[str, str]) -> tuple[bool, Optional[str]]:
 
 
 def cached_family(repo_id: Optional[str], filename: Optional[str] = None) -> Optional[str]:
-    """Family from memory/disk (None if unknown); Hub prefetch outranks possibly stale cache."""
     if not is_hub_id(repo_id) or not _is_single_file(filename):
         return None
     repo_id = str(repo_id).strip()
     known, family = _verdict(_key(repo_id, str(filename)))
     if known:
         return family
+    from utils.models.gguf_metadata import is_tokenized_llama_gguf
+
     from .diffusion_compat import _local_gguf_path
 
     local = _local_gguf_path(repo_id, str(filename))
-    if not local:
+    if not local or is_tokenized_llama_gguf(local):
         return None
     from .diffusion_content import inspect_checkpoint
 
@@ -91,7 +86,6 @@ def read_hub_checkpoint_family(
     hf_token: Any,
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """Identify a bundled pipeline by its tensor header, independent of the repo and file names."""
     return _dit_family(_read_hub_header(repo_id, filename, hf_token, revision))
 
 
@@ -138,9 +132,7 @@ def prefetch_for_pick(
     hf_token: Any,
     allow_network: bool = True,
 ) -> None:
-    """Reads a picked single file's header off the Hub (range read, nothing cached) when name, path
-    and content gave no verdict, or an uncached GGUF of a whole-pipeline family; allow_network=False does nothing; hf_token passes through, False
-    stays anonymous; fails open."""
+    """Fails open; hf_token False stays anonymous."""
     if not allow_network or not is_hub_id(repo_id) or not _is_single_file(filename):
         return
     repo_id = str(repo_id).strip()
@@ -193,8 +185,7 @@ def hub_checkpoint_loads_as_sdxl(
     hf_token: Any,
     revision: Optional[str] = None,
 ) -> bool:
-    """A whole-SDXL or single-file image transformer header AND the loader's own verdict, so text
-    encoders, VAEs and name-vetoed variants (inpaint, edit) are not offered."""
+    """The loader's own verdict also applies, so name-vetoed variants (inpaint, edit) are not offered."""
     from .diffusion_content import PAGE_IMAGE, ROLE_DIT, SAME_ARCH_VARIANTS
     from .diffusion_families import detect_family_for_pick
 
@@ -210,3 +201,61 @@ def hub_checkpoint_loads_as_sdxl(
         and fam.single_file_is_pipeline == bool(whole)
         and fam.name in SAME_ARCH_VARIANTS.get(info.family, frozenset({info.family}))
     )
+
+
+def cached_video_gguf(repo_id: Optional[str], filename: Optional[str]) -> Any:
+    if not repo_id or not filename:
+        return None
+    key = _key(str(repo_id), str(filename))
+    with _LOCK:
+        hit = _VIDEO_GGUF_HEADERS.get(key)
+        if hit is not None and time.monotonic() - hit[0] > _VERDICT_TTL_S:
+            del _VIDEO_GGUF_HEADERS[key]
+            hit = None
+    return hit[1] if hit is not None else None
+
+
+def prefetch_video_pick(
+    repo_id: Optional[str],
+    filename: Optional[str],
+    family_override: Optional[str],
+    hf_token: Any,
+    allow_network: bool = True,
+) -> None:
+    if not allow_network or not is_hub_id(repo_id) or not filename:
+        return
+    repo_id, filename = str(repo_id).strip(), str(filename)
+    if not filename.lower().endswith(".gguf"):
+        return
+    try:
+        import io
+
+        from hub.utils.gguf import is_h3_bundle_repo
+        from hub.utils.hf_tokens import normalize_token
+
+        from .diffusion_compat import _read_gguf_header
+        from .gguf_header_facts import read_facts
+        from .video import _cached_checkpoint_file
+        from .video_families import detect_video_family
+
+        if is_h3_bundle_repo(repo_id) or cached_video_gguf(repo_id, filename) is not None:
+            return
+        fam = detect_video_family(repo_id, family_override) or detect_video_family(
+            f"{repo_id}/{filename}"
+        )
+        if fam is not None and fam.name != "minimax-h3":
+            return
+        if _cached_checkpoint_file(repo_id, filename) is not None:
+            return
+        header = _read_gguf_header(
+            repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
+        )
+        facts = read_facts(io.BytesIO(header)) if header else None
+    except Exception:  # noqa: BLE001
+        return
+    if facts is None:
+        return
+    with _LOCK:
+        if len(_VIDEO_GGUF_HEADERS) >= _MAX_VERDICTS:
+            _VIDEO_GGUF_HEADERS.clear()
+        _VIDEO_GGUF_HEADERS[_key(repo_id, filename)] = (time.monotonic(), facts)

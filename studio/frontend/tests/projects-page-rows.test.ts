@@ -24,8 +24,7 @@ test("a project row opens its chats in place", () => {
     /listStoredChatThreads\(\{ projectId, includeArchived: false \}\)/,
   );
   assert.match(PAGE, /window\.addEventListener\(CHAT_HISTORY_UPDATED_EVENT, debounce\.onEvent\);/);
-  // Debounced, since streaming fires the event per chunk, and open rows reload in place.
-  // A chunk save waits for a longer lull than a structural change (history-refresh-debounce.test.ts).
+  // Debounced because streaming fires the event per chunk.
   assert.match(PAGE, /createHistoryRefreshDebounce\([\s\S]*?for \(const id of open\) loadProjectChats\(id, true\);\n\s*\},\n\s*PROJECT_CHATS_REFRESH_DEBOUNCE_MS,\n\s*PROJECT_CHATS_STREAM_REFRESH_DEBOUNCE_MS,\n\s*\);/);
   assert.match(PAGE, /if \(!silent\) \{\n\s*setProjectChats\(\(prev\) => \(\{ \.\.\.prev, \[projectId\]: "loading" \}\)\);/);
   assert.match(PAGE, /for \(const \[id, seq\] of loadSeqRef\.current\) \{\n\s*if \(!open\.has\(id\)\) loadSeqRef\.current\.set\(id, seq \+ 1\);/);
@@ -303,6 +302,13 @@ test("the page renders no untranslated text", async () => {
 test("project folders stay reachable in an empty project, and a menu-made folder files its chat", () => {
   assert.doesNotMatch(PAGE, /chats\.length === 0 \? \(/);
   assert.match(PAGE, /newProjectFolderAt\(project\.id, null, chat\.id\)/);
-  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog()"));
+  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog("));
   assert.match(commit.slice(0, commit.indexOf("\n  }\n")), /setChatProjectFolder\(dialog\.chatId, id\)/);
+});
+
+test("typing a chat or folder name redraws the dialog, not every open chat row", () => {
+  const page = PAGE.slice(PAGE.indexOf("export function ProjectsPage("));
+  assert.equal(page.match(/<DialogDraft /g)?.length, 2);
+  assert.equal(page.match(/onChange=\{\(e\) => setDraft\(e\.target\.value\)\}/g)?.length, 2);
+  assert.doesNotMatch(page, /set(?:Chat|Folder)NameDraft\(e\.target\.value\)/);
 });

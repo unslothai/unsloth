@@ -30,6 +30,21 @@ def test_progress_and_saved_result(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_a_transcript_can_stay_out_of_history(monkeypatch):
+    saved = []
+    monkeypatch.setattr(transcript_stream.transcript_gallery, "save", lambda *a: saved.append(a))
+
+    async def scenario():
+        async def transcribe(progress):
+            return {"text": "a private word", "model": "tiny"}
+
+        stream = transcript_stream.stream_transcript(transcribe, "clip", persist = False)
+        return [json.loads(line) async for line in stream]
+
+    last = asyncio.run(scenario())[-1]
+    assert (last["text"], last["record"], saved) == ("a private word", None, [])
+
+
 def test_phases_are_never_throttled(monkeypatch):
     monkeypatch.setattr(transcript_stream.transcript_gallery, "save", lambda result, title: {})
 
@@ -69,8 +84,7 @@ def test_back_to_back_phases_all_reach_the_client(monkeypatch):
 
 
 def test_every_queued_phase_reaches_a_client_that_yields_between_chunks(monkeypatch):
-    """StreamingResponse awaits each chunk's send, so the generator is suspended between yields. A
-    reader still running then could take a queued update off the deque mid-drain and drop it."""
+    """The generator is suspended between chunk sends."""
     monkeypatch.setattr(transcript_stream.transcript_gallery, "save", lambda result, title: {})
     phases = ("loading", "downloading_aligner", "transcribing")
 
@@ -159,7 +173,7 @@ def test_transformers_progress_uses_existing_audio_windows(monkeypatch):
     monkeypatch.setattr(sidecar, "load", lambda model: worker)
     updates = []
     result = sidecar._transcribe_decoded(
-        "tiny", np.zeros(35 * 16000), {}, on_progress = updates.append
+        "tiny", np.full(35 * 16000, 0.1), {}, on_progress = updates.append
     )
     assert result == "part 1 part 2"
     assert [event["processed_seconds"] for event in updates] == [30, 35]

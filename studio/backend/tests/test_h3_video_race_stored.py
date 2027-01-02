@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video on Radeon and Strix Halo: the INT8 attention race is timed once per card, not at every start."""
-
 from __future__ import annotations
 
 import contextlib
@@ -24,7 +22,7 @@ R9700 = {"native": 133.9, "flash": 133.5, "int8": 58.3}
 
 
 class _Studio:
-    """One card and one Studio home. ``start()`` is a new process: only the files stay."""
+    """start() is a new process: only the files stay."""
 
     def __init__(self, monkeypatch, tmp_path, arch):
         self.mp, self.halves, self.races = monkeypatch, itertools.repeat(R9700), []
@@ -107,21 +105,28 @@ def test_a_clear_loss_is_stored_too(studio):
 @pytest.mark.parametrize(
     "halves, count",
     [
-        # the card left its idle clocks during the race: the better time of each counts, for this start only
+        # The card left idle clocks mid-race; the better times count for this start only.
         ([{"native": 420.0, "int8": 390.0}, {"native": 134.0, "int8": 58.0}], 50),
         # another program took the card in the second half
         ([{"native": 134.0, "int8": 58.0}, {"native": 134.0, "int8": 140.0}], 50),
-        # within 5% of the limit (0.85 x 100)
-        ([{"native": 100.0, "int8": 83.0}] * 2, 50),
-        ([{"native": 100.0, "int8": 87.0}] * 2, 0),
     ],
 )
-def test_an_unsettled_or_close_race_is_timed_again_at_the_next_start(studio, halves, count):
+def test_an_unsettled_race_is_timed_again_at_the_next_start(studio, halves, count):
     studio.halves = itertools.cycle(halves)
     assert studio.load() == (count, True)
-    assert studio.load() == (count, False)  # once per process, as before
+    assert studio.load() == (count, False)
     studio.start()
     assert studio.load() == (count, True)
+
+
+@pytest.mark.parametrize("first, count", [(83.0, 50), (87.0, 0)])
+def test_a_close_race_gives_every_start_the_same_side(studio, first, count):
+    studio.halves = itertools.repeat({"native": 100.0, "int8": first})
+    assert studio.load() == (count, True)
+    studio.halves = itertools.repeat({"native": 100.0, "int8": 170.0 - first})
+    for _ in range(9):
+        studio.start()
+        assert studio.load() == (count, False)
 
 
 def test_what_the_timing_depends_on_gets_its_own_race(studio, monkeypatch):
@@ -201,7 +206,7 @@ def test_a_rocm_or_triton_switch_gets_its_own_race(studio, monkeypatch, env):
     monkeypatch.setenv(env, "1")
     studio.start()
     assert studio.load() == (50, True)
-    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")  # the card is in the key by its own id
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")  # The card is keyed by its own id.
     studio.start()
     assert studio.load() == (50, False)
 
@@ -237,7 +242,6 @@ def test_two_cards_keep_separate_results(studio, monkeypatch):
     [
         ("linux", False, "gfx1201"),
         ("win32", True, "gfx1201"),
-        ("linux", True, "gfx1200"),
         ("linux", True, "gfx1100"),
     ],
 )

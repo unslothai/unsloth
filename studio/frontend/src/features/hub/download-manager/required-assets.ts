@@ -9,7 +9,6 @@ export function isRequiredAssetJob(job: {
   scopedFiles?: readonly string[];
 }): boolean {
   if (!job.variant?.startsWith("@") || isTrainingDownloadVariant(job.variant)) return false;
-  // The plan's checkpoint flag decides; the extension guess only covers jobs persisted before it.
   const isModelFile =
     job.checkpoint ??
     job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
@@ -20,6 +19,7 @@ export interface PlannedDownloadEntry {
   repoId: string;
   files?: string[];
   bytes: number;
+  sharedBytes?: number;
   checkpoint?: boolean;
 }
 
@@ -33,6 +33,12 @@ export function downloadBytes(
   entries: readonly PlannedDownloadEntry[],
 ): number {
   return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
+}
+/** Null when no other model here has any of the files. */
+export function sharedFilesNote(entries: readonly PlannedDownloadEntry[]): string | null {
+  const bytes = entries.reduce((sum, entry) => sum + (entry.sharedBytes ?? 0), 0);
+  if (bytes <= 0) return null;
+  return `Another ${formatDownloadBytes(bytes)} of this model is already on this PC and is not downloaded again.`;
 }
 export function selectDownloadEntries<T extends PlannedDownloadEntry>(
   entries: readonly T[],
@@ -62,7 +68,6 @@ export function assetLabel(
   const hasDecoder = weights.some((file) => decoder.test(file));
   if (weights.some((file) => encoder.test(file))) {
     if (hasDecoder) return "Encoder & decoder";
-    // An FP8 repo can also host INT8: name a precision only when every encoder file agrees.
     const precisions = new Set(
       weights.map((file) =>
         file.split("/").pop()
@@ -91,7 +96,8 @@ export interface ImageCheckpointFile {
   bytes: number | null;
 }
 
-/** Reopening the card should show the active transfer, including a scoped job adopted after reload. */
+const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
+
 export function imageCheckpointSelection(
   repoId: string,
   files: readonly ImageCheckpointFile[] | undefined,
@@ -105,6 +111,7 @@ export function imageCheckpointSelection(
   const selected = active ??
     files?.find((file) => file.filename === picked) ??
     files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
+    files?.find((file) => !ONE_STEP_FILE.test(file.filename)) ??
     files?.[0];
   return { active, selected };
 }

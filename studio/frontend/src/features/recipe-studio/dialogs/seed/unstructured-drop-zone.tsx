@@ -71,6 +71,7 @@ export function UnstructuredDropZone({
   const filesRef = useRef(files);
   const blockIdRef = useRef(blockId);
   const mountedRef = useRef(true);
+  const activeDropsRef = useRef(0);
 
   useEffect(() => {
     filesRef.current = files;
@@ -107,52 +108,63 @@ export function UnstructuredDropZone({
 
       onFilesChange((prev) => [...prev, ...entries]);
 
-      for (let i = 0; i < valid.length; i++) {
-        const candidate = valid[i];
-        const entry = entries[i];
-        let updatedId = "";
-        let updatedStatus: FileEntry["status"] = "error";
-        let updatedError: string | undefined;
-        try {
-          // Leases are short-lived, so mint one per upload, not at drop time.
-          const source =
-            candidate.source instanceof File
-              ? candidate.source
-              : {
-                  nativePathLease: (
-                    await consumeNativePathToken(candidate.source.token, "attach")
-                  ).nativePathLease,
-                  name: candidate.name,
-                  size: candidate.size,
-                };
-          const result = await uploadUnstructuredFile(
-            source,
-            blockId,
-            entry.abortController?.signal,
-          );
-          updatedId = result.file_id;
-          updatedStatus = result.status === "ok" ? "ok" : "error";
-          updatedError = result.error;
-        } catch (e) {
-          if (e instanceof DOMException && e.name === "AbortError") {
-            updatedError = "Cancelled";
-          } else {
-            updatedError = e instanceof Error ? e.message : "Upload failed";
+      // The server reads two documents at once; a later drop gets the second place.
+      let next = 0;
+      const uploadNext = async (second: boolean) => {
+        while (
+          next < valid.length &&
+          !(second && activeDropsRef.current > 1)
+        ) {
+          const i = next++;
+          const candidate = valid[i];
+          const entry = entries[i];
+          let updatedId = "";
+          let updatedStatus: FileEntry["status"] = "error";
+          let updatedError: string | undefined;
+          try {
+            // Leases are short-lived, so mint one per upload.
+            const source =
+              candidate.source instanceof File
+                ? candidate.source
+                : {
+                    nativePathLease: (
+                      await consumeNativePathToken(candidate.source.token, "attach")
+                    ).nativePathLease,
+                    name: candidate.name,
+                    size: candidate.size,
+                  };
+            const result = await uploadUnstructuredFile(
+              source,
+              blockId,
+              entry.abortController?.signal,
+            );
+            updatedId = result.file_id;
+            updatedStatus = result.status === "ok" ? "ok" : "error";
+            updatedError = result.error;
+          } catch (e) {
+            if (e instanceof DOMException && e.name === "AbortError") {
+              updatedError = "Cancelled";
+            } else {
+              updatedError = e instanceof Error ? e.message : "Upload failed";
+            }
           }
+          onFilesChange((prev) =>
+            prev.map((f) =>
+              f === entry
+                ? {
+                    ...f,
+                    id: updatedId,
+                    status: updatedStatus,
+                    error: updatedError,
+                  }
+                : f,
+            ),
+          );
         }
-        onFilesChange((prev) =>
-          prev.map((f) =>
-            f === entry
-              ? {
-                  ...f,
-                  id: updatedId,
-                  status: updatedStatus,
-                  error: updatedError,
-                }
-              : f,
-          ),
-        );
-      }
+      };
+      activeDropsRef.current += 1;
+      await Promise.all([uploadNext(false), uploadNext(true)]);
+      activeDropsRef.current -= 1;
     },
     [blockId, onFilesChange],
   );
@@ -207,7 +219,7 @@ export function UnstructuredDropZone({
   // Tauri suppresses webview drop events, so a plain onDrop is dead on desktop.
   const { ref: dropRef, dragging: isDragOver, dragHandlers } = useNativeFileDrop({
     onFiles: handleFiles,
-    // A seed corpus can be hundreds of MB, so the backend redeems the signed path itself.
+    // A seed corpus can be huge, so the backend redeems the signed path itself.
     onNativeIntents: (intents) =>
       uploadCandidates(
         intents.map((intent) => ({
@@ -239,8 +251,7 @@ export function UnstructuredDropZone({
   return (
     <div className="space-y-2">
       <div
-        // Stays hit-testable while disabled: pointer-events-none would hide it from
-        // elementFromPoint, so a native drop falls through to the window instead of reporting busy.
+        // No pointer-events-none while disabled: a native drop would fall through to the window.
         className={`nodrag flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${
           isDragOver
             ? "border-ring-strong bg-wash-5"

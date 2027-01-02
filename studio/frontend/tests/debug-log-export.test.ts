@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// isTauri is decided once at api-base evaluation, so loadWithStubs re-runs the source per test.
-// Rendered with react-dom/server, so handlers are invoked off recorded button props.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
@@ -314,8 +311,7 @@ test("openLogsFolder preserves the selected path with an older backend", async (
 });
 
 test("an export that works does not touch the session", async () => {
-  // refreshSession rotates the stored pair, so refreshing before every export would spend a refresh
-  // token and risk a sign-out just to click Download all logs.
+  // refreshSession rotates the token pair, so a needless refresh risks a sign-out.
   const world = makeWorld({
     isTauri: true,
     invoke: async () => SAVED_PATH,
@@ -386,25 +382,6 @@ test("openLogsFolder opens the reported logs root", async () => {
   assert.deepEqual(world.invokes, [
     { command: "open_models_dir", args: { path: "/srv/studio-home/logs" } },
   ]);
-});
-
-test("an archive saved at a filesystem root still reveals that root", async () => {
-  // Keep the separator: "C:" means the current directory on drive C, not "C:\\".
-  const unix = makeWorld({ isTauri: true });
-  await unix.api.revealSavedArchive("/unsloth-logs.zip");
-  assert.deepEqual(unix.invokes, [
-    { command: "open_models_dir", args: { path: "/" } },
-  ]);
-
-  const windows = makeWorld({ isTauri: true });
-  await windows.api.revealSavedArchive("C:\\unsloth-logs.zip");
-  assert.deepEqual(windows.invokes, [
-    { command: "open_models_dir", args: { path: "C:\\" } },
-  ]);
-
-  const bare = makeWorld({ isTauri: true });
-  await bare.api.revealSavedArchive("unsloth-logs.zip");
-  assert.deepEqual(bare.invokes, []);
 });
 
 test("a missing export route is reported as an outdated backend", async () => {
@@ -487,7 +464,7 @@ test("a 404 from the tab surfaces the backend-too-old message", async () => {
   );
 });
 
-test("a desktop export toasts the saved path and reveals that folder", async () => {
+test("a desktop export leaves its popup to the saved file notice", async () => {
   const world = makeWorld({
     isTauri: true,
     invoke: async (command) =>
@@ -498,30 +475,11 @@ test("a desktop export toasts the saved path and reveals that folder", async () 
   (world.button("debug-log-download-all").onClick as () => void)();
   await flush();
 
-  assert.equal(world.toasts.length, 1);
-  assert.equal(world.toasts[0].kind, "success");
-  assert.ok(
-    world.toasts[0].title.includes(SAVED_PATH),
-    `toast "${world.toasts[0].title}" does not name the saved file`,
-  );
-
-  const action = world.toasts[0].options?.action as {
-    label: string;
-    onClick: () => void;
-  };
-  assert.equal(action.label, t("settings.debugging.showInFolder"));
-  action.onClick();
-  await flush();
+  assert.deepEqual(world.toasts, []);
   assert.deepEqual(
     world.invokes.map((call) => call.command),
-    ["download_logs_to_downloads", "open_models_dir"],
+    ["download_logs_to_downloads"],
   );
-  const revealed = world.invokes[1].args as { path: string };
-  assert.ok(
-    SAVED_PATH.startsWith(`${revealed.path}/`),
-    `revealed "${revealed.path}" does not contain the saved file`,
-  );
-  assert.notEqual(revealed.path, SAVED_PATH);
 });
 
 test("the open-logs-folder button still reaches the command", async () => {

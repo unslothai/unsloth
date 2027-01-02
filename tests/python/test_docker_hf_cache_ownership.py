@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -31,7 +32,37 @@ def _stub(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def _boot(entrypoint, tmp_path, hf_home, bindir, until, **extra):
+def _sleep_until_the_test_ends(bindir, stop, record):
+    """The entrypoint sweeps forever. Its sleep ends the loop here once the test or pytest is gone."""
+    _stub(
+        bindir / "sleep",
+        f"{record}while [[ ! -e {shlex.quote(str(stop))} ]] && kill -0 {os.getpid()} 2>/dev/null; do\n"
+        "    /bin/sleep 0.1\n"
+        "done\n"
+        'kill -KILL "$PPID"\n',
+    )
+
+
+def _runs(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _boot(
+    entrypoint,
+    tmp_path,
+    hf_home,
+    bindir,
+    until,
+    command = ("true",),
+    on_sleep = "",
+    **extra,
+):
+    stop = tmp_path / "test.ended"
+    _sleep_until_the_test_ends(bindir, stop, on_sleep)
     env = {
         **extra,
         "PATH": f"{bindir}:/usr/bin:/bin",
@@ -41,7 +72,7 @@ def _boot(entrypoint, tmp_path, hf_home, bindir, until, **extra):
         "UNSLOTH_STUDIO_HOME": str(tmp_path / "studio"),
     }
     proc = subprocess.Popen(
-        ["bash", entrypoint, "true"],
+        ["bash", entrypoint, *command],
         env = env,
         stdout = subprocess.DEVNULL,
         stderr = subprocess.DEVNULL,
@@ -53,6 +84,10 @@ def _boot(entrypoint, tmp_path, hf_home, bindir, until, **extra):
         while not until() and time.monotonic() < deadline:
             time.sleep(0.1)
     finally:
+        stop.touch()
+        deadline = time.monotonic() + 5
+        while _runs(proc.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -323,3 +358,35 @@ def test_a_deep_mount_behind_a_swapped_symlink_is_not_walked(entrypoint, tmp_pat
     _boot(entrypoint, tmp_path, hf_home, bindir, lambda: False)
 
     assert [p for p in _logged(calls) if not p.startswith(str(hf_home) + "/")] == []
+
+
+def test_the_sweep_does_not_keep_the_passwords(entrypoint, tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _stub(bindir / "id", "echo 0")
+    _stub(bindir / "stat", "echo 1000")
+    _stub(
+        bindir / "launcher",
+        "[[ $UNSLOTH_STUDIO_PASSWORD == set-studio && $JUPYTER_PASSWORD == set-jupyter ]]",
+    )
+    record = (
+        'printf "%s%s\\n" "${UNSLOTH_STUDIO_PASSWORD+studio}" "${JUPYTER_PASSWORD+jupyter}" '
+        '> "$HOME/${0##*/}.flags"\n'
+    )
+    _stub(bindir / "python3", record)
+    slept = tmp_path / "sleep.flags"
+
+    _boot(
+        entrypoint,
+        tmp_path,
+        tmp_path,
+        bindir,
+        lambda: slept.exists() and slept.stat().st_size,
+        command = ("launcher",),
+        on_sleep = record,
+        UNSLOTH_STUDIO_PASSWORD = "set-studio",
+        JUPYTER_PASSWORD = "set-jupyter",
+    )
+
+    assert (tmp_path / "python3.flags").read_text() == "\n"
+    assert slept.read_text() == "\n"

@@ -44,8 +44,7 @@ export interface CropRasterCanvas {
 // Keep aligned with VideoGenerateRequest.reference_images in models/inference.py.
 export const MAX_REFERENCE_IMAGE_DATA_URL_LENGTH = 32 * 1024 * 1024;
 
-// fit_h3_reference_image keeps at most a 2048px short edge, so a larger export only wastes the cap;
-// the long edge is bounded too.
+// H3 reference fitting keeps at most a 2048px short edge, so a larger export only wastes the upload cap.
 export const MAX_REFERENCE_CROP_SHORT_EDGE = 2048;
 export const MAX_REFERENCE_CROP_LONG_EDGE = 4096;
 

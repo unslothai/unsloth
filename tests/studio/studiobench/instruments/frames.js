@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-// Frame recorder, installed as an init script before any app code runs.
-// rAF is NOT wrapped (wrapping inflates fps with app rAF traffic). Blocked time is measured with a
-// 1ms setTimeout (MessageChannel ticks ~150k/s and perturbs fps), minus a clamp calibrated in a
-// driver-enforced idle window.
 
 (() => {
   if (window.__sb && window.__sb.frames) return;
@@ -13,8 +9,8 @@
 
   const MAX_CLAMP_MS = 10.0;
   const CALIBRATION_TICKS = 60;
-  // Safety cap on payload size; real windows never get near it.
   const GAPS_CAP = 50000;
+  const PAINT_LIMIT_MS = 60000;
 
   const R = {
     frames: 0,
@@ -23,7 +19,7 @@
     lagTicks: 0,
     lagSumMs: 0,
     blockedMs: 0,
-    // Never reset: lets a settle watch read blocked time without draining the window reader.
+    // Never reset: a settle watch reads it without draining the window reader.
     blockedTotalMs: 0,
     clampMs: null,
     clampReason: "not calibrated",
@@ -35,7 +31,7 @@
     ),
     longTasks: 0,
     longTaskMs: 0,
-    // App rAF count, used to tell an idle page from a starved loop; not a frame rate.
+    // App rAF count tells an idle page from a starved loop; not a frame rate.
     appRafs: 0,
   };
 
@@ -49,7 +45,6 @@
   };
   nativeRaf(frame);
 
-  // Pass-through wrapper is safe because it is not the frame counter.
   window.requestAnimationFrame = function (cb) {
     R.appRafs += 1;
     return nativeRaf(cb);
@@ -108,7 +103,6 @@
       }
       const median = samples[Math.floor(samples.length / 2)];
       if (median > MAX_CLAMP_MS) {
-        // A 1ms timer over 10ms on an idle page means nothing was idle, so there is no floor.
         R.clampMs = null;
         R.clampReason =
           "the calibrated timer clamp came out at " +
@@ -142,7 +136,7 @@
       return performance.now();
     },
 
-    // elapsedMs comes from the driver because the page may not read its own clock promptly.
+    // The driver supplies elapsedMs; the page may not read its clock promptly.
     read(elapsedMs) {
       const gaps = R.frameGaps.slice().sort((a, b) => a - b);
       let over33 = 0;
@@ -154,12 +148,11 @@
         app_rafs: R.appRafs,
         fps: elapsed === null ? null : Math.round((R.frames / (elapsed / 1000)) * 10) / 10,
         frames_over_33: over33,
-        // A share, not a count: headless Chromium has no vsync so raw counts are not comparable.
         frames_over_33_pct:
           gaps.length === 0 ? null : Math.round((over33 / gaps.length) * 1000) / 10,
         p50_frame_ms: quantile(gaps, 0.5),
         p95_frame_ms: quantile(gaps, 0.95),
-        // Sorted gaps: over the cap emit null, since a head slice drops the janky frames.
+        // Over the cap emit null: a head slice of sorted gaps drops the janky frames.
         frame_gaps_ms:
           gaps.length > GAPS_CAP ? null : gaps.map((g) => Math.round(g * 10) / 10),
         frame_gaps_truncated: gaps.length > GAPS_CAP,
@@ -172,7 +165,6 @@
         clamp_reason: R.clampReason,
         long_tasks: R.longTaskSupported ? R.longTasks : null,
         long_task_ms: R.longTaskSupported ? Math.round(R.longTaskMs) : null,
-        // Distinguishes no Long Tasks API from zero jank.
         long_task_supported: R.longTaskSupported,
       };
       if (R.clampMs === null) {
@@ -200,7 +192,24 @@
     },
   };
 
-  // Two rAFs: the second is the frame that painted the first's work.
+  // A browser that stops drawing would hold the run until its job is killed, without a word.
   window.__sbNextPaint = () =>
-    new Promise((resolve) => nativeRaf(() => nativeRaf(() => resolve(performance.now()))));
+    new Promise((resolve, reject) => {
+      const [asked, frames] = [performance.now(), R.frames];
+      const limit = setTimeout(() => {
+        const waited = Math.round((performance.now() - asked) / 1000);
+        reject(
+          new Error(
+            `the browser drew no frame for ${waited} s: visibility ${document.visibilityState}, ` +
+              `focus ${document.hasFocus()}, ${R.frames - frames} of the recorder's own frames`,
+          ),
+        );
+      }, PAINT_LIMIT_MS);
+      nativeRaf(() =>
+        nativeRaf(() => {
+          clearTimeout(limit);
+          resolve(performance.now());
+        }),
+      );
+    });
 })();

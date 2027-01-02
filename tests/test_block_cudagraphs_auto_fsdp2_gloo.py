@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import gc
 import multiprocessing
 import os
 import sys
@@ -137,7 +138,7 @@ def _scenario(
         def forward(self, hidden_states, **kwargs):
             return self.proj(hidden_states) + self.lora_B(self.lora_A(hidden_states))
 
-    AutoDecoderLayer.__name__ = f"AutoDecoderLayer_{name}"
+    AutoDecoderLayer.__name__ = f"{name}_AutoDecoderLayer"  # block discovery reads the suffix
     bc._wrap(AutoDecoderLayer, dict(bc._COMPILE_OPTIONS))
     stack = _Stack(AutoDecoderLayer).train()
     from torch.distributed.device_mesh import init_device_mesh
@@ -198,6 +199,39 @@ def _graphs_from(s):
 
 def _all_plain(s):
     return all("graphs" not in step for step in s["steps"])
+
+
+class _Keep:
+    def __init__(self, model):
+        self.blocks, self.calls = list(model.modules()), []
+        model.__dict__["_unsloth_block_graph_keep"] = self
+
+    def arm(self, on):
+        self.calls.append(on)
+
+
+def _run_deleted(rank, res, bc):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    mesh, fully_shard = init_device_mesh("cpu", (dist.get_world_size(),)), _fully_shard()
+    models = []
+    for _ in range(3):
+        bc._CUDAGRAPH_STATE = bc._new_cudagraph_state()
+        model = torch.nn.Sequential(torch.nn.Embedding(16, 8), torch.nn.Linear(8, 16))
+        fully_shard(model[1], mesh = mesh)
+        fully_shard(model, mesh = mesh)
+        keep = _Keep(model)
+        bc._auto_fsdp2_enroll(model, mesh.get_group(), keep = keep.arm)
+        session = bc._AUTO_DDP_SESSIONS[model]
+        bc._keep_gathered(session, True)
+        synced = [bc._fsdp2_grad_sync(session)]
+        model.set_requires_gradient_sync(False)
+        synced.append(bc._fsdp2_grad_sync(session))
+        res["deleted_live"] = (keep.calls, synced)
+        models.append(weakref.ref(model))
+        del model, keep, session
+    gc.collect()
+    res["deleted"] = [model() is None for model in models]
 
 
 def _run_opt_out(rank, res):
@@ -273,6 +307,23 @@ def _run_main(rank, res, bc):
             stack.__dict__["block_kwargs"] = {"packed_seq_lengths": torch.tensor([8, 8])}
 
     res["late_packed"] = _scenario(bc, rank, "late_packed", steps = 12, before = packed)
+
+    def again(where):
+        def patch(i, stack, layer_cls):
+            if i != 6 or rank not in where:
+                return
+            assert len(bc._layers(stack)) == 2
+            looks, supported = torch.cuda.is_available, bc._torch_supported
+            torch.cuda.is_available = bc._torch_supported = lambda: True
+            try:
+                bc.patch_block_compile(stack)
+            finally:
+                torch.cuda.is_available, bc._torch_supported = looks, supported
+
+        return patch
+
+    for name, where in (("again_everywhere", (0, 1)), ("again_on_rank0", (0,))):
+        res[name] = _scenario(bc, rank, name, steps = 14, before = again(where))
 
 
 def _run_packed(rank, res, bc):
@@ -351,6 +402,7 @@ def _worker(rank, world, port, out, packed):
             bc = _stub(_load())
             res["default_fsdp2"] = bool(bc._AUTO_FSDP2)
             _run_main(rank, res, bc)
+            _run_deleted(rank, res, bc)
         dist.barrier()
         out.put({"rank": rank, **res})
     except Exception as e:  # pragma: no cover
@@ -560,3 +612,21 @@ def test_packed_rows_stay_plain_when_opted_out_or_packed_by_dpo(world, name):
         assert (
             s["why"] == "packed / padding-free rows under FSDP2" or "graphs off there" in s["why"]
         ), s
+
+
+def test_a_deleted_model_is_freed():
+    for rank in (0, 1):
+        r = _results()[rank]
+        assert r["deleted"] == [True, True, True], r["deleted"]
+        assert r["deleted_live"] == ([True], [True, False]), r["deleted_live"]
+
+
+@pytest.mark.parametrize("name", ["again_everywhere", "again_on_rank0"])
+def test_blocks_compiled_again_mid_run_keep_their_graphs(name):
+    ranks = [_results()[rank][name] for rank in (0, 1)]
+    for s in ranks:
+        assert s["phase"] == "on" and s["why"] is None and s["off"] is None, s
+        first = _graphs_from(s)
+        assert first is not None and first < 6, s
+        assert all(step == ["graphs", "graphs"] for step in s["steps"][first:]), s
+    assert ranks[0]["votes"] == ranks[1]["votes"] > 0, ranks

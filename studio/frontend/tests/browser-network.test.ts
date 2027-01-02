@@ -11,7 +11,7 @@ const source = readFileSync(new URL("../../backend/routes/browser_network.py", i
   .split('r"""')[1]
   .split('"""')[0];
 
-/** A stand-in for the browser's own XHR: a request ends when the test fires its loadend. */
+/** A request ends when the test fires its loadend. */
 class NativeXHR extends EventTarget {
   calls: unknown[][] = [];
   state = 0;
@@ -36,7 +36,7 @@ class NativeXHR extends EventTarget {
 
 class ProgressEvent extends Event {}
 
-/** As a browser's: send() on a request already in flight throws InvalidStateError. */
+/** As in browsers, send() on an in-flight request throws InvalidStateError. */
 class StrictXHR extends NativeXHR {
   inFlight = false;
   constructor() {
@@ -52,7 +52,6 @@ class StrictXHR extends NativeXHR {
   }
 }
 
-/** Stand-ins for the page's Document and XMLSerializer, enough for an XHR's Document body. */
 class PageDocument {
   contentType: string;
   markup: string;
@@ -73,18 +72,17 @@ class PageXMLSerializer {
   }
 }
 
-/** `pageUrl`: the page's address; with none (a local file) nothing goes through the panel.
- *  `browserReads`: own-site addresses the sandbox can read itself (the site answers its origin);
- *  the browser's fetch of any other own-site address fails, as CORS makes it. */
+/** No pageUrl: nothing is proxied. browserReads: own-site URLs the sandbox can read; others fail by CORS. */
 function setup(
   XHR: typeof NativeXHR = NativeXHR,
   pageUrl: string | null = null,
   anyOrigin = false,
   browserReads: (url: string) => boolean = () => false,
   siteCookies = false,
+  blocking: { refuses: (url: string) => boolean; nowhere: () => string } | null = null,
 ) {
   let now = 0;
-  // The script patches its Response's body readers: a class of its own keeps that out of other tests.
+  // The script patches Response body readers; a subclass keeps that out of other tests.
   class PageResponse extends Response {}
   const answers: Array<(response: Response) => void> = [];
   const refused: string[] = [];
@@ -100,7 +98,6 @@ function setup(
       }),
     XMLHttpRequest: XHR,
   });
-  // What the page sent its parent, the shell.
   const posted: Array<Record<string, unknown>> = [];
   const parent = {};
   const base = pageUrl ?? "about:srcdoc";
@@ -114,12 +111,11 @@ function setup(
   const cfg = { url: pageUrl, anyOrigin, siteCookies, cookieWrites: 0 };
   runInNewContext(source, {
     window, Date: { now: () => now }, Response: PageResponse, Symbol, Object, Set,
-    cfg, post: (message: Record<string, unknown>) => posted.push(message), resolve, parent,
+    cfg, blocking, post: (message: Record<string, unknown>) => posted.push(message), resolve, parent,
     document: { baseURI: base }, URL, Request, Headers, Blob, Event, ProgressEvent, DOMException, AbortController,
     setTimeout, clearTimeout, Document: PageDocument, XMLSerializer: PageXMLSerializer, URLSearchParams,
     FormData, ArrayBuffer,
   });
-  /** The panel's answer to request `id`, as the shell relays it. */
   const reply = (id: unknown, answer: Record<string, unknown>, source: unknown = parent) =>
     window.dispatchEvent(Object.assign(new Event("message"), {
       source,
@@ -142,10 +138,10 @@ function setup(
 test("only requests started since the action count, however long they stay open", async () => {
   const t = setup();
   const poll = t.window.fetch("/stream");
-  // A long poll the page already had open isn't the action's.
+  // A long poll already open isn't the action's.
   t.advance(1000);
   assert.equal(t.pending(1000), 0);
-  // Cross-origin requests count too: a list fetched from another API is still content on its way.
+  // Cross-origin requests count too.
   const api = t.window.fetch("https://api.github.com/x");
   t.advance(60_000);
   assert.equal(t.pending(1000), 1);
@@ -233,7 +229,6 @@ test("a fetch to the page's own site goes through the panel and reads as same-or
   assert.equal(sent.url, "https://site.test/models-json?q=1");
   assert.equal(sent.method, "GET");
   assert.equal(sent.body, null);
-  // Counted until answered, as a native request is.
   assert.equal(t.pending(0), 1);
   t.reply(sent.id, ok('{"models":[1]}'));
   const response = await request;
@@ -270,14 +265,14 @@ test("a page whose site answers any origin still relays a GET its API doesn't an
   assert.equal(t.posted.length, 1);
   t.reply(t.posted[0].id, ok('{"a":1}'));
   assert.deepEqual(await (await read).json(), { a: 1 });
-  // A write stays the browser's: its failure is the page's, with no panel request.
+  // A write stays the browser's, with no panel request.
   await assert.rejects(t.window.fetch("/same", { method: "POST", body: "x" }), TypeError);
   assert.equal(t.posted.length, 1);
   assert.equal(t.refused.length, 2);
 });
 
 test("once the backend holds the site's cookies, its own requests go there to carry them", async () => {
-  // The site answers any origin, so without cookies every one of these would stay the browser's.
+  // The site answers any origin, so without cookies these would stay the browser's.
   const t = setup(NativeXHR, "https://site.test/", true, () => true, true);
   const read = t.window.fetch("/api/me");
   const write = t.window.fetch("/api/save", { method: "POST", body: "x" });
@@ -544,7 +539,6 @@ test("an XHR to the page's site loads the panel's answer and shows the site's st
   assert.equal(xhr.readyState, 1);
   t.reply(sent.id, ok("{}", { status: 404, statusText: "Not Found" }));
   await tick();
-  // The browser now loads the answer from a blob: URL.
   const [open, send] = xhr.calls.slice(-2);
   assert.equal(open[0], "open");
   assert.match(String(open[2]), /^blob:/);
@@ -587,7 +581,6 @@ test("aborting an XHR the panel is making ends it as the browser would", async (
   assert.deepEqual(events, ["readystatechange:4", "abort:4", "loadend:4"]);
   assert.equal(xhr.readyState, 0);
   assert.deepEqual(plain(t.posted.at(-1)), { type: "requestAbort", id: t.posted[0].id });
-  // A late answer changes nothing.
   t.reply(t.posted[0].id, ok("{}"));
   await tick();
   assert.equal(xhr.calls.filter(([name]) => name === "send").length, 0);
@@ -678,4 +671,25 @@ test("an XHR always follows redirects, as the browser's does", async () => {
   xhr.send();
   await tick();
   assert.equal(t.posted[0].redirect, "follow");
+});
+
+test("a request to a listed host fails as an unreachable one does, and never leaves", async () => {
+  const blocking = { refuses: (url: string) => url.includes("//ads.example/"), nowhere: () => "blob:null/blocked" };
+  const t = setup(NativeXHR, "https://app.example.com/", false, () => true, false, blocking);
+  await assert.rejects(t.window.fetch("https://ads.example/bid"), { name: "TypeError", message: "Failed to fetch" });
+  await assert.rejects(t.window.fetch(new Request("https://ads.example/bid") as unknown as string), { name: "TypeError" });
+  assert.equal(t.native.length, 0);
+  assert.equal(t.pending(0), 0);
+  const xhr = new t.window.XMLHttpRequest();
+  xhr.open("GET", "https://ads.example/bid", true);
+  assert.deepEqual(xhr.calls, [["open", "GET", "blob:null/blocked", true]]);
+  const own = setup(NativeXHR, "https://ads.example/", false, () => false, true, blocking);
+  const ownXhr = new own.window.XMLHttpRequest();
+  ownXhr.open("POST", "https://ads.example/track", true);
+  ownXhr.send("x");
+  await tick();
+  assert.equal(own.posted.length, 0);
+  const other = new t.window.XMLHttpRequest();
+  other.open("GET", "https://cdn.example/data.json");
+  assert.deepEqual(other.calls, [["open", "GET", "https://cdn.example/data.json"]]);
 });

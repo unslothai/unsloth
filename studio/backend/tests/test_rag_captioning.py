@@ -209,6 +209,27 @@ def test_vision_complete_omits_header_when_unauthenticated(monkeypatch):
     assert captured["trust_env"] is False
 
 
+def test_vision_complete_carries_a_budget_changed_since_launch(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    import routes.inference as inference_route
+
+    backend = SimpleNamespace(
+        _launched_reasoning_budget = (-1, ""),
+        _reasoning_budget = 90,
+        _reasoning_budget_message = "Answer now.",
+    )
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    sent: dict = {}
+    monkeypatch.setattr(
+        httpx, "post", lambda _url, *, json, **_kwargs: sent.update(json) or SimpleNamespace()
+    )
+    captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5.0, max_tokens = 8)
+    assert (sent["thinking_budget_tokens"], sent["reasoning_budget_message"]) == (90, "Answer now.")
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
@@ -329,6 +350,36 @@ def _ingest_with_caption(rag_conn, thread_id, path, caption):
     return store.get_document(rag_conn, document_id)
 
 
+@pytest.mark.parametrize("vision", [True, False])
+def test_indexing_holds_the_vision_model_until_the_text_is_final(
+    rag_conn, stub_embeddings, monkeypatch, tmp_path, vision
+):
+    from core.inference import llama_keepwarm as keepwarm
+    from core.rag import chunking, ingestion, parsers
+
+    loaded = ("http://x", "local") if vision else None
+    monkeypatch.setattr(captioner, "_loaded_vision_model", lambda: loaded)
+    held = {}
+
+    def spy(module, name):
+        real = getattr(module, name)
+
+        def call(*args, **kwargs):
+            held[name] = keepwarm._background_use
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, call)
+
+    spy(parsers, "parse")
+    spy(chunking, "chunk_pages")
+    spy(ingestion, "_embed_all")
+    path = tmp_path / "fig.pdf"
+    _figure_pdf(path)
+    _ingest_with_caption(rag_conn, "t-hold", path, False)
+    assert held == {"parse": int(vision), "chunk_pages": int(vision), "_embed_all": 0}
+    assert keepwarm._background_use == 0
+
+
 def test_caption_override_true_runs_when_config_off(
     rag_conn, stub_embeddings, monkeypatch, tmp_path
 ):
@@ -415,6 +466,13 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch, caplog):
 
     endpoint, _ = captioner.vision_endpoint(), caller.set("account")
     assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
+    assert captioner.vision_slots() == 1
+    gguf = SimpleNamespace(
+        is_loaded = True, is_vision = True, base_url = "http://x", effective_parallel_slots = 4
+    )
+    with monkeypatch.context() as loaded:
+        loaded.setattr(inference, "get_llama_cpp_backend", lambda: gguf)
+        assert captioner.vision_slots() == 4
     [call] = calls
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")
@@ -458,3 +516,36 @@ def test_mlx_ocr_indexes_only_the_answer(monkeypatch):
     Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
     pages = {1: png.getvalue(), 2: png.getvalue()}
     assert captioner.ocr_pages(pages, endpoint = (captioner._IN_PROCESS, "vlm")) == {1: "Total"}
+
+
+def test_vision_complete_records_the_loaded_model_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+    import routes.inference as inference_route
+    from storage import api_usage_db
+
+    backend = SimpleNamespace(model_identifier = "sample/vision")
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    entries = []
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+
+    def complete(url, **kwargs):
+        backend.model_identifier = "sample/next"
+        return httpx.Response(
+            200,
+            request = httpx.Request("POST", url),
+            json = {
+                "choices": [{"message": {"content": "page"}}],
+                "usage": {"prompt_tokens": 900, "completion_tokens": 40},
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", complete)
+    assert (
+        captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5, max_tokens = 80)
+        == "page"
+    )
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        ("sample/vision", "/v1/chat/completions", 940)
+    ]

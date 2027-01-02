@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""T4 and RTX 20 cards have no bf16. LTX-2.3 still takes its hosted fp8 text encoder there: the weights stay fp8
-and widen to the dtype the family computes in. CPU, tiny encoders."""
-
 from __future__ import annotations
 
 import json
@@ -33,6 +30,7 @@ T4 = types.SimpleNamespace(device = "cuda", dtype = torch.float16)
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
     monkeypatch.delenv(tpq.TE_FP8_NO_BF16_ENV, raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
     monkeypatch.setattr(tpq, "_no_bf16_card_tested", lambda target: target is T4)
 
 

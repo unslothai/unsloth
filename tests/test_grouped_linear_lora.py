@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """LoRA on a block-diagonal grouped linear (DeepSeek-V4's `o_a_proj`)."""
 
+import sys
+
 import pytest
 import torch
 
@@ -222,3 +224,57 @@ def test_fan_in_fan_out_is_reset_like_peft_does_for_nn_linear():
         out = model(x)
         merged = model.merge_and_unload()(x)
     torch.testing.assert_close(merged, out, atol = 1e-5, rtol = 1e-5)
+
+
+@pytest.mark.parametrize("adapters", [1, 2])
+@pytest.mark.parametrize("hooked", [False, True])
+def test_a_small_lora_keeps_its_effect_in_bf16(adapters, hooked, monkeypatch):
+    """An update of 0.02% of the weight is under half a rounding step of the base product."""
+    # As in a process without a graphics card, where importing the kernels raises.
+    monkeypatch.setitem(sys.modules, "unsloth.kernels", None)
+    monkeypatch.delitem(sys.modules, "unsloth.kernels.utils", raising = False)
+    from peft import LoraConfig, get_peft_model
+    from unsloth.models.deepseek_v41.modeling import DeepseekV41GroupedLinear
+    from unsloth.models.grouped_linear_lora import register_grouped_linear_lora
+
+    torch.manual_seed(0)
+    model = torch.nn.Module()
+    model.o_a_proj = DeepseekV41GroupedLinear(64, 128, 2).bfloat16()
+    names = ["default", "second"][:adapters]
+    for name in names:
+        config = LoraConfig(r = 8, lora_alpha = 16, target_modules = ["o_a_proj"])
+        register_grouped_linear_lora(config, model)
+        if name == "default":
+            model = get_peft_model(model, config)
+        else:
+            model.add_adapter(name, config)
+    model.base_model.set_adapter(names)
+    layer = model.base_model.model.o_a_proj
+    x = torch.randn(1, 512, 2, 64).bfloat16().requires_grad_()
+    base = layer(x).detach().float()
+    if hooked:
+        layer.base_layer.register_forward_hook(lambda *a: None)  # keeps the base's own forward
+    exact = 0
+    with torch.no_grad():
+        for name in names:
+            A, B = layer.lora_A[name].weight, layer.lora_B[name].weight
+            B.normal_()
+            B.mul_(
+                2e-4
+                * layer.weight.float().norm()
+                / (B.float() @ A.float() * layer.scaling[name]).norm()
+            )
+            low = x.float() @ A.float().t() * layer.scaling[name]
+            exact = exact + torch.einsum("...gr,gor->...go", low, B.float().view(2, 64, 8))
+    out = layer(x)
+    kept = ((out.detach().float() - base) * exact).sum() / exact.square().sum()
+    if hooked:
+        assert kept < 0.5
+        return
+    assert kept.item() == pytest.approx(1, abs = 0.1)
+    up = torch.randn_like(out)
+    got = torch.autograd.grad(out, (x, layer.lora_B["default"].weight), up)
+    layer.base_layer.register_forward_hook(lambda *a: None)
+    want = torch.autograd.grad(layer(x), (x, layer.lora_B["default"].weight), up)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, atol = 1e-2, rtol = 1e-2)

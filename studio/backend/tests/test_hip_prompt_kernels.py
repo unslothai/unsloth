@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 prompt kernels of the ROCm library: set on Linux for a model that sits whole on one gfx1201 card, only when the
-installed libraries read each switch, on gfx1200 with the automatic expert cache, and on Strix Halo (gfx1151)."""
-
 from __future__ import annotations
 
 import struct
@@ -100,6 +97,55 @@ def test_an_rx_9060_xt_with_the_expert_cache(tmp_path):
     assert _run(binary, CACHED, env = {}, gfx = "gfx1201") == {}
     assert _run(binary, CACHED, env = {}, gfx = "gfx1200", arch = "gemma4") == {}
     assert _run(binary, RESIDENT, env = {}, gfx = "gfx1200") == {}
+
+
+Q8 = ["--kv-unified", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+Q8_ALL = {**MASK, "GGML_HIP_FA_256_Q8": "1"}
+
+
+def _q8(
+    binary,
+    *args,
+    base = CACHED,
+    **kw,
+):
+    got = _run(binary, [*base, *Q8, *args], env = {}, **kw)
+    return {k: v for k, v in got.items() if k in Q8_ALL}
+
+
+def test_q8_kv_takes_the_grouped_kernel(tmp_path):
+    binary = _build(tmp_path, hip = (*HIP, *FUSE, "GGML_HIP_FA_256_Q8"))
+    assert _q8(binary, gfx = "gfx1200") == Q8_ALL
+    assert _q8(binary, gfx = "gfx1201") == Q8_ALL
+    assert _q8(binary, base = RESIDENT, gfx = "gfx1201") == Q8_ALL
+    assert _q8(binary, gfx = "gfx1100") == _q8(binary, gfx = "gfx1030") == {}
+    assert _q8(binary, gfx = "gfx1200", arch = "gemma4") == {}
+    assert _q8(binary, "--cache-type-v", "f16", gfx = "gfx1200") == {}
+    assert _q8(binary, "--flash-attn", "off", gfx = "gfx1200") == {}
+    assert _q8(binary, "--no-kv-unified", gfx = "gfx1200") == {}
+    assert _q8(binary, "--no-kv-unified", "--parallel", "1", gfx = "gfx1200") == Q8_ALL
+
+
+def test_q8_kv_needs_the_new_kernel(tmp_path):
+    assert _q8(_build(tmp_path / "old", hip = (*HIP, *FUSE)), gfx = "gfx1200") == {}
+    new = (*HIP, *FUSE, "GGML_HIP_FA_256_Q8")
+    assert _q8(_build(tmp_path / "half", hip = new, llama = LLAMA[:1]), gfx = "gfx1200") == {}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "UNSLOTH_HIP_FA_256_Q8",
+        "UNSLOTH_HIP_FA_256_GROUP",
+        "UNSLOTH_QSA_BIT_MASK",
+        "UNSLOTH_QWEN4_QSA_COMPACT",
+        GROUP,
+    ],
+)
+def test_kill_switches_of_the_grouped_kernel_with_q8_kv(tmp_path, monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    binary = _build(tmp_path, hip = (*HIP, *FUSE, "GGML_HIP_FA_256_Q8"))
+    assert _q8(binary, gfx = "gfx1200") == {}
 
 
 def test_kill_switches_of_the_rx_9060_xt(tmp_path, monkeypatch):
@@ -202,10 +248,23 @@ def test_strix_halo_user_value_wins(tmp_path, name):
     assert got == ({} if name in GFX11 else {k: v for k, v in STRIX_ALL.items() if k != name})
 
 
-def test_strix_halo_on_windows_stays_off(tmp_path, monkeypatch):
+def test_strix_halo_on_windows(tmp_path, monkeypatch):
     binary = _build(tmp_path, hip = STRIX_HIP, hip_name = "ggml-hip.dll", llama_name = "llama.dll")
     assert _strix(binary) == STRIX_ALL
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _strix(binary) == STRIX_ALL
+    assert _strix(binary, backend = "rocm", n_gpus = None) == STRIX_ALL
+    assert _strix(binary, [*STRIX, "--fit", "on"]) == {}
+    assert _strix(binary, backend = "vulkan") == {}
+    assert _strix(binary, [*STRIX, "--cache-type-v", "q8_0"]) == {}
+    assert _strix(binary, [*STRIX, "-ngl", "20"]) == {}
+    for gfx in ("gfx1100", "gfx1200", "gfx1201"):
+        assert _strix(binary, gfx = gfx) == {}
+        assert _strix(binary, RESIDENT, gfx = gfx, backend = "rocm") == {}
+    monkeypatch.setenv(GROUP, "0")
+    assert _strix(binary) == {}
+    monkeypatch.delenv(GROUP)
+    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset())
     assert _strix(binary) == {}
 
 
@@ -306,6 +365,19 @@ def test_strix_halo_moe_switches(tmp_path, monkeypatch, arch):
     assert _moe(tmp_path, arch) == {}
     monkeypatch.delenv(GROUP)
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset({arch}))
+    assert _moe(tmp_path, arch) == want
+    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset({"qwen4exp"}))
+    assert _moe(tmp_path, arch) == {}
+
+
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_moe_on_windows_as_shipped(tmp_path, monkeypatch, arch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _moe(tmp_path, arch) == MOE[arch][1]
+    assert _moe(tmp_path, arch, ["--fit", "on"]) == {}
+    assert _moe(tmp_path, arch, backend = "vulkan") == {}
+    monkeypatch.setenv(GROUP, "off")
     assert _moe(tmp_path, arch) == {}
 
 
@@ -457,13 +529,14 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
     binary = _build(tmp_path)
     assert _raise(binary, monkeypatch)
     assert _raise(binary, monkeypatch, cache_type_kv = "f16")
+    assert _raise(binary, monkeypatch, cache_type_kv = "q8_0")
     assert _raise(binary, monkeypatch, extra_args = ["--top-k", "20"])
     assert _raise(binary, monkeypatch, n_ctx = lc._HIP_BIT_MASK_UBATCH_MIN_CTX)
     for bad in (
         {"n_ctx": lc._HIP_BIT_MASK_UBATCH_MIN_CTX - 1},
         {"n_parallel": 2},
         {"flash_attn": False},
-        {"cache_type_kv": "q8_0"},
+        {"cache_type_kv": "q4_0"},
         {"extra_args": ["--cache-type-k", "q8_0"]},
         {"extra_args": ["-c", "262144"]},
         {"extra_args": ["--parallel", "2"]},
@@ -492,6 +565,9 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
         monkeypatch.setenv(name, "0")
         assert not _raise(binary, monkeypatch), name
         monkeypatch.delenv(name)
+    monkeypatch.setenv("UNSLOTH_HIP_Q8_KV_UBATCH", "0")
+    assert _raise(binary, monkeypatch)
+    assert not _raise(binary, monkeypatch, cache_type_kv = "q8_0")
 
 
 @pytest.mark.parametrize("missing", ["GGML_HIP_FA_256_GROUP", *LLAMA])

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bnb 8-bit (and 32-bit) Adam/AdamW, Lion and AdEMAMix on FSDP2: DTensor params stay in param_groups,
-only local shards go to bnb (all three updates are elementwise); 8-bit blocks per local shard, not bitwise
-1-GPU; state_dict is world-size independent."""
+"""bnb optimizers on FSDP2: DTensors stay in param_groups and only local shards are stepped by bitsandbytes."""
 
 import contextlib
 import functools
 import os
+import types
 
 import torch
 import weakref
@@ -24,15 +23,18 @@ __all__ = [
 _BLOCKSIZE = 256  # bitsandbytes Optimizer2State 8-bit blockwise state block size
 _FLAG = "_unsloth_fsdp2_local_shards"
 _STATE_KEYS = ("state1", "state2")
-# Per-parameter history vectors bitsandbytes keeps next to the moments: gnorm_vec (percentile_clipping
-# < 100: the last 100 squared gradient norms, of this rank's shard) and unorm_vec (max_unorm > 0).
+# gnorm_vec holds the last 100 squared gradient norms of this rank's shard; unorm_vec is for max_unorm > 0.
 _AUX_KEYS = {"gnorm_vec": 100, "unorm_vec": 1}
 _GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
+_TWIN = "_unsloth_one_card_twin"
+_NO_OVERRIDES = types.SimpleNamespace(
+    index2config = {}, pid2config = {}, module_weight_config_triple = ()
+)
 _TORCH_ADAM_KEYS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
 def bnb_local_shards_enabled():
-    """UNSLOTH_FSDP2_BNB_LOCAL=0 restores the old behaviour (bitsandbytes Adam switched to torch's)."""
+    """UNSLOTH_FSDP2_BNB_LOCAL=0 switches bitsandbytes Adam to torch's."""
     value = os.environ.get("UNSLOTH_FSDP2_BNB_LOCAL", "1").strip().lower()
     return value not in ("0", "false", "no", "off")
 
@@ -46,7 +48,6 @@ def _dtensor_class():
 
 
 def _bnb_base_classes():
-    """(Optimizer2State, Optimizer1State), or None without bitsandbytes."""
     try:
         from bitsandbytes.optim.optimizer import Optimizer1State, Optimizer2State
     except Exception:
@@ -54,9 +55,9 @@ def _bnb_base_classes():
     return Optimizer2State, Optimizer1State
 
 
-# optimizer_name per bitsandbytes base class whose update is elementwise (so stepping a shard is exact up to
-# the 8-bit blocks); LAMB / LARS (per-tensor trust ratio) and the rest are not covered.
-_LOCAL_SHARD_NAMES = {"Optimizer2State": ("adam", "ademamix"), "Optimizer1State": ("lion",)}
+# Only elementwise updates can step a shard; LAMB / LARS use a per-tensor trust ratio.
+ONE_STATE_NAMES = ("lion", "momentum", "rmsprop", "adagrad")
+_LOCAL_SHARD_NAMES = {"Optimizer2State": ("adam", "ademamix"), "Optimizer1State": ONE_STATE_NAMES}
 
 
 def _ademamix_class():
@@ -68,7 +69,6 @@ def _ademamix_class():
 
 
 def supports_local_shards(optimizer_or_cls):
-    """bnb Adam/AdamW and AdEMAMix (Optimizer2State) or Lion (Optimizer1State), plain bitsandbytes classes."""
     bases = _bnb_base_classes()
     if bases is None:
         return False
@@ -90,8 +90,7 @@ def supports_local_shards(optimizer_or_cls):
 
 
 def _plain_bnb_class(cls, base):
-    """Only plain bnb Adam/AdamW/PagedAdam, Lion and AdEMAMix classes; subclasses like QGaLoreAdamW8bit cannot
-    step shards."""
+    """Subclasses with their own step, like QGaLoreAdamW8bit, cannot step shards."""
 
     def unwrapped(fn):
         while hasattr(fn, "__wrapped__"):
@@ -105,11 +104,10 @@ def _plain_bnb_class(cls, base):
         module = str(getattr(klass, "__module__", "") or "")
         if module != "bitsandbytes" and not module.startswith("bitsandbytes."):
             return False
-        if klass is ademamix:
-            continue  # its init_state / update_step (double state1, alpha / beta3 schedules) take any tensor
+        if klass is ademamix or vars(klass).get("_unsloth_steps_any_tensor", False):
+            continue  # its init_state / update_step take any tensor
         for name in ("step", "init_state", "update_step"):
-            # torch.optim.Optimizer.__init__ rewraps the class's inherited step for profiling
-            # (`step.hooked`), so compare the unwrapped function with the base's.
+            # torch's Optimizer.__init__ rewraps the inherited step for profiling, so compare unwrapped functions.
             if name in vars(klass) and unwrapped(vars(klass)[name]) is not unwrapped(
                 getattr(base, name)
             ):
@@ -119,8 +117,7 @@ def _plain_bnb_class(cls, base):
 
 @functools.lru_cache(maxsize = None)
 def bnb_steps_cpu_tensors():
-    """Whether this bitsandbytes steps 8-bit blockwise and 32-bit Adam on CPU tensors (0.50 does; older
-    releases require GPU inputs). Probed once with one step on a tiny CPU parameter of each."""
+    """Older bitsandbytes releases require GPU inputs, so probe one step on tiny CPU parameters."""
     try:
         import bitsandbytes as bnb
         for kwargs in ({"optim_bits": 8, "min_8bit_size": 0}, {"optim_bits": 32}):
@@ -139,7 +136,7 @@ def is_local_shard_bnb_optimizer(optimizer):
 
 
 def _local(p, DTensor):
-    """The plain local tensor of a DTensor parameter (shares its storage), else None."""
+    """The local tensor of a DTensor parameter (shares its storage), else None."""
     if DTensor is not None and isinstance(p, DTensor):
         return p._local_tensor
     return None
@@ -157,7 +154,7 @@ _SHARD_ALIASES = {}
 
 def _shard_alias(local):
     if torch.compiler.is_compiling():
-        # data_ptr would break the graph, and without it a rebound storage (local.set_) would reuse a stale alias
+        # data_ptr would break the graph, and without it a rebound storage could reuse a stale alias.
         return local.detach()
     key = id(local)
     seen = _SHARD_ALIASES.get(key)
@@ -182,7 +179,7 @@ def _shard_alias(local):
     return alias
 
 
-# Blocks per pass bound the temporaries; blocks are independent, so chunking never changes results.
+# Bounds the temporaries; blocks are independent, so chunking never changes results.
 _CHUNK_BLOCKS = 16384
 
 
@@ -211,7 +208,7 @@ _ADEMAMIX_PROBE_FAILED = set()
 
 
 def _ademamix_second_offset(n, blocks, device):
-    """Flat absmax1 slot of AdEMAMix's second EMA's first block, for a parameter of n elements stepped on device."""
+    """Flat absmax1 slot where AdEMAMix's second EMA starts, for n elements stepped on device."""
     if n % _BLOCKSIZE == 0 or not _ademamix_flat_absmax(torch.device(device).type):
         return blocks
     return n // _BLOCKSIZE
@@ -280,8 +277,7 @@ def _dequantize(
     chunk_blocks = None,
     stepped_on = None,
 ):
-    """float32 copy of a state key, built chunk by chunk; paged state reports the CPU device. `stepped_on`
-    (default `device`): where the optimizer steps, which decides AdEMAMix's absmax1 layout."""
+    """float32 copy of a state key; `stepped_on` (default `device`) decides AdEMAMix's absmax1 layout."""
     value = raw[key]
     if value.dtype != torch.uint8:
         return value.to(device = device, dtype = torch.float32)
@@ -360,9 +356,7 @@ def _quantize_into(
     device = None,
     v_floor = False,
 ):
-    """bnb blockwise quant of float32 values into uint8 codes (same shape) and one float32 absmax
-    per 256 elements; scale is the largest positive or largest |negative| / |min code| (bnb map
-    has no -1.0); least error wins. `device`: where the optimizer steps (AdEMAMix's absmax1 layout)."""
+    """bnb blockwise quant to uint8 codes and one absmax per 256 elements; `device` is where the optimizer steps."""
     if out_absmax.dim() == 2:  # AdEMAMix 8-bit state1: one row per EMA
         _quantize_ademamix_into(values, code, out_codes, out_absmax, chunk_blocks, device)
         return
@@ -391,7 +385,7 @@ def _quantize_into(
         padded = chunk.view(blocks, _BLOCKSIZE)
         index, scale = _quantize_blocks(padded, sorted_code, min_code)
         if floor_pos is not None:
-            # Keep positive second moments off the zero code, or rare rows sharing a block's absmax step by m / eps.
+            # Keep positive second moments off the zero code, or rare rows in a block step by m / eps.
             index = torch.where((padded > 0.0) & (index < floor_pos), floor_pos, index)
         codes_out[start:end].copy_(order[index].reshape(-1)[: end - start])
         del index
@@ -463,9 +457,24 @@ def _quantize_blocks(padded, sorted_code, min_code):
     return best_index.long(), best_scale
 
 
-class _LocalShardMixin:
-    """Overrides for a bitsandbytes Optimizer2State whose parameters may be DTensors."""
+def _launch_for(optimizer, base):
+    """What steps all weights of a plain `base` optimizer in one launch, or None."""
+    adam = issubclass(base, _bnb_base_classes()[0])
+    if _is_stand_in():
+        from bitsandbytes.optim.optimizer import _multi_tensor_launch
+        return _multi_tensor_launch if adam else getattr(base, "_step_all", None)
+    if not adam:
+        return None
+    try:
+        from ..optimizers.own_8bit import multi_tensor_launch
+    except Exception:
+        return None
+    params = (p for group in optimizer.param_groups for p in group["params"])
+    device = next((p.device for p in params if p.device.type == "cuda"), None)
+    return multi_tensor_launch(device) if device is not None else None
 
+
+class _LocalShardMixin:
     _unsloth_fsdp2_local_shards = True
 
     def get_config(self, gindex, pindex, group):
@@ -485,6 +494,86 @@ class _LocalShardMixin:
             config["min_8bit_size"] = tensor.numel() + 1
         return config
 
+    def _carry_v_floor(self, group, p, gindex, pindex, state, alias):
+        """`alias` steps with the same floor under its second moment as p."""
+        own = _v_floor_module(p)
+        if own is None:
+            import sys
+            if (
+                sys.modules.get("unsloth.optimizers.own_8bit") is not None
+                and torch.is_tensor(state.get("state1"))
+                and state["state1"].dtype == torch.uint8
+                and callable(getattr(self, "get_config", None))
+                and gindex < len(getattr(self, "param_groups", ()))
+                and pindex < len(self.param_groups[gindex].get("params", ()))
+            ):
+                self.get_config(gindex, pindex, group)
+                own = _v_floor_module(p)
+        if own is not None:
+            own._mark_v_floor(alias)
+
+    def _step_in_one_launch(self):
+        """Steps the local shards of all weights like one card's weights. False: nothing changed."""
+        own = vars(self)
+        if (
+            torch.compiler.is_compiling()  # no launch takes it, and trying adds a graph break
+            or any(k in own for k in ("update_step", "init_state", "get_config"))
+            # Overrides of the state's kind (32-bit embeddings) are settled once the state exists.
+            or any(
+                set(override) - {"optim_bits", "min_8bit_size"}
+                for known in (self.mng.index2config, self.mng.pid2config)
+                for override in known.values()
+            )
+        ):
+            return False
+        base = next(c for c in type(self).__mro__ if not issubclass(c, _LocalShardMixin))
+        launch = _launch_for(self, base)
+        if launch is None:
+            return False
+        DTensor = _dtensor_class()
+        groups, states, empty, aliases = [], {}, [], []
+        try:
+            for gindex, group in enumerate(self.param_groups):
+                members = []
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is None:
+                        continue
+                    if len(self.state[p]) == 0:
+                        self.init_state(group, p, gindex, pindex)
+                    state, local = self.state[p], _local(p, DTensor)
+                    if local is None:
+                        members.append(p)
+                        states[p] = state
+                        continue
+                    if local.numel() == 0:
+                        empty.append(state)
+                        continue
+                    if not local.is_contiguous() or _GNORM_UNSEEDED in state:
+                        return False
+                    alias = _shard_alias(local)
+                    alias.grad = _local_grad(p.grad, DTensor).detach()
+                    aliases.append(alias)
+                    self._carry_v_floor(group, p, gindex, pindex, state, alias)
+                    members.append(alias)
+                    states[alias] = state
+                groups.append({**group, "params": members})
+            # Keeps the launch's plans; own attributes (options, code maps) are this optimizer's.
+            twin = own.get(_TWIN)
+            if twin is None:
+                twin = own[_TWIN] = object.__new__(base)
+            vars(twin).update({k: v for k, v in own.items() if k != _TWIN})
+            twin.param_groups, twin.state = groups, states
+            # Its positions skip weights: an override found by position would hit another weight.
+            twin.mng = _NO_OVERRIDES
+            if not launch(twin):
+                return False
+        finally:
+            for alias in aliases:
+                alias.grad = None
+        for state in empty:
+            state["step"] += 1
+        return True
+
     def _shard_call(
         self,
         method,
@@ -495,8 +584,7 @@ class _LocalShardMixin:
         with_grad,
         step = None,
     ):
-        """bitsandbytes' `method` on a plain alias of p's local shard. `step(plain, group, alias, gindex, pindex)`,
-        when given, runs instead of the plain call (bfloat16 stochastic rounding wraps the update this way)."""
+        """Runs bitsandbytes' `method` on a plain alias of p's local shard; `step`, when given, wraps that call."""
         DTensor = _dtensor_class()
         local = _local(p, DTensor)
         plain = getattr(super(), method)
@@ -515,21 +603,7 @@ class _LocalShardMixin:
             alias.grad = _local_grad(p.grad, DTensor).detach()
         self.state[alias] = state
         if method == "update_step":
-            own = _v_floor_module(p)
-            if own is None:
-                import sys
-                if (
-                    sys.modules.get("unsloth.optimizers.own_8bit") is not None
-                    and torch.is_tensor(state.get("state1"))
-                    and state["state1"].dtype == torch.uint8
-                    and callable(getattr(self, "get_config", None))
-                    and gindex < len(getattr(self, "param_groups", ()))
-                    and pindex < len(self.param_groups[gindex].get("params", ()))
-                ):
-                    self.get_config(gindex, pindex, group)
-                    own = _v_floor_module(p)
-            if own is not None:
-                own._mark_v_floor(alias)
+            self._carry_v_floor(group, p, gindex, pindex, state, alias)
         try:
             if step is not None:
                 return step(plain, group, alias, gindex, pindex)
@@ -555,8 +629,13 @@ class _LocalShardMixin:
         preflight = getattr(self, "_unsloth_preflight_overrides", None)
         if preflight is not None:
             preflight()
-        paged = bool(getattr(self, "is_paged", False))
+        # Unsloth's stand-in keeps paged state in GPU memory: no prefetch to wait for.
+        paged = bool(getattr(self, "is_paged", False)) and not _is_stand_in()
         fence = paged or _off_default_stream(self)
+        if self._step_in_one_launch():
+            if fence:
+                _sync_device(next(p for group in self.param_groups for p in group["params"]))
+            return loss
         p = None
         for gindex, group in enumerate(self.param_groups):
             for pindex, p in enumerate(group["params"]):
@@ -616,8 +695,7 @@ class _LocalShardMixin:
         return keys
 
     def _export_aux(self, p, raw, keys, out):
-        """Each rank history vector as one Shard(0) DTensor of shape (world * n,) over the parameter
-        mesh (plain if replicated), so a same-world-size resume gets its own vector back"""
+        """Exports rank histories as a Shard(0) DTensor, so a same-world-size resume gets its own vector back."""
         DTensor = _dtensor_class()
         local = _local(p, DTensor)
         for key in keys:
@@ -681,8 +759,7 @@ class _LocalShardMixin:
             if writer_rank is None:
                 out[key] = value
             else:
-                # Gather each moment as soon as it is decoded (same collective order): its float32 shard
-                # is freed before the next moment or parameter is dequantized.
+                # Gather each moment once decoded, so its float32 shard is freed before the next is dequantized.
                 out.update(_gather_to_cpu({key: value}, writer_rank))
                 del value
         return out
@@ -752,8 +829,7 @@ class _LocalShardMixin:
                 continue
             full = torch.empty(p.numel(), dtype = torch.float32)
             start = 0
-            # Decode each shard a block-aligned slice at a time straight into `full`: the float32 temporary stays
-            # at one slice instead of a whole shard (plus its host staging copy).
+            # Decode block-aligned slices straight into `full`, so the float32 temporary stays at one slice.
             step = _CHUNK_BLOCKS * _BLOCKSIZE
             shard = None
             for size, part in zip(sizes, parts):
@@ -827,7 +903,7 @@ class _LocalShardMixin:
                 restored = key != "gnorm_vec" or bool(raw[key].any())
             else:
                 restored = False
-            # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
+            # An all-zero history is no history (torch's load template hands back zeros): seed it.
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
         if not move_to_device:
@@ -848,6 +924,7 @@ class _LocalShardMixin:
         **kwargs,
     ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
+        vars(self).pop(_TWIN, None)  # its launch plans hold the old state
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
         # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.
@@ -866,11 +943,10 @@ class _LocalShardMixin:
                     self._import_state(*slot_of[saved_id], saved, move_to_device = move_to_device)
 
 
-# Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer
-# through _LocalShardMixin._import_state.
+# Not methods: portable_resume calls _import_state on a plain (not localized) bitsandbytes optimizer.
 def _state_keys(optimizer):
-    """The moment keys this optimizer keeps: Lion (Optimizer1State) has state1 only."""
-    return _STATE_KEYS if getattr(optimizer, "optimizer_name", None) != "lion" else _STATE_KEYS[:1]
+    one_state = getattr(optimizer, "optimizer_name", None) in ONE_STATE_NAMES
+    return _STATE_KEYS[:1] if one_state else _STATE_KEYS
 
 
 def _state_lead(optimizer, key):
@@ -880,8 +956,7 @@ def _state_lead(optimizer, key):
 
 
 def _shift_placement(placement, by):
-    """A Shard(d) (or _StridedShard(d)) placement of the parameter as the same placement on dim d + by of a
-    state with `by` leading dims; Replicate / Partial unchanged."""
+    """Moves a Shard / _StridedShard placement `by` dims further on; Replicate / Partial unchanged."""
     from torch.distributed.tensor import Shard
 
     try:
@@ -973,7 +1048,7 @@ def _packed_gather_votes(optimizer, slots, state):
 
 
 def _gather_supported(group, device):
-    """True when `group`'s backend for `device` is one with a native gather (NCCL / RCCL on GPUs, Gloo on the CPU)."""
+    """Whether the group's backend has a native gather for `device` (NCCL / RCCL on GPUs, Gloo on the CPU)."""
     try:
         backend = str(torch.distributed.get_backend(group))
     except Exception:
@@ -983,7 +1058,7 @@ def _gather_supported(group, device):
 
 
 def _gather_to_cpu(entry, writer_rank = 0):
-    """Mirrors torch _gather_state_dict + cpu_offload for one parameter: CPU on `writer_rank`, None elsewhere."""
+    """Mirrors torch _gather_state_dict + cpu_offload for one parameter: None except on `writer_rank`."""
     DTensor = _dtensor_class()
     dist = torch.distributed
     keep = not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == writer_rank
@@ -1012,8 +1087,7 @@ def _gather_to_cpu(entry, writer_rank = 0):
 
 @contextlib.contextmanager
 def full_cpu_state_export(optimizer, writer_rank = 0):
-    """Gather + offload each parameter's dequantized state to `writer_rank` as it is exported, instead of
-    holding all float32 moments on the device. Every rank must enter it (collectives)."""
+    """Offloads each state to `writer_rank` as it is exported; every rank must enter it (collectives)."""
     if not (
         is_local_shard_bnb_optimizer(optimizer)
         or getattr(optimizer, "_unsloth_exports_local_shards", False) is True
@@ -1027,6 +1101,11 @@ def full_cpu_state_export(optimizer, writer_rank = 0):
     finally:
         optimizer._unsloth_full_cpu_export = False
         optimizer._unsloth_full_cpu_export_rank = 0
+
+
+def _is_stand_in():
+    import bitsandbytes
+    return getattr(bitsandbytes, "__unsloth_shim__", False)
 
 
 def _off_default_stream(optimizer):
@@ -1067,8 +1146,7 @@ def _local_shard_class(cls):
 
 
 def localize_bnb_optimizer(optimizer):
-    """Make a bitsandbytes Adam / AdamW step DTensor parameters on their local shards (class swap,
-    in place). Returns True when converted (or already converted)."""
+    """Make a bitsandbytes optimizer step DTensor local shards (in-place class swap); True when converted."""
     if is_local_shard_bnb_optimizer(optimizer):
         return True
     _restore_stock_bnb_class(optimizer)
@@ -1093,8 +1171,7 @@ def localize_bnb_optimizer(optimizer):
 
 
 def _restore_stock_bnb_class(optimizer):
-    """Undo unsloth's fused 8-bit AdamW class swap (optimizers/flat_adamw8bit.py): it overrides step,
-    so the plain-class check would refuse it, and its fused update takes plain tensors only."""
+    """Undo the class swap of optimizers/flat_adamw8bit.py: its fused update takes plain tensors only."""
     base = getattr(type(optimizer), "_unsloth_flat_base", None)
     if base is None or not getattr(type(optimizer), "_unsloth_flat_adamw8bit", False):
         return False
@@ -1125,8 +1202,7 @@ def _rebind_scheduler_step(optimizer):
 
 
 def rename_optimizer_state_for(optimizer, full_state):
-    """Full (FQN-keyed) optimizer state: map torch Adam keys (exp_avg / exp_avg_sq) to the local-shard
-    bitsandbytes keys (state1 / state2) or back, to resume across the two optimizers."""
+    """Renames Adam moment keys between torch and bitsandbytes, to resume across the two optimizers."""
     states = full_state.get("state") if isinstance(full_state, dict) else None
     if not isinstance(states, dict):
         return full_state

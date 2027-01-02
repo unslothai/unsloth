@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default-on ROCm pins for one discrete RDNA3.0 / RDNA4 GPU: unslothai/llama.cpp#589 (input batching, every model)
-and #680 (Gemma-4 MoE scale reduce)."""
-
 from __future__ import annotations
 
 import inspect
@@ -82,7 +79,7 @@ def test_only_rocm(tmp_path, backend):
     asked = []
     out = _pin(tmp_path, gpu_backend = backend, arch = lambda: asked.append(1) or "gfx1100")
     assert out is None
-    assert not asked  # the arch probe (torch) is never touched off ROCm
+    assert not asked  # The arch probe imports torch.
 
 
 def test_multi_gpu_and_unknown_arch(tmp_path):
@@ -100,7 +97,7 @@ def test_library_must_read_each_variable(tmp_path):
     assert _pin(tmp_path, keys = (SR,)) == {SR: "1"}
     asked = []
     assert _pin(tmp_path, keys = (), arch = lambda: asked.append(1) or "gfx1100") is None
-    assert not asked  # a library without the markers never triggers the torch arch probe
+    assert not asked
 
 
 def test_cuda_library_does_not_count(tmp_path):
@@ -208,9 +205,8 @@ def test_launch_path_calls_it():
     # whitespace-free: the formatter splits the lambda over several lines
     src = re.sub(r"\s+", "", inspect.getsource(lc))
     assert "else_hip_pin_env(" in src
-    # one GPU only, and the arch probe is deferred to a callable
     assert "len(_pin_gpu_ids)!=1" in src
     assert "arch=lambda_i=_pin_gpu_ids[0]:self._rocm_arch_by_physical_id().get(_i)" in src
-    # the listed fallback needs one unmasked GPU and this load's own inventory, with no opt-in switch
+    # The listed fallback needs one unmasked GPU and this load's own inventory, with no opt-in.
     assert 'listed=(os.name!="nt"and_pin_gpu_ids==[0]andlen(_detected_gpus)==1' in src
     assert "UNSLOTH_HIP_LISTED_FLAGS" not in src

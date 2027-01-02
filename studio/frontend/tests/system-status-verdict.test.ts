@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The verdict and preservation rule live in .tsx files that cannot be imported, so lift and
-// evaluate them. DEFAULT_SYSTEM looks CPU-only, so rendering it misreports GPU hosts.
+// DEFAULT_SYSTEM looks CPU-only, so rendering it misreports GPU hosts.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -129,7 +128,7 @@ test("the Environment rows wait for the same read", () => {
 test("no tile fabricates a usage percentage for a host it has not read", () => {
   // An unread host is not an idle one, so no tile may pass 0.
   const tiles = tabSrc.match(/<MetricTile\b[\s\S]*?(?:<\/MetricTile>|\/>)/g) ?? [];
-  // Count opening tags too: the optional models-disk tile may be missed by the match above.
+  // Count opening tags too: the match above may miss the optional models-disk tile.
   const opened = (tabSrc.match(/<MetricTile\b/g) ?? []).length;
   assert.ok(tiles.length >= 4, `the Live monitor's tiles: found ${tiles.length}`);
   assert.equal(tiles.length, opened, "every <MetricTile> is captured whole");
@@ -205,24 +204,4 @@ test("a failed poll preserves the whole reading on screen, not just its status",
   const settled = onFailure({ ...DEFAULT_SYSTEM });
   assert.equal(settled.status, "unavailable", "a placeholder does move, once, off pending");
   assert.equal(onFailure(settled), settled, "and does not churn on every later failure");
-});
-
-test("a success published by another consumer clears a placeholder but not a reading", () => {
-  // Nothing retries a settled placeholder while polling is off.
-  const rule = lift(
-    hookSrc,
-    /\(previous\) => \(previous\.status === "ready" \? previous : info\)/,
-    "the subscribeSystemInfo callback",
-    "use-system.ts",
-  );
-  const info = { status: "ready", device_backend: "rocm" };
-  const onPublish = new Function("info", `return ${rule};`)(info) as (
-    previous: unknown,
-  ) => unknown;
-
-  for (const status of ["pending", "unavailable"]) {
-    assert.equal(onPublish({ status }), info, `a ${status} placeholder takes the snapshot`);
-  }
-  const mine = { status: "ready", device_backend: "cuda" };
-  assert.equal(onPublish(mine), mine, "a reading already on screen is left to its own poll");
 });

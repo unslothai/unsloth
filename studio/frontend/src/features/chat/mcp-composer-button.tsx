@@ -185,6 +185,7 @@ export function useMcpMenu({
   const chatEpoch = useChatRuntimeStore((s) => s.mcpChatEpoch);
   const projectId = useChatRuntimeStore((s) => s.activeProjectId);
   const selected = useChatRuntimeStore((s) => s.mcpChatServerIds);
+  const projectApps = useChatRuntimeStore((s) => s.projectMcpServerIds);
   const [projectIds, setProjectIds] = useState<string[] | null>(null);
   const assistantIds = mcpServerScope(threadId).mcp_server_ids;
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
@@ -269,7 +270,7 @@ export function useMcpMenu({
         }
       }
     },
-    [threadId, projectId],
+    [threadId, projectId, projectApps],
   );
 
   useEffect(

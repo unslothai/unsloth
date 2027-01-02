@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A streamed GGUF denoiser's top-level group (embedders, modulation, final projection: about 1.1 GiB at float32 on
-FLUX.3) re-points to its host copy on offload instead of copying it device to host every step."""
-
 from __future__ import annotations
 
 import sys
@@ -17,7 +14,7 @@ import core.inference.diffusion_memory as mem  # noqa: E402
 
 
 class GGUFParameter(torch.nn.Parameter):
-    """Stand-in for GGUFParameter; importing the real one would leak via ``sys.modules`` into other tests."""
+    """Importing the real GGUFParameter would leak via sys.modules into other tests."""
 
     def __new__(
         cls,
@@ -31,7 +28,7 @@ class GGUFParameter(torch.nn.Parameter):
 
 
 Q8_0 = 8
-# Literal, not mem.TOP_GROUP_GGUF_ENV: the behavioural tests must also run (and fail) on a tree without the name.
+# Literal, so behavioural tests also run (and fail) on a tree without the name.
 TOP_GROUP_GGUF_ENV = "UNSLOTH_DIFFUSION_TOP_GROUP_GGUF"
 
 
@@ -102,7 +99,7 @@ def test_gguf_top_group_skips_the_copy_back(monkeypatch):
     host = getattr(group, mem.TOP_GROUP_HOST_ATTR)
     assert any(type(t) is GGUFParameter for t in host)
     group.offload_()
-    # the Parameter object (and its quant type) is the one the forward reads; only its data is re-pointed
+    # The forward reads this same Parameter object; only its data is re-pointed.
     assert leaf.weight is weight and type(leaf.weight) is GGUFParameter
     assert leaf.weight.quant_type == Q8_0
     assert leaf.weight.data_ptr() == host_ptr
@@ -122,7 +119,7 @@ def test_gguf_top_group_pins_when_the_budget_allows(monkeypatch):
         assert mem._pin_top_level_group(module) is True
     finally:
         monkeypatch.setattr(torch.Tensor, "pin_memory", real_pin)
-    assert group._unsloth_pinned_top is True and len(pinned) == 2  # weight + bias
+    assert group._unsloth_pinned_top is True and len(pinned) == 2
     assert type(leaf.weight) is GGUFParameter and leaf.weight.quant_type == Q8_0
 
 
@@ -146,7 +143,6 @@ def test_the_kill_switch_name_matches_the_module():
 
 
 def test_a_pinned_gguf_top_group_keeps_streamed_graphs_off(monkeypatch):
-    """A pinned GGUF top group must still refuse streamed graph capture (VRAM for a 6 GiB T4 decode)."""
     import core.inference.diffusion_offload_prefetch as op
 
     module, group, _ = _top_group(monkeypatch)

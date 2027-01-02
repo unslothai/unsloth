@@ -6,8 +6,6 @@ import { cn } from "@/lib/utils";
 import {
   makeRepoPinRank,
   pinCoversId,
-  pinDropAnchor,
-  pinKey,
   usePinnedModelsStore,
   usePinnedRowDrag,
 } from "@/features/model-picker";
@@ -23,22 +21,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
 import type { HubFailure } from "@/features/hub/lib/network";
 import { useLayoutEffect, useMemo, useState } from "react";
-import {
-  inventoryRowMatches,
-  scoreInventoryRow,
-} from "../lib/inventory-search";
+import { inventoryRowMatches } from "../lib/inventory-search";
 import type {
   CachedInventoryRow,
   DiscoverRow,
   LocalInventoryRow,
 } from "../types";
-import {
-  compareInventoryItemsByRecent,
-  type InventoryItem,
-  inventoryItemFormatRank,
-  inventoryItemSize,
-  inventoryItemTitle,
-} from "./inventory-sort";
+import { type InventoryItem, orderInventoryItems } from "./inventory-sort";
 import { inventoryPinId } from "./inventory-pin";
 import {
   DiscoverFetchMoreFooter,
@@ -107,7 +96,7 @@ export function DiscoverList({
   discoverRows,
   onSelect,
   isLoading,
-  query,
+  queryTyped,
   scrollElement,
   scrollMargin = 0,
   suppressEmptyState = false,
@@ -134,7 +123,7 @@ export function DiscoverList({
   onSelect: (id: string) => void;
   selectedId?: string | null;
   isLoading: boolean;
-  query: string;
+  queryTyped: boolean;
   scrollElement: HTMLDivElement | null;
   scrollMargin?: number;
   suppressEmptyState?: boolean;
@@ -203,17 +192,13 @@ export function DiscoverList({
                 )
               }
             />
-            {/* searchFailure, not `online`: that is the backoff TTL, which
-                lapses on a timer, so the notice and its Retry vanished before
-                anything had proved recovery. The cause clears on success. It
-                covers the avatar and card case too, which marks the same origin
-                without the listing ever failing. */}
+            {/* searchFailure, not `online`: that backoff lapses on a timer before recovery is proven. */}
             {(hasMore || searchError || searchFailure) && (
               <DiscoverFetchMoreFooter
                 hasActiveFilters={hasActiveFilters}
                 isLoadingMore={isLoadingMore}
                 onFetchMore={onFetchMore}
-                // searchFailure too: infinite scroll is gated on reachability, so the button would be inert.
+                // Infinite scroll is gated on reachability, so searchFailure must count here too.
                 failed={Boolean(searchError || searchFailure)}
                 failureText={searchFailure?.message ?? searchError ?? ""}
                 onRetry={onRetry}
@@ -239,14 +224,14 @@ export function DiscoverList({
           <SkeletonList />
         ) : (
           <EmptyState
-            icon={query.trim() ? Search01Icon : CubeIcon}
+            icon={queryTyped ? Search01Icon : CubeIcon}
             title={
-              query.trim()
+              queryTyped
                 ? `No matching ${isDataset ? "datasets" : "models"}`
                 : `No ${isDataset ? "datasets" : "models"} available`
             }
             body={
-              query.trim()
+              queryTyped
                 ? "Try a broader search or remove some filters."
                 : "The current filters are excluding every result."
             }
@@ -254,7 +239,7 @@ export function DiscoverList({
         )
       ) : suppressEmptyState ? null : (
         <NetworkErrorState
-          // The raw SDK error includes the request URL (with the query), so prefer the classified one.
+          // The raw SDK error includes the request URL and query, so prefer the classified one.
           message={searchFailure ? "" : (searchError ?? "")}
           failure={searchFailure}
           onRetry={onRetry}
@@ -275,7 +260,7 @@ export function DownloadedList({
   onSelect,
   downloadedReady,
   inventoryError,
-  query,
+  queryTyped,
   typeFilterActive = false,
   onClearFilters,
   scrollElement,
@@ -295,7 +280,7 @@ export function DownloadedList({
   onSelect: (id: string) => void;
   downloadedReady: boolean;
   inventoryError: boolean;
-  query: string;
+  queryTyped: boolean;
   typeFilterActive?: boolean;
   onClearFilters?: () => void;
   scrollElement: HTMLDivElement | null;
@@ -310,61 +295,20 @@ export function DownloadedList({
   showFormatDots?: boolean;
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
-  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const inventoryItems = useMemo<InventoryItem[]>(() => {
-    const merged: InventoryItem[] = [
-      ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
-      ...localRows.map((row) => ({ variant: "local" as const, row })),
-    ];
     // Pinned rows order by pin recency, not the active sort.
     const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);
     const pinRank = (item: InventoryItem) => {
       const pinId = inventoryPinId(item.row);
       return pinId ? rank(pinId) : Number.MAX_SAFE_INTEGER;
     };
-    if (inventoryTokens.length > 0) {
-      return merged
-        .map((item, index) => ({
-          item,
-          index,
-          score: scoreInventoryRow(item.row, inventoryTokens),
-        }))
-        .sort(
-          (a, b) =>
-            pinRank(a.item) - pinRank(b.item) ||
-            b.score - a.score ||
-            a.index - b.index,
-        )
-        .map((entry) => entry.item);
-    }
-    if (sort === "recent") {
-      return merged
-        .map((item, index) => ({ item, index }))
-        .sort(
-          (a, b) =>
-            pinRank(a.item) - pinRank(b.item) ||
-            compareInventoryItemsByRecent(a.item, b.item) ||
-            a.index - b.index,
-        )
-        .map((entry) => entry.item);
-    }
-    return merged
-      .map((item, index) => ({ item, index }))
-      .sort(
-        (a, b) =>
-          pinRank(a.item) - pinRank(b.item) ||
-          (sort === "size"
-            ? inventoryItemSize(b.item) - inventoryItemSize(a.item)
-            : sort === "format"
-              ? inventoryItemFormatRank(a.item) -
-                inventoryItemFormatRank(b.item)
-              : 0) ||
-          inventoryItemTitle(a.item).localeCompare(
-            inventoryItemTitle(b.item),
-          ) ||
-          a.index - b.index,
-      )
-      .map((entry) => entry.item);
+    return orderInventoryItems({
+      cachedRows,
+      localRows,
+      pinRank,
+      tokens: inventoryTokens,
+      sort,
+    });
   }, [cachedRows, localRows, inventoryTokens, sort, pinnedIds, isDataset]);
   const hasInventoryRows = cachedRows.length > 0 || localRows.length > 0;
   const pinnedCount = useMemo(
@@ -376,28 +320,23 @@ export function DownloadedList({
     [inventoryItems, pinnedIds, isDataset],
   );
   const pinnedItems = inventoryItems.slice(0, pinnedCount);
-  // By cell: two formats of one repo share a pin key. No datasets: pin keys carry no repo type.
-  const pinKeyByRow = new Map<string, string>();
+  // By cell: formats of a repo share a pin id; no datasets, as pin keys lack repo type.
+  const pinIdByRow = new Map<string, string>();
   for (const item of pinnedItems) {
     const id = isDataset ? null : inventoryPinId(item.row);
-    if (id && pinnedSet.has(pinKey(id))) {
-      pinKeyByRow.set(`${item.variant}-${item.row.id}`, pinKey(id));
+    if (id && pinCoversId(pinnedIds, id)) {
+      pinIdByRow.set(`${item.variant}-${item.row.id}`, id);
     }
   }
   // Pointer events: the desktop webview never forwards HTML5 drag events.
   const pinnedDrag = usePinnedRowDrag({
     scope: isDataset ? "hub-datasets" : "hub-models",
-    order: () => [...pinKeyByRow.keys()],
+    order: () => [...pinIdByRow.keys()],
     onDrop: (fromRow, drop) => {
-      const from = pinKeyByRow.get(fromRow);
-      const target = pinKeyByRow.get(drop.key);
+      const from = pinIdByRow.get(fromRow);
+      const target = pinIdByRow.get(drop.key);
       if (!from || !target) return;
-      const store = usePinnedModelsStore.getState();
-      const anchor = pinDropAnchor(store.pinned, from, target, drop.edge);
-      if (!anchor) return;
-      store.beginPinnedDrag();
-      store.movePinned(from, anchor);
-      store.endPinnedDrag(true);
+      usePinnedModelsStore.getState().moveRepoPinned(from, target, drop.edge);
     },
   });
   const unpinnedItems = inventoryItems.slice(pinnedCount);
@@ -465,7 +404,7 @@ export function DownloadedList({
   }
 
   if (cachedRows.length === 0 && localRows.length === 0) {
-    if (!query.trim() && typeFilterActive) {
+    if (!queryTyped && typeFilterActive) {
       return (
         <EmptyState
           icon={Search01Icon}
@@ -487,10 +426,10 @@ export function DownloadedList({
     }
     return (
       <EmptyState
-        icon={query.trim() ? Search01Icon : Download01Icon}
-        title={query.trim() ? "No matches on device" : "Nothing on device yet"}
+        icon={queryTyped ? Search01Icon : Download01Icon}
+        title={queryTyped ? "No matches on device" : "Nothing on device yet"}
         body={
-          query.trim()
+          queryTyped
             ? `Clear the search or try a different query. No cached or local ${isDataset ? "dataset" : "model"} matches it.`
             : isDataset
               ? "Downloaded datasets, recipe outputs, and uploaded files will appear here."
@@ -508,8 +447,6 @@ export function DownloadedList({
             <HugeiconsIcon icon={StarIcon} className="size-3.5" />
             Favorites
           </div>
-          {/* Pinned rows are few, so render them as a plain grid matching the
-              virtualized list's lane count and row spacing. */}
           <div
             style={{
               display: "grid",
@@ -521,13 +458,13 @@ export function DownloadedList({
           >
             {pinnedItems.map((item) => {
               const rowKey = `${item.variant}-${item.row.id}`;
-              const edge = pinKeyByRow.has(rowKey)
+              const edge = pinIdByRow.has(rowKey)
                 ? pinnedDrag.lineEdge(rowKey)
                 : undefined;
               return (
                 <div
                   key={rowKey}
-                  {...(pinKeyByRow.has(rowKey) ? pinnedDrag.rowProps(rowKey) : {})}
+                  {...(pinIdByRow.has(rowKey) ? pinnedDrag.rowProps(rowKey) : {})}
                   className={cn(
                     "relative min-w-0",
                     edge && [DROP_CUE_CLASS, PINNED_DROP_CUE[edge]],

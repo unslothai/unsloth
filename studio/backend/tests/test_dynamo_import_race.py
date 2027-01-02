@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A download racing the torch._dynamo import must not poison the process."""
-
 from __future__ import annotations
 
 import json
@@ -79,9 +77,21 @@ _CHILD = textwrap.dedent(
     def warm():
         result["warm"] = torch_warmup.ensure_dynamo_imported()
 
+    def rocm_probe():
+        from core.inference import diffusion_rocm_compile, rocm_bf16
+
+        rocm_bf16.is_rocm_torch = lambda _torch: True
+        probe = diffusion_rocm_compile._probe
+        diffusion_rocm_compile._probe = lambda torch, index: probe(torch, 0, torch.device("cpu"))
+        diffusion_rocm_compile._slot = lambda *_args: None
+        why = diffusion_rocm_compile.rocm_block_compile_probe(0)[1]
+        return "ok" if "torch._" not in why else why
+
+    readers = {"download": hf_xet_fallback._load_shared, "probe": rocm_probe}
+
     def download():
         try:
-            result["download"] = hf_xet_fallback._load_shared()
+            result["download"] = readers[sys.argv[3]]()
         except BaseException as exc:
             result["download"] = repr(exc)
         result["download_error"] = repr(hf_xet_fallback._shared_import_error)
@@ -97,6 +107,7 @@ _CHILD = textwrap.dedent(
     r.join(300)
 
     # What the next image load would see: the process is either whole or poisoned.
+    result["load_gate"] = torch_warmup.gate_torch_stack_import("image load")
     try:
         import torch._dynamo.utils
         import torch._inductor.utils
@@ -110,7 +121,11 @@ _CHILD = textwrap.dedent(
 )
 
 
-def _run(tmp_path: Path, extra_env: dict | None = None) -> dict:
+def _run(
+    tmp_path: Path,
+    extra_env: dict | None = None,
+    reader: str = "download",
+) -> dict:
     fake = tmp_path / "fake_site"
     (fake / "unsloth_zoo").mkdir(parents = True)
     (fake / "unsloth_zoo" / "__init__.py").write_text("")
@@ -123,7 +138,7 @@ def _run(tmp_path: Path, extra_env: dict | None = None) -> dict:
     env.pop("UNSLOTH_STUDIO_DISABLE_DYNAMO_IMPORT_GATE", None)
     env.update(extra_env or {})
     proc = subprocess.run(
-        [sys.executable, str(script), str(_BACKEND), str(fake)],
+        [sys.executable, str(script), str(_BACKEND), str(fake), reader],
         capture_output = True,
         text = True,
         timeout = 900,
@@ -141,12 +156,19 @@ def test_download_racing_the_warm_dynamo_import_leaves_torch_whole(tmp_path):
         "warm": True,
         "download": True,
         "download_error": "None",
+        "load_gate": True,
         "after": True,
     }, result
 
 
+def test_the_rocm_compile_probe_racing_the_page_leaves_torch_whole(tmp_path):
+    result = _run(tmp_path, reader = "probe")
+    assert result["warm"] is True, result
+    assert result["download"] == "ok", result
+    assert result["load_gate"] is True and result["after"] is True, result
+
+
 def test_kill_switch_restores_the_ungated_download(tmp_path, monkeypatch):
-    """With the gate disabled the download does not wait on the warm; it races as before."""
     from utils import torch_warmup
 
     monkeypatch.setenv(torch_warmup.DYNAMO_GATE_DISABLE_ENV_VAR, "1")
@@ -155,7 +177,7 @@ def test_kill_switch_restores_the_ungated_download(tmp_path, monkeypatch):
 
 
 def test_gate_gives_up_after_its_timeout(monkeypatch):
-    """A wedged importer must not hang a load forever: the wait is bounded and logged."""
+    """A wedged importer must not hang a load forever."""
     from utils import torch_warmup
 
     monkeypatch.setattr(torch_warmup, "_dynamo_done", False, raising = False)
@@ -181,7 +203,7 @@ def test_gate_gives_up_after_its_timeout(monkeypatch):
 
 
 def test_load_threads_gate_before_their_first_download():
-    """Both media load threads take the gate before anything that can import unsloth_zoo."""
+    """Both media load threads must gate before anything that can import unsloth_zoo."""
     for rel, first_download in (
         ("core/inference/diffusion.py", "self._prefetch_files("),
         ("core/inference/video.py", "_assert_pick_is_not_speech("),

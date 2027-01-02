@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A clip belongs to the account that reserved the job, from the moment the reservation is taken."""
-
 from __future__ import annotations
 
 import threading
@@ -39,8 +37,6 @@ CLIP = {
 
 
 class ReservingVideoBackend:
-    """Reserves the job under its own lock, then resolves inputs, as the real backend does."""
-
     def __init__(self):
         self.cancelled: list[str] = []
         self.reserved = threading.Event()
@@ -171,9 +167,11 @@ def test_the_real_backend_records_the_account_inside_the_locked_reservation():
     backend._resolve_references = lambda *a, **k: None
     backend._resolve_flow_shifts = lambda *a, **k: (None, None)
     seen = {}
+    started = threading.Event()
 
     def worker(**kwargs):
         seen["at_start"] = backend.generate_job_account()
+        started.set()
 
     backend._run_generate = worker
     import core.inference.video as video_module
@@ -185,12 +183,13 @@ def test_the_real_backend_records_the_account_inside_the_locked_reservation():
         run_as(BOB, functools.partial(backend.begin_generate, prompt = "p", steps = 5))
     finally:
         video_module.validate_video_request_shape = original
+    assert started.wait(20)
     assert seen["at_start"] == BOB.account_id
     assert backend.generate_job_account() == BOB.account_id
 
 
 def test_cancel_rechecks_the_authorized_reservation_under_the_lock():
-    """The route authorizes on the loop and cancels in a thread; a successor that reserved in between must not receive the stale cancel."""
+    """A successor that reserved in between must not receive the stale cancel."""
     import threading
 
     from core.inference.video import VideoBackend

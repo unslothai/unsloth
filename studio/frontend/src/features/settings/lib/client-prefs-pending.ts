@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Relative with .ts: the node tests import this file and cannot resolve @/.
+// Relative: node tests cannot resolve @/.
 import { accountDatabaseName } from "../../../lib/account-transition.ts";
 
 export const PENDING_SECTIONS = [
@@ -13,23 +13,38 @@ export const PENDING_SECTIONS = [
   "timeFormat",
   "spellcheck",
   "globalSystemPrompt",
+  "characters",
 ] as const;
 
 export type PendingSection = (typeof PENDING_SECTIONS)[number];
-// true: the whole section; a list: only those fields.
+// true means all fields.
 export type PendingFields = true | string[];
 export type Pending = Record<PendingSection, PendingFields | false>;
+type StoredPending = Pending & {
+  promptMigration?: boolean;
+  resetAt?: number;
+  resetRestoreId?: string;
+};
+
+export const RESET_PREFS = {
+  scale: true,
+  chat: true,
+  timeFormat: true,
+  spellcheck: true,
+  material: true,
+  globalSystemPrompt: true,
+} as const;
 
 const pendingKey = () => accountDatabaseName("unsloth_client_prefs_pending");
 
-export function readPending(): Pending {
+export function readPending(): StoredPending {
   let saved: Record<string, unknown> | null = null;
   try {
     saved = JSON.parse(localStorage.getItem(pendingKey()) ?? "{}");
   } catch {
     // nothing pending
   }
-  return Object.fromEntries(
+  const pending: StoredPending = Object.fromEntries(
     PENDING_SECTIONS.map((section) => {
       const value = saved?.[section];
       const fields =
@@ -37,11 +52,15 @@ export function readPending(): Pending {
       return [section, value === true || fields ? value : false];
     }),
   ) as Pending;
+  if (saved?.promptMigration === true && pending.globalSystemPrompt) pending.promptMigration = true;
+  if (typeof saved?.resetAt === "number") pending.resetAt = saved.resetAt;
+  if (typeof saved?.resetRestoreId === "string") pending.resetRestoreId = saved.resetRestoreId;
+  return pending;
 }
 
-export function writePending(pending: Pending): void {
+export function writePending(pending: StoredPending): void {
   try {
-    if (Object.values(pending).some((value) => value !== false)) {
+    if (PENDING_SECTIONS.some((section) => pending[section] !== false)) {
       localStorage.setItem(pendingKey(), JSON.stringify(pending));
     } else {
       localStorage.removeItem(pendingKey());
@@ -58,23 +77,28 @@ export function addPending(
   return [...new Set([...(pending || []), ...fields])];
 }
 
-// Re-read first: other tabs of this account share the marker.
 export function markPending(
   sections: readonly PendingSection[],
   value: PendingFields | false,
+  migration = false,
 ): void {
   const pending = readPending();
   for (const section of sections) {
+    if (section === "globalSystemPrompt") {
+      if (!migration) delete pending.promptMigration;
+      else if (!pending.globalSystemPrompt) pending.promptMigration = true;
+    }
     pending[section] = value === false ? false : addPending(pending[section], value);
   }
   writePending(pending);
 }
 
-// A whole-section mark outlives a field list sent from it; a list loses only the sent fields.
-export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>): void {
+// A whole-section mark survives sending its field list.
+export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>, resetAt?: number): void {
   const pending = readPending();
   for (const [section, fields] of Object.entries(sent) as [PendingSection, PendingFields][]) {
     const left = pending[section];
+    if (left === true && pending.resetAt !== undefined && pending.resetAt !== resetAt) continue;
     if (fields === true || left === false) pending[section] = false;
     else if (left !== true) {
       const rest = left.filter((key) => !fields.includes(key));
@@ -86,7 +110,6 @@ export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>):
 
 let forced: { section: PendingSection; fields: string[] } | null = null;
 
-// For a reset: these fields are sent even if this window already had their new values.
 export function forcePending(
   section: PendingSection,
   fields: string[],

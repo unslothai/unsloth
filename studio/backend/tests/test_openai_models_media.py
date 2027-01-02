@@ -66,7 +66,7 @@ class _FakeUnsloth:
 
 def _media_index(monkeypatch, picks_by_task):
     """Stand in for the media index the generation routes resolve against."""
-    inf._MEDIA_PICK_CACHE.update(at = None, picks = {})
+    inf._MEDIA_PICK_CACHE.clear()
     monkeypatch.setattr(media_locality, "missing_download_bytes", lambda owner, pick: 0)
     monkeypatch.setattr(
         mmi,
@@ -379,8 +379,6 @@ def test_quant_directory_siblings_share_the_media_default_scope(tmp_path, monkey
 
 
 def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
-    """Edit-only checkpoints are tagged text-to-image but have no txt2img workflow, so the switch
-    and /v1/images/generations refuse them."""
     edit = MediaModelPick("org/qwen-image-edit", "/hf/edit")
     plain = MediaModelPick("org/plain-image", "/hf/plain")
     monkeypatch.setattr(
@@ -392,8 +390,7 @@ def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
 
 
 def test_the_media_scan_is_reused_across_requests_in_one_catalog_window(monkeypatch):
-    """Each media index runs its own collect_local_models walk on a short TTL, so
-    resolving them per request made a cached /v1/models pay two extra full scans."""
+    """Each media index does its own full model scan on a short TTL."""
     calls = []
 
     def _ids(task):
@@ -406,7 +403,7 @@ def test_the_media_scan_is_reused_across_requests_in_one_catalog_window(monkeypa
     monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
     monkeypatch.setattr(inf, "_resident_media_status", lambda task: None)
     monkeypatch.setattr(inf, "_stt_model_objects", lambda created, catalog_at = None: [])
-    inf._MEDIA_PICK_CACHE.update(at = None, picks = {})
+    inf._MEDIA_PICK_CACHE.clear()
 
     async def _cat():
         return []
@@ -434,7 +431,7 @@ def test_concurrent_media_requests_share_one_catalog_rebuild(monkeypatch):
 
     monkeypatch.setattr(mmi, "available_media_model_ids", _ids)
     monkeypatch.setattr(mmi, "resolve_local_media_model", lambda name, *, task: None)
-    inf._MEDIA_PICK_CACHE.update(at = None, picks = {})
+    inf._MEDIA_PICK_CACHE.clear()
 
     def _build():
         ready.wait()
@@ -470,7 +467,7 @@ def test_media_model_with_missing_companions_is_not_advertised(monkeypatch):
         "missing_download_bytes",
         lambda owner, pick: 9_000 if pick is image else 0,
     )
-    inf._MEDIA_PICK_CACHE.update(at = None, picks = {})
+    inf._MEDIA_PICK_CACHE.clear()
 
     data = asyncio.run(inf._openai_catalog_objects())
     assert [model for model in data if model.get("task") == "text-to-image"] == []
@@ -611,7 +608,7 @@ def test_custom_stt_scan_keeps_only_complete_servable_whisper_repos(monkeypatch)
         "is_model_downloaded",
         lambda model_id: model_id == "org/whisper-ready",
     )
-    inf._CUSTOM_STT_CACHE.update(at = None, ids = ())
+    inf._CUSTOM_STT_CACHE.clear()
 
     assert inf._downloaded_custom_stt_ids(22.0) == ("org/whisper-ready",)
     assert inf._downloaded_custom_stt_ids(22.0) == ("org/whisper-ready",)
@@ -630,7 +627,7 @@ def test_concurrent_custom_stt_requests_share_one_inventory_scan(monkeypatch):
         return []
 
     monkeypatch.setattr(cache_inventory, "_scan_cached_models", _scan)
-    inf._CUSTOM_STT_CACHE.update(at = None, ids = ())
+    inf._CUSTOM_STT_CACHE.clear()
 
     def _build():
         ready.wait()

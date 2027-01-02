@@ -107,8 +107,7 @@ def test_drop_frees_the_tower_of_either_qwen3_vl_class(cls_name):
 
 
 def test_a_stub_torch_in_sys_modules_keeps_the_stand_in_a_module_and_the_drop_working(monkeypatch):
-    # Backend tests stub ``torch`` / ``torch.nn`` in sys.modules; a scope or a drop that runs then must still see the
-    # real nn.Module, or the stand-in is set as a plain attribute and the drop reports no tower.
+    # With torch.nn stubbed in sys.modules, scope and drop must still see the real nn.Module.
     import sys
 
     from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
@@ -524,6 +523,7 @@ def test_qwen25_vl_from_pretrained_in_scope_skips_tower_and_cast_cache_ignores_i
 ):
     import transformers
     from core.inference import diffusion_cast_cache as cc
+    from packaging.version import Version
 
     _qwen25_encoder(cls_name, seed = 11).save_pretrained(tmp_path)
     cls = getattr(transformers, cls_name)
@@ -531,7 +531,10 @@ def test_qwen25_vl_from_pretrained_in_scope_skips_tower_and_cast_cache_ignores_i
     with tv.vision_tower_skipped():
         lean, info = cls.from_pretrained(tmp_path, dtype = torch.float32, output_loading_info = True)
     lean = lean.eval()
-    assert not info["missing_keys"] and not info["unexpected_keys"]
+    unexpected = info["unexpected_keys"]
+    if Version(transformers.__version__) < Version("5.10"):  # these name the skipped tower
+        unexpected = [k for k in unexpected if "visual." not in k]
+    assert not info["missing_keys"] and not unexpected
     assert tv.drop_vision_tower(lean)
     assert not _vision_params(lean) and _vision_params(full)
     assert tv.vision_dropped(lean)

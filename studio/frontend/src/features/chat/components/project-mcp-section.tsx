@@ -24,7 +24,6 @@ function ServerLogo({ server }: { server: McpServerConfig }) {
 }
 
 export function ProjectMcpSection({ value, onChange }: {
-  /** Null: every server that is on. */
   value: string[] | null;
   onChange: (value: string[] | null) => void;
 }) {
@@ -58,8 +57,20 @@ export function ProjectMcpSection({ value, onChange }: {
       action={on.length > 0 ? { label: t("browser.manage"), run: () => openAppsPage({ tab: "apps" }) } : undefined}
     >
       <ProjectSettingsCard>
-        {servers?.length ? (
-          servers.map((server) => {
+        {servers?.length ? [
+          <ProjectSettingsRow
+            key="own"
+            label={t("projectDialog.settings.appsOwn")}
+            detail={t("projectDialog.settings.appsOwnHint")}
+          >
+            <Switch
+              checked={value !== null}
+              onCheckedChange={(own) => onChange(own ? on : null)}
+              aria-label={t("projectDialog.settings.appsOwn")}
+              data-project-own-apps=""
+            />
+          </ProjectSettingsRow>,
+          ...servers.map((server) => {
             const name = server.display_name || server.id;
             return (
               <ProjectSettingsRow key={server.id} icon={<ServerLogo server={server} />} label={name}>
@@ -71,8 +82,8 @@ export function ProjectMcpSection({ value, onChange }: {
                 />
               </ProjectSettingsRow>
             );
-          })
-        ) : failed ? (
+          }),
+        ] : failed ? (
           <ProjectSettingsEmpty text={t("projectDialog.edit.mcpLoadFailed")} />
         ) : servers ? (
           <ProjectSettingsEmpty

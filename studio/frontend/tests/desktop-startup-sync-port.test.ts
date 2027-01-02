@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Desktop mounts before the port exists; authFetch caches the URL, so sync waits for Desktop.
+// authFetch caches the URL, so sync waits for the Desktop port.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -15,12 +15,11 @@ test("the startup pin and override sync waits for the Desktop shell", async () =
   assert.ok(start > 0, "root no longer starts the override backfill");
   const effectStart = root.lastIndexOf("useEffect(() => {", start);
   const effect = root.slice(effectStart, root.indexOf("]);", start) + 3);
-  assert.match(effect, /void hydratePins\(\);/);
+  assert.match(effect, /return startPinsSync\(\);/);
   assert.match(effect, /if \(isAuthFlowRoute \|\| !desktopShellReady\) \{\s*return;\s*\}/);
   assert.match(effect, /\}, \[isAuthFlowRoute, desktopShellReady\]\);$/);
   assert.ok(root.indexOf("const desktopShellReady = useDesktopShellReady();") < effectStart);
 
-  // Open from the start on the web; on Desktop only once the backend runs and sign-in finished.
   assert.match(await read("../src/app/desktop-shell-ready.ts"), /const shellReady = createFlag\(!isTauri\);/);
   const provider = await read("../src/app/provider.tsx");
   assert.match(provider, /const canMountApp = status === "running" && desktopAuthReady;/);

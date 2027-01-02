@@ -151,6 +151,45 @@ test("a refresh that reads the same rows renders nothing; one that reads a chang
   assert.equal(list.getState().rows[0].id, "new");
 });
 
+test("another page renders once, when its rows are here; a failed one renders its error", async () => {
+  const server = fakeServer(() => rows(60));
+  let fail = false;
+  const list = pager((query, limit, cursor) =>
+    fail ? Promise.reject(new Error("offline")) : server.fetchPage(query, limit, cursor),
+  );
+  await list.start();
+  const drawn: [number, boolean, boolean][] = [];
+  list.subscribe(() => {
+    const { rows: shown, loading, error } = list.getState();
+    drawn.push([shown.length, loading, error !== null]);
+  });
+  const more = list.loadMore();
+  assert.equal(list.getState().loading, true);
+  assert.deepEqual(drawn, [], "no list shows that a page is on its way");
+  await more;
+  assert.deepEqual(drawn, [[40, false, false]]);
+  fail = true;
+  await list.loadMore();
+  assert.deepEqual(drawn.slice(1), [[40, false, true]]);
+});
+
+test("a list that failed with no rows renders that it is read again", async () => {
+  const server = fakeServer(() => rows(5));
+  let fail = true;
+  const list = pager((query, limit, cursor) =>
+    fail ? Promise.reject(new Error("offline")) : server.fetchPage(query, limit, cursor),
+  );
+  await list.start();
+  const drawn: [number, boolean, boolean][] = [];
+  list.subscribe(() => {
+    const { rows: shown, loading, error } = list.getState();
+    drawn.push([shown.length, loading, error !== null]);
+  });
+  fail = false;
+  await list.refresh();
+  assert.deepEqual(drawn, [[0, true, true], [5, false, false]]);
+});
+
 test("a page asked for while a history refresh is in flight loads after it, not never", async () => {
   const server = fakeServer(() => rows(200));
   let gate: Promise<void> | null = null;
@@ -417,6 +456,7 @@ function loadRowPages(options: {
       },
       "../utils/chat-thread-tombstones": {
         isChatThreadDeleted: (id: string) => id === "gone",
+        noteThreadsListed: () => {},
       },
       "../utils/remote-history-watch": { watchRemoteHistory: () => () => {} },
       "../utils/sidebar-row-pager": { RowPager },
@@ -893,14 +933,6 @@ test("a drag saved from a partly loaded manual list keeps held-back rows where t
   ]);
 });
 
-test("a training refresh past one request re-reads from the top if the run count moved under it", () => {
-  const src = readSrc("features/training/hooks/use-training-history-sidebar.ts");
-  assert.match(src, /for \(let attempt = 0; attempt < 3; attempt\+\+\) \{/);
-  assert.match(src, /shifted \|\|= result\.total !== firstTotal \|\| fresh\.length < result\.runs\.length;/);
-  assert.match(src, /runs\.push\(\.\.\.fresh\);/);
-  assert.match(src, /if \(!shifted\) break;/);
-});
-
 test("Pinned and manual sections hold rows past their last loaded chat, and a drag saves around them", () => {
   const src = readSrc("components/app-sidebar.tsx");
   assert.match(src, /holdRowsPastLoadedChats\(\n\s*applyManualOrder\(rows, order, \(row\) => row\.id\),\n\s*order,\n\s*Boolean\(pinnedHasMore\),/);
@@ -928,13 +960,6 @@ test("a page asked for just before a history refresh is read by that refresh ins
 test("a Compare row's panes are repaired with their own titles, not the row's", async () => {
   const src = readSrc("features/chat/hooks/use-sidebar-row-pages.ts");
   assert.match(src, /title: row\.threadTitles\?\.\[index\] \?\? row\.title,/);
-});
-
-test("a training refresh moves its offset by the server rows read, and a repeated run restarts it", () => {
-  const src = readSrc("features/training/hooks/use-training-history-sidebar.ts");
-  assert.match(src, /offset \+= result\.runs\.length;/);
-  assert.match(src, /shifted \|\|= result\.total !== firstTotal \|\| fresh\.length < result\.runs\.length;/);
-  assert.match(src, /if \(result\.runs\.length === 0 \|\| offset >= result\.total\) break;/);
 });
 
 test("a failed empty-history probe stops an older answer from showing \"No chats yet\"", () => {

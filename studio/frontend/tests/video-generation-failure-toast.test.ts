@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 const MISMATCH =
   "Video generation failed. RuntimeError: Input type (CPUBFloat16Type) and weight type " +
@@ -44,6 +44,18 @@ test("fixed backend text and an empty error keep the logged-failure title", asyn
   }
 });
 
+test("a MiniMax-H3 memory refusal is shown whole, with the clip that fits", async () => {
+  const { videoFailureToast } = await import("../src/features/video/generation-failure.ts");
+  const refusal =
+    "MiniMax-H3 needs about 36 GB available system RAM at this VRAM tier; 29 GB is available. " +
+    "A clip of 5 s at 1344x768 fits. Or load the GGUF artifact instead.";
+  assert.deepEqual(videoFailureToast(`Video generation failed. ${refusal}`), {
+    title: "Video generation failed.",
+    errorType: null,
+    detail: refusal,
+  });
+});
+
 test("a failure whose cause mentions cancelled still shows", async () => {
   const { videoFailureToast } = await import("../src/features/video/generation-failure.ts");
   const failure = videoFailureToast(
@@ -55,12 +67,29 @@ test("a failure whose cause mentions cancelled still shows", async () => {
 test("the user's own Cancel stays silent", async () => {
   const { videoFailureToast } = await import("../src/features/video/generation-failure.ts");
   assert.equal(videoFailureToast("Video generation was cancelled."), null);
+  const refused = "The provider could not make this clip: cancelled by the content filter";
+  assert.equal(videoFailureToast(refused)?.title, refused);
+});
+
+test("a failure is told once: a reopened page asks before it repeats the server's last outcome", async () => {
+  const { store } = installLocalStorageFake();
+  const { failureTold, rememberFailureTold } = await import("../src/features/video/generation-failure.ts");
+  assert.equal(failureTold("one"), false);
+  rememberFailureTold("one");
+  assert.equal(failureTold("one"), true);
+  assert.equal(failureTold("two"), false, "the next failed clip is told");
+  assert.equal(failureTold(null), false, "a failure without a name is always told");
+  store.clear();
+  assert.equal(failureTold("one"), false);
+  assert.match(readSrc("features/video/use-more-clips.ts"), /tryAgain\(reading\.progress\), clip\.videoId\);/);
 });
 
 test("every failure toast on the Video page goes through one helper", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.equal(page.match(/showVideoFailureToast\([pg]\.error\);/g)?.length, 2);
+  assert.match(page, /showVideoFailureToast\(p\.error, tryClipAgain\(p\), p\.video_id\);/);
+  assert.match(page, /if \(tryAgain \|\| !failureTold\(g\.video_id\)\) showVideoFailureToast\(g\.error, tryAgain, g\.video_id\);/);
   assert.match(page, /if \(!showVideoFailureToast\(refusal\) && refusal\) toast\.error\(refusal\);/);
-  assert.match(page, /action: generationFailureLogsAction\(title\)/);
+  assert.match(page, /action: tryAgain \? \{ label: "Try again", onClick: tryAgain \} : generationFailureLogsAction\(title\)/);
+  assert.match(page, /onFailed: showVideoFailureToast,/);
   assert.doesNotMatch(page, /if \(!msg\.toLowerCase\(\)\.includes\("cancelled"\)\)/);
 });

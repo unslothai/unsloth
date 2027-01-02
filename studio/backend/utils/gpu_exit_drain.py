@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm: a process exiting with unsynchronized GPU work spins forever in the HIP runtime's DLL detach.
-Synchronizing first, or ``TerminateProcess`` (which skips DLL detach), lets it exit."""
+"""Windows ROCm: unsynced GPU work at exit hangs HIP detach."""
 
 from __future__ import annotations
 
+import atexit
+import os
 import sys
 import threading
 from typing import Any, Optional
@@ -14,7 +15,6 @@ DRAIN_TIMEOUT_S = 15.0
 
 
 def _hip_torch() -> Optional[Any]:
-    """Never imports or initializes torch."""
     torch = sys.modules.get("torch")
     if torch is None:
         return None
@@ -43,7 +43,6 @@ def _terminate_current_process(status: int) -> None:
 
 
 def drain_gpu_before_exit(status: int = 0, timeout: float = DRAIN_TIMEOUT_S) -> bool:
-    """A device that does not drain within ``timeout``, or fails, would hang ``os._exit`` too: terminate instead."""
     if sys.platform != "win32":
         return True
     torch = _hip_torch()
@@ -68,3 +67,19 @@ def drain_gpu_before_exit(status: int = 0, timeout: float = DRAIN_TIMEOUT_S) -> 
                 pass
         _terminate_current_process(status)
     return True
+
+
+def end_child_on_windows_rocm(status: int = 0) -> None:
+    """Last line of a child that used the GPU: a faulted HIP context can hang the ordinary exit. No-op elsewhere."""
+    if sys.platform != "win32" or _hip_torch() is None:
+        return
+    # CPython's exit order; multiprocessing's exit function flushes the child's queues.
+    threading._shutdown()
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    drain_gpu_before_exit(status)
+    os._exit(status)

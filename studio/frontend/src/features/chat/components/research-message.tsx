@@ -9,6 +9,7 @@ import {
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { REPLY_REMARK_PLUGINS } from "@/lib/remark-line-breaks";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { Telescope02Icon, Alert02Icon } from "@hugeicons/core-free-icons";
@@ -66,7 +67,9 @@ export function ResearchMessage(): ReactElement | null {
       return (
         <MarkdownPreview
           markdown={fallbackText}
+          inlineMath="tex"
           className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
+          remarkPlugins={REPLY_REMARK_PLUGINS}
         />
       );
     }
@@ -117,19 +120,20 @@ export function ResearchMessage(): ReactElement | null {
             )}
           </span>
           <span>
-            {failed
-              ? `Deep research failed · ${sourceCount} sources`
-              : `Deep research completed · ${sourceCount} sources`}
+            {failed ? "Deep research failed" : "Deep research completed"}
+            {` · ${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`}
           </span>
           <span className="text-primary">View activity</span>
         </button>
         <MarkdownPreview
           markdown={run.report}
+          inlineMath="tex"
           className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-15p5"
           defer={true}
+          remarkPlugins={REPLY_REMARK_PLUGINS}
         />
         <SourcesGroup sources={sources} allowRemoteIcons={false} />
-        <DocumentSourcesGroup sources={documentSources} />
+        <DocumentSourcesGroup sources={documentSources} showPages />
         <DocumentSourcesGroup sources={mcpSources} label="MCP Sources" />
       </div>
     );

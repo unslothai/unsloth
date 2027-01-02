@@ -475,6 +475,49 @@ def test_personas_keep_exactly_one_default(client):
     assert client.get("/api/characters/personas").json()["personas"][0]["isDefault"] is True
 
 
+def test_use_as_persona_keeps_one_persona_per_character_and_makes_it_the_default(client):
+    def use(character_id, name, description):
+        body = {"name": name, "description": description, "isDefault": True}
+        body["characterId"] = character_id
+        return client.post("/api/characters/personas", json = body).json()
+
+    def listed():
+        personas = client.get("/api/characters/personas").json()["personas"]
+        return [(p["id"], p["name"], p["description"], p["isDefault"]) for p in personas]
+
+    own = client.post(
+        "/api/characters/personas", json = {"name": "Alex", "description": "Mine"}
+    ).json()
+    first = use("a", "Alex", "1.7m")
+    assert listed() == [
+        (first["id"], "Alex", "1.7m", True),
+        (own["id"], "Alex", "Mine", False),
+    ], "a persona the user wrote under the same name is left alone"
+
+    other = use("b", "Sam", "")
+    assert listed()[0] == (other["id"], "Sam", "", True)
+    assert use("a", "Alexa", "1.85m")["id"] == first["id"]
+    assert listed() == [
+        (first["id"], "Alexa", "1.85m", True),
+        (own["id"], "Alex", "Mine", False),
+        (other["id"], "Sam", "", False),
+    ]
+
+
+def test_personas_from_before_the_character_link_are_never_taken_over(client):
+    old = db.create_persona("Alex")
+    with studio_db.get_connection() as conn:
+        conn.execute("ALTER TABLE personas DROP COLUMN character_id")
+        conn.commit()
+    studio_db.reset_schema_state_for_tests()
+    body = {"name": "Alex", "isDefault": True, "characterId": "a"}
+    made = client.post("/api/characters/personas", json = body).json()
+    again = client.post("/api/characters/personas", json = {**body, "description": "1.9m"}).json()
+    assert again["id"] == made["id"] != old["id"]
+    personas = {p["id"]: (p["description"], p["isDefault"]) for p in db.list_personas()}
+    assert personas == {old["id"]: ("", False), made["id"]: ("1.9m", True)}
+
+
 def test_deleting_a_persona_moves_its_chats_to_the_default(client):
     character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
 
@@ -996,6 +1039,24 @@ def test_assistant_settings_save_clear_and_travel_with_the_card(client):
     assert too_many.status_code == 422
 
 
+def test_an_assistants_chats_share_its_project_folder(client):
+    for project in ("home", "other"):
+        studio_db.upsert_chat_project(
+            {"id": project, "name": project, "createdAt": 1, "updatedAt": 1, "archived": False}
+        )
+
+    def start(saved, **extra):
+        assistant = {"starters": [], "projectId": saved}
+        made = client.post("/api/characters", json = {"name": "A", "assistant": assistant}).json()
+        body = {"characterIds": [made["id"]], **extra}
+        chat = client.post("/api/characters/chats", json = body).json()
+        return studio_db.get_chat_thread(chat["threadId"])["projectId"]
+
+    assert start("home") == "home"
+    assert start("home", projectId = "other") == "other"
+    assert start("deleted") is None
+
+
 def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     defaults = {
         "emoji": "💰",
@@ -1108,6 +1169,28 @@ def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
     assert start(["low", "medium", "high"]) == "high"
     assert start(["low", "high", "max"]) == "max"
     assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
+
+
+def test_an_assistant_that_reads_web_pages_starts_with_search_when_the_model_needs_it(client):
+    def start(assistant, **body):
+        made = client.post(
+            "/api/characters",
+            json = {"name": "Reader", "description": "Reads links.", "assistant": assistant},
+        ).json()
+        body = {"characterIds": [made["id"]], **body}
+        chat = client.post("/api/characters/chats", json = body).json()
+        settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+        temporary = client.post("/api/characters/chats", json = {**body, "temporary": True}).json()
+        assert temporary["chatSettings"] == settings
+        return settings
+
+    for assistant in ({"webFetch": True}, {"webFetch": True, "deepResearch": True}):
+        plain = start(assistant)
+        assert (plain["toolsEnabled"], plain["webFetchToolsEnabled"]) == (False, True)
+        assert start(assistant, searchOpensLinks = False) == plain
+        assert start(assistant, searchOpensLinks = True) == {**plain, "toolsEnabled": True}
+    for assistant in ({}, {"webFetch": False}, {"webFetch": True, "webSearch": False}):
+        assert start(assistant, searchOpensLinks = True) == start(assistant)
 
 
 def test_malformed_assistant_extension_reads_as_clean_settings(client):

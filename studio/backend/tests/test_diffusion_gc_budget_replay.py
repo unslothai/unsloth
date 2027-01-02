@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the out-of-memory rerun in the real DiT loop (tiny Qwen-Image-2.1, skipped when unreachable): only the
-current micro-batch is held, and a rerun is bit-identical (adapter and RNG) to a run without the error."""
-
 from __future__ import annotations
 
 import sys
@@ -47,7 +44,6 @@ def _run(
     precision = "bf16",
     **cfg_extra,
 ):
-    """One CPU training run; returns (final LoRA tensors, per-call record of forward inputs, alive-at-forward counts)."""
     from PIL import Image
 
     data = tmp_path / "data"
@@ -113,14 +109,12 @@ def _run(
     def forward(transformer, noisy, *a, **k):
         calls["n"] += 1
         if replaying[0] and failed_refs and not failed_alive_at_replay:
-            # First replayed forward: which of the failed micro-batch's tensors (and its partial output) still live.
             failed_alive_at_replay.append(sum(1 for r in failed_refs if r() is not None))
         if not replaying[0]:
-            # Earlier micro-batches' noisy latents still referenced by the loop when this forward starts.
             alive.append(sum(1 for r in seen if r() is not None))
             seen.append(weakref.ref(noisy))
         if calls["n"] == oom_at or (isinstance(oom_at, (set, frozenset)) and calls["n"] in oom_at):
-            # A real failure consumes RNG (dropout masks drawn) before the allocator gives up.
+            # A real failure consumes RNG (dropout masks) before the allocator gives up.
             torch.rand(1000)
             out = fwd(transformer, noisy, *a, **k)
             failed_refs.extend(weakref.ref(t) for t in _tensors((noisy, a[:3], out)))
@@ -175,7 +169,6 @@ def test_accumulation_holds_one_micro_batch_on_the_device(
     _lora, _losses, _rec, alive, _w, budgets = _run(
         tmp_path, monkeypatch, tiny_pipe_dir, budget = budget
     )
-    # 3 steps x 4 micro-batches; when each forward starts, no earlier micro-batch's tensors are still held.
     assert len(alive) == 12 and max(alive) == 0
     if budget:
         assert budgets[0].planned and budgets[0].keep
@@ -188,10 +181,10 @@ def test_after_a_step_down_nothing_is_kept_for_a_rerun(tmp_path, monkeypatch, ti
     )
     assert any("Ran out of GPU memory" in w for w in warnings)
     b = budgets[0]
-    # Step 2 ran out with every block kept: half stay kept (not every block checkpointed), and a rerun stays possible.
+    # Every block was kept at the OOM: half stay kept, so a rerun stays possible.
     assert b.step_downs == 1 and not b.disabled and b.can_retry
     assert 0 < len(b.keep) <= b.total_blocks // 2
-    # The replayed forwards run from host copies and are not counted; the originals are never held past their forward.
+    # Replayed forwards run from host copies and are not counted.
     assert len(alive) == 12 and max(alive) == 0
 
 
@@ -213,7 +206,7 @@ def test_repeated_out_of_memory_steps_down_until_it_fits(tmp_path, monkeypatch, 
     try:
         ref_lora, ref_losses, *_ = _run(tmp_path / "ref", monkeypatch, tiny_pipe_dir, budget = True)
         monkeypatch.undo()
-        # Call 6 fails (step 2), and so does the rerun's first forward (call 7): two step-downs within one step.
+        # Call 6 and the rerun's first forward (7) fail: two step-downs in one step.
         lora, losses, _rec, _alive, warnings, budgets = _run(
             tmp_path / "oom", monkeypatch, tiny_pipe_dir, budget = True, oom_at = {6, 7}
         )
@@ -236,7 +229,7 @@ def test_a_rerun_after_out_of_memory_is_bit_identical(oom_at, tmp_path, monkeypa
         ref_lora, ref_losses, ref_rec, *_ = _run(
             tmp_path / "ref", monkeypatch, tiny_pipe_dir, budget = True
         )
-        # Snapshot: the second run's patches wrap the first run's, which would keep appending to its record.
+        # Copy: the second run's patches wrap the first's, which would keep appending to its record.
         ref_rec = list(ref_rec)
         monkeypatch.undo()
         lora, losses, rec, _alive, warnings, _b = _run(
@@ -249,7 +242,6 @@ def test_a_rerun_after_out_of_memory_is_bit_identical(oom_at, tmp_path, monkeypa
     assert ref_lora.keys() == lora.keys()
     for k in ref_lora:
         assert torch.equal(ref_lora[k], lora[k]), k
-    # Every timestep draw after the failure matches the clean run (the failed forward's draws were rewound).
     assert len(rec) == len(ref_rec)
     assert all(torch.equal(a, b) for a, b in zip(rec, ref_rec))
 
@@ -263,7 +255,6 @@ def test_the_failed_micro_batch_is_released_before_the_replay(
         tmp_path, monkeypatch, tiny_pipe_dir, budget = True, oom_at = oom_at
     )
     assert any("Ran out of GPU memory" in w for w in warnings)
-    # noisy latents, timesteps, sigmas, embeddings and the partial output of the failed forward: all freed.
     assert _run.failed_refs >= 4
     assert _run.failed_alive_at_replay == [0]
 
@@ -302,14 +293,13 @@ def test_a_preview_drops_the_fp8_backward_copies_and_keeps_their_budget(
 ):
     import core.training.diffusion_frozen_fp8 as f8
 
-    # An fp8 run whose base stays fp32 on CPU: only the backward weight cache's bookkeeping is under test.
+    # The fp8 base stays fp32 on CPU; only the backward cache bookkeeping is tested.
     monkeypatch.setattr(dit, "_load_fp8_prequant_transformer", lambda *a, **k: None)
     monkeypatch.setattr(dit, "_apply_fp8_training", lambda *a, **k: True)
     orig_plan = f8.Fp8BackwardWeights.plan
 
     def plan(self, nbytes):
         orig_plan(self, nbytes)
-        # Stand in for the copies step 2's backward would make.
         q = torch.zeros(8, 8)
         self.entries[q.data_ptr()] = (q, q.t())
         self.used = q.numel()
@@ -335,7 +325,6 @@ def test_a_preview_drops_the_fp8_backward_copies_and_keeps_their_budget(
     )
     planned = [r for r in at_preview if r[3] > 0]
     assert planned, at_preview
-    # Every preview after the plan starts with no copies held, and the budget survives for the next backward.
     assert all(n == 0 and used == 0 for _s, n, used, _b in planned), at_preview
     assert not f8.BACKWARD_WEIGHTS.active and f8.BACKWARD_WEIGHTS.entries == {}
 
@@ -344,8 +333,6 @@ def test_a_preview_drops_the_fp8_backward_copies_and_keeps_their_budget(
 def test_an_fp8_conversion_that_cannot_fall_back_reloads_the_base_as_nf4(
     tmp_path, monkeypatch, tiny_pipe_dir
 ):
-    """Auto's fp8 below the bf16 fit: a failed conversion must not move the bf16 rest onto the card; the base reloads
-    as nf4 with a fresh adapter and the run trains on it."""
     monkeypatch.setattr(dit, "_load_fp8_prequant_transformer", lambda *a, **k: None)
 
     import weakref
@@ -358,7 +345,7 @@ def test_an_fp8_conversion_that_cannot_fall_back_reloads_the_base_as_nf4(
         family = None,
         device = None,
     ):
-        # This frame holds the half-converted base; the raised exception's traceback keeps it alive.
+        # The raised exception's traceback keeps this frame, and so the half-converted base, alive.
         old.append(weakref.ref(transformer))
         raise dit.Fp8FallbackDoesNotFit("no fp8 here")
 
@@ -372,7 +359,7 @@ def test_an_fp8_conversion_that_cannot_fall_back_reloads_the_base_as_nf4(
             import gc
             gc.collect()
             old_alive_at_reload.append(old[0]() is not None)
-        # CPU has no bnb: the reload's nf4 stands in; no ref to the failed fp8 base is kept.
+        # CPU has no bnb: a bf16 load stands in for the nf4 reload.
         model = orig(cfg, device, dtype, "bf16")
         if base_precision == "nf4":
             built.append(model)
@@ -383,9 +370,7 @@ def test_an_fp8_conversion_that_cannot_fall_back_reloads_the_base_as_nf4(
         tmp_path, monkeypatch, tiny_pipe_dir, budget = False, accum = 1, steps = 2, precision = "fp8"
     )
     assert asked == ["fp8", "nf4"]
-    # The failed base is released before the nf4 replacement loads, not held alongside it on the card.
     assert old_alive_at_reload == [False]
     assert any("training nf4 instead" in w for w in warnings), warnings
     assert len(losses) == 2 and lora
-    # The adapter trained is the reloaded model's, not the dropped one's.
     assert any("lora" in n for n, _ in built[0].named_parameters())

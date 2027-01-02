@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
@@ -21,6 +20,8 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+
+from utils.lazy_model import BaseModel
 
 _CLOCK = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
 _LOCAL_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -218,8 +219,7 @@ def next_run_after(
     *,
     anchor_ms: Optional[int] = None,
 ) -> Optional[int]:
-    """First run strictly after after_ms (epoch ms), or None once none is left; hourly starts one
-    interval out unless a persisted occurrence (anchor_ms) anchors cadence."""
+    """First run strictly after after_ms (epoch ms), or None if none is left; unanchored hourly waits one interval."""
     zone = resolve_timezone(timezone_name)
     if isinstance(schedule, HourlySchedule) and schedule.between is None and schedule.days is None:
         interval_ms = schedule.hours * 60 * 60 * 1000

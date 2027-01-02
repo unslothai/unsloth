@@ -1,21 +1,7 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A bitsandbytes gpt-oss checkpoint's expert layout comes from its tensor names, not from the
-presence of a quantization_config: a fused model quantized by Unsloth and saved keeps fused names."""
+"""The bnb expert layout comes from tensor names, not from having a quantization_config."""
 
 import json
 import os
@@ -26,7 +12,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401  (patches before transformers)
 from unsloth.models import loader_utils
@@ -40,7 +26,7 @@ SPLIT = [
     f"{P}.experts.down_projs.0.weight",
     f"{P}.router.linear.weight",
 ]
-# Fused experts packed to 4-bit with their quant state (what zoo's fused loader reads back).
+# Fused experts packed to 4-bit with their quant state, as zoo's fused loader reads back.
 FUSED_QS = [
     f"{P}.experts.gate_up_proj",
     f"{P}.experts.gate_up_proj.absmax",
@@ -51,7 +37,7 @@ FUSED_QS = [
 ]
 # Dense fused experts beside 4-bit attention (the unsloth/gpt-oss-20b-bnb-4bit layout).
 FUSED_DENSE = [f"{P}.experts.gate_up_proj", f"{P}.experts.down_proj", f"{P}.router.weight"]
-# Packed bytes with no quant state: what save_pretrained writes for Unsloth's fused 4-bit experts.
+# Packed bytes without quant state, as save_pretrained writes for Unsloth's fused 4-bit experts.
 FUSED_PACKED = FUSED_DENSE
 
 
@@ -126,7 +112,7 @@ def test_mxfp4_and_unreadable_keep_the_config_rule(tmp_path):
     )
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert _fused(SimpleNamespace(quantization_config = BNB_QC), str(empty)) is False
+    assert _fused(SimpleNamespace(quantization_config = BNB_QC), str(empty)) is None
     assert _fused(SimpleNamespace(quantization_config = BNB_QC), None) is False
     assert (
         loader_utils._gpt_oss_bnb_checkpoint_expert_layout({f"{P}.self_attn.q_proj.weight": "U8"})
@@ -174,7 +160,6 @@ def test_hub_names_without_downloading_weights(monkeypatch):
     dtypes = loader_utils._checkpoint_tensor_dtypes("someone/gpt-oss-bnb")
     assert seen == ["someone/gpt-oss-bnb"] and dtypes == {n: "BF16" for n in FUSED_DENSE}
     assert calls == []
-    # Offline: only cached files, never the weights.
     assert (
         loader_utils._checkpoint_tensor_dtypes("someone/gpt-oss-bnb", local_files_only = True) is None
     )
@@ -191,7 +176,7 @@ def _expert_weight(experts, name):
 
 
 def _dense_expert_checkpoint(tensors_saved, original):
-    """Swap fused 4-bit experts for dense originals, dropping their quant state (else applied to dense bytes)."""
+    """Dense originals must drop the quant state, else it is applied to dense bytes."""
     experts = ("experts.gate_up_proj", "experts.down_proj")
     replaced = [name for name in tensors_saved if name.endswith(experts)]
     tensors = {
@@ -263,7 +248,6 @@ def test_reload_of_saved_fused_4bit_checkpoints(tmp_path):
 
     tensors_saved = load_file(os.path.join(saved, "model.safetensors"))
 
-    # bnb config with dense fused experts (the unsloth/gpt-oss-20b-bnb-4bit layout).
     dense = str(tmp_path / "dense_experts_4bit")
     os.makedirs(dense)
     for f in os.listdir(saved):
@@ -293,7 +277,6 @@ def test_reload_of_saved_fused_4bit_checkpoints(tmp_path):
     del model
     torch.cuda.empty_cache()
 
-    # Unsloth's own 4-bit save: never split classes with random experts.
     packed = tensors_saved["model.layers.0.mlp.experts.gate_up_proj"].dtype == torch.uint8
     if packed and "model.layers.0.mlp.experts.gate_up_proj.absmax" not in tensors_saved:
         with pytest.raises(RuntimeError, match = "quantization state"):
@@ -306,9 +289,6 @@ def test_reload_of_saved_fused_4bit_checkpoints(tmp_path):
                 got = _expert_weight(layer.mlp.experts, name)
                 assert torch.equal(got, want), (layer_idx, name)
         del model
-
-
-# pytorch_model.bin checkpoints, variants, and the float16 refusal for fused bnb checkpoints.
 
 
 def _variant(filename, variant):
@@ -363,8 +343,7 @@ def test_lone_unreadable_bin_fails_closed(tmp_path):
         _fused(cfg, str(d))
     # The lone .bin outranks pytorch_model.bin.index.json, so the hint must not suggest adding one.
     assert "index" not in str(e.value)
-    assert "Downloading" not in str(e.value)  # already local
-    # Even with an index added beside it, the lone .bin still decides (and still fails closed).
+    assert "Downloading" not in str(e.value)
     shard = "pytorch_model-00001-of-00001.bin"
     torch.save(_tensors(FUSED_QS, False), str(d / shard))
     (d / "pytorch_model.bin.index.json").write_text(
@@ -410,7 +389,6 @@ def _hub(
     files,
     exists = (),
 ):
-    """Fake Hub repo: `files` maps index json names to weight maps; nothing else is downloadable."""
     import huggingface_hub
 
     calls = []
@@ -456,8 +434,8 @@ def test_hub_lone_bin_fails_closed(monkeypatch, tmp_path):
     with pytest.raises(loader_utils.GptOssUnknownExpertLayoutError):
         _fused(cfg, "someone/gpt-oss-bin")
     assert _fused(cfg, "unsloth/gpt-oss-20b-unsloth-bnb-4bit") is False
-    _hub(monkeypatch, {})  # nothing readable and no bin: unknown keeps the config rule
-    assert _fused(cfg, "someone/gpt-oss-none") is False
+    _hub(monkeypatch, {})  # nothing readable and no bin: unknown
+    assert _fused(cfg, "someone/gpt-oss-none") is None
 
 
 def _fused_bnb_tiny(tmp_path):
@@ -485,7 +463,6 @@ def test_fused_bnb_checkpoint_refused_in_float16_without_load_in_4bit(tmp_path, 
 
 
 def test_bin_index_packed_without_quant_state_refuses(tmp_path):
-    # The fused dtype is read from the indexed .bin shard, so packed bytes without .absmax are caught.
     d = tmp_path / "ckpt"
     d.mkdir()
     shard = "pytorch_model-00001-of-00001.bin"
@@ -496,7 +473,6 @@ def test_bin_index_packed_without_quant_state_refuses(tmp_path):
     cfg = SimpleNamespace(quantization_config = BNB_QC)
     with pytest.raises(RuntimeError, match = "quantization state"):
         _fused(cfg, str(d))
-    # Dense 16-bit experts in the same layout stay fused.
     torch.save(_tensors(FUSED_DENSE, False), str(d / shard))
     assert _fused(cfg, str(d)) is True
 
@@ -504,14 +480,12 @@ def test_bin_index_packed_without_quant_state_refuses(tmp_path):
 def test_hub_bin_index_with_unknown_fused_dtype_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     cfg = SimpleNamespace(quantization_config = BNB_QC)
-    # Shard not cached and not a safetensors header: dense or packed is unknown.
     _hub(monkeypatch, {"pytorch_model.bin.index.json": {n: "x.bin" for n in FUSED_PACKED}})
     with pytest.raises(loader_utils.GptOssUnknownExpertLayoutError, match = "dtype"):
         _fused(cfg, "someone/gpt-oss-bin")
 
 
 def _both_formats(tmp_path):
-    # Older split safetensors beside a newer fused .bin.
     d = tmp_path / "ckpt"
     d.mkdir()
     save_file(_tensors(SPLIT, False), str(d / "model.safetensors"))
@@ -589,7 +563,7 @@ def _single_beside_stale_index(tmp_path, single, stale, index, keep_shard):
 
 
 def _transformers_resolved_checkpoint_files(path):
-    # Private signature differs 4.57.x vs 5.x: bind by name; callers assert the probe before this.
+    # The private signature differs between 4.57.x and 5.x, so bind by name.
     import inspect
 
     from transformers.modeling_utils import _get_resolved_checkpoint_files
@@ -682,8 +656,7 @@ def test_offline_cached_single_safetensors_wins_over_cached_index(monkeypatch, t
 
 
 def test_online_probe_ignores_a_stale_cached_single_file(monkeypatch, tmp_path):
-    """Online with `subfolder`: a `model.safetensors` cached under an older commit of the branch must
-    not decide the layout once the branch moved to a sharded checkpoint (transformers refreshes it)."""
+    """Online, a stale cached model.safetensors must not decide the layout of a moved branch."""
     import huggingface_hub
 
     monkeypatch.setenv("TMPDIR", str(tmp_path))
@@ -705,7 +678,7 @@ def test_online_probe_ignores_a_stale_cached_single_file(monkeypatch, tmp_path):
         **kwargs,
     ):
         if filename == "model.safetensors" and local_files_only and revision in (None, "main", old):
-            return stale  # the branch's previous commit, still in the cache
+            return stale
         if filename == "model.safetensors.index.json" and revision == new:
             return index
         raise FileNotFoundError(filename)
@@ -728,10 +701,104 @@ def test_online_probe_ignores_a_stale_cached_single_file(monkeypatch, tmp_path):
         loader_utils.gpt_oss_checkpoint_has_fused_experts(cfg, "someone/gpt-oss", subfolder = "sub")
         is True
     )
-    # Offline the cache is all there is, as in transformers.
     assert (
         loader_utils.gpt_oss_checkpoint_has_fused_experts(
             cfg, "someone/gpt-oss", subfolder = "sub", local_files_only = True
         )
         is False
     )
+
+
+STORED_IN_4BIT = "is stored in 4-bit, so it loads in 4-bit"
+
+
+def _asked_4bit(
+    path,
+    quantization_config,
+    monkeypatch,
+    load_in_4bit = False,
+    bitsandbytes = True,
+    **asked,
+):
+    """If the 4-bit expert classes are chosen. Any later stop installs them for all following tests."""
+    from transformers import AutoConfig
+
+    from unsloth import FastLanguageModel
+    from unsloth.models import loader
+
+    class Loading(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Loading(os.environ["UNSLOTH_MODEL_NAME"])
+
+    config = AutoConfig.from_pretrained("trl-internal-testing/tiny-GptOssForCausalLM")
+    if quantization_config is not None:
+        config.quantization_config = dict(quantization_config)
+        if quantization_config.get("load_in_4bit"):
+            config.quantization_config["bnb_4bit_compute_dtype"] = "bfloat16"
+    config.save_pretrained(path)
+    monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", bitsandbytes)
+    monkeypatch.setattr(loader, "is_bfloat16_supported", lambda *args, **kwargs: True)
+    monkeypatch.setattr(loader, "resolve_fp8_lora", lambda recipe, **kwargs: recipe)
+    monkeypatch.setattr(loader, "patch_loss_functions", stop)
+    with pytest.raises(Loading) as loading:
+        FastLanguageModel.from_pretrained(
+            path, max_seq_length = 64, load_in_4bit = load_in_4bit, **asked
+        )
+    name = loading.value.args[0]
+    assert "gpt_oss" in name
+    return "_load_in_4bit_" in name
+
+
+ROUTER_ONLY = [f"{P}.router.weight"]
+
+
+@pytest.mark.parametrize(
+    "names, asked, loads_in_4bit",
+    [
+        (SPLIT, {}, True),
+        (SPLIT, {"dtype": torch.float32}, True),
+        (SPLIT, {"load_in_8bit": True}, False),
+        (SPLIT, {"load_in_16bit": True}, False),
+        (SPLIT, {"full_finetuning": True}, False),
+        (SPLIT, {"load_in_fp8": True}, False),
+        (SPLIT, {"float8_training": "fp8_lora"}, False),
+        (FUSED_QS, {"dtype": torch.bfloat16}, False),
+        (ROUTER_ONLY, {}, False),
+    ],
+)
+def test_one_4bit_linear_per_expert_loads_in_4bit_without_the_flag(
+    tmp_path, monkeypatch, capsys, names, asked, loads_in_4bit
+):
+    """Only Unsloth's 4-bit expert classes can read these tensors."""
+    path = _single(tmp_path, names)
+    assert _asked_4bit(path, BNB_QC, monkeypatch, **asked) is loads_in_4bit
+    assert (STORED_IN_4BIT in capsys.readouterr().out) is loads_in_4bit
+
+
+def test_unreadable_names_do_not_load_in_4bit(tmp_path, monkeypatch, capsys):
+    """A fused file whose names could not be read would get random split experts."""
+    monkeypatch.setattr(loader_utils, "_checkpoint_tensor_dtypes", lambda *args, **kwargs: None)
+    assert _asked_4bit(_single(tmp_path, FUSED_QS), BNB_QC, monkeypatch) is False
+    assert STORED_IN_4BIT not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+def test_unusable_bitsandbytes_stays_off(tmp_path, monkeypatch, capsys, load_in_4bit):
+    path = _single(tmp_path, SPLIT)
+    asked = dict(load_in_4bit = load_in_4bit, bitsandbytes = False)
+    assert _asked_4bit(path, BNB_QC, monkeypatch, **asked) is False
+    assert STORED_IN_4BIT not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "quantization_config",
+    [None, MXFP4_QC, {"quant_method": "bitsandbytes", "load_in_8bit": True}],
+)
+def test_other_gpt_oss_files_do_not_load_in_4bit(
+    tmp_path, monkeypatch, capsys, quantization_config
+):
+    path = _single(tmp_path, SPLIT)
+    assert _asked_4bit(path, quantization_config, monkeypatch) is False
+    assert STORED_IN_4BIT not in capsys.readouterr().out

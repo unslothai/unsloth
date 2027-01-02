@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deferred speed profile warm-up runs on a side thread off the render. CPU only."""
-
 from __future__ import annotations
 
 import ast
+import contextlib
 import logging
 import sys
 import threading
@@ -40,7 +39,7 @@ def recorder(monkeypatch, fresh):
         return True
 
     def key(logger = None):
-        # Blocks until the test lets it go: proves the caller does not wait for the warm-up.
+        # Blocks until the test releases it, proving the caller does not wait for warm-up.
         release.wait(30)
         calls.append(("key", threading.current_thread().name))
         return True
@@ -164,6 +163,65 @@ def test_warm_triton_key_never_raises(monkeypatch):
     assert bg.warm_triton_key(LOG) is False
 
 
+@pytest.fixture
+def key_thread(monkeypatch):
+    monkeypatch.setattr(bg, "_TRITON_KEY_THREAD", None)
+    calls, began, go, cache = [], threading.Event(), threading.Event(), []
+
+    def key():  # as functools.lru_cache: a second caller computes too while the first one still does
+        if not cache:
+            calls.append(threading.current_thread().name)
+            began.set()
+            go.wait(10)
+            cache.append("k")
+        return cache[0]
+
+    _fake_triton(monkeypatch, runtime_key = key)
+    yield calls, began, go
+    go.set()
+    bg.join_triton_key()
+
+
+@pytest.mark.parametrize("impl", ["triton", "cuda"])
+def test_a_load_waits_for_the_key_the_page_began(key_thread, monkeypatch, impl):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_int8_attention as I
+
+    calls, began, go = key_thread
+    assert bg.start_triton_key(LOG) is True and bg.start_triton_key(LOG) is False
+    assert began.wait(10)
+    monkeypatch.setattr(I, "_VERDICTS", {})
+    monkeypatch.setattr(I, "implementation", lambda index, head_dim: impl)
+    monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
+    monkeypatch.setattr(
+        I, "_adopt_verdict", lambda *a: {"ok": True, "impl": impl, "key_was_ready": go.is_set()}
+    )
+    timer = threading.Timer(0.3, go.set)
+    timer.start()
+    found = I.verdict(torch.device("cuda", 0), torch.bfloat16, 24, 128)
+    assert found["key_was_ready"] is (impl == "triton")
+    timer.join()
+    assert bg.warm_triton_key(LOG) is True
+    assert calls == ["unsloth-triton-key"]
+
+
+def test_a_thread_that_cannot_start_does_not_stop_a_load(key_thread, monkeypatch):
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            bg.start_triton_key(LOG)
+    bg.join_triton_key()
+
+
+def test_the_page_key_follows_the_switch(key_thread, monkeypatch):
+    monkeypatch.setenv(bg.PREWARM_ENV, "0")
+    assert bg.start_triton_key(LOG) is False and key_thread[0] == []
+    bg.join_triton_key()
+
+
 def test_warm_triton_key_real_triton_is_cached():
     triton_cache = pytest.importorskip("triton.runtime.cache")
     key = getattr(triton_cache, "triton_key", None)
@@ -179,13 +237,13 @@ def test_engage_imports_keep_going_and_leave_the_patch_helpers_alone(monkeypatch
     from core.inference import diffusion_vae_fused
 
     monkeypatch.setattr(diffusion_patch_backend, "_HELPERS", None)
-    # None in sys.modules makes the import raise ImportError: the step fails, the next one still runs
+    # None in sys.modules makes the import raise, so the step fails and the next runs.
     monkeypatch.setitem(sys.modules, "unsloth_zoo.temporary_patches.utils", None)
     kernels: list = []
     monkeypatch.setattr(diffusion_vae_fused, "_kernels", lambda: kernels.append(1))
     assert bg.warm_engage_imports(LOG) == 1
     assert kernels == [1]
-    # The 3rd image still runs the helpers' own resolution (and its import-unsloth retry).
+    # Left None so the third image still runs the helpers' own resolution.
     assert diffusion_patch_backend._HELPERS is None
 
 
@@ -257,7 +315,7 @@ def test_warm_inductor_key_never_raises(monkeypatch):
 
 
 def test_a_load_that_compiles_inline_starts_the_side_warm_up_after_the_cache_begins():
-    """The first render compiles inline: workers and keys warm while the rest of the load runs."""
+    """The first render compiles inline, so warm-up starts once the cache has begun."""
     tree = ast.parse(DIFFUSION.read_text(encoding = "utf-8"))
     load = _function(tree, "DiffusionBackend", "load_pipeline")
     starts = [line for n, line in _bg_calls(load) if n == "start_deferred_prewarm"]

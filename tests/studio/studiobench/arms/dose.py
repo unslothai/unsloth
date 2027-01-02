@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fixed content over varying sibling counts: a flat line gives an upper bound on per-child cost."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,14 +14,12 @@ DOSES: tuple[int, ...] = (4, 40, 400, 4000)
 # Loose: the question is whether it is O(children), not the constant.
 MIN_R2_FOR_LINE = 0.90
 
-# An intercept above this share of the largest-dose cost means most cost is fixed, not per child.
+# Above this share of the largest-dose cost, most cost is fixed, not per child.
 MAX_INTERCEPT_FRACTION = 0.35
 
 
 @dataclass
 class DosePoint:
-    """One dose and its measured cost, at fixed content."""
-
     dose: int
     cost: Measure
     content_chars: int
@@ -40,8 +36,6 @@ class DosePoint:
 
 @dataclass
 class DoseFit:
-    """The two fits, the minimum detectable slope, and the verdict."""
-
     slope_through_origin: float | None
     r2_through_origin: float | None
     slope_free: float | None
@@ -95,7 +89,6 @@ def _r2(xs: Sequence[float], ys: Sequence[float], predict) -> float | None:
     ss_tot = sum((y - mean) ** 2 for y in ys)
     ss_res = sum((y - predict(x)) ** 2 for x, y in zip(xs, ys))
     if ss_tot <= 0:
-        # R2 is undefined for a flat series; reporting 1.0 would be backwards.
         return None
     return 1.0 - (ss_res / ss_tot)
 
@@ -173,7 +166,7 @@ def fit_dose_response(
 
     largest_cost = max(ys)
     floor = detection_floor_ms
-    # Judged on the free slope: forcing through zero makes a constant offset look like per-child cost.
+    # Judged on the free slope: forcing through zero makes an offset look like per-child cost.
     detectable = (
         slope_free is not None
         and floor is not None
@@ -203,7 +196,6 @@ def fit_dose_response(
         and largest_cost > 0
         and abs(intercept_free) / largest_cost > MAX_INTERCEPT_FRACTION
     ):
-        # Before the through-origin R2: a line with a big offset is linear; the offset is the finding.
         verdict = "MOSTLY FIXED COST"
         note = (
             f"the free fit puts {abs(intercept_free) / largest_cost:.0%} of the largest-dose cost "

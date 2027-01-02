@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A decode-graph capture that dies between capture_begin and capture_end falls back to eager decode,
-and must not leave the CUDA RNG marked as capturing: every later random op (sampling, dropout, vLLM's
-sampler in GRPO) would raise "Offset increment outside graph capture encountered unexpectedly"."""
-
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
@@ -61,8 +57,6 @@ def _generate_then_check_rng(
 
 @cuda
 def test_rng_usable_after_inference_mode_rng_state(monkeypatch):
-    """vLLM captures its graphs under inference mode first, so the RNG's graph state tensors are
-    inference tensors; our capture_begin then fails refilling them (the Qwen3 GRPO notebook case)."""
     model, tok = _load()
     keep = torch.cuda.CUDAGraph()
     x = torch.zeros(1, device = "cuda")
@@ -74,8 +68,7 @@ def test_rng_usable_after_inference_mode_rng_state(monkeypatch):
         keep.capture_end()
     torch.cuda.current_stream().wait_stream(stream)
     try:
-        # Only some torch releases fail this capture (2.11+ makes the RNG's graph state outside
-        # inference mode, 2.12+ keeps it per capture); either way the RNG must stay usable.
+        # Only some torch releases fail this capture.
         disabled = _generate_then_check_rng(model, tok, monkeypatch, expect_failure = False)
         if disabled is not None:
             assert "inference tensor" in disabled, disabled
@@ -90,7 +83,7 @@ def test_rng_usable_after_failed_decode_capture(monkeypatch):
     real_run_step = G._run_step
 
     def run_step(*args, **kwargs):
-        # A host sync while capturing invalidates the capture, so capture_end raises as well.
+        # Host sync in capture makes capture_end raise.
         if torch.cuda.is_current_stream_capturing():
             torch.cuda.synchronize()
         return real_run_step(*args, **kwargs)

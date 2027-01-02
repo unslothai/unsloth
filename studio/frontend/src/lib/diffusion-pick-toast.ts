@@ -1,23 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One toast per Hub pick, from planning through download to loading.
-
 import { toast } from "@/lib/toast";
 
 export type PickToastPhase = "preparing" | "queued" | "downloading" | "waiting" | "ready";
 
-export interface PickToastProgress {
-  downloadedBytes: number;
-  totalBytes: number;
-}
-
-export interface StagedPlanProgress extends PickToastProgress {
-  plan: number;
-}
-
 export interface PickToastOptions {
-  describe: (phase: PickToastPhase, progress: PickToastProgress | null, modelName?: string) => unknown;
+  describe: (phase: Exclude<PickToastPhase, "downloading">, modelName?: string) => unknown;
   classNames?: Record<string, string>;
 }
 
@@ -25,15 +14,7 @@ export interface PickToast {
   show: (modelName?: string) => string;
   dismiss: (id: string | undefined) => void;
   dismissAll: () => void;
-  /** `modelName` renames the pick, e.g. to the repo its plan actually downloads; omitted keeps the name. */
-  setPhase: (
-    id: string | undefined,
-    phase: PickToastPhase,
-    plan?: number,
-    modelName?: string,
-  ) => void;
-  progress: (progress: StagedPlanProgress | null) => void;
-  /** Transfer ownership to the load; return undefined if the toast is gone. */
+  setPhase: (id: string | undefined, phase: PickToastPhase, modelName?: string) => void;
   take: (id: string | undefined) => string | undefined;
 }
 
@@ -43,76 +24,63 @@ let seq = 0;
 export function createPickToast({ describe, classNames }: PickToastOptions): PickToast {
   let live: {
     id: string;
-    phase: PickToastPhase;
-    plan?: number;
-    progress: PickToastProgress | null;
+    /** A closed toast's id cannot be raised again while it fades. */
+    toastId: string | null;
     modelName?: string;
   } | null = null;
+  const nextId = () => {
+    seq += 1;
+    return `diffusion-pick:${seq}`;
+  };
 
-  const render = () => {
+  const render = (phase: Exclude<PickToastPhase, "downloading">) => {
     if (!live) return;
-    const id = live.id;
+    live.toastId ??= nextId();
+    const id = live.toastId;
     toast(null, {
       id,
-      description: describe(live.phase, live.progress, live.modelName) as never,
+      description: describe(phase, live.modelName) as never,
       duration: Infinity,
       closeButton: true,
       ...(classNames ? { classNames } : {}),
       // Prevent updates from reopening a user-dismissed toast.
       onDismiss: () => {
-        if (live?.id === id) live = null;
+        if (live?.toastId === id) live = null;
       },
     });
   };
 
+  const dismissAll = () => {
+    const gone = live?.toastId;
+    live = null;
+    if (gone) toast.dismiss(gone);
+  };
+
   return {
     show: (modelName) => {
-      if (live) toast.dismiss(live.id);
-      seq += 1;
-      live = { id: `diffusion-pick:${seq}`, phase: "preparing", progress: null, modelName };
-      render();
-      return live.id;
+      dismissAll();
+      const id = nextId();
+      live = { id, toastId: id, modelName };
+      render("preparing");
+      return id;
     },
     dismiss: (id) => {
+      if (id !== undefined && live?.id === id) dismissAll();
+    },
+    dismissAll,
+    setPhase: (id, phase, modelName) => {
       if (id === undefined || live?.id !== id) return;
-      live = null;
-      toast.dismiss(id);
-    },
-    dismissAll: () => {
-      if (!live) return;
-      const gone = live.id;
-      live = null;
-      toast.dismiss(gone);
-    },
-    setPhase: (id, phase, plan, modelName) => {
-      if (id === undefined || live?.id !== id) return;
-      live = {
-        ...live,
-        phase,
-        plan: phase === "downloading" ? plan : undefined,
-        progress: null,
-        modelName: modelName ?? live.modelName,
-      };
-      render();
-    },
-    progress: (progress) => {
-      if (!progress || live?.phase !== "downloading" || live.plan !== progress.plan) return;
-      if (
-        live.progress?.downloadedBytes === progress.downloadedBytes &&
-        live.progress?.totalBytes === progress.totalBytes
-      ) {
-        return;
-      }
-      live = {
-        ...live,
-        progress: { downloadedBytes: progress.downloadedBytes, totalBytes: progress.totalBytes },
-      };
-      render();
+      live.modelName = modelName ?? live.modelName;
+      if (phase !== "downloading") return render(phase);
+      const gone = live.toastId;
+      live.toastId = null;
+      if (gone) toast.dismiss(gone);
     },
     take: (id) => {
       if (id === undefined || live?.id !== id) return undefined;
+      const shown = live.toastId ?? undefined;
       live = null;
-      return id;
+      return shown;
     },
   };
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""docker/build.sh must pass commits, not branch names, or Docker reuses a stale git-install layer."""
-
 from __future__ import annotations
 
 import os
@@ -68,9 +66,9 @@ def _build_arg(argv: list[str], name: str) -> str:
 LS_REMOTE_STUB = f"""
 if [ "$1" = "ls-remote" ]; then
     case "$2" in
-        *unsloth-zoo*) echo -e "{ZOO_SHA}\\tHEAD" ;;
-        *notebooks*) echo -e "{NB_SHA}\\tHEAD" ;;
-        *) echo -e "{UNSLOTH_SHA}\\tHEAD" ;;
+        *unsloth-zoo*) echo -e "{ZOO_SHA}\\t$3" ;;
+        *notebooks*) echo -e "{NB_SHA}\\t$3" ;;
+        *) echo -e "{UNSLOTH_SHA}\\t$3" ;;
     esac
     exit 0
 fi
@@ -89,7 +87,6 @@ def test_the_default_main_refs_are_frozen_to_commits(tmp_path):
 
 
 def test_the_smoke_test_message_names_the_build_hosts_own_gpu(tmp_path):
-    """It named a B200 on every host, including the ones that have no NVIDIA GPU."""
     proc, _argv = _run(
         tmp_path, LS_REMOTE_STUB, stubs = {"nvidia-smi": 'echo "NVIDIA GeForce RTX 3090"\n'}
     )
@@ -103,7 +100,7 @@ def test_the_smoke_test_message_claims_no_gpu_when_there_is_none(tmp_path):
 
 
 def test_a_failing_gpu_query_is_not_shown_as_a_gpu_name(tmp_path):
-    """nvidia-smi prints its failure text on stdout; only a successful query names a GPU."""
+    """nvidia-smi prints its failure text on stdout."""
     proc, _argv = _run(
         tmp_path,
         LS_REMOTE_STUB,
@@ -124,17 +121,17 @@ def test_an_explicit_tag_is_frozen_too(tmp_path):
 
 
 def test_an_annotated_tag_is_frozen_to_its_commit(tmp_path):
-    """The tag object's own sha is not a commit; uv refuses it ("does not match precise commit")."""
+    """The tag object's own sha is not a commit; uv refuses it."""
     tag_object = "d" * 40
     _proc, argv = _run(
         tmp_path,
         'if [ "$1" = "ls-remote" ]; then\n'
         f'    echo -e "{tag_object}\\trefs/tags/v1"\n'
-        '    for a in "$@"; do [ "$a" = "v1^{}" ] && echo -e "'
+        '    for a in "$@"; do [ "$a" = "refs/tags/v1^{}" ] && echo -e "'
         + UNSLOTH_SHA
         + '\\trefs/tags/v1^{}"; done\n'
         "fi\nexit 0\n",
-        {"UNSLOTH_REF": "v1", "UNSLOTH_ZOO_REF": "v1"},
+        {"UNSLOTH_REF": "v1", "UNSLOTH_ZOO_REF": "v1", "UNSLOTH_NOTEBOOKS_REF": "v1"},
     )
     assert _build_arg(argv, "UNSLOTH_REF") == UNSLOTH_SHA
     assert _build_arg(argv, "UNSLOTH_ZOO_REF") == UNSLOTH_SHA

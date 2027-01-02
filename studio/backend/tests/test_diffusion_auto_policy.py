@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only auto-policy tests for footprint estimates, quant candidates and provenance records."""
-
 from __future__ import annotations
 
 import pytest
@@ -69,7 +67,6 @@ def test_zimage_base_downloads_bf16_while_turbo_downloads_fp32():
 
 
 def test_base_repo_override_wins_over_the_family_default():
-    # klein's family default is the 4B; the 9B base's transformer is over twice the size.
     default = family_bf16_components_gb(_fam("flux.2-klein"))
     nine_b = family_bf16_components_gb(
         _fam("flux.2-klein"), base_repo = "black-forest-labs/FLUX.2-klein-9B"
@@ -84,7 +81,6 @@ def test_base_repo_override_wins_over_the_family_default():
 
 
 def test_klein_base_9b_is_sized_like_the_9b_not_the_4b():
-    # klein-base-9B is the undistilled 9B (18.2 GB transformer), so it needs the 9B override too.
     default = family_bf16_components_gb(_fam("flux.2-klein"))
     nine_b = family_bf16_components_gb(
         _fam("flux.2-klein"), base_repo = "black-forest-labs/FLUX.2-klein-9B"
@@ -116,7 +112,7 @@ def test_estimate_int8_steady_is_roughly_half_bf16():
 
 
 def test_estimate_prequant_transient_equals_steady():
-    # A pre-quantized checkpoint loads via the meta device: dense bf16 never lands on the GPU, so the build peak IS the quantised size.
+    # A prequant loads via the meta device, so the build peak is the quantised size.
     est = estimate_dense_quant(_fam("z-image"), "int8", prequant_available = True)
     assert est is not None
     assert est.transient_transformer_mib == est.steady_transformer_mib
@@ -231,7 +227,6 @@ def test_candidate_disk_gate_skips_when_cache_disk_low(monkeypatch):
 
 
 def test_candidate_disk_gate_spares_an_already_cached_prequant(monkeypatch):
-    """Cached prequants cost no download, so the disk-space gate must spare them, or auto retries fail."""
     import core.inference.diffusion_auto_policy as ap
     import core.inference.diffusion_prequant as pq
 
@@ -253,7 +248,6 @@ def test_candidate_disk_gate_spares_an_already_cached_prequant(monkeypatch):
 
 
 def test_a_local_override_is_never_gated_on_disk_space(monkeypatch):
-    """A local path override costs no download; the disk-space gate must skip it, not re-check the cache."""
     import core.inference.diffusion_auto_policy as ap
     import core.inference.diffusion_prequant as pq
 
@@ -290,6 +284,47 @@ def test_the_cached_probe_is_pinned_to_the_active_cache_root(monkeypatch):
     assert seen == ["/live-root"], seen
 
 
+def test_the_free_room_is_read_where_the_download_goes(tmp_path, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+
+    import core.inference.diffusion_auto_policy as ap
+    from huggingface_hub import constants
+    from utils.hf_cache_settings import media_hub_cache
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(old))
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: SimpleNamespace(free = {str(old): 12, str(new): 24}[str(path)] << 30),
+    )
+    with media_hub_cache(new / "hub"):
+        assert ap._hf_cache_free_mib() == 24 * 1024
+
+
+def test_a_hosted_file_is_given_up_on_a_small_disk_only_for_something_smaller(monkeypatch):
+    import core.inference.diffusion_auto_policy as ap
+    import core.inference.diffusion_prequant as pq
+
+    _patch_selector(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(pq, "usable_prequant_source", lambda *a, **k: object())
+    monkeypatch.setattr(pq, "prequant_checkpoint_cached", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "_hf_cache_free_mib", lambda: 8 * 1024)
+
+    def ask(family, **kwargs):
+        return resolve_dense_quant_candidate(
+            fam = _fam(family), target = object(), requested = "auto", **kwargs
+        )
+
+    assert ask("z-image", other_on_disk = lambda: False).prequant
+    assert ask("z-image", other_on_disk = lambda: True) is None
+    assert ask("z-image") is None
+    assert ask("ideogram-4", other_on_disk = lambda: False) is None
+
+
 def test_candidate_disk_gate_unprobeable_disk_passes(monkeypatch):
     import core.inference.diffusion_auto_policy as ap
 
@@ -300,7 +335,6 @@ def test_candidate_disk_gate_unprobeable_disk_passes(monkeypatch):
 
 
 def test_disk_gate_sizes_fp32_families_by_their_real_download(monkeypatch):
-    # The disk gate counts HF cache bytes: Z-Image publishes fp32 shards (23,479 vs 11,730 MiB).
     import core.inference.diffusion_auto_policy as ap
 
     _patch_selector(monkeypatch, scheme = "int8")
@@ -320,7 +354,6 @@ def test_disk_gate_sizes_fp32_families_by_their_real_download(monkeypatch):
 
 
 def test_disk_gate_does_not_overcharge_a_family_published_below_bf16(monkeypatch):
-    # Ideogram 4 ships fp8 (17,718 MiB) and doubles to bf16, so resident size would over-refuse.
     import core.inference.diffusion_auto_policy as ap
 
     _patch_selector(monkeypatch, scheme = "int8")
@@ -357,7 +390,6 @@ def test_candidate_uses_prequant_transient_when_available(monkeypatch):
 
 
 def test_disk_gate_reserves_the_checkpoint_not_the_dense_shards_for_a_hosted_prequant(monkeypatch):
-    # With a prequant source only the small quantised checkpoint is downloaded.
     _patch_selector(
         monkeypatch,
         scheme = "int8",
@@ -438,7 +470,7 @@ def test_resolved_record_keeps_the_request_beside_the_engaged_value():
     assert record["transformer_quant"]["value"] == "off"
     assert record["transformer_quant"]["status"] == "fell_back"
     assert record["text_encoder_quant"]["status"] == "fell_back"
-    # memory_mode requests a MODE but engages an offload POLICY, so honored is not a fallback.
+    # memory_mode engages an offload policy, so an honored mode is not a fallback.
     assert record["memory_mode"]["status"] == "applied"
 
 
@@ -478,9 +510,10 @@ def test_the_refusal_only_offers_auto_where_auto_exists():
         "this GPU has no fp4 tensor cores",
         off_label = "Off to run the checkpoint as-is",
     )
-    assert "Choose Auto" in msg and msg.endswith("or Off to run the checkpoint as-is.")
+    assert "Set Precision (Advanced settings) to Auto" in msg and msg.endswith(
+        "or Off to run the checkpoint as-is."
+    )
 
-    # text_encoder_quant has no auto mode (fp8/fp8_dynamic/int8/nvfp4), so "Choose Auto" would 422.
     te = precision_refusal_message(
         "text_encoder_quant",
         "int8",
@@ -509,13 +542,12 @@ def test_every_family_with_a_hosted_prequant_can_be_sized():
 
 
 def test_qwen_image_21_sizes_a_dense_quant_candidate():
-    """The concrete case, with the numbers, so a wrong entry is as visible as a missing one."""
     from core.inference.diffusion_auto_policy import _FAMILY_BF16_GB, estimate_dense_quant
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("Qwen/Qwen-Image-2.1")
     transformer, encoders, vae = _FAMILY_BF16_GB[fam.name]
-    # From Qwen/Qwen-Image-2.1's own sibling metadata: 14.23 / 17.53 / 1.35 GB, bf16 on disk.
+    # Sizes from Qwen/Qwen-Image-2.1's own sibling metadata, bf16 on disk.
     assert 13.5 < transformer < 15.0, transformer
     assert 17.0 < encoders < 18.0, encoders
     assert 1.0 < vae < 2.0, vae

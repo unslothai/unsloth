@@ -5,6 +5,7 @@ import json
 import math
 import sys
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -13,6 +14,7 @@ from transformers import TrainerCallback, TrainingArguments
 
 from unsloth import DecisionTrainer, FastDecisionModel
 from unsloth.models import decision
+from unsloth.models.clef import HEAD_FILES
 from unsloth.models.decision_from_lm import default_head_config
 
 TINY_QWEN3 = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -25,6 +27,14 @@ HEAD = {
     "heads": 4,
     "feedforward": 64,
 }
+
+
+@pytest.fixture(autouse = True)
+def _no_denormal_numbers():
+    """The tiny Qwen3.5 decays its states below 1e-38, where a CPU multiplies 10 times slower."""
+    torch.set_flush_denormal(True)
+    yield
+    torch.set_flush_denormal(False)
 
 
 def _rows(n):
@@ -122,7 +132,6 @@ _MODEL_FILES = (
 
 
 def _assert_only_model_files(folder):
-    # Nothing else: no download cache (.cache/huggingface), locks, staging or partial files.
     import fnmatch
 
     names = sorted(path.name for path in folder.iterdir())
@@ -140,9 +149,12 @@ def test_default_head_config_scales_with_the_backbone():
 def _qwen3_5_runs_here():
     import importlib.util
 
+    import transformers
     from real_accelerator import has_real_cuda
 
-    # transformers routes Qwen3.5's conv to causal_conv1d whenever it imports, CUDA-only kernel.
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        return False
+    # transformers uses CUDA-only causal_conv1d for Qwen3.5's conv whenever it imports.
     return has_real_cuda() or importlib.util.find_spec("causal_conv1d") is None
 
 
@@ -154,7 +166,7 @@ def _qwen3_5_runs_here():
             TINY_QWEN3_5,
             marks = pytest.mark.skipif(
                 not _qwen3_5_runs_here(),
-                reason = "causal_conv1d is installed but there is no CUDA device",
+                reason = "no Qwen3.5 in this transformers, or causal_conv1d without a CUDA device",
             ),
         ),
     ],
@@ -180,7 +192,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     assert report["skipped"] == 0 and len(items) == 64
     train, holdout = FastDecisionModel.split_holdout(items, fraction = 0.25)
 
-    # Stage A: head only, backbone frozen.
     FastDecisionModel.freeze_backbone(model)
     assert not any(p.requires_grad for p in model.encoder.parameters())
     head_before = {k: v.clone() for k, v in model.head.state_dict().items()}
@@ -188,7 +199,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     assert any(not torch.equal(head_before[k], v) for k, v in model.head.state_dict().items())
     FastDecisionModel.unfreeze_backbone(model)
 
-    # Stage B: LoRA + head.
     before = FastDecisionModel.evaluate(model, processor, holdout)
     model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 8)
     assert any("lora_" in n for n, p in model.encoder.named_parameters() if p.requires_grad)
@@ -204,7 +214,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     assert sum(answers["team"]["probabilities"].values()) == pytest.approx(1, abs = 1e-3)
     assert answers["mood"]["legend"] == {"0": "calm", "1": "annoyed", "2": "angry"}
 
-    # save_pretrained: only the adapters, the head and the configs; reloaded onto the base.
     adapters = tmp_path / "adapters"
     model.save_pretrained(str(adapters))
     assert (adapters / "adapter_config.json").is_file()
@@ -225,7 +234,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
         for key, value in answers[name].get("probabilities", {}).items():
             assert again[name]["probabilities"][key] == pytest.approx(value, abs = 0.03)
     assert again["outage"]["noul"] == pytest.approx(answers["outage"]["noul"], abs = 0.03)
-    # A merged save from the adapter reload is a complete Clef folder again.
     remerged = tmp_path / "remerged"
     from_adapters.save_pretrained_merged(str(remerged))
     assert (remerged / "config.json").is_file() and not (remerged / "adapter_config.json").exists()
@@ -234,7 +242,7 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     out = tmp_path / "out"
     model.save_pretrained_merged(str(out))
     _assert_only_model_files(out)
-    # Saving adapters over a merged folder (or the reverse) leaves no stale weights behind.
+    # Saving adapters over a merged folder (or the reverse) must leave no stale weights.
     model.save_pretrained(str(out / "swap"))
     model.save_pretrained_merged(str(out / "swap"))
     assert not (out / "swap" / "adapter_config.json").exists()
@@ -270,8 +278,7 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
                 for k, v in batch.items()
             }
         )
-    # The save folds 1 / T into the bf16 head; GPU training is not bit-reproducible, so the bound is relative
-    # to the logit scale (30 B200 runs peaked at 5.5%; a fold left out or doubled is off by >= 13%).
+    # GPU training is not bit-reproducible, so the bound is relative; a missing or doubled 1/T fold exceeds it.
     ours, theirs = ours.float().cpu(), theirs.float().cpu()
     mask = ours > -1e3
     expected = ours[mask] / head_temperature
@@ -416,10 +423,11 @@ def _typed_decision_rows(n):
 
 
 @pytest.mark.skipif(
-    not _qwen3_5_runs_here(), reason = "causal_conv1d is installed but there is no CUDA device"
+    not _qwen3_5_runs_here(),
+    reason = "no Qwen3.5 in this transformers, or causal_conv1d without a CUDA device",
 )
 def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monkeypatch):
-    # unslothai/notebooks#380's call sequence, on a tiny Qwen3.5 with no decision_head argument.
+    # The call sequence of unslothai/notebooks#380, with no decision_head argument.
     from datasets import Dataset
     from real_accelerator import has_real_cuda
     from transformers import TrainingArguments
@@ -427,7 +435,7 @@ def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monke
     from unsloth import is_bfloat16_supported
 
     monkeypatch.chdir(tmp_path)
-    four_bit = has_real_cuda()  # The notebook loads in 4-bit, which needs a GPU.
+    four_bit = has_real_cuda()
     model, tokenizer = FastDecisionModel.from_pretrained(
         model_name = TINY_QWEN3_5, max_seq_length = 2048, load_in_4bit = four_bit
     )
@@ -472,7 +480,7 @@ def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monke
         ),
     )
     trainer.train()
-    # The trainer's own checkpoint: adapters and the exact float32 head, not the shared-weight backbone.
+    # The trainer's checkpoint holds adapters and the exact float32 head, not the backbone.
     from safetensors.torch import load_file
 
     checkpoint = tmp_path / "outputs" / "checkpoint-2"
@@ -535,7 +543,6 @@ def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monke
 
 
 def test_long_states_are_cut_in_training_but_read_in_full_by_predict(monkeypatch):
-    # Training cuts the end of a long state; predict() reads up to CLEF_SERVE_MAX_LEN tokens, like serving.
     from unsloth.models import decision
 
     from transformers import AutoConfig
@@ -584,7 +591,6 @@ def test_backbone_stays_on_one_device_unless_the_caller_places_it(monkeypatch):
     for kwargs in ({}, {"device_map": "auto"}):
         with pytest.raises(Captured):
             decision_from_lm._load_backbone(TINY_QWEN3, 64, None, False, False, None, False, kwargs)
-    # The default from-LM path: a plain LLM with no decision_head argument becomes a Clef model.
     with pytest.raises(Captured):
         FastDecisionModel.from_pretrained(TINY_QWEN3, max_seq_length = 64)
     assert seen == [{"": f"cuda:{index}"}, "auto", {"": f"cuda:{index}"}]
@@ -619,6 +625,101 @@ def test_adapters_refuse_a_full_finetune_and_keep_the_base_revision(tmp_path, mo
         FastDecisionModel.from_pretrained(str(tmp_path / "adapters"), full_finetuning = True)
     reloaded, _ = FastDecisionModel.from_pretrained(str(tmp_path / "adapters"))
     assert reloaded.decision_config["base_revision"] == "main"
+
+
+def _load_with_fast_model(monkeypatch, name, **kwargs):
+    # The loader of a GPU, with the weights on the CPU.
+    from unsloth.models import llama, vision
+    with monkeypatch.context() as patch:
+        for module in (llama, vision):
+            patch.setattr(module, "get_device_stats", lambda: ("cpu", "", 0))
+        patch.setattr(decision, "_device", lambda: torch.device("cuda"))
+        return FastDecisionModel.from_pretrained(
+            str(name),
+            max_seq_length = 512,
+            dtype = torch.float32,
+            device_map = {"": "cpu"},
+            use_gradient_checkpointing = False,
+            **kwargs,
+        )
+
+
+def _language_lora(folder, revision = None):
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    lm = AutoModelForCausalLM.from_pretrained(TINY_QWEN3, dtype = torch.float32)
+    lm = get_peft_model(lm, LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
+    lm.peft_config["default"].revision = revision
+    lm.save_pretrained(str(folder))
+    AutoTokenizer.from_pretrained(TINY_QWEN3).save_pretrained(str(folder))
+
+
+def test_a_language_lora_refuses_a_full_finetune(tmp_path, monkeypatch):
+    _language_lora(tmp_path / "language_lora")
+    with pytest.raises(ValueError, match = "save_pretrained_merged"):
+        _load_with_fast_model(monkeypatch, tmp_path / "language_lora", full_finetuning = True)
+
+
+@pytest.mark.parametrize("revision", [None, "main"])
+def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkeypatch):
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    lora = tmp_path / "language_lora"
+    _language_lora(lora, revision)
+
+    model, processor = _load_with_fast_model(monkeypatch, lora, head_width = 32)
+    items, _ = FastDecisionModel.build_dataset(_rows(8), processor, model)
+    _train(model, processor, items, tmp_path, steps = 2)
+    model.save_pretrained(str(tmp_path / "decision"))
+    # The first LoRA is no longer needed.
+    lora.rename(tmp_path / "moved")
+
+    adapter = json.loads((tmp_path / "decision" / "adapter_config.json").read_text())
+    saved = json.loads((tmp_path / "decision" / "unsloth_decision_config.json").read_text())
+    assert adapter["base_model_name_or_path"] == saved["base_model"] == TINY_QWEN3
+    assert adapter["revision"] == saved.get("base_revision") == revision
+
+    row = _rows(1)[0]
+    reloaded, processor = _load_with_fast_model(monkeypatch, tmp_path / "decision")
+    # The head is saved in bfloat16.
+    model.head.to(torch.bfloat16).float()
+    want = FastDecisionModel.predict(model, processor, row["state"], row["questions"])
+    got = FastDecisionModel.predict(reloaded, processor, row["state"], row["questions"])
+    assert got == want
+
+
+@pytest.mark.parametrize("answers_only", [False, True])
+def test_a_short_last_batch_keeps_all_its_questions(answers_only, tmp_path, monkeypatch):
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    model, processor = FastDecisionModel.from_pretrained(
+        TINY_QWEN3, decision_head = "clef", head_width = 32, max_seq_length = 512
+    )
+    items, _ = FastDecisionModel.build_dataset(_rows(6), processor, model)
+    asked = sum(len(item["targets"]) for item in items)
+    assert asked > len(items)
+
+    def trainer(**kwargs):
+        return DecisionTrainer(
+            model = model,
+            tokenizer = processor,
+            eval_dataset = items,
+            args = TrainingArguments(
+                output_dir = str(tmp_path), per_device_eval_batch_size = 4, report_to = "none"
+            ),
+            **kwargs,
+        )
+
+    seen = trainer(
+        compute_metrics = lambda p: {"questions": len(p.predictions), "targets": len(p.label_ids)},
+        preprocess_logits_for_metrics = (lambda x, _: x.argmax(-1)) if answers_only else None,
+    )
+    for _ in range(2):
+        metrics = seen.evaluate()
+        assert metrics["eval_questions"] == metrics["eval_targets"] == asked
+        assert metrics["eval_loss"] == trainer().evaluate()["eval_loss"]
+    whole = seen.predict(items).predictions
+    parts = [seen.predict(items[:4]).predictions, seen.predict(items[4:]).predictions]
+    assert len(whole) == asked and (whole == np.concatenate(parts)).all()
 
 
 def test_a_full_finetune_restores_its_own_checkpoint(tmp_path, monkeypatch):
@@ -705,3 +806,123 @@ def test_a_plain_lm_in_a_subfolder_loads_from_it(tmp_path, monkeypatch):
     with pytest.raises(Captured):
         FastDecisionModel.from_pretrained(str(tmp_path), subfolder = "lm", decision_head = "clef")
     assert seen == [str(tmp_path / "lm")]
+
+
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_hub_saves_hold_the_trained_head(tmp_path, monkeypatch, full_finetuning, hub_strategy):
+    import shutil
+    import types
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    model, processor = FastDecisionModel.from_pretrained(
+        TINY_QWEN3,
+        decision_head = "clef",
+        head_width = 32,
+        max_seq_length = 512,
+        full_finetuning = full_finetuning,
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset(_rows(6), processor, model)
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        path_in_repo = None,
+        **kwargs,
+    ):
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    # transformers 5 goes through hf_api(), 4 calls the two functions.
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", hub.upload_folder)
+    trainer = DecisionTrainer(
+        model = model,
+        processing_class = processor,
+        train_dataset = items,
+        head_learning_rate = 5e-3,
+        args = TrainingArguments(
+            output_dir = str(tmp_path / "run"),
+            per_device_train_batch_size = 2,
+            max_steps = 2,
+            learning_rate = 5e-3,
+            report_to = "none",
+            save_steps = 1,
+            push_to_hub = True,
+            hub_model_id = "user/decisions",
+            hub_strategy = hub_strategy,
+        ),
+    )
+    trainer.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    trainer.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+
+    weights = "model.safetensors" if full_finetuning else "adapter_model.safetensors"
+    names = (weights, *HEAD_FILES, "unsloth_decision_config.json")
+    steps = [1, 2] if hub_strategy == "every_save" else [1, 1, 2, 2]
+    for step, (path, upload) in zip([*steps[: len(uploads) - 1], 2], uploads):
+        saved = tmp_path / "run" / f"checkpoint-{step}"
+        for name in names:
+            assert (upload / name).read_bytes() == (saved / name).read_bytes(), (step, path, name)
+        assert (upload / "optimizer.pt").exists() == (path is not None)
+    assert TINY_QWEN3 in (uploads[-1][1] / "README.md").read_text(encoding = "utf-8")
+    trained = {name: value.float().cpu() for name, value in model.head.state_dict().items()}
+    for _, upload in uploads[-2:]:
+        reloaded, _ = FastDecisionModel.from_pretrained(str(upload), max_seq_length = 512)
+        for name, value in reloaded.head.state_dict().items():
+            assert torch.equal(value.float().cpu(), trained[name]), name
+
+
+def _hub_trainer(monkeypatch, tmp_path, main_process, **attributes):
+    import types
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "checkpoint").mkdir()
+    (tmp_path / "checkpoint" / "joint_head.safetensors").write_bytes(b"new")
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.model = types.SimpleNamespace(is_clef = True)
+    trainer.args = types.SimpleNamespace(
+        hub_strategy = "every_save", hub_always_push = False, output_dir = str(tmp_path / "run")
+    )
+    trainer.is_world_process_zero = lambda: main_process
+    vars(trainer).update(attributes)
+    reached = []
+    monkeypatch.setattr(
+        decision.Trainer, "_push_from_checkpoint", lambda self, folder: reached.append(folder)
+    )
+    trainer._push_from_checkpoint(str(tmp_path / "checkpoint"))
+    return reached, tmp_path / "run" / "joint_head.safetensors"
+
+
+def test_hub_saves_on_other_processes_copy_nothing(tmp_path, monkeypatch):
+    # Trainer sets push_in_progress on the main process only.
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = False)
+    assert len(reached) == 1 and not head.exists()
+
+
+def test_hub_save_is_skipped_whole_while_an_upload_runs(tmp_path, monkeypatch):
+    import types
+
+    running = types.SimpleNamespace(is_done = lambda: False)
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = True, push_in_progress = running)
+    # Trainer would look again, and upload new weights beside the old head if the upload ended by then.
+    assert not reached and not head.exists()

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import Any, Optional
 
 from core.inference.media_model_index import (
     IMAGE_TASK,
@@ -14,6 +14,13 @@ from core.inference.media_model_index import (
     picks_by_row,
     same_identity,
 )
+from loggers import get_logger
+from utils.scan_memo import in_scan_memo, memoized
+
+logger = get_logger(__name__)
+
+DRAWS = frozenset({"txt2img"})
+EDITS = frozenset({"edit", "reference"})
 
 
 @dataclass(frozen = True)
@@ -21,6 +28,7 @@ class ChatImageModel:
     name: str
     pick: MediaModelPick
     repo_id: Optional[str] = None
+    max_condition_images: Optional[int] = None
 
 
 def generator_name(model: str, filename: Optional[str]) -> str:
@@ -28,7 +36,7 @@ def generator_name(model: str, filename: Optional[str]) -> str:
     return f"{model}:{filename}" if filename else model
 
 
-def _loads_for_chat(pick: MediaModelPick) -> bool:
+def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> Any:
     from core.inference.diffusion import _family_workflows, get_diffusion_backend
     from core.inference.diffusion_content import assert_local_pick_is_dit
 
@@ -41,22 +49,63 @@ def _loads_for_chat(pick: MediaModelPick) -> bool:
             path, gguf_filename = filename, model_kind = pick.model_kind or "pipeline"
         )
     except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
+        return None
+    if workflows == EDITS and getattr(family, "layer_count", 0):
+        return None
+    if workflows.isdisjoint(_family_workflows(family)) or not _runs_here(pick, family, workflows):
+        return None
+    return family
+
+
+def _runs_here(pick: MediaModelPick, family: Any, workflows: frozenset[str]) -> bool:
+    from core.inference.diffusion_engine_router import refuse_diffusers_without_torch
+    from core.inference.media_locality import predicted_engine
+    from core.inference.openai_image_edits import can_edit
+
+    kind = pick.model_kind or "pipeline"
+    try:
+        engine = predicted_engine(pick, family)
+        refuse_diffusers_without_torch(family, kind, engine)
+        if workflows == EDITS:
+            return memoized((can_edit, engine, family.name), lambda: can_edit(engine, family))
+    except (ValueError, RuntimeError):
         return False
-    return "txt2img" in _family_workflows(family)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("engine probe for %s failed: %s", pick.model_id, type(exc).__name__)
+    return True
 
 
-def chat_image_models() -> list[ChatImageModel]:
+def _most_pictures(pick: MediaModelPick, family: Any) -> int:
+    from core.inference.diffusion_conditioning import conditioning_capabilities
+    from core.inference.diffusion_families import family_for_checkpoint
+
+    own = family_for_checkpoint(family, pick.gguf_filename, pick.model_path, pick.model_id)
+    return conditioning_capabilities(own, ())["max_condition_images"]
+
+
+@in_scan_memo
+def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]:
+    from core.inference.media_auto_switch import _prequant_base_as_repo
     from core.inference.media_locality import normalized_pick
 
-    models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
+    found, of_fp8_repos = [], []
     for info, picks in picks_by_row(IMAGE_TASK):
         repo_id = info.model_id if info.source == "hf_cache" else None
         for pick in map(normalized_pick, picks):
-            key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
-            if key in models or not _loads_for_chat(pick):
-                continue
-            model_id = repo_id or pick.model_path
-            models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id)
+            named = _prequant_base_as_repo(pick) if repo_id else pick
+            if named.model_id != pick.model_id:
+                of_fp8_repos.append((named.model_id, named))
+            else:
+                found.append((repo_id, named))
+    models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
+    # FP8 repositories last: a model's own files win.
+    for repo_id, pick in found + of_fp8_repos:
+        model_id = repo_id or pick.model_path
+        key = (identity_key(model_id), pick.gguf_filename)
+        if key in models or (family := _loads_for_chat(pick, workflows)) is None:
+            continue
+        most = _most_pictures(pick, family) if workflows == EDITS else None
+        models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id, most)
     return sorted(models.values(), key = lambda m: (m.name.lower(), m.pick.gguf_filename or ""))
 
 
@@ -70,7 +119,7 @@ def _cached_checkpoint(name: str) -> Optional[MediaModelPick]:
     if not _cached_repo_file(repo_id, filename):
         return None
     pick = MediaModelPick(repo_id, repo_id, filename, "single_file")
-    return pick if _loads_for_chat(pick) else None
+    return pick if _loads_for_chat(pick) is not None else None
 
 
 def resolve_chat_image_model(name: str) -> Optional[MediaModelPick]:

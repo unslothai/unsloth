@@ -5,7 +5,8 @@ import {
   HUB_CAPABILITY_FILTERS,
   type HubCapabilityFilter,
 } from "@/features/hub/lib/model-capabilities";
-import { hubAudioTaskSearch } from "@/lib/hub-audio-task";
+import type { AudioCppTool } from "@/features/audio";
+import { hubAudioTaskSearch, hubAudioToolSearch } from "@/lib/hub-audio-task";
 import type { PipelineType } from "@huggingface/hub";
 import { createRoute, lazyRouteComponent } from "@tanstack/react-router";
 import { requireAuth } from "../auth-guards";
@@ -21,7 +22,7 @@ export interface ModelsSearch {
   tab?: "discover" | "downloaded";
   model?: string;
   file?: string;
-  /** The NPU catalog's selected model id; separate from model, which names a Hub repo. */
+  /** NPU catalog model id; model names a Hub repo. */
   npu?: string;
 
   intent?: number;
@@ -29,6 +30,7 @@ export interface ModelsSearch {
   kind?: "models" | "datasets";
   capability?: HubCapabilityFilter;
   audioTask?: PipelineType[];
+  audioTool?: AudioCppTool;
 }
 
 export const Route = createRoute({
@@ -68,13 +70,15 @@ export const Route = createRoute({
     if (kind === "models" || kind === "datasets") {
       next.kind = kind;
     }
-    // "diffusion" is the single image/video filter older links carry.
+    // Older links carry "diffusion" for image/video.
     const capability = search.capability === "diffusion" ? "image-gen" : search.capability;
     if (HUB_CAPABILITY_FILTERS.includes(capability as HubCapabilityFilter)) {
       next.capability = capability as HubCapabilityFilter;
     }
     const audioTask = hubAudioTaskSearch(search.audioTask, next.capability);
     if (audioTask) next.audioTask = audioTask;
+    const audioTool = hubAudioToolSearch(search.audioTool, next.capability);
+    if (audioTool) next.audioTool = audioTool;
     return next;
   },
 });

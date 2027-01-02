@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Radix writes `pointer-events: none` on <body> while a modal layer is open. Rules keyed on that inline
- * style (`body[style*=...] X`) made WebKit re-match every element under <body> on each flip, about 45 ms
- * per open and close on a 150-turn chat. This mirrors the lock onto attributes that never sit above the
- * thread, so a toggle only reaches the elements the rules style:
- *   - `data-modal-lock-thread` on each thread root, `data-modal-lock-path` on its ancestors;
- *   - `data-modal-lock-region` on every other child of those ancestors (the rest of the page);
- *   - `data-modal-lock-lower` on a dialog, menu or listbox a stacked modal layer pushed below it.
- * Idempotent: one watcher per document.
- */
+/** Mirrors Radix's body lock: body[style] selectors made WebKit restyle everything under <body>. */
 
 export const MODAL_LOCK_THREAD_ATTR = "data-modal-lock-thread";
 export const MODAL_LOCK_PATH_ATTR = "data-modal-lock-path";
@@ -20,6 +11,7 @@ export const MODAL_LOCK_LOWER_ATTR = "data-modal-lock-lower";
 const THREAD_ROOT_CLASS = "aui-thread-root";
 const LAYER_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox"]);
 const LAYER_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+const RADIX_LAYER_SELECTOR = `:is(${LAYER_SELECTOR})[data-state]`;
 
 type Attr =
   | typeof MODAL_LOCK_THREAD_ATTR
@@ -49,14 +41,12 @@ function isLowerLayer(element: Element): boolean {
   );
 }
 
-/** Thread roots, their ancestors under <body>, and every other child of those ancestors. */
 function desiredMarks(doc: Document): { marks: Map<Element, Attr>; path: Element[] } {
   const body = doc.body;
   const marks = new Map<Element, Attr>();
   const onPath = new Set<Element>([body]);
   const roots = Array.from(body.getElementsByClassName(THREAD_ROOT_CLASS));
   for (const root of roots) {
-    // A thread root nested in another one stays inside that one (it is never split).
     if (roots.some((other) => other !== root && other.contains(root))) continue;
     marks.set(root, MODAL_LOCK_THREAD_ATTR);
     for (let node = root.parentElement; node && node !== body; node = node.parentElement) {
@@ -104,7 +94,7 @@ function syncStructure(doc: Document, watcher: LockWatcher): void {
 function lock(doc: Document, watcher: LockWatcher): void {
   watcher.locked = true;
   syncStructure(doc, watcher);
-  // Layers open before the dialog turned lower in the same commit; only regions are searched.
+  // Layers already open may have been pushed lower in the same commit, so mark them.
   for (const [element, attr] of watcher.marks) {
     if (attr !== MODAL_LOCK_REGION_ATTR) continue;
     markLower(watcher, element);
@@ -126,7 +116,7 @@ function unlock(watcher: LockWatcher): void {
   watcher.lower.clear();
 }
 
-/** Mirror Radix's body pointer-events lock onto the attributes index.css keys its modal rules on. */
+/** Sets the attributes index.css keys its modal rules on. */
 export function watchModalPointerLock(doc: Document = document): () => void {
   const existing = watchers.get(doc);
   if (existing || typeof MutationObserver === "undefined" || !doc.body) {
@@ -137,6 +127,7 @@ export function watchModalPointerLock(doc: Document = document): () => void {
     marks: new Map(),
     lower: new Set(),
     structure: new MutationObserver(() => {
+      read();
       if (watcher.locked) syncStructure(doc, watcher);
     }),
     layers: new MutationObserver((records) => {
@@ -147,6 +138,8 @@ export function watchModalPointerLock(doc: Document = document): () => void {
   };
   watchers.set(doc, watcher);
   const read = () => {
+    // Radix keeps the lock when a menu closes together with the dialog it sits in.
+    if (isBodyLocked(doc) && !doc.body.querySelector(RADIX_LAYER_SELECTOR)) doc.body.style.pointerEvents = "";
     const next = isBodyLocked(doc);
     if (next === watcher.locked) return;
     if (next) lock(doc, watcher);

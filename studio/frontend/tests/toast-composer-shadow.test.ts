@@ -17,7 +17,7 @@ function rules(): [string, string][] {
   return out;
 }
 
-const SURFACE = /(chat-composer-surface|unsloth-composer-surface|\[data-sonner-toast\]\[data-styled='true'\])\s*(,|$)/;
+const SURFACE = /(unsloth-composer-surface|\[data-sonner-toast\]\[data-styled='true'\])\s*(,|$)/;
 
 test("toasts and the composer read one shadow variable", () => {
   const shadows = rules()
@@ -27,6 +27,20 @@ test("toasts and the composer read one shadow variable", () => {
   assert.ok(shadows.length >= 3, "the composers and the toast set a shadow");
   for (const [selector, shadow] of shadows) {
     assert.equal(shadow, "var(--composer-shadow)", `${selector} uses the shared shadow`);
+  }
+});
+
+test("toasts keep the composer's fill, with no border of their own", () => {
+  const toaster = readSrc("components/ui/sonner.tsx");
+  assert.match(toaster, /"--normal-border": "transparent"/);
+  const toast = rules().find(([selector]) => selector === "[data-sonner-toast][data-styled='true']");
+  assert.match(toast?.[1] ?? "", /border-width: 0 !important/);
+  const fill = rules().find(([, body]) => body.includes("background-color: color-mix(in srgb, var(--card), var(--th-fg) 4%)"));
+  assert.match(fill?.[0] ?? "", /\.unsloth-composer-surface.*\[data-sonner-toast\]/);
+  for (const file of ["llama-update-banner", "tauri/update-banner", "web/update-banner"]) {
+    for (const [card] of readSrc(`components/${file}.tsx`).matchAll(/className="toast-surface [^"]*"/g)) {
+      assert.match(card, /\[box-shadow:var\(--composer-shadow\)\]/, file);
+    }
   }
 });
 

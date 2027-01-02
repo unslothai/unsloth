@@ -108,3 +108,71 @@ def test_doctor_denied(doctor, monkeypatch):
     assert "401" in run("claude", code = 1)["error"]
     monkeypatch.setattr(start, "find_studio_server", lambda: None)
     assert run("claude", code = 1)["studio"] == "unreachable"
+
+
+@pytest.mark.parametrize("extra", [(), ("--check-tools",)])
+def test_speech_only_does_not_report_a_budget_or_probe(doctor, monkeypatch, extra):
+    run, status, requests = doctor
+    status.update(active_model = "voice", is_audio = True)
+    rows = [
+        {"id": "voice", "task": "text-to-speech", "loaded": True},
+        {"id": "gemma", "loaded": False},
+    ]
+    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": rows})
+    report = run("pi", *extra, code = 1)
+    assert report["error"] == "Load a local chat model in Studio."
+    assert report["agents"]["pi"] == {"installed": True}
+    assert "model" not in report and "runtime" not in report and "tool_check" not in report
+    assert [method for method, _ in requests] == ["GET"]
+
+
+def test_audio_chat_model_still_supports_tools(doctor, monkeypatch):
+    run, status, _ = doctor
+    status.update(is_audio = True, chat_audio = True)
+    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": [{"id": "gemma"}]})
+    assert run("pi", "--check-tools")["tool_check"] == "passed"
+
+
+@pytest.mark.parametrize("active", ["gemma", "/models/gemma", "ref:0123456789abcdef"])
+def test_speech_and_chat_use_the_chat_residents_status_and_tools(doctor, monkeypatch, active):
+    run, status, requests = doctor
+    status.update(active_model = "voice", is_audio = True, context_length = 40960)
+    rows = [{"id": "voice", "task": "text-to-speech"}, {"id": "gemma", "loaded": True}]
+    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": rows})
+    request = start._http_json
+
+    def serve(method, url, *args, **kwargs):
+        if url.endswith("/status?model=gemma"):
+            return {
+                "active_model": active,
+                "is_local_model": active != "gemma",
+                "context_length": 8192,
+            }
+        return request(method, url, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", serve)
+    report = run("pi", "--check-tools")
+    assert report["model"] == "gemma"
+    assert report["runtime"]["context_length"] == 8192
+    assert report["agents"]["pi"]["output_limit"] == 2048
+    assert report["tool_check"] == "passed"
+    assert [method for method, _ in requests].count("POST") == 1
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_doctor_does_not_probe_on_ignored_or_failed_model_query(doctor, monkeypatch, unavailable):
+    run, status, requests = doctor
+    status.update(active_model = "voice", is_audio = True)
+    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": [{"id": "gemma"}]})
+    request = start._http_json
+
+    def serve(method, url, *args, **kwargs):
+        if unavailable and url.endswith("/status?model=gemma"):
+            raise urllib.error.HTTPError(url, 503, "sensitive", None, None)
+        return request(method, url, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", serve)
+    report = run("pi", "--check-tools", code = 1)
+    expected = "Studio returned HTTP 503." if unavailable else "Load a local chat model in Studio."
+    assert report["error"] == expected
+    assert all(method == "GET" for method, _ in requests)

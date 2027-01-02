@@ -9,10 +9,10 @@ import { uploadTrainingDataset } from "@/features/training/api/datasets-api";
 import { useTrainingConfigStore } from "@/features/training/stores/training-config-store";
 import { toast } from "@/lib/toast";
 
-/** btoa cannot handle code points above latin-1, so encode UTF-8 bytes. */
 function base64FromString(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
+  // biome-ignore lint/style/useNamingConvention: constant
   const CHUNK = 0x8000;
   for (let i = 0; i < bytes.length; i += CHUNK) {
     binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
@@ -20,7 +20,6 @@ function base64FromString(value: string): string {
   return btoa(binary);
 }
 
-/** Returns the new recipe id, or null when there is nothing to export. */
 export async function createFineTuneRecipeFromChats(
   format: FineTuneFormat = "openai",
 ): Promise<string | null> {
@@ -35,22 +34,17 @@ export async function createFineTuneRecipeFromChats(
   const filename = `chat-finetune${suffix}-${dateLabel}.jsonl`;
   const inspected = await inspectSeedUpload({
     filename,
-    // biome-ignore lint/style/useNamingConvention: api schema
     content_base64: base64FromString(lines.join("\n")),
-    // biome-ignore lint/style/useNamingConvention: api schema
     preview_size: 10,
   });
 
   const payload = createEmptyRecipePayload();
   payload.recipe.seed_config = {
     source: {
-      // biome-ignore lint/style/useNamingConvention: api schema
       seed_type: "local",
       path: inspected.resolved_path,
     },
-    // biome-ignore lint/style/useNamingConvention: api schema
     sampling_strategy: "ordered",
-    // biome-ignore lint/style/useNamingConvention: api schema
     selection_strategy: null,
   };
   payload.ui.nodes = [{ id: "seed", x: 0, y: 0, width: 400 }];
@@ -66,7 +60,6 @@ export async function createFineTuneRecipeFromChats(
   return record.id;
 }
 
-/** Returns false when there is nothing to export. */
 export async function loadFineTuneDatasetInTrainTab(
   format: FineTuneFormat = "openai",
 ): Promise<boolean> {
@@ -84,7 +77,6 @@ export async function loadFineTuneDatasetInTrainTab(
     { type: "application/x-ndjson" },
   );
   const uploaded = await uploadTrainingDataset(file);
-  // Selecting also starts the format check, so Train shows it on mount.
   useTrainingConfigStore.getState().selectLocalDataset(uploaded.stored_path);
   return true;
 }

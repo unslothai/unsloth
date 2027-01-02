@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image LoRA training reads captions over 512 tokens to the end; shorter ones keep their embeddings and cache."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -105,7 +103,6 @@ def test_an_old_cache_serves_short_captions_and_only_long_ones_are_encoded_again
     encoded = dit._encode_prompts_cached(SPEC, pipe, captions, "cpu", cache)
     assert [e[0].shape[0] for e in encoded] == [40, 511, 600]
     assert pipe.text_encoder.windows == [608]
-    # the next run reads everything from the cache
     warm, _ = dit._load_warm_conditioning(cache, [], [], captions, "cpu", spec = SPEC)
     assert all(torch.equal(warm[c][0], e[0]) for c, e in zip(captions, encoded))
 

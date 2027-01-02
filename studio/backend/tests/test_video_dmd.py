@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FastWan2.2-TI2V-5B-FullAttn: the dense-attention DMD student loads as the Wan2.2 5B family, samples its
-three trained timesteps without CFG through the stock Wan pipeline loop, and the sparse-attention FastWan
-releases stay refused. The sampler is checked end to end on a tiny random Wan pipeline against an fp64 oracle."""
-
 from __future__ import annotations
 
 import pytest
@@ -56,8 +52,10 @@ def test_dense_13b_student_loads_as_wan21_13b(identifier, family):
         "FastVideo/FastWan2.1-T2V-14B-Diffusers",
         "FastWan2.1-T2V-1.3B-Q8_0.gguf",
         "FastWan2.1-T2V-1.3B_bf16.safetensors",
-        "FastWan2.2-TI2V-5B-FullAttn-Q4_K_M.gguf",
-        "someone/FastWan2.2-TI2V-5B-FullAttn-GGUF",
+        "FastWan2.2-TI2V-5B-VSA-Q8_0.gguf",
+        "someone/FastWan2.2-TI2V-5B-MLX",
+        "FastWan2.2-TI2V-5B-FullAttn.safetensors",
+        "karlsencoin/Wan2.2-TI2V-5B-Turbo-FastWan-Q8_0-GGUF",
         "FastVideo/FastWan2.2-TI2V-5B-Diffusers",
         "FastVideo/FastWan-QAD-1.3B",
         "FastVideo/FastWan2.2-TI2V-5B-FullAttention-VSA",
@@ -69,6 +67,62 @@ def test_sparse_attention_fastwan_stays_refused(identifier):
     assert vf.detect_video_family(identifier) is None
 
 
+GREEN_SKY = ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf")
+PATIPIX = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+
+
+@pytest.mark.parametrize(("repo", "filename"), [GREEN_SKY, PATIPIX])
+def test_the_gguf_files_of_the_5b_student_load_with_its_recipe(repo, filename):
+    from core.inference import video_dmd
+    from core.inference.video import VideoBackend
+
+    fam = VideoBackend().validate_load_request(repo, gguf_filename = filename, model_kind = "gguf")
+    assert fam.name == "wan2.2-ti2v-5b"
+    for name in (repo, filename):
+        assert video_dmd.dmd_timesteps(name) == (1000, 757, 522)
+        assert vf.default_video_generation_params(name, family = fam.name) == (3, 1.0)
+
+
+@pytest.mark.parametrize("kind", ["F32", "F16", "BF16"])
+def test_the_student_is_known_by_its_weights_under_any_file_name(tmp_path, monkeypatch, kind):
+    import hashlib
+
+    gguf = pytest.importorskip("gguf")
+    np = pytest.importorskip("numpy")
+    from types import SimpleNamespace
+
+    from core.inference import video_dmd
+    from core.inference.video import _generation_defaults
+
+    bias = np.linspace(-0.5, 0.5, 192, dtype = np.float32)
+    bits = (bias.view(np.uint32) >> 16).astype(np.uint16)
+    bias = (bits.astype(np.uint32) << 16).view(np.float32)
+    monkeypatch.setattr(
+        video_dmd, "_FASTWAN22_5B_HEAD_BIAS", hashlib.sha256(bits.tobytes()).hexdigest()[:16]
+    )
+
+    def write(name, values):
+        path = tmp_path / name
+        dtype = gguf.GGMLQuantizationType[kind]
+        writer = gguf.GGUFWriter(str(path), "wan")
+        writer.add_tensor("head.head.bias", gguf.quants.quantize(values, dtype), raw_dtype = dtype)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+        writer.close()
+        return path
+
+    student = video_dmd.gguf_student_identifier(write("clips.gguf", bias))
+    assert video_dmd.dmd_timesteps(student, "clips.gguf") == (1000, 757, 522)
+    assert video_dmd.gguf_student_identifier(write("other.gguf", bias * 1.03)) is None
+    assert video_dmd.gguf_student_identifier(tmp_path / "missing.gguf") is None
+    fam = vf.detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    names = dict(gguf_filename = "clips.gguf", display_repo_id = None, repo_id = "/clips", base_repo = None)
+    for variant, want in ((student, (3, 1.0)), (None, (20, 5.0))):
+        state = SimpleNamespace(family = fam, pipe = None, variant_id = variant, **names)
+        assert _generation_defaults(state) == want
+
+
 def test_base_wan_defaults_unchanged():
     fam = vf.detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
     assert vf.default_video_generation_params(
@@ -76,7 +130,6 @@ def test_base_wan_defaults_unchanged():
         fallback = (fam.default_steps, fam.default_guidance),
         family = fam.name,
     ) == (20, 5.0)
-    # An owner or folder named fastwan is not a FastWan checkpoint.
     assert vf.default_video_generation_params(
         "/home/fastwan/models/Wan2.2-TI2V-5B-Diffusers",
         fallback = (fam.default_steps, fam.default_guidance),
@@ -98,7 +151,7 @@ def test_dmd_recipe_and_sigmas():
 
     assert video_dmd.dmd_timesteps("Wan-AI/Wan2.2-TI2V-5B-Diffusers") is None
     assert video_dmd.dmd_timesteps(None, _FULLATTN) == (1000, 757, 522)
-    # Training table: s = k / 1000, sigma = 8 s / (1 + 7 s); nearest entries to t / 1000 are s = 0.28 and 0.12.
+    # Training table: s=k/1000, sigma=8s/(1+7s); nearest entries to t/1000 are s=0.28 and 0.12.
     got = video_dmd.dmd_sigmas((1000, 757, 522))
     assert got == pytest.approx([1.0, 28 / 37, 12 / 23], abs = 1e-12)
 
@@ -184,7 +237,6 @@ def test_dmd_sampling_through_the_stock_wan_loop_matches_fp64_oracle(expand_time
     pipe.transformer.forward = real_forward
     assert pipe.scheduler is original
     assert video_dmd.engaged_counts() == {"renders": 1, "steps": 3}
-    # One forward per trained timestep (no CFG branch), each at the raw trained timestep.
     assert len(calls) == 3
     assert [float(c.flatten()[0]) for c in calls] == [1000.0, 757.0, 522.0]
 
@@ -214,7 +266,7 @@ def test_dmd_sampling_through_the_stock_wan_loop_matches_fp64_oracle(expand_time
 
 def test_dmd_scheduler_reseeds_per_render():
     torch = pytest.importorskip("torch")
-    pytest.importorskip("diffusers")  # make_dmd_scheduler builds on a diffusers scheduler
+    pytest.importorskip("diffusers")
     from core.inference import video_dmd
 
     sched = video_dmd.make_dmd_scheduler((1000, 757, 522), 7)
@@ -236,10 +288,9 @@ def test_dmd_scheduler_reseeds_per_render():
 
 @pytest.mark.parametrize("seed", [0, 7, 42, 2**31 - 1])
 def test_renoise_stream_is_independent_of_the_initial_latent_noise(seed):
-    """On CPU / MPS the pipeline draws its initial latent from a CPU generator seeded with the request seed; the
-    first re-noise draw must not repeat it (same shape, same dtype)."""
+    """On CPU/MPS the initial latent uses the request seed; the re-noise draw must not repeat it."""
     torch = pytest.importorskip("torch")
-    pytest.importorskip("diffusers")  # make_dmd_scheduler builds on a diffusers scheduler
+    pytest.importorskip("diffusers")
     from core.inference import video_dmd
 
     shape = (1, 16, 2, 8, 8)
@@ -250,13 +301,10 @@ def test_renoise_stream_is_independent_of_the_initial_latent_noise(seed):
     noise = out / sched._dmd_sigmas[1]
     assert not torch.allclose(noise, initial)
     assert abs(float(torch.corrcoef(torch.stack([noise.flatten(), initial.flatten()]))[0, 1])) < 0.2
-    # Still deterministic per request seed (an OOM retry redraws the same noise).
     assert video_dmd.renoise_seed(seed) == video_dmd.renoise_seed(seed) != seed
 
 
 def test_a_student_opened_from_its_hf_cache_snapshot_gets_the_dmd_recipe():
-    """Family detection and the defaults table read model_identity(); the recipe matcher reads the same identity, so a
-    snapshot path (models--Org--Name/snapshots/<rev>) is the student, not stock UniPC at 3 steps."""
     from core.inference import video_dmd
 
     snap = "/hf/hub/models--FastVideo--FastWan2.2-TI2V-5B-FullAttn-Diffusers/snapshots/0123abcd"
@@ -277,10 +325,7 @@ def test_a_student_opened_from_its_hf_cache_snapshot_gets_the_dmd_recipe():
     ],
 )
 def test_only_the_two_students_take_the_3_step_defaults(identifier):
-    """The defaults keys are the exact student names: a FastWan-named file with no DMD recipe keeps its family's
-    defaults instead of running 3 steps at CFG 1 on the stock scheduler."""
     from core.inference import video_dmd
-
     assert video_dmd.dmd_timesteps(identifier) is None
     assert vf.default_video_generation_params(
         identifier, fallback = (20, 5.0), family = "wan2.2-ti2v-5b"
@@ -311,7 +356,6 @@ def test_no_copy_of_a_student_takes_the_base_hosted_denoiser(monkeypatch, repo):
     for scheme in ("int8", "fp8"):
         assert vdp.denoiser_prequant_sources(fam, scheme, repo) is None
     assert calls == []
-    # The base keeps its hosted build (the resolver is consulted).
     assert vdp.denoiser_prequant_sources(fam, "fp8", "Wan-AI/Wan2.2-TI2V-5B-Diffusers") is not None
 
 
@@ -323,7 +367,7 @@ def test_no_copy_of_a_student_takes_the_base_hosted_denoiser(monkeypatch, repo):
     ],
 )
 def test_the_dense_students_pass_the_non_gguf_trust_gate(repo):
-    # The refusal text sends users to these two Hub repos, so a pipeline load from them must not be refused as untrusted.
+    # The refusal text sends users to these two Hub repos, so they must be trusted.
     from core.inference import video
 
     assert video._is_trusted_video_repo(repo)

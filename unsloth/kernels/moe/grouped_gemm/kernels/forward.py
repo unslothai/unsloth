@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 import torch
@@ -11,8 +11,7 @@ from .autotuning import (
 )
 
 
-# PERMUTE_X loads tokens in expert order, PERMUTE_Y stores output in token order: the same
-# permutation indices either way.
+# PERMUTE_X loads tokens in expert order, PERMUTE_Y stores output in token order, using the same indices.
 @triton.jit(do_not_specialize = ["NUM_TOKENS"])
 def _grouped_gemm_forward_kernel(
     x_ptr,
@@ -43,6 +42,8 @@ def _grouped_gemm_forward_kernel(
     USE_TMA_STORE: tl.constexpr = False,  # TMA store for output
     acc_dtype: tl.constexpr = tl.float32,  # accumulator dtype
     FLATTEN: tl.constexpr = True,  # flatten the expert loop
+    addend_ptr = None,  # expert-sorted rows the accumulator starts from, so that the sum is rounded once
+    HAS_ADDEND: tl.constexpr = False,  # start from addend_ptr instead of zero
 ) -> None:
     tl.static_assert(K % BLOCK_SIZE_K == 0)
 
@@ -53,8 +54,7 @@ def _grouped_gemm_forward_kernel(
     tidx = tl.program_id(0)
     output_dtype: tl.dtype = y_ptr.dtype.element_ty
 
-    # A single global TMA descriptor with one block shape; TMA load never permutes x, so the shape is
-    # [TOTAL_TOKENS, K]. Unverified across expert boundaries.
+    # TMA load never permutes x, so the shape is [TOTAL_TOKENS, K]. Unverified across expert boundaries.
     if USE_TMA_LOAD_X:
         x_desc = tl.make_tensor_descriptor(
             x_ptr,
@@ -98,16 +98,13 @@ def _grouped_gemm_forward_kernel(
                     block_shape = [BLOCK_SIZE_M, BLOCK_SIZE_N],
                 )
 
-            # Process tiles for this expert
             while tidx >= processed_tiles and tidx < processed_tiles + num_tiles_per_expert:
                 tile_idx = tidx - processed_tiles
 
-                # Check if L2 cache reuse for this order is optimal
                 tile_m_idx = tile_idx % num_m_tiles
                 tile_n_idx = tile_idx // num_m_tiles
 
                 if SHOULD_PERMUTE_OR_FUSE:
-                    # These will be used for loading and storing in permuted order
                     gather_offsets = tile_m_idx * BLOCK_SIZE_M + m_block_range
                     indices_to_gather = m_start + tl.max_contiguous(
                         tl.multiple_of(gather_offsets % m_size, BLOCK_SIZE_M),
@@ -120,21 +117,18 @@ def _grouped_gemm_forward_kernel(
                     expert_token_offsets = expert_token_idx.to(tl.int64)[:, None]
                     indices_to_gather_64 = indices_to_gather.to(tl.int64)
 
-                    # Masks for permuted load and store
                     row_mask = gather_offsets < m_size
                     row_mask = row_mask[:, None]
 
-                # Only (PERMUTE_X and not PERMUTE_Y) and (not PERMUTE_X and PERMUTE_Y) occur, so load/store offsets
-                # are flipped between the two cases, with the strides adjusted.
+                # PERMUTE_X and PERMUTE_Y are never both set; load and store offsets are flipped between them.
                 if PERMUTE_X:
                     load_idx = (
                         (expert_token_offsets // TOPK) * K
-                    )  # Permute on load from token to expert order, dividing by TOPK to index the original token count.
+                    )  # Permute from token to expert order; // TOPK indexes the original tokens.
                     store_idx = indices_to_gather_64[:, None] * N
                 else:
                     off_am = tile_m_idx * BLOCK_SIZE_M
                     if not PERMUTE_Y:
-                        # These will already be computed if permuting y
                         offs_am = off_am + m_block_range
                         row_mask = offs_am[:, None] < m_size
                         row_idx = (m_start + offs_am[:, None]).to(tl.int64)
@@ -147,12 +141,23 @@ def _grouped_gemm_forward_kernel(
                         load_idx = indices_to_gather_64[:, None] * K
                     store_idx = expert_token_offsets * N
 
-                # topk weights are always loaded in expert order: pre-multiplication scales hidden states before
-                # the first gemm and post-multiplication after the second, both grouped by expert.
+                # topk weights are always loaded in expert order, for both pre- and post-multiplication.
                 if SHOULD_FUSE_MUL:
                     topk_load_idx = expert_token_offsets
 
-                accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype = acc_dtype)
+                if HAS_ADDEND:
+                    if SHOULD_PERMUTE_OR_FUSE:
+                        add_rows = indices_to_gather_64[:, None]
+                    else:
+                        add_rows = row_idx
+                    offs_an = tile_n_idx * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+                    accumulator = tl.load(
+                        addend_ptr + add_rows * N + offs_an[None, :],
+                        mask = row_mask & (offs_an[None, :] < N),
+                        other = 0.0,
+                    ).to(acc_dtype)
+                else:
+                    accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype = acc_dtype)
 
                 offs_k = tl.arange(0, BLOCK_SIZE_K)
 
@@ -173,7 +178,6 @@ def _grouped_gemm_forward_kernel(
                         x = x_desc.load([m_start + off_am, k_offset])
 
                     if FUSE_MUL_PRE:
-                        # Check for correct broadcasting
                         topk_weights = tl.load(topk_weights_ptr + topk_load_idx, mask = row_mask)
                         x *= topk_weights.to(x.dtype)
 
@@ -198,8 +202,7 @@ def _grouped_gemm_forward_kernel(
 
                 y = accumulator.to(output_dtype)
 
-                # Order of the fused multiplication matters: fusing before the accumulator dtype conversion changes
-                # the numerics.
+                # Fusing before the accumulator dtype conversion would change the numerics.
                 if FUSE_MUL_POST:
                     topk_weights = tl.load(topk_weights_ptr + topk_load_idx, mask = row_mask)
                     y *= topk_weights.to(output_dtype)
@@ -225,8 +228,7 @@ def _grouped_gemm_forward_kernel(
 _autotuned_grouped_gemm_forward_kernel = triton.autotune(
     configs = get_forward_configs(),
     prune_configs_by = {"early_config_prune": prune_kernel_configs_fwd},
-    # NUM_TOKENS is left out of the key to avoid recompiling for every sequence length; the kernel
-    # handles variable token counts via m_sizes and tile-based processing.
+    # NUM_TOKENS is left out of the key to avoid retuning for every sequence length.
     key = [
         "NUM_EXPERTS",
         "N",

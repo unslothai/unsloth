@@ -8,6 +8,14 @@ import time
 
 import torch
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 __all__ = [
     "async_checkpoint_enabled",
     "install_async_checkpoint",
@@ -103,7 +111,7 @@ def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup")
             files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
         else:
             continue
-        path = parts[2].strip("/")
+        path = cgroup_path_in_mount(base, parts[2]).strip("/")
         while True:
             directory = os.path.join(base, path) if path else base
             limit = _read_int(os.path.join(directory, files[0]))
@@ -153,7 +161,8 @@ def _sharded(trainer):
     attached = getattr(save, "_attached_mtp_head", None)
     if attached is not None and attached(model) is not None:
         return True
-    return False
+    # lora_init.write_fast_pissa_markers hashes the adapter file right after save_pretrained.
+    return any(getattr(module, "_unsloth_fast_pissa", None) for module in model.modules())
 
 
 def _inner_tensors(tensor):
@@ -398,8 +407,7 @@ def _rotate_up_to(trainer, deferral):
 
 
 def _quarantine(output_dir):
-    """get_last_checkpoint would resume from a folder without trainer_state.json; the new name
-    also keeps it out of checkpoint-* globs (save_total_limit rotation, Studio's checkpoint list)."""
+    """Rename an incomplete checkpoint folder so get_last_checkpoint and checkpoint-* globs skip it."""
     directory = os.path.normpath(os.fspath(output_dir))
     if not os.path.isdir(directory):
         return
@@ -474,6 +482,8 @@ def _reads_checkpoint(callback):
 
     cls = type(callback)
     if getattr(cls, "on_save", None) is TrainerCallback.on_save or cls.__name__ in _INERT_ON_SAVE:
+        return False
+    if "_unsloth_inert_on_save" in vars(cls):  # not inherited: a subclass may read the weights
         return False
     a = lambda name: getattr(callback, name, None)
     known = {

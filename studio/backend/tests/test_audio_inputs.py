@@ -9,8 +9,12 @@ import io
 import json
 import math
 import os
+import sys
+import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import quote
 
 import av
@@ -448,8 +452,8 @@ def test_a_prepared_reference_is_24k_mono_cut_to_thirty_seconds_and_cached():
     assert (source.kind, source.name) == ("input", "long.wav")
     assert _frames(path) == (24000, 1, 30 * 24000)
     assert path.parent == audio_inputs.inputs_dir() and path.name.startswith(record["id"])
-    mtime = path.stat().st_mtime_ns
-    assert audio_inputs.prepare_reference({"input_id": record["id"]})[1].stat().st_mtime_ns == mtime
+    made = path.stat().st_ino
+    assert audio_inputs.prepare_reference({"input_id": record["id"]})[1].stat().st_ino == made
     assert _frames(audio_inputs.prepared_path(source, 24000, max_seconds = 1.0))[2] == 24000
 
 
@@ -513,6 +517,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
         device,
         *,
         context_length = 0,
+        temporary = False,
     ):
         with wave.open(io.BytesIO(raw)) as w:
             calls.append(
@@ -524,6 +529,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
                     engine,
                     device,
                     context_length,
+                    temporary,
                 )
             )
         return {"text": " Okay, I'm Cemo. ", "language": "English"}
@@ -533,7 +539,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
     url = f"{INPUTS}/{record['id']}/transcribe"
     response = client.post(url, json = {"model": model, "device": "cpu", "context_length": 4096})
     assert response.json() == {"text": "Okay, I'm Cemo.", "language": "English", "model": model}
-    assert calls == [(16000, 1, model, None, None, "cpu", 4096)]
+    assert calls == [(16000, 1, model, None, None, "cpu", 4096, False)]
     source, clip_q = f"{INPUTS}/source/transcribe", {"clip_id": _clip()["id"]}
     assert client.post(source, params = clip_q, json = {"model": "m"}).status_code == 200
     assert client.post(url, params = clip_q, json = {"model": "m"}).status_code == 400
@@ -547,18 +553,24 @@ def test_a_convert_source_is_transcribed_past_the_clone_reference_cap(client, mo
 
     seconds = []
 
-    async def fake_transcribe(raw, *args, **kwargs):
+    async def fake_transcribe(
+        raw,
+        *args,
+        temporary = False,
+        **kwargs,
+    ):
         with wave.open(io.BytesIO(raw)) as w:
-            seconds.append(round(w.getnframes() / w.getframerate()))
+            seconds.append((round(w.getnframes() / w.getframerate()), temporary))
         return {"text": "words"}
 
     monkeypatch.setattr(inference, "_transcribe_audio_result", fake_transcribe)
     record = _upload(client, encode("wav", "pcm_s16le", 16000, "mono", 40.0), "long.wav").json()
     url = f"{INPUTS}/{record['id']}/transcribe"
-    for purpose in ("reference", "convert"):
+    for purpose in ("reference", "convert", "edit"):
         response = client.post(url, json = {"model": "m", "purpose": purpose})
         assert response.status_code == 200, response.text
-    assert seconds == [30, 40]
+    assert client.post(url, json = {"model": "m", "purpose": "other"}).status_code == 422
+    assert seconds == [(30, False), (40, False), (30, True)]
 
 
 def test_the_byte_cap_counts_only_kept_inputs(client, monkeypatch):
@@ -639,6 +651,270 @@ def test_the_sweep_lists_prepared_copies_once_for_every_live_input(monkeypatch):
     assert globs == []
 
 
+def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(freq, kept = False):
+        clock[0] += 10
+        made = _save(encode("wav", "pcm_s16le", 16000, "mono", 0.5, freq))["id"]
+        if kept:
+            audio_inputs.hold(made, True)
+        return made
+
+    def here(*ids):
+        return [audio_inputs.input_path(i) is not None for i in ids]
+
+    first, second = save(300.0, kept = True), save(400.0, kept = True)
+    one = (audio_inputs.inputs_dir() / f"{first}.wav").stat().st_size
+    monkeypatch.setattr(audio_inputs, "BYTE_CAP", int(one * 2.5))
+    source, target = save(500.0), save(600.0)
+    assert here(first, second, source, target) == [True] * 4
+    clock[0] += audio_inputs._IN_USE_SECONDS
+    newest = save(700.0)
+    assert here(first, second, source, target, newest) == [True, True, False, False, True]
+    third = save(800.0, kept = True)
+    audio_inputs.sweep()
+    assert here(first, second, third) == [False, True, True]
+
+
+@pytest.fixture
+def transcribed(monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(
+        seconds,
+        freq = 300.0,
+        copy = True,
+    ):
+        clock[0] += 10
+        recording = _save(encode("wav", "pcm_s16le", 48000, "stereo", seconds, freq))["id"]
+        source = audio_inputs.resolve_source({"input_id": recording})
+        working = audio_inputs.prepared_path(source, 16000) if copy else None
+        if working:
+            os.utime(working, (clock[0], clock[0]))
+        clock[0] += 10
+        audio_inputs.hold(recording, True)
+        return source.path, working
+
+    save.clock = clock
+    return save
+
+
+def _bytes(*paths):
+    return sum(path.stat().st_size for path in paths)
+
+
+def test_a_saved_recording_stays_when_only_a_working_copy_is_too_much(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    memo, _ = transcribed(0.1, 500.0, copy = False)
+    cap = _bytes(first, second, second_copy, memo)
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and memo.exists()
+    assert not first_copy.exists() and second_copy.exists()
+    source = audio_inputs.resolve_source({"input_id": first.stem})
+    assert audio_inputs.prepared_path(source, 16000) == first_copy and first_copy.is_file()
+
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second, memo)) == 0
+    assert first.exists() and second.exists() and not second_copy.exists()
+
+
+def test_recordings_that_do_not_fit_by_themselves_still_lose_the_oldest(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second) - 1) == 1
+    assert not first.exists() and not first_copy.exists()
+    assert second.exists() and second_copy.exists(), "no copy is given up for nothing"
+
+
+def test_making_room_never_costs_a_smaller_recording_that_fits(transcribed):
+    small, _ = transcribed(0.25, 300.0, copy = False)
+    big, _ = transcribed(1.0, 400.0)
+    newest, _ = transcribed(0.5, 500.0, copy = False)
+    assert audio_inputs.sweep(byte_cap = _bytes(newest, big)) == 1
+    assert small.exists() and newest.exists() and not big.exists()
+
+
+def test_a_working_copy_that_a_run_reads_is_not_taken(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    clock = transcribed.clock
+    clock[0] += 60
+    os.utime(first_copy, (clock[0], clock[0]))
+    clock[0] += 60
+    cap = _bytes(first, second) + 1000
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and first_copy.exists() and second.exists()
+    assert not second_copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and not first_copy.exists() and second.exists()
+
+
+def test_a_copy_that_a_run_reads_costs_no_other_recording(transcribed):
+    first, _ = transcribed(0.5, 300.0, copy = False)
+    second, copy = transcribed(0.5, 400.0)
+    clock = transcribed.clock
+    clock[0] += 60
+    os.utime(copy, (clock[0], clock[0]))
+    cap = _bytes(first, second)
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and not copy.exists()
+
+
+def test_a_working_copy_that_windows_will_not_delete_costs_no_recording(transcribed, monkeypatch):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    real = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == first_copy:
+            raise PermissionError("The process cannot access the file")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second, second_copy)) == 0
+    assert first.exists() and first_copy.exists() and second.exists()
+    assert not second_copy.exists()
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_the_first_of_two_runs_to_finish_leaves_the_copy_to_the_other(monkeypatch, together):
+    recording = _save(encode("wav", "pcm_s16le", 48000, "stereo", 0.5))["id"]
+    source = audio_inputs.resolve_source({"input_id": recording})
+    real = audio_inputs.transcode
+    inner = []
+
+    def transcode(*args, **kwargs):
+        if together and not inner:
+            inner.append(True)
+            audio_inputs.prepared_path(source, 16000)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audio_inputs, "transcode", transcode)
+    copy = audio_inputs.prepared_path(source, 16000)
+    if not together:
+        assert audio_inputs.prepared_path(source, 16000) == copy
+    clock = [time.time() + 10]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    audio_inputs.hold(recording, True)
+    cap = _bytes(source.path)
+    audio_inputs.sweep(byte_cap = cap)
+    assert copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    audio_inputs.sweep(byte_cap = cap)
+    assert not copy.exists() and source.path.exists()
+    assert copy not in audio_inputs._SHARED | audio_inputs._MAKING
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_the_same_file_uploaded_again_does_not_end_a_run(monkeypatch, kept):
+    data = encode("wav", "pcm_s16le", 48000, "stereo", 0.5)
+    clock = [time.time() - 30]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    recording = _save(data)["id"]
+    if kept:
+        audio_inputs.hold(recording, True)
+    source = audio_inputs.resolve_source({"input_id": recording})
+    copy = audio_inputs.prepared_path(source, 16000)
+    clock[0] += 60
+    assert _save(data)["id"] == recording
+    if not kept:
+        audio_inputs.prepared_path(source, 16000)
+        audio_inputs.hold(recording, True)
+    audio_inputs.sweep(byte_cap = _bytes(source.path))
+    assert source.path.exists() and copy.exists()
+
+
+def test_working_copies_go_before_an_upload_without_a_transcript(transcribed):
+    clock = transcribed.clock
+    uploads = []
+    for freq in (600.0, 700.0):
+        made = _save(encode("wav", "pcm_s16le", 16000, "mono", 0.5, freq))["id"]
+        uploads.append(audio_inputs.input_path(made))
+    recording, copy = transcribed(0.5)
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = _bytes(recording, *uploads)) == 0
+    assert recording.exists() and all(path.exists() for path in uploads)
+    assert not copy.exists()
+
+
+def test_the_short_voice_copy_of_a_recording_is_not_dropped_for_room(transcribed):
+    recording, copy = transcribed(0.5)
+    voice = recording.with_name(f"{recording.stem}.voice.wav")
+    voice.write_bytes(b"v" * 100)
+    old = transcribed.clock[0] - 60
+    os.utime(voice, (old, old))
+    audio_inputs.sweep(byte_cap = _bytes(recording))
+    assert recording.exists() and voice.exists() and not copy.exists()
+
+
+def test_a_clock_that_jumps_back_does_not_take_the_copy_of_a_run(transcribed):
+    recording, copy = transcribed(0.5)
+    clock = transcribed.clock
+    clock[0] -= 2 * 60 * 60
+    os.utime(copy, (clock[0] - 5, clock[0] - 5))
+    audio_inputs.sweep(byte_cap = _bytes(recording))
+    assert recording.exists() and copy.exists()
+
+
+def test_a_copy_that_another_studio_just_deleted_is_made_again(transcribed, monkeypatch):
+    recording, copy = transcribed(0.5)
+    source = audio_inputs.resolve_source({"input_id": recording.stem})
+    real = os.utime
+
+    def utime(path, *args, **kwargs):
+        if path == copy:
+            monkeypatch.setattr(os, "utime", real)
+            copy.unlink()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", utime)
+    assert audio_inputs.prepared_path(source, 16000) == copy and copy.is_file()
+
+
+def test_the_sweep_reads_each_working_copy_from_the_disk_once(monkeypatch):
+    directory = audio_inputs.inputs_dir()
+    now = time.time()
+    for i in range(6):
+        input_id = f"{i:032x}"
+        (directory / f"{input_id}.wav").write_bytes(b"w" * 10)
+        copy = directory / f"{input_id}.16000.mono.wav"
+        copy.write_bytes(b"d" * 10)
+        os.utime(copy, (now - 20, now - 20))
+        _sidecar_for(directory, input_id, now - 10)
+        audio_inputs.hold(input_id, True)
+    reads = []
+    real = audio_inputs._stat
+    monkeypatch.setattr(audio_inputs, "_stat", lambda p: reads.append(p) or real(p))
+    assert audio_inputs.sweep(byte_cap = 60) == 0
+    assert len(reads) == len(set(reads)) == 6
+    assert len(list(directory.glob("*.wav"))) == 6
+
+
+def test_a_kept_recording_lets_go_of_its_working_copy_after_a_day(monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    recording = _save(encode("wav", "pcm_s16le", 44100, "mono", 0.5))["id"]
+    audio_inputs.hold(recording, True)
+    source = audio_inputs.resolve_source({"input_id": recording})
+    copy = audio_inputs.prepared_path(source, 16000, max_seconds = 30.0)
+    os.utime(copy, (clock[0] - audio_inputs.TTL_SECONDS,) * 2)
+    os.utime(source.path, (clock[0] - 2 * audio_inputs.TTL_SECONDS,) * 2)
+    assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0) == copy
+    audio_inputs.sweep()
+    assert copy.is_file()
+    clock[0] += audio_inputs.TTL_SECONDS + 60
+    audio_inputs.sweep()
+    assert not copy.exists() and audio_inputs.input_path(recording) == source.path
+    assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0).is_file()
+
+
 def test_the_sweep_sizes_prepared_copies_like_the_per_input_glob(monkeypatch):
     directory = audio_inputs.inputs_dir()
     now = time.time()
@@ -708,3 +984,309 @@ def test_a_media_cut_is_decoded_once_and_stored_as_cut(
     assert not created and again["id"] == record["id"]
     leftovers = [p.name for p in audio_inputs.inputs_dir().iterdir() if p.name.startswith(".")]
     assert leftovers == []
+
+
+def test_a_refused_pyav_is_named_and_not_called_missing(client, monkeypatch, tmp_path):
+    from core.inference import audio_peaks, video_gallery
+    from routes.inference import _decode_audio_mono
+
+    class Refuse:
+        def find_spec(
+            self,
+            name,
+            path = None,
+            target = None,
+        ):
+            if name == "av":
+                raise ImportError(
+                    "DLL load failed while importing _bundle: "
+                    "An Application Control policy has blocked this file."
+                )
+
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(wav_bytes())
+    for name in [name for name in sys.modules if name.partition(".")[0] == "av"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "librosa", None)
+    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
+
+    upload = _upload(client, clip.read_bytes(), "clip.wav")
+    assert upload.status_code == 501, upload.text
+    assert "Windows blocked a library" in upload.text
+    with clip.open("rb") as handle:
+        for call in (
+            lambda: audio_peaks._decoded_peaks(handle),
+            lambda: video_gallery.first_frame_webp(clip),
+            lambda: video_gallery.frame_png(clip, "first"),
+            lambda: video_gallery._transcode_gif(clip),
+            lambda: _decode_audio_mono(b"\0" * 4000),
+        ):
+            with pytest.raises((RuntimeError, ValueError), match = "Windows blocked a library"):
+                call()
+
+
+def _video(
+    bursts,
+    picture_start = 0,
+    seconds = 8,
+    codec = "libopus",
+    fmt = "webm",
+) -> bytes:
+    rate = 48000
+    buf = io.BytesIO()
+    with av.open(buf, mode = "w", format = fmt) as out:
+        if seconds:
+            video = out.add_stream("vp8" if fmt == "webm" else "mpeg4", rate = 1)
+            video.width = video.height = 16
+            video.pix_fmt = "yuv420p"
+        sound = out.add_stream(codec, rate = rate, layout = "mono")
+        for t in range(picture_start, picture_start + seconds):
+            frame = av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), dtype = np.uint8), "rgb24")
+            frame.pts = t
+            for packet in video.encode(frame):
+                out.mux(packet)
+        for packet in video.encode(None) if seconds else ():
+            out.mux(packet)
+        size = 1024 if codec == "aac" else 960
+        noise = np.random.default_rng(7).integers(-8000, 8000, (1, size), dtype = np.int16)
+        for t in bursts:
+            for i in range(10):
+                frame = av.AudioFrame.from_ndarray(noise, format = "s16", layout = "mono")
+                frame.sample_rate, frame.pts = rate, t * rate + i * size
+                for packet in sound.encode(frame):
+                    out.mux(packet)
+        for packet in sound.encode(None):
+            out.mux(packet)
+    return buf.getvalue()
+
+
+def _heard(wav) -> list[float]:
+    with wave.open(wav if isinstance(wav, io.BytesIO) else str(wav)) as reader:
+        rate = reader.getframerate()
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype = "<i2")
+    pcm = pcm[:: reader.getnchannels()]
+    loud = np.flatnonzero(np.abs(pcm.astype(np.int32)) > 1500) / rate
+    return [round(float(s), 1) for s in loud[np.diff(loud, prepend = -1.0) > 0.3]]
+
+
+@pytest.mark.parametrize("codec, fmt", [("libopus", "webm"), ("aac", "mp4"), ("aac", "mpegts")])
+def test_the_sound_of_a_video_keeps_the_clock_of_its_picture(client, codec, fmt):
+    data = _video([4, 5, 7], picture_start = 3, codec = codec, fmt = fmt)
+    record = _upload(client, data, f"talk.{fmt}").json()
+    assert record["duration_s"] == pytest.approx(4.2, abs = 0.05)
+    assert "gaps" not in record
+    source = audio_inputs.resolve_source({"input_id": record["id"]})
+    assert _heard(io.BytesIO(client.get(record["url"]).content)) == [1.0, 2.0, 4.0]
+    assert _heard(audio_inputs.prepared_path(source, 16000)) == [1.0, 2.0, 4.0]
+
+
+def test_a_voice_sample_from_a_video_has_no_added_silence(client, tmp_path):
+    src = tmp_path / "talk.webm"
+    src.write_bytes(_video([4, 5, 7]))
+    joined, sample = tmp_path / "joined.wav", tmp_path / "sample.wav"
+    audio_inputs._transcode(src, joined, keep_clock = False)
+    assert _heard(joined) == [0.0]
+    audio_inputs.transcode(
+        joined, sample, rate = audio_inputs.REFERENCE_RATE, mono = True, max_seconds = 30.0, cut = True
+    )
+    record = _save(src.read_bytes(), "talk.webm")
+    ref = {"input_id": record["id"]}
+    source, path = audio_inputs.prepare_reference(ref)
+    assert (source.id, source.name) == (record["id"], "talk.webm")
+    assert path.read_bytes() == sample.read_bytes()
+    voice = client.post("/v1/audio/voices", json = {"name": "Ann", "source": ref}).json()
+    assert voice["duration_s"] == pytest.approx(0.6, abs = 0.01)
+    kept = audio_inputs.resolve_source(ref)
+    whole = audio_inputs.prepared_path(kept, audio_inputs.REFERENCE_RATE, 30.0)
+    assert whole != path and _heard(whole) == [4.0, 5.0, 7.0]
+    assert audio_inputs.delete(record["id"])
+    assert not list(audio_inputs.inputs_dir().glob(f"{record['id']}*"))
+
+
+@pytest.mark.parametrize(
+    "start_s, end_s, clock, sample",
+    [
+        (0.0, None, [40.0, 45.0, 50.0], [0.0]),
+        (42.0, None, [3.0, 8.0], [0.0]),
+        (40.1, 47.0, [0.0, 4.9], [0.0]),
+    ],
+)
+def test_a_voice_sample_from_a_gallery_clip_has_no_added_silence(
+    tmp_path, start_s, end_s, clock, sample
+):
+    src = tmp_path / "clip.webm"
+    src.write_bytes(_video([40, 45, 50], seconds = 52))
+    record, _created = audio_inputs.save_from_media(src, "clip", start_s, end_s)
+    source, path = audio_inputs.prepare_reference({"input_id": record["id"]})
+    assert _heard(audio_inputs.resolve_source({"input_id": record["id"]}).path) == clock
+    assert _heard(path) == sample
+
+
+def test_the_gaps_kept_for_a_voice_sample_start_with_the_cut():
+    second = 1000
+    gaps = [[n * 20 * second, 5 * second] for n in range(1, 50)]
+    info = {"sample_rate": second, "gaps": gaps}
+    assert audio_inputs._voice_gaps(info) == gaps[:1]
+    assert audio_inputs._voice_gaps(info, 500 * second)[0] == [0, 5 * second]
+    assert len(audio_inputs._voice_gaps(info, 500 * second)) == 3
+    assert audio_inputs._voice_gaps(info, 42 * second, 44 * second) == [[0, 2 * second]]
+
+
+def test_sound_before_the_picture_and_plain_audio_stay_as_they_are(tmp_path):
+    dst = tmp_path / "out.wav"
+    for name, data in (
+        ("early.webm", _video([0, 1], picture_start = 1)),
+        ("late.webm", _video([2, 3], seconds = 0)),
+    ):
+        (tmp_path / name).write_bytes(data)
+        info = audio_inputs.transcode(tmp_path / name, dst)
+        assert _heard(dst) == ([0.0, 1.0] if name == "early.webm" else [0.0])
+        assert info["duration_s"] == pytest.approx(1.2 if name == "early.webm" else 0.4, abs = 0.02)
+
+
+def test_the_silence_of_a_video_never_costs_the_upload(tmp_path):
+    src, dst = tmp_path / "talk.webm", tmp_path / "out.wav"
+    src.write_bytes(_video([1, 5]))
+    for limit in ({"max_seconds": 2.0}, {"max_bytes": 96_000}):
+        info = audio_inputs.transcode(src, dst, **limit)
+        assert info["duration_s"] == pytest.approx(0.4, abs = 0.02) and "gaps" not in info
+    info = audio_inputs.transcode(src, dst, max_seconds = 5.1, cut = True)
+    assert info["duration_s"] == 5.1 and _heard(dst) == [1.0, 5.0]
+    for limit in ({"max_seconds": 0.3}, {"max_bytes": 20_000}):
+        with pytest.raises(audio_inputs.AudioInputError) as error:
+            audio_inputs.transcode(src, dst, **limit)
+        assert error.value.status == 413
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_broken_time_stamp_adds_no_hours_of_silence(tmp_path):
+    src, dst = tmp_path / "talk.mp4", tmp_path / "out.wav"
+    src.write_bytes(_video([1, 3 * 3600], codec = "aac", fmt = "mp4"))
+    info = audio_inputs.transcode(src, dst, max_seconds = 4 * 3600)
+    assert info["duration_s"] < 2 and _heard(dst)[0] == 1.0
+
+
+def test_an_upload_from_before_the_clock_was_kept_is_read_again(tmp_path):
+    data = _video([2])
+    (tmp_path / "talk.webm").write_bytes(data)
+    old = _save(data, "talk.webm")
+    sidecar = audio_inputs.inputs_dir() / f"{old['id']}.json"
+    audio_inputs._transcode(tmp_path / "talk.webm", sidecar.with_suffix(".wav"), keep_clock = False)
+    meta = json.loads(sidecar.read_text())
+    del meta["gaps"]
+    sidecar.write_text(json.dumps(meta))
+    new = _save(data, "talk.webm")
+    assert new["id"] != old["id"]
+    assert _save(data, "talk.webm")["id"] == new["id"]
+    assert audio_inputs.input_path(old["id"]) is not None
+
+
+def _forget_clock(input_id: str) -> Path:
+    """The record as v0.1.945-beta wrote it, kept by a saved transcript."""
+    audio_inputs.hold(input_id, True)
+    sidecar = audio_inputs.inputs_dir() / f"{input_id}.json"
+    meta = json.loads(sidecar.read_text())
+    del meta["gaps"]
+    sidecar.write_text(json.dumps(meta))
+    return sidecar
+
+
+def _stored() -> list[str]:
+    return sorted(p.name for p in audio_inputs.inputs_dir().iterdir())
+
+
+@pytest.mark.parametrize(
+    "make, name",
+    [
+        (wav_bytes, "talk.wav"),
+        (lambda: encode("mp3", "libmp3lame", 44100, "stereo", 1.0), "talk.mp3"),
+        (lambda: _video([0]), "talk.webm"),
+    ],
+)
+def test_the_recording_of_an_older_transcript_is_used_again_after_an_update(make, name):
+    data = make()
+    old = _save(data, name)["id"]
+    sidecar = _forget_clock(old)
+    before = _stored()
+    sound = (audio_inputs.inputs_dir() / f"{old}.wav").read_bytes()
+    assert _save(data, name)["id"] == old
+    assert _stored() == before
+    # Two copies would pass the cap, and the sweep would drop the older one.
+    audio_inputs.sweep(byte_cap = len(sound) * 3 // 2)
+    assert audio_inputs.input_path(old).read_bytes() == sound
+    meta = json.loads(sidecar.read_text())
+    assert meta["gaps"] == [] and meta["kept"] is True
+
+
+@pytest.mark.parametrize("damage", ["missing", "shorter", "other_bytes", "expired"])
+def test_an_older_recording_that_is_not_the_same_sound_is_not_used(monkeypatch, damage):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    sidecar = _forget_clock(old)
+    wav = audio_inputs.inputs_dir() / f"{old}.wav"
+    good = wav.read_bytes()
+    if damage == "missing":
+        wav.unlink()
+    elif damage == "expired":
+        audio_inputs.hold(old, False)
+        later = time.time() + audio_inputs.TTL_SECONDS + 1
+        monkeypatch.setattr(audio_inputs, "_now", lambda: later)
+        monkeypatch.setattr(audio_inputs, "sweep", lambda **_: 0)
+    else:
+        wav.write_bytes(good[:-100] if damage == "shorter" else good[:-100] + b"\1" * 100)
+    before, record = (wav.read_bytes() if wav.is_file() else None), sidecar.read_bytes()
+    new = _save(data)["id"]
+    assert new != old and audio_inputs.input_path(new).read_bytes() == good
+    assert (wav.read_bytes() if wav.is_file() else None) == before
+    assert sidecar.read_bytes() == record
+
+
+def test_two_uploads_at_once_use_the_older_recording(monkeypatch):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    _forget_clock(old)
+    before = _stored()
+    both, transcode = threading.Barrier(2, timeout = 30), audio_inputs.transcode
+
+    def together(*args, **kwargs):
+        info = transcode(*args, **kwargs)
+        both.wait()
+        return info
+
+    monkeypatch.setattr(audio_inputs, "transcode", together)
+    with ThreadPoolExecutor(2) as pool:
+        ids = list(pool.map(lambda _: _save(data)["id"], range(2)))
+    assert ids == [old, old] and _stored() == before
+
+
+def test_an_older_recording_deleted_during_the_upload_leaves_the_new_one(monkeypatch):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    _forget_clock(old)
+    compare = audio_inputs.filecmp.cmp
+
+    def deleted_meanwhile(*args, **kwargs):
+        same = compare(*args, **kwargs)
+        audio_inputs._remove(audio_inputs.inputs_dir(), old)
+        return same
+
+    monkeypatch.setattr(audio_inputs.filecmp, "cmp", deleted_meanwhile)
+    new = _save(data)["id"]
+    assert new != old and audio_inputs.input_path(old) is None
+    assert _stored() == sorted([f"{new}.json", f"{new}.wav"])
+
+
+def test_a_record_that_cannot_be_written_does_not_fail_the_upload(monkeypatch):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    _forget_clock(old)
+    before = _stored()
+
+    def locked(*_):
+        raise PermissionError(5, "Access is denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audio_inputs, "_write_json", locked)
+        assert _save(data)["id"] == old
+    assert _stored() == before
+    assert _save(data)["id"] == old and _stored() == before

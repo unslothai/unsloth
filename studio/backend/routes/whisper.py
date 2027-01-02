@@ -9,9 +9,10 @@ import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
+from utils.lazy_model import BaseModel
 from utils.whisper_cpp_update import get_update_status
 
 router = APIRouter()

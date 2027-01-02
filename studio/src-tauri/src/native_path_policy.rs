@@ -48,8 +48,6 @@ pub fn classify_native_model_path(path: &Path) -> Result<ClassifiedPath, String>
 
 /// Keep in sync with `config.SUPPORTED_UPLOAD_EXTS`.
 pub const ATTACHMENT_EXTS: &[&str] = &["pdf", "txt", "md", "markdown", "docx", "html", "htm"];
-/// Office, Outlook and saved-page types RAG sources accept from a drop zone; chat drops take only the
-/// ones with a composer adapter (`DOC_EXTS` in `drop-paths.ts`).
 pub const OFFICE_ATTACHMENT_EXTS: &[&str] = &[
     "doc", "xls", "xlt", "xlsx", "xlsm", "xltx", "xltm", "ppt", "pps", "pptx", "pptm", "ppsx",
     "ott", "ots", "otp", "msg", "mht", "mhtml", "xhtml", "xht",
@@ -66,7 +64,7 @@ pub fn is_server_document_attachment(path: &Path) -> bool {
         .iter()
         .any(|ext| has_extension(path, ext))
 }
-/// OpenDocument files the chat composer parses directly rather than indexing as RAG sources.
+/// OpenDocument files the chat composer reads into the message rather than indexing as RAG sources.
 pub const OPEN_DOCUMENT_ATTACHMENT_EXTS: &[&str] = &["ods", "odt"];
 pub const RTF_ATTACHMENT_EXTS: &[&str] = &["rtf"];
 /// Keep in sync with `open-document-accept.ts`.
@@ -145,6 +143,7 @@ pub const TOOL_ONLY_ATTACHMENT_EXTS: &[&str] = &[
     "fits",
 ];
 pub const TRAINING_DATASET_EXTS: &[&str] = &["csv", "json", "jsonl", "parquet"];
+pub const TRAINING_DOCUMENT_EXTS: &[&str] = &["pdf", "docx", "txt", "md"];
 
 /// Keep in sync with `text-attachment-accept.ts`. RAG types are absent so .txt/.md stay indexed.
 pub const TEXT_ATTACHMENT_EXTS: &[&str] = &[
@@ -649,8 +648,7 @@ pub fn has_office_template_extension(path: &Path) -> bool {
     has_extension(path, "dot") || has_extension(path, "pot")
 }
 
-/// Legacy Word `.dot` and PowerPoint `.pot` templates are OLE compound files,
-/// unlike Graphviz `.dot` and gettext `.pot`.
+/// Legacy .dot/.pot Office templates are OLE files, unlike Graphviz .dot and gettext .pot.
 pub fn is_binary_office_template(path: &Path, bytes: &[u8]) -> bool {
     has_office_template_extension(path) && bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
 }
@@ -757,8 +755,7 @@ pub const AUDIO_ATTACHMENT_EXTS: &[&str] = &[
     "amr", "mp2", "m4b", "weba", "mka",
 ];
 
-/// Keep in sync with `drop-paths.ts` `CHAT_VIDEO_DROP_ACCEPT`. llama-server decodes with ffmpeg,
-/// so this is what ffmpeg reads, not what the webview can play.
+/// Keep in sync with drop-paths.ts CHAT_VIDEO_DROP_ACCEPT; lists what ffmpeg reads.
 pub const VIDEO_ATTACHMENT_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "webm", "mkv", "avi", "mpg", "mpeg", "wmv", "flv", "3gp", "3g2", "ogv",
     "m2ts",
@@ -777,8 +774,11 @@ fn accepted_attachment_exts() -> impl Iterator<Item = &'static &'static str> {
         .chain(VIDEO_ATTACHMENT_EXTS.iter())
 }
 
-pub fn classify_native_attachment_path(path: &Path) -> Result<ClassifiedPath, String> {
-    let classified = classify_existing_path(path)?;
+pub fn classify_native_attachment_path(
+    path: &Path,
+    dropped: bool,
+) -> Result<ClassifiedPath, String> {
+    let classified = classify_path(path, dropped)?;
     if classified.path_type != NativePathType::File {
         return Err("Only files can be attached to a chat.".to_string());
     }
@@ -816,10 +816,10 @@ pub fn classify_native_document_folder(path: &Path) -> Result<ClassifiedPath, St
 
 pub fn classify_native_dataset_path(path: &Path) -> Result<ClassifiedPath, String> {
     let classified = classify_existing_path(path)?;
-    if classified.path_type != NativePathType::File {
-        return Err("Only files can be imported as training datasets.".to_string());
-    }
-    if !TRAINING_DATASET_EXTS
+    if classified.path_type == NativePathType::Directory {
+        reject_document_folder_root(&classified.canonical_path)?;
+        reject_sensitive_document_folder(&classified.canonical_path)?;
+    } else if !TRAINING_DATASET_EXTS
         .iter()
         .any(|ext| has_extension(&classified.canonical_path, ext))
     {
@@ -1004,7 +1004,18 @@ pub fn is_open_safe_artifact(path: &Path, path_type: NativePathType) -> bool {
 }
 
 fn classify_existing_path(path: &Path) -> Result<ClassifiedPath, String> {
-    reject_network_or_device_path(path)?;
+    classify_path(path, false)
+}
+
+fn classify_path(path: &Path, allow_network: bool) -> Result<ClassifiedPath, String> {
+    let reject = |path: &Path| {
+        if allow_network && is_network_path(path) {
+            reject_nul(path)
+        } else {
+            reject_network_or_device_path(path)
+        }
+    };
+    reject(path)?;
     let symlink_metadata =
         fs::symlink_metadata(path).map_err(|e| format!("Path is not available: {e}"))?;
     if symlink_metadata.file_type().is_symlink() {
@@ -1014,7 +1025,7 @@ fn classify_existing_path(path: &Path) -> Result<ClassifiedPath, String> {
     let canonical_path = path
         .canonicalize()
         .map_err(|e| format!("Path could not be resolved: {e}"))?;
-    reject_network_or_device_path(&canonical_path)?;
+    reject(&canonical_path)?;
     let canonical_symlink_metadata =
         fs::symlink_metadata(&canonical_path).map_err(|e| format!("Path is not available: {e}"))?;
     if canonical_symlink_metadata.file_type().is_symlink() {
@@ -1092,7 +1103,7 @@ fn reject_sensitive_artifact(path: &Path) -> Result<(), String> {
 
 fn reject_document_folder_root(path: &Path) -> Result<(), String> {
     if path.parent().is_none() {
-        Err("A filesystem root cannot be linked as a document folder.".to_string())
+        Err("A filesystem root cannot be linked.".to_string())
     } else {
         Ok(())
     }
@@ -1247,10 +1258,34 @@ fn same_path_or_descendant(path: &Path, root: &Path) -> bool {
     }
 }
 
+pub fn is_network_path(path: &Path) -> bool {
+    cfg!(windows) && is_unc_text(&path.to_string_lossy())
+}
+
+fn is_unc_text(text: &str) -> bool {
+    let text = text.replace('/', "\\").to_ascii_lowercase();
+    let share = match text.strip_prefix(r"\\?\") {
+        Some(rest) => rest.strip_prefix(r"unc\"),
+        None => text.strip_prefix(r"\\"),
+    };
+    let mut parts = share.unwrap_or_default().split('\\');
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(server), Some(name)) if !matches!(server, "" | "." | "?") && !name.is_empty()
+    )
+}
+
+fn reject_nul(path: &Path) -> Result<(), String> {
+    if path.to_string_lossy().contains('\0') {
+        return Err("Path contains invalid NUL characters.".to_string());
+    }
+    Ok(())
+}
+
 fn reject_network_or_device_path(path: &Path) -> Result<(), String> {
-    let text = path.to_string_lossy();
     #[cfg(windows)]
     {
+        let text = path.to_string_lossy();
         let normalized = text.replace('/', "\\").to_ascii_lowercase();
         if let Some(rest) = normalized.strip_prefix("\\\\?\\") {
             let bytes = rest.as_bytes();
@@ -1273,26 +1308,20 @@ fn reject_network_or_device_path(path: &Path) -> Result<(), String> {
             }
         }
     }
-    if text.contains('\0') {
-        return Err("Path contains invalid NUL characters.".to_string());
-    }
-    Ok(())
+    reject_nul(path)
 }
 
-fn has_extension(path: &Path, expected: &str) -> bool {
+pub(crate) fn has_extension(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case(expected))
         .unwrap_or(false)
 }
 
-/// Serialises tests that set or read XDG_DATA_HOME; `set_var` is process-wide.
-/// `main.rs`'s `with_xdg_data_home` takes it too.
+/// Serialises tests using XDG_DATA_HOME; set_var is process-wide.
 #[cfg(test)]
 pub(crate) static PROCESS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A writable scratch directory the path policy accepts. temp_dir is rejected on macOS
-/// (/private), so each candidate is probed for real. Chosen once, under `PROCESS_ENV_LOCK`.
 #[cfg(test)]
 pub(crate) fn scratch_root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -1308,8 +1337,7 @@ pub(crate) fn scratch_root() -> PathBuf {
             dirs::home_dir(),
         ];
         for candidate in candidates.into_iter().flatten() {
-            // tempfile, not a PID-derived name: in a shared temp dir another user could plant a
-            // symlink for the probe write to follow.
+            // tempfile, not a PID name: another user could plant a symlink in a shared temp dir.
             let Ok(child) = tempfile::Builder::new()
                 .prefix("unsloth-test-scratch-")
                 .tempdir_in(&candidate)
@@ -1337,8 +1365,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -1363,7 +1389,14 @@ mod tests {
         ] {
             assert!(is_text_attachment_name(Path::new(name)), "{name}");
         }
-        for name in ["notes(1)", ".env (1)", "copy", "(1)", "LICENSE(x)", "notes.txt(1)"] {
+        for name in [
+            "notes(1)",
+            ".env (1)",
+            "copy",
+            "(1)",
+            "LICENSE(x)",
+            "notes.txt(1)",
+        ] {
             assert!(!is_text_attachment_name(Path::new(name)), "{name}");
         }
     }
@@ -1398,7 +1431,7 @@ mod tests {
     fn document_allows_attach_and_reveal_only() {
         let path = temp_path("doc").with_extension("pdf");
         fs::write(&path, b"%PDF-1.4").unwrap();
-        let classified = classify_native_attachment_path(&path).unwrap();
+        let classified = classify_native_attachment_path(&path, false).unwrap();
         assert_eq!(classified.path_kind, NativePathKind::Attachment);
         assert!(classified
             .allowed_operations
@@ -1413,7 +1446,7 @@ mod tests {
     fn image_allows_attach_and_reveal_only() {
         let path = temp_path("photo").with_extension("png");
         fs::write(&path, b"\x89PNG\r\n").unwrap();
-        let classified = classify_native_attachment_path(&path).unwrap();
+        let classified = classify_native_attachment_path(&path, false).unwrap();
         assert_eq!(classified.path_kind, NativePathKind::Attachment);
         assert!(classified
             .allowed_operations
@@ -1425,7 +1458,7 @@ mod tests {
     fn unsupported_attachment_type_is_rejected() {
         let path = temp_path("doc").with_extension("exe");
         fs::write(&path, b"MZ").unwrap();
-        assert!(classify_native_attachment_path(&path).is_err());
+        assert!(classify_native_attachment_path(&path, false).is_err());
         let _ = fs::remove_file(path);
     }
 
@@ -1435,7 +1468,7 @@ mod tests {
         let path = directory.path().join("Containerfile");
         fs::write(&path, b"FROM scratch").unwrap();
 
-        let classified = classify_native_attachment_path(&path).unwrap();
+        let classified = classify_native_attachment_path(&path, false).unwrap();
         assert_eq!(classified.path_kind, NativePathKind::Attachment);
         assert!(classified
             .allowed_operations
@@ -1551,7 +1584,7 @@ mod tests {
         for ext in AUDIO_ATTACHMENT_EXTS {
             let path = temp_path("clip").with_extension(ext);
             fs::write(&path, b"ID3").unwrap();
-            let classified = classify_native_attachment_path(&path)
+            let classified = classify_native_attachment_path(&path, false)
                 .unwrap_or_else(|error| panic!(".{ext} was rejected: {error}"));
             assert_eq!(classified.path_kind, NativePathKind::Attachment);
             assert!(classified
@@ -1605,6 +1638,38 @@ mod tests {
         assert!(reject_sensitive_document_folder(Path::new("/run/secrets")).is_err());
     }
 
+    #[test]
+    fn only_a_share_counts_as_a_network_path() {
+        for share in [
+            r"\\server\share\a.wav",
+            r"\\?\UNC\server\share\a.wav",
+            "//server/share/a.wav",
+        ] {
+            assert!(is_unc_text(share), "{share}");
+        }
+        for other in [
+            r"C:\a.wav",
+            r"\\?\C:\a.wav",
+            r"\\.\pipe\a",
+            r"\\?\GLOBALROOT\Device\a",
+            r"\\?\UNC\.\pipe",
+            r"\\server",
+        ] {
+            assert!(!is_unc_text(other), "{other}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_share_is_refused_before_it_is_touched_unless_it_was_dropped() {
+        let share = Path::new(r"\\localhost\unsloth-no-such-share\a.wav");
+        let refused = classify_native_attachment_path(share, false).unwrap_err();
+        assert!(refused.contains("Network paths"), "{refused}");
+        let missing = classify_native_attachment_path(share, true).unwrap_err();
+        assert!(!missing.contains("Network paths"), "{missing}");
+        assert!(classify_native_attachment_path(Path::new(r"\\.\C:"), true).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_unc_is_rejected_but_mapped_drive_spelling_is_allowed() {
@@ -1640,6 +1705,17 @@ mod tests {
             .allowed_operations
             .contains(&NativePathOperation::Attach));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_folder_is_a_training_dataset_too() {
+        let folder = temp_path("dataset_folder");
+        fs::create_dir_all(&folder).unwrap();
+        let classified = classify_native_dataset_path(&folder).unwrap();
+        assert_eq!(classified.path_kind, NativePathKind::Dataset);
+        assert_eq!(classified.path_type, NativePathType::Directory);
+        let _ = fs::remove_dir(folder);
+        assert!(classify_native_dataset_path(Path::new("/")).is_err());
     }
 
     #[test]

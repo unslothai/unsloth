@@ -36,6 +36,14 @@ try {
   }
 } catch (e) {}
 
+// Firefox for Android colors an installed app's system bars from the manifest, not the theme-color meta.
+try {
+  if (/Android.*Firefox\//.test(navigator.userAgent)) {
+    document.querySelector('link[rel="manifest"]').href =
+      "/manifest-" + (dark ? "dark" : "light") + ".webmanifest";
+  }
+} catch (e) {}
+
 // Set client-mac from the browser OS, not the server, before paint so Inter never flashes.
 try {
   if (/Macintosh/.test(navigator.userAgent)) {

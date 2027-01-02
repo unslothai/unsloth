@@ -72,8 +72,6 @@ test("browser update searches keep routing to About", () => {
 });
 
 test("interface scale is searchable on every build", () => {
-  // The browser build scales through the UI tokens, so the row renders there
-  // too and search has to find it.
   const desktop = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
@@ -136,10 +134,7 @@ test("desktop startup entries are absent from browser search", () => {
 });
 
 test("the repair row is searchable on the desktop, where it exists", () => {
-  // The capability message for a host whose PyTorch cannot use its GPUs sends the user to
-  // "Repair installation in Settings", so searching Settings for it has to find it. Only
-  // on the desktop: DesktopRepairControl renders nothing in a browser, and an index entry
-  // there would scroll to a row that is not on the page.
+  // The PyTorch GPU error sends users to Settings search; browsers don't render this row.
   const desktop = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
@@ -235,10 +230,11 @@ test("the tool output length is found by truncate and limit, by the owner only",
   assert.ok(!renderedSearchEntries(index, "chat", "huggingface", false).includes(TOOL_RESULT_LIMIT_ENTRY));
 });
 
-test("the multi-model, image/video idle and keepKv rows are found where they render", () => {
+test("the multi-model, idle unload and keepKv rows are found where they render", () => {
   const index = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
   const rows = [
     ["resources", "settings.resources.modelMemory.multiModel", "settings.resources.modelMemory.multiModelKeywords", "evict"],
+    ["resources", "settings.general.modelAutoSwitch.idleUnload", "settings.resources.modelMemory.modelMemoryKeywords", "idle"],
     ["resources", "settings.general.modelAutoSwitch.mediaIdleUnload", "settings.resources.modelMemory.mediaIdleUnloadKeywords", "ttl"],
     ["api-keys", "settings.general.modelAutoSwitch.keepKv", "settings.general.modelAutoSwitch.keepKvKeywords", "kv"],
   ] as const;

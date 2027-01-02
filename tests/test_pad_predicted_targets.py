@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A causal target predicted from a pad position is never trained.
-
-With left or interior padding the last pad before a real token predicts it. That pad has no real
-key to attend to, so eager, SDPA and FlashAttention-2 each give it a different hidden state, and
-the loss term (plus every gradient behind it, up to embed_tokens) depends on the attention backend.
-The trainer masks those targets before counting num_items_in_batch."""
+"""A pad predicting a real token has no real key, so its hidden state depends on the attention backend."""
 
 from types import SimpleNamespace
 
@@ -44,8 +39,16 @@ def test_targets_after_a_pad_are_ignored(mask):
     hit = _pad_predicted(mask)
     assert hit.any()
     assert (out[hit] == -100).all()
-    # Nothing else moves.
     assert torch.equal(out[~hit], before[~hit])
+
+
+def test_targets_after_a_pad_take_the_index_of_the_smoother():
+    for mask in (LEFT_MASK, RIGHT_MASK):
+        batch = _batch(mask)
+        batch["labels"] = batch["labels"].masked_fill(batch["labels"] == -100, 60)
+        want = batch["labels"].masked_fill(_pad_predicted(mask), 60)
+        trainer = SimpleNamespace(label_smoother = SimpleNamespace(ignore_index = 60))
+        assert torch.equal(_utils._mask_pad_predicted_targets(batch, trainer)["labels"], want)
 
 
 def test_right_padding_and_unpadded_rows_are_unchanged():
@@ -66,7 +69,7 @@ def test_labels_sharing_storage_with_input_ids_do_not_corrupt_inputs():
     "batch",
     [
         [{"input_ids": torch.ones(2, 3)}],  # GRPO hands a list of dicts
-        {"labels": torch.ones(2, 3, dtype = torch.long)},  # no attention mask
+        {"labels": torch.ones(2, 3, dtype = torch.long)},
         {
             "labels": torch.ones(2, dtype = torch.long),
             "attention_mask": torch.ones(2, dtype = torch.long),
@@ -217,7 +220,27 @@ def test_flash_attention_padded_rows_train_like_eager(padding):
     ref, ref_embeds = grads("eager", torch.float32)
     flash, flash_embeds = grads("flash_attention_2", torch.bfloat16)
     pads = batch["attention_mask"].cuda() == 0
-    # No loss term reads a pad position, so nothing flows back into one.
     assert flash_embeds[pads].abs().max() == 0
     assert ref_embeds[pads].abs().max() == 0
     assert float((flash - ref).norm() / ref.norm()) < 0.05
+
+
+def test_loss_stays_a_tensor_with_several_gpus_in_one_process(tmp_path):
+    Trainer = transformers.Trainer
+    # A copy: patching the class itself would reach the tests after this one.
+    patched = type("Trainer", Trainer.__bases__, dict(vars(Trainer)))
+    _utils.patch_gradient_accumulation_fix(patched)
+
+    class Model(torch.nn.Linear):
+        def forward(self, x, **kwargs):
+            return {"loss": super().forward(x).sum()}
+
+    model, x = Model(2, 1), torch.ones(1, 2)
+    args = transformers.TrainingArguments(
+        str(tmp_path), use_cpu = True, report_to = [], average_tokens_across_devices = True
+    )
+    trainer = Trainer(model = model, args = args)
+    trainer.model_accepts_loss_kwargs = True
+    trainer.args._n_gpu = 2
+    loss = patched._old_compute_loss(trainer, model, {"x": x}, num_items_in_batch = torch.tensor(3))
+    torch.testing.assert_close(loss, 2 * model(x)["loss"])

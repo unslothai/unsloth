@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Browser-executed tools need this tab alive, so a turn using one stays on the subscriber-owned
- * stream; server-run tools stream durably. Spelled out to avoid a barrel-cycle import of
- * features/browser/agent/tools.ts; tests/browser-agent-gate.test.ts keeps them equal.
- */
+/** Must match features/browser/agent/tools.ts (import cycle). */
 export const BROWSER_EXECUTED_TOOLS: ReadonlySet<string> = new Set<string>([
   "browser_navigate",
   "browser_snapshot",
@@ -25,43 +21,65 @@ export const BROWSER_EXECUTED_TOOLS: ReadonlySet<string> = new Set<string>([
   "browser_edit_file",
 ]);
 
-/**
- * Keys on `enabled_tools`, the resolved server-executed tool list. `requestPayload.tools` is absent
- * locally and is a server-executed catalog on passthrough, so keying on it was wrong both ways.
- */
 export function turnRequiresLegacyStream(requestPayload: unknown): boolean {
   const enabled = (requestPayload as { enabled_tools?: unknown } | undefined)?.enabled_tools;
   return Array.isArray(enabled) && enabled.some((name) => BROWSER_EXECUTED_TOOLS.has(String(name)));
 }
 
-/** Plain values the adapter already resolved, so the gate is a truth table. */
+type SentMessage = { tool_calls?: { function?: { arguments?: unknown } }[] };
+type SentChat = { messages?: readonly unknown[] };
+
+/** Below this the refusal is about a setting, which can change. */
+const LONG_ARGUMENTS = 1_000_000;
+/** _ENVELOPE_MAX_JSON_CHARS in routes/chat_generation_runs.py. */
+const MAX_ARGUMENTS = 8_000_000;
+
+/** In code points, as the server counts. */
+function argumentChars(request: SentChat): number {
+  let chars = 0;
+  for (const message of (request.messages ?? []) as readonly (SentMessage | null)[]) {
+    for (const call of message?.tool_calls ?? []) {
+      const text = call.function?.arguments;
+      if (typeof text === "string") chars += text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0);
+    }
+  }
+  return chars;
+}
+
+const refusedChars = new Map<string, number>();
+
+export function noteRequestNotStored(threadId: string, request: SentChat): void {
+  const chars = argumentChars(request);
+  if (chars >= LONG_ARGUMENTS) refusedChars.set(threadId, chars);
+}
+
+export function requestIsNotStored(threadId: string, request: SentChat): boolean {
+  const chars = argumentChars(request);
+  if (chars > MAX_ARGUMENTS) return true;
+  const refused = refusedChars.get(threadId);
+  if (refused === undefined) return false;
+  if (chars >= refused) return true;
+  refusedChars.delete(threadId);
+  return false;
+}
+
 export type DurableRunCandidate = {
-  /** A connection turn whose key or headers live only in this browser: a run persists its request, so it cannot carry them. */
   externalKeyInBrowser?: boolean;
-  /** The resolved model is an audio model - it runs on its own legacy path regardless of the gate. */
   modelIsAudio?: boolean;
-  /** A diffusion model is loaded: that path has no durable run to join. */
   loadedIsDiffusion?: boolean;
-  /** Media in this turn's own message only; such turns stay on the subscriber-owned stream. */
   turnCarriesMedia?: boolean;
-  /** The seeded partial is autosaved first and admission 409s a placeholder with content. */
   continuation?: unknown;
-  /** The thread the run belongs to. No thread id means nowhere to reattach to, so nothing to make durable. */
   threadId?: string | null;
-  /** That thread is incognito: its runs are not persisted, so a run has no stored history to resume from. */
   incognito?: boolean;
-  /** The assistant message the run writes into. Without one there is no row for a follower to reattach to. */
   assistantMessageId?: string | null;
   hasUserMessage?: boolean;
 };
 
-/** The adapter's durability conjunction, extracted unchanged so it can be tested as a truth table. */
 export function isDurableRunCandidate(input: DurableRunCandidate): boolean {
   return Boolean(
     !input.externalKeyInBrowser &&
       input.modelIsAudio !== true &&
       input.loadedIsDiffusion !== true &&
-      // Turn-scoped, not thread-scoped: a stale blob from an earlier turn must not refuse this one.
       input.turnCarriesMedia !== true &&
       !input.continuation &&
       input.threadId &&

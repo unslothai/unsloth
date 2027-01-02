@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as jsonValues from "../src/features/chat/utils/json-values.ts";
 import * as messageOrder from "../src/features/chat/utils/message-order.ts";
 import * as contextUsageReasoning from "../src/features/chat/utils/context-usage-reasoning.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -39,6 +40,7 @@ test("a prompt setting change clears local usage even during a run", async () =>
       "../stores/chat-runtime-store": {
         useChatRuntimeStore: { getState: () => state },
       },
+      "./json-values": jsonValues,
       "./message-order": messageOrder,
       "./branch-head": { savedBranchHead: () => undefined },
       "./context-usage-reasoning": contextUsageReasoning,
@@ -78,6 +80,7 @@ test("a prompt setting change leaves external usage intact", async () => {
       "../stores/chat-runtime-store": {
         useChatRuntimeStore: { getState: () => state },
       },
+      "./json-values": jsonValues,
       "./message-order": messageOrder,
       "./branch-head": { savedBranchHead: () => undefined },
       "./context-usage-reasoning": contextUsageReasoning,

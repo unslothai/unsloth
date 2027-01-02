@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 let nextResponse: (url: string, init?: { signal?: AbortSignal }) => Response | Promise<Response> =
@@ -18,9 +17,15 @@ const fetched: {
 
 type ChatApi = typeof import("../src/features/chat/api/chat-api.ts");
 
-const { completeChat, streamChatCompletions, StreamInterruptedError: Interrupted } =
-  loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
-    "./skill-load-event": { skillLoadCardEvent },
+const {
+  completeChat,
+  getApiMonitor,
+  getApiMonitorEntry,
+  endingAtTokenLimit,
+  streamChatCompletions,
+  StreamInterruptedError: Interrupted,
+} = loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
+    "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
     "./thread-read-cache.ts": loadWithStubs(
       new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
       {},
@@ -291,4 +296,142 @@ test("an unmount that detaches, or a non-resumable stream, sends no stream id or
   assert.deepEqual(deletes, []);
   assert.equal(await readOneThenStop({}), undefined);
   assert.deepEqual(deletes, []);
+});
+
+for (const [name, error, status, retryAfter] of [
+  ["an HTTP 429", { message: "Slow down", code: "429", retry_after: "7" }, 429, "7"],
+  ["an overloaded provider", { message: "Overloaded", code: "529" }, 529, undefined],
+  // As the backend sends them: `code` stays 502, which the chat tool loop retries.
+  [
+    "OpenAI's limit in an open stream",
+    { message: "Try again in 1.2s. (rate_limit_exceeded)", type: "provider_error", code: "502" },
+    429,
+    undefined,
+  ],
+  [
+    "ChatGPT's limit",
+    { message: "Unavailable.", type: "rate_limit_error", metadata: { retry_after: "7" } },
+    429,
+    "7",
+  ],
+  [
+    "ChatGPT's limit in an open stream",
+    { message: "ChatGPT Codex generation failed (rate_limit_exceeded).", type: "upstream_error" },
+    429,
+    undefined,
+  ],
+  [
+    "ChatGPT's used-up plan",
+    { message: "Unavailable.", type: "rate_limit_error", metadata: { terminal: true } },
+    undefined,
+    undefined,
+  ],
+  [
+    "a used-up balance",
+    { message: "Check your billing. (insufficient_quota)", code: "429" },
+    undefined,
+    undefined,
+  ],
+  ["any other failure", { message: "Bad gateway", code: "502" }, 502, undefined],
+] as const) {
+  test(`${name} keeps its message, status and Retry-After`, async () => {
+    nextResponse = () => new Response(`data: ${JSON.stringify({ error })}\n\n`);
+    const read = streamChatCompletions(
+      { model: "m", messages: [], stream: true } as never,
+      new AbortController().signal,
+    ).next();
+    await assert.rejects(read, (thrown: unknown) => {
+      assert.ok(thrown instanceof Error);
+      assert.equal(String(thrown), `Error: ${error.message}`);
+      const { providerStatus, retryAfter: wait } = thrown as {
+        providerStatus?: unknown;
+        retryAfter?: unknown;
+      };
+      assert.equal(providerStatus, status);
+      assert.equal(wait, retryAfter);
+      return true;
+    });
+  });
+}
+
+test("a broken monitor poll rejects before the overlay merges it, then polling recovers", async () => {
+  const valid = { status: "ready", active_requests: 0, entries: [{ id: "a", endpoint: "/v1/chat" }] };
+  nextResponse = () => Response.json(valid);
+  assert.deepEqual(await getApiMonitor(), valid);
+
+  for (const body of ["", "null", '{"entries":[', "{}", '{"entries":null}', '{"entries":[null]}']) {
+    nextResponse = () => new Response(body);
+    await assert.rejects(getApiMonitor(), /Invalid API monitor response/);
+  }
+
+  const empty = { ...valid, entries: [] };
+  nextResponse = () => Response.json(empty);
+  assert.deepEqual(await getApiMonitor(), empty);
+});
+
+test("entries the server calls unchanged come from the last answer", async () => {
+  const entries = [{ id: "a", endpoint: "/v1/chat" }];
+  const rest = { status: "ready", active_requests: 0 };
+  nextResponse = () =>
+    Response.json({ ...rest, entries, entries_token: "t1", entries_unchanged: false });
+  assert.deepEqual(await getApiMonitor(), { ...rest, entries });
+
+  nextResponse = () =>
+    Response.json({ ...rest, status: "idle", entries: [], entries_token: "t1", entries_unchanged: true });
+  const second = await getApiMonitor(60, 5);
+  assert.deepEqual(second, { ...rest, status: "idle", entries });
+  assert.equal(fetched.at(-1)?.url, "/api/inference/monitor?window_seconds=60&since=5&known=t1");
+
+  const answers: ((body: object) => void)[] = [];
+  nextResponse = () =>
+    new Promise((resolve) => answers.push((body) => resolve(Response.json(body))));
+  const early = getApiMonitor();
+  const late = getApiMonitor();
+  const other = [{ id: "b", endpoint: "/v1/chat" }];
+  answers[1]({ ...rest, entries: other, entries_token: "t2", entries_unchanged: false });
+  assert.deepEqual((await late).entries, other);
+  answers[0]({ ...rest, entries: [], entries_token: "t1", entries_unchanged: true });
+  assert.deepEqual((await early).entries, entries);
+
+  nextResponse = () => Response.json({ ...rest, entries: [] });
+  assert.deepEqual((await getApiMonitor()).entries, []);
+});
+
+test("a broken monitor detail read rejects before the page caches it", async () => {
+  for (const body of ["", "null", '{"id":"a","prom', "{}"]) {
+    nextResponse = () => new Response(body);
+    await assert.rejects(getApiMonitorEntry("a"), /Invalid API monitor entry/);
+  }
+
+  const valid = { id: "a", endpoint: "/v1/chat", prompt: "hi" };
+  nextResponse = () => Response.json(valid);
+  assert.deepEqual(await getApiMonitorEntry("a"), valid);
+});
+
+test("a refusal at the token limit ends a chat reply with a notice, any other 429 with an error", async () => {
+  const read = async (response: Response, wrap = endingAtTokenLimit) => {
+    nextResponse = () => response;
+    const chunks: unknown[] = [];
+    for await (const chunk of wrap(
+      streamChatCompletions(
+        {} as Parameters<typeof streamChatCompletions>[0],
+        new AbortController().signal,
+      ),
+    )) {
+      chunks.push(chunk);
+    }
+    return chunks;
+  };
+  const refusal = (code: string) =>
+    JSON.stringify({ error: { message: "Too much", type: "rate_limit_error", code } });
+  const before = (code: string, wrap?: typeof endingAtTokenLimit) =>
+    read(new Response(refusal(code), { status: 429 }), wrap);
+  const during = (code: string, wrap?: typeof endingAtTokenLimit) =>
+    read(new Response(`data: ${refusal(code)}\n\ndata: [DONE]\n\n`), wrap);
+
+  for (const refuse of [before, during]) {
+    assert.deepEqual(await refuse("token_limit_reached"), [{ token_limit: true }]);
+    await assert.rejects(refuse("rate_limit_exceeded"));
+    await assert.rejects(refuse("token_limit_reached", (chunks) => chunks as never));
+  }
 });

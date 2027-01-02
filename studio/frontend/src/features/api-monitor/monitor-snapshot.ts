@@ -16,6 +16,13 @@ export type MonitorStatusFilter =
   | "error"
   | "cancelled";
 
+/** Requests waiting on any loaded model: `queue` alone is the primary's. */
+export function queuedRequests(data: ApiMonitorResponse | null): number {
+  return [data?.queue, ...(data?.additional_models ?? []).map((m) => m.queue)]
+    .map((queue) => queue?.queued ?? 0)
+    .reduce((sum, queued) => sum + queued, 0);
+}
+
 function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (

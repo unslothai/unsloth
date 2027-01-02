@@ -53,11 +53,17 @@ _ticket: contextvars.ContextVar[Optional[GenerationTicket]] = contextvars.Contex
 )
 
 
-def bind_generation_cancel(event: threading.Event) -> None:
-    """Called by an engine with the cancel event of the generation it is about to run."""
+def current() -> Optional[GenerationTicket]:
+    return _ticket.get()
+
+
+def bind_generation_cancel(event: threading.Event) -> bool:
+    """False when the run has no Stop of its own."""
     ticket = _ticket.get()
-    if ticket is not None:
-        ticket.bind(event)
+    if ticket is None:
+        return False
+    ticket.bind(event)
+    return True
 
 
 @contextmanager

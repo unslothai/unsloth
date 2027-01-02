@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chain before DFlash2 stays only if the projector is unchanged and the Auto context cut is within limit, else off."""
-
 from __future__ import annotations
 
 import json
@@ -58,13 +56,14 @@ def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("chainplan")
     models_dir = root / "models"
     out = {}
-    # One process imports Studio for all of these: one per group and arm took over 300 s on a busy CI runner.
+    # One process for all cells: importing Studio per group and arm is too slow.
     cells = [_cell(group, profile) for group in GROUPS for profile in PROFILES]
     arms = {"default": {}, "off": {"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"}}
     for arm, rows in zip(arms, H.plan_variants(root, [(cells, env) for env in arms.values()])):
         for cid, (row, *_rest) in rows.items():
             out[(arm, cid)] = _readable(row, models_dir)
     # The tight limit is a constant of the module, so it needs its own process.
+    H.materialize(str(models_dir), [H.cell_from_id(c) for c in cells])
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")
     wrapper = root / "tight_cut.py"
     wrapper.write_text(
@@ -136,8 +135,10 @@ def test_rocm_plans_muse_like_cuda(plans, profile):
         (_a, cuda), (_b, rocm) = (
             _plan(plans, arm, g, profile) for g in ("cuda-linux", "rocm-linux")
         )
-        for key in ("spec", "mmproj", "np", "c", "kv", "fit"):
+        for key in ("spec", "mmproj", "np", "kv", "fit"):
             assert rocm[key] == cuda[key], (arm, key)
+        # Only CUDA has a measured drafter graph, which leaves it a little more context.
+        assert int(rocm["c"]) <= int(cuda["c"]) <= 1.05 * int(rocm["c"]), arm
 
 
 def _measured_cost_tokens(ctx):
@@ -191,7 +192,7 @@ def _picked_plans(tmp_path, profile):
         _PICKED_WRAPPER.format(tests = str(_TESTS_DIR), backend = str(_BACKEND_DIR), harness = harness),
         encoding = "utf-8",
     )
-    # 32 GB with 3000 MiB in use: the chain is free at the full 32 GB context, and on 24 GB a picked DFlash keeps the BF16 projector, which the chain's rows would move (stands down).
+    # On 24 GB a picked DFlash keeps the BF16 projector, so the chain stands down.
     cell = dict(
         id = f"cuda-linux|muse_glimmer_q4kxl|v32|g4|r64|{profile}",
         group = "cuda-linux",

@@ -36,13 +36,9 @@ const read = async (req) => {
   return Buffer.concat(chunks).toString("utf8");
 };
 const terminal = (status = "completed") => {
-  for (const job of Object.values(state.jobs))
-    Object.assign(job, {
-      status,
-      numChunks: 2,
-      error: status === "failed" ? "simulated indexing failure" : null,
-    });
-  for (const doc of state.docs) Object.assign(doc, { status, numChunks: 2 });
+  const error = status === "failed" ? "simulated indexing failure" : null;
+  for (const row of [...Object.values(state.jobs), ...state.docs])
+    Object.assign(row, { status, numChunks: 2, error });
 };
 const fixture = async (req, res, next) => {
   const url = new URL(req.url, "http://localhost").pathname;
@@ -149,7 +145,7 @@ const fixture = async (req, res, next) => {
 };
 
 const entry = `
-import React, {useCallback, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {useRagDocuments} from './src/features/rag/components/use-rag-documents';
 import {listThreadDocuments} from './src/features/rag/api/rag-api';
@@ -175,6 +171,8 @@ function Uploads({scopeId, setScope}) {
 function App() {
  const [scopeId,setScope]=useState(new URLSearchParams(location.search).has('empty')?null:'thread');
  const [mounted,setMounted]=useState(true);
+ // StrictMode mounts twice after the first paint; an upload started before that counts as left.
+ useEffect(()=>{const ready=setTimeout(()=>{window.simReady=true;});return()=>clearTimeout(ready);},[]);
  return React.createElement(React.Fragment,null,
  React.createElement('button',{id:'switch',onClick:()=>setScope('other')},'Switch'),
  React.createElement('button',{id:'unmount',onClick:()=>setMounted(false)},'Unmount'),
@@ -183,7 +181,8 @@ function App() {
 createRoot(document.getElementById('root')).render(React.createElement(React.StrictMode,null,React.createElement(App)));
 `;
 const stubs = {
-  "@/features/auth": "export const authFetch=(url,init)=>fetch(url,init);",
+  "@/features/auth":
+    "export const authFetch=(url,init)=>fetch(url,init);export const getAuthSessionEpoch=()=>0;",
   "@/lib/api-base": "export const apiUrl=url=>url;",
   "@/lib/toast":
     "export const toast={error:(message,details)=>window.errors.push({message,details}),info:message=>window.errors.push({message})};",

@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Glimmer drafts with ngram-mod + DFlash2 on one small CUDA card it spills from (UNSLOTH_DFLASH_SPILL_CHAIN)."""
-
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,14 +34,14 @@ CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-
 @pytest.mark.parametrize(
     "free_mib, totals_mib, backend, expected",
     [
-        (11_865, [12_227], "cuda", True),  # RTX 5070 12 GB, measured
+        (11_865, [12_227], "cuda", True),
         (7_850, [8_188], "cuda", True),  # 8 GB, measured by holding the 12 GB card to it
         (7_600, [8_188], "cuda", False),  # past the measured size range
-        (12_150, [12_282], "cuda", True),  # an idle headless 12 GB card
-        (12_300, [15_360], "cuda", False),  # nearly fits: a T4 wrote new text at 0.28-0.54x
+        (12_150, [12_282], "cuda", True),
+        (12_300, [15_360], "cuda", False),
         (14_900, [15_360], "cuda", False),
         (15_800, [16_376], "cuda", False),  # the target fits
-        (13_800, [16_376], "cuda", False),  # a busy 16 GB card
+        (13_800, [16_376], "cuda", False),
         (11_865, [24_564], "cuda", False),
         (11_865, [12_227, 12_288], "cuda", False),
         (11_865, [], "cuda", False),
@@ -233,7 +230,6 @@ def _plan(tmp_path_factory, cells, env_extra):
     H.needs_fork()
     root = tmp_path_factory.mktemp("spillchain")
     models_dir = root / "models"
-    H.materialize(str(models_dir))
     rows = [
         dict(
             id = name,
@@ -255,19 +251,13 @@ def _plan(tmp_path_factory, cells, env_extra):
         )
         env = {k: v for k, v in os.environ.items() if k not in (SWITCH, CHAIN_SWITCH)}
         env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
-        res = subprocess.run(
+        H.run(
             [
-                sys.executable,
-                str(_TESTS_DIR / "_launch_plan_harness.py"),
                 *("--group", group, "--cells", str(cdir / "cells.json")),
                 *("--models", str(models_dir), "--workdir", str(cdir), "-j", "3"),
             ],
-            capture_output = True,
-            text = True,
             env = env,
-            timeout = 900,
         )
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
             summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
             out[cid] = (H.normalize(row.get("argv") or [], str(models_dir)), summ)
@@ -292,7 +282,6 @@ def test_small_cards_draft_with_both(plans, name):
     assert summ["spec"] == CHAIN
     assert summ["b"] == "512"
     assert argv[argv.index("--spec-draft-n-ubatch") + 1] == "64"
-    # Same context, slots and free memory margin as without the drafter.
     for key in ("c", "np", "ub", "kv", "fit", "ft", "ngl", "mmproj"):
         assert summ[key] == base[key], key
 
@@ -378,3 +367,66 @@ def test_a_users_headroom_wins(plans):
     assert lc._dflash_spill_chain_env({HEADROOM: "700"}) is None
     assert lc._dflash_spill_chain_env({HEADROOM.lower(): "700"}) is None  # Windows ignores case
     assert lc._dflash_spill_chain_env({"A": "1"}) == {"A": "1", HEADROOM: "256"}
+
+
+MUSE_12G = "cuda-linux|muse_glimmer_q4kxl|v12|g4|r64"
+# 8 fast and 12 slow cores, 28 logical CPUs: i7-14700K.
+HYBRID = {"phys": 8, "cores": 20, "cpus": 28}
+THREADS = {
+    "i7_14700k": (HYBRID, "18"),
+    "i9_14900k": ({"phys": 8, "cores": 24, "cpus": 32}, "22"),
+    "i9_12900k": ({"phys": 8, "cores": 16, "cpus": 24}, "14"),
+    # Fewer slow cores than fast ones, six fast cores, no second thread, equal cores.
+    "i7_12700k": ({"phys": 8, "cores": 12, "cpus": 20}, None),
+    "i5_13600k": ({"phys": 6, "cores": 14, "cpus": 20}, None),
+    "core_ultra_7_265k": ({"phys": 8, "cores": 20, "cpus": 20}, None),
+    "ryzen_5950x": ({"phys": 16, "cpus": 32}, None),
+    # What Auto has here too.
+    "one_chat": ({**HYBRID, "n_parallel": 1}, "18"),
+    "ctx_32768": ({**HYBRID, "ctx": 32_768}, "18"),
+    "f16": ({**HYBRID, "kv": "f16"}, "18"),
+    "seed": ({**HYBRID, "extra_args": ["--seed", "3"]}, "18"),
+    "no_pictures": ({**HYBRID, "disable_vision": True}, "18"),
+    # Set by hand, or not timed there.
+    "ctx_16384": ({**HYBRID, "ctx": 16_384}, None),
+    "q8_0": ({**HYBRID, "kv": "q8_0"}, None),
+    "batch": ({**HYBRID, "n_batch": 2_048}, None),
+    "typed_threads": ({**HYBRID, "extra_args": ["-t", "8"]}, None),
+    "typed_batch_threads": ({**HYBRID, "extra_args": ["-tb", "8"]}, None),
+    "threads_variable": ({**HYBRID, "env": {"LLAMA_ARG_THREADS": "8"}}, None),
+    "drafter_by_hand": ({**HYBRID, "spec": "dflash"}, None),
+    "no_drafter": ({**HYBRID, "spec": "off"}, None),
+    "switched_off": ({**HYBRID, "env": {"UNSLOTH_HYBRID_CPU_THREADS": "0"}}, None),
+    "wsl2": ({**HYBRID, "wsl": True}, None),
+    "second_start_without_drafter": ({**HYBRID, "first_start_exits": True}, None),
+}
+
+
+@pytest.mark.skipif(not lc._x86_64_linux(), reason = "the planner reads the real host's architecture")
+def test_slow_cores_work_too_where_layers_wait_in_ram(tmp_path):
+    H.needs_fork()
+    cells = {name: f"{MUSE_12G}|threads_{name}" for name in THREADS}
+    cells["windows"] = f"{MUSE_12G.replace('linux', 'win')}|threads_i7_14700k"
+    rows = H.plan_variants(
+        tmp_path,
+        [(list(cells.values()), {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        {f"threads_{name}": host for name, (host, _want) in THREADS.items()},
+    )[0]
+    got = {name: H.flag(rows[cell][0]["argv"], "--threads") for name, cell in cells.items()}
+    want = {name: count for name, (_host, count) in THREADS.items()} | {"windows": None}
+    assert got == want
+    assert H.flag(rows[cells["i7_14700k"]][0]["argv"], "--batch-size") == "512"
+
+
+def test_a_part_of_the_cpus_keeps_the_count(monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc, "_linux_math_core_count", lambda halved = True: 8)
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical = True: 28 if logical else 20)
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: 28)
+    monkeypatch.setattr(lc, "_cpu_restricted", lambda: False)
+    assert lc._dflash_spill_chain_threads() == ["--threads", "18"]
+    monkeypatch.setattr(lc, "_cpu_restricted", lambda: True)
+    assert lc._dflash_spill_chain_threads() == []

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""AsyncGRPO / AsyncDistillation merged refits of a model transformers 5 renamed at load (Mixtral's experts):
-the stream and the manifest the vLLM server sizes its buffers from carry the checkpoint's names and shapes."""
 
 import copy
 import os
@@ -67,6 +65,7 @@ def _trainer():
 
 @pytest.mark.parametrize("name", ["AsyncGRPOTrainer", "AsyncDistillationTrainer"])
 def test_renamed_moe_refit_streams_checkpoint_names(tmp_path, name):
+    pytest.importorskip("trl.experimental.async_grpo")
     model = _mixtral(tmp_path)
     if all("experts.0." not in k for k in _saved(model, tmp_path / "probe")):
         pytest.skip("this transformers saves Mixtral experts under their runtime names")

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`verify_and_set_device` recorded `device.index` verbatim and `torch.device("cpu").index` is
-None, so an offloaded layer ended `move_to_device` with "Invalid target device: None" (#3538)."""
-
 from __future__ import annotations
 
 import functools
@@ -13,7 +10,7 @@ import re
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 
 
@@ -39,7 +36,7 @@ def _device_or_none(value):
 
 @functools.lru_cache(maxsize = 1)
 def default_device_is_usable() -> bool:
-    """Measured, not asked: torch 2.6 raises here, torch 2.11 returns `cuda:0` and fails later."""
+    """Probed by allocating: torch 2.6 raises here, torch 2.11 returns cuda:0 and fails later."""
     try:
         torch.zeros(1, device = torch.device(0))
         return True
@@ -99,7 +96,7 @@ def test_older_unsloth_zoo_integer_index_is_unchanged():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs two orderable accelerator ordinals")
 def test_a_boolean_index_is_not_an_accelerator_ordinal():
-    """`False` hashes equal to 0, so as an ordinal it would key the memo for another value."""
+    """False hashes equal to 0, so as an ordinal it would key the memo for another value."""
     from unsloth.models._utils import per_layer_device
 
     layer = _Layer(index = False, parameter_device = "cpu")
@@ -122,7 +119,6 @@ def test_a_boolean_index_does_not_poison_the_memo_for_zero():
 
 
 def test_a_re_placed_layer_is_not_answered_from_the_memo():
-    """unsloth_zoo re-running `verify_and_set_device` must invalidate it with no explicit clear."""
     from unsloth.models._utils import per_layer_device
 
     layer = _Layer(index = 0, parameter_device = "cpu")
@@ -150,7 +146,7 @@ def test_a_published_device_is_memoised_too():
 
 
 def test_a_hook_derived_answer_is_never_memoised():
-    """accelerate moves an offloaded layer between runs without touching `_per_layer_device`."""
+    """accelerate moves an offloaded layer between runs without touching _per_layer_device."""
     from unsloth.models._utils import per_layer_device
 
     class _Hook:
@@ -172,7 +168,6 @@ def test_a_hook_derived_answer_is_never_memoised():
 
 
 def test_the_memo_is_keyed_on_the_default_as_well_as_the_index():
-    """Keyed on the index alone, a per-device tuple is read at the wrong offset."""
     from unsloth.models._utils import per_layer_device
 
     layer = _Layer(index = "cpu", parameter_device = "cpu")
@@ -283,7 +278,6 @@ def test_a_garbage_index_falls_back_rather_than_raising():
     ],
 )
 def test_move_to_device_accepts_every_resolution(device, index):
-    """The contract that broke: move_to_device only takes int, str or torch.device."""
     from unsloth.models._utils import move_to_device, per_layer_device
 
     layer = _Layer(device = device, index = index)
@@ -344,7 +338,6 @@ def test_every_reader_goes_through_the_helper(path):
 
 @pytest.mark.parametrize("path", sorted(READERS))
 def test_every_reader_imports_the_helper_explicitly(path):
-    """Do not rely on `from .llama import *` to carry the name across."""
     source = (REPOSITORY_ROOT / path).read_text(encoding = "utf-8")
     assert re.search(
         r"^from \._utils import .*per_layer_device", source, re.MULTILINE
@@ -377,8 +370,6 @@ def _reader_scopes(source: str, path: str):
 
 @pytest.mark.parametrize("path", sorted(READERS))
 def test_no_reader_reads_a_name_it_never_binds(path):
-    """Dropping the index leaves the subscripts on a name Python only reports at the first
-    decode step; symtable calls it an implicit global, so this catches it statically."""
     import builtins
     import importlib
     import symtable
@@ -527,7 +518,6 @@ def test_a_class_level_attribute_is_still_honoured():
 
 
 def test_moving_an_activation_to_meta_destroys_it_silently():
-    """meta propagates through matmul instead of raising: the decode returns nothing."""
     activation = torch.ones(2, 4)
     moved = activation.to("meta")
     assert moved.device.type == "meta"
@@ -613,7 +603,6 @@ def test_a_layer_that_publishes_nothing_is_memoised_from_the_default():
 
 @pytest.mark.parametrize("name", ["_per_layer_device_index", "_per_layer_device"])
 def test_the_default_memo_yields_the_moment_the_layer_publishes_a_name(name):
-    """unsloth_zoo running `verify_and_set_device` late must be followed, not memo-answered."""
     from unsloth.models import _utils
 
     if not default_device_is_usable():
@@ -631,7 +620,6 @@ def test_the_default_memo_yields_the_moment_the_layer_publishes_a_name(name):
 
 
 def test_a_parameter_derived_answer_is_never_memoised(monkeypatch):
-    """With no usable default the answer comes off the layer's parameters, which move."""
     from unsloth.models import _utils
 
     monkeypatch.setattr(_utils, "_device_type_is_usable", lambda device_type: device_type == "cpu")
@@ -642,3 +630,137 @@ def test_a_parameter_derived_answer_is_never_memoised(monkeypatch):
         "a parameter-derived answer was memoised; the layer can move without any published "
         "value changing, so the next token would go to the device it left"
     )
+
+
+class _CardTensor(torch.Tensor):
+    device = property(lambda self: self.card)
+
+
+def _cards(
+    monkeypatch,
+    count,
+    current,
+    initialized = True,
+):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(
+        _utils,
+        "_as_torch_device",
+        lambda value: torch.device("cuda", value)
+        if value.__class__ is int
+        else torch.device(value),
+    )
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: count)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: initialized)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    return _utils
+
+
+def _on_card(layer, card):
+    weight = torch.zeros(2).as_subclass(_CardTensor)
+    weight.card = torch.device("cuda", card)
+    weights = [layer.weight, weight]
+    layer.parameters = lambda recurse = True: iter(weights)
+    return layer
+
+
+@pytest.mark.parametrize("card", [0, 1])
+def test_a_layer_without_a_card_runs_on_this_processs_card(monkeypatch, card):
+    _utils = _cards(monkeypatch, 2, card)
+    layer = _Layer()
+    for _ in range(2):
+        assert _utils.per_layer_device(layer) == (torch.device("cuda", card), card)
+    layer._per_layer_device, layer._per_layer_device_index = torch.device("cuda", 0), 0
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 0), 0)
+
+
+@pytest.mark.parametrize("model_card, current", [(0, 1), (1, 0)])
+def test_the_card_of_the_weights_wins_over_the_current_card(monkeypatch, model_card, current):
+    _utils = _cards(monkeypatch, 2, current)
+    layer = _on_card(_Layer(), model_card)
+    expected = (torch.device("cuda", model_card), model_card)
+    assert _utils.per_layer_device(layer) == expected
+    assert _utils.per_layer_device(layer) == expected
+
+
+def test_an_answer_from_before_the_process_chose_its_card_is_not_kept(monkeypatch):
+    _utils = _cards(monkeypatch, 2, 0, initialized = False)
+    layer = _Layer()
+    assert _utils.per_layer_device(layer)[1] == 0
+    _cards(monkeypatch, 2, 1)
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 1), 1)
+
+
+def test_a_meta_layer_without_a_hook_runs_on_this_processs_card(monkeypatch):
+    _utils = _cards(monkeypatch, 2, 1)
+    layer = _Layer(parameter_device = "meta", index = None)
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 1), 1)
+
+
+def test_one_card_keeps_the_memo(monkeypatch):
+    _utils = _cards(monkeypatch, 1, 0)
+    layer = _Layer()
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 0), 0)
+    memo = layer.__dict__[_utils._PER_LAYER_DEVICE_MEMO]
+    assert memo[2] == _utils._MEMO_FROM_DEFAULT
+    assert _utils.per_layer_device(layer) is memo[1]
+
+
+@pytest.mark.parametrize("model_card, current", [(0, 1), (1, 0), (1, 1)])
+@pytest.mark.parametrize("placement_support", [True, False])
+def test_every_swapped_layer_in_a_chain_gets_its_blocks_card(
+    monkeypatch, model_card, current, placement_support
+):
+    from types import SimpleNamespace
+
+    _utils = _cards(monkeypatch, 2, current)
+    home = torch.device("cuda", model_card)
+    layers = torch.nn.ModuleList(
+        [_Layer(device = home, index = model_card), _Layer(device = torch.device("cpu"), index = "cpu")]
+        + [_Layer() for _ in range(6)]
+    )
+
+    def swap(
+        layers,
+        n,
+        depth = 2,
+        **kwargs,
+    ):
+        if kwargs and not placement_support:
+            raise TypeError("unexpected keyword argument 'placement'")
+        return SimpleNamespace(indices = n, blocks = [SimpleNamespace(home = home) for _ in n])
+
+    monkeypatch.setattr(_utils, "BlockSwap", swap)
+    _utils._new_block_swap(layers, list(range(1, 8)), 2, placement = "tail")
+    for layer in layers:
+        assert _utils.per_layer_device(layer) == (home, model_card)
+        memo = layer.__dict__[_utils._PER_LAYER_DEVICE_MEMO]
+        assert memo[2] == _utils._MEMO_FROM_DEVICE
+        assert _utils.per_layer_device(layer) is memo[1]
+
+
+@pytest.mark.parametrize("model_card, current", [(0, 1), (1, 0)])
+def test_offloaded_tail_is_built_for_the_models_card_when_the_head_is_in_host_ram(
+    monkeypatch, model_card, current
+):
+    from types import SimpleNamespace
+
+    _utils = _cards(monkeypatch, 2, current)
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([_on_card(_Layer(), model_card)])
+    model.config = SimpleNamespace(num_hidden_layers = 1)
+    model.get_output_embeddings = lambda: SimpleNamespace(weight = torch.zeros(1))
+    built = []
+    monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: model.layers)
+    monkeypatch.setattr(_utils, "_checkpoint_tensors", lambda name, **kwargs: ({}, None))
+    monkeypatch.setattr(
+        _utils,
+        "build_host_layers",
+        lambda *args, device, **kwargs: built.append(device) or [_Layer()],
+    )
+    monkeypatch.setattr(
+        _utils, "_new_block_swap", lambda *args, device, **kwargs: built.append(device)
+    )
+    _utils.attach_offload_layers(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert built == [torch.device("cuda", model_card)] * 2

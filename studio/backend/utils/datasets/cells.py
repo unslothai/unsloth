@@ -5,6 +5,7 @@
 
 import json
 import math
+import re
 from pathlib import Path
 
 # Feature ids tagging each column of a CSV read by `csv_as_text_kwargs`.
@@ -30,12 +31,11 @@ def _finite(value):
 
 
 def cell_text(value):
-    """Blank cells (None or NaN) become empty text, since None would train the word None; numeric
-    cells arrive as floats, which fail on .strip(); dict/list cells train as JSON."""
+    """None and NaN become empty text, since None would train the word None."""
     if value is None:
         return ""
     if isinstance(value, dict) and {"text", "answer_start"} <= value.keys():
-        # match _extract_column_value by training the first SQuAD answer.
+        # Match _extract_column_value: train the first SQuAD answer.
         answer = value["text"]
         if isinstance(answer, list):
             answer = answer[0] if answer else None
@@ -57,7 +57,6 @@ def system_column(columns):
 
 
 def system_cells(examples, rows):
-    """The first system-prompt column present, else a None per row."""
     name = system_column(examples)
     return [None] * rows if name is None else examples[name]
 
@@ -144,14 +143,80 @@ def message_list_columns(dataset):
     return columns
 
 
-def join_question_options(examples, mapping):
-    """Combine two mapped inputs into one user turn for letter-answer reading tasks."""
+_OWN_LABEL = re.compile(r"\(?([A-Z])[.)]\s+")
+_LABEL_BEFORE = re.compile(r"(?<![^\W_])([A-Za-z])\W{1,4}$")
+_READING_COLUMNS = ("article", "passage", "context")
+
+
+def reading_columns(columns):
+    """`paragraph` counts only when no older name for the text is there."""
+    older = any(name in columns for name in _READING_COLUMNS)
+    return _READING_COLUMNS if older else ("paragraph",)
+
+
+def letter_names_option(question, options, answer):
+    return (
+        isinstance(question, str)
+        and isinstance(answer, str)
+        and isinstance(options, list)
+        and 2 <= len(options) <= 26
+        and all(isinstance(s, str) and s.strip() for s in options)
+        and len(answer.strip()) == 1
+        and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
+    )
+
+
+def _lists_options(question, options):
+    for letter, option in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", options):
+        text = option.strip()
+        own = _OWN_LABEL.match(text)
+        if own and own[1] == letter:
+            text = text[own.end() :]
+        start = question.find(text)
+        while start >= 0:
+            label = _LABEL_BEFORE.search(question[max(0, start - 6) : start])
+            if label and label[1].upper() == letter:
+                break
+            start = question.find(text, start + 1)
+        else:
+            return False
+    return True
+
+
+def letter_needs_options(question, options, answer):
+    """False when the prompt is right without them: a text answer, or a question that lists them."""
+    return (
+        letter_names_option(question, options, answer)
+        and answer.strip() not in (s.strip() for s in options)
+        and not _lists_options(question, options)
+    )
+
+
+def paragraph_needs_options(dataset, mapping):
+    """Decided once per dataset, as in detect_custom_format_heuristic, so the batch size changes nothing."""
+    if mapping.get("paragraph") not in ("system", "input"):
+        return False
+    row = next(iter(dataset), None) or {}
+    keys = [k for k in ("options", "choices") if k in row and mapping.get(k)]
+    return (
+        len(keys) == 1
+        and "paragraph" in reading_columns(row)
+        and letter_needs_options(row.get("question"), row[keys[0]], row.get("answer"))
+    )
+
+
+def join_question_options(
+    examples,
+    mapping,
+    paragraph = False,
+):
     role = mapping.get("question")
     if role not in ("user", "human", "instruction") or "question" not in examples:
         return examples
     if mapping.get("answer") not in ("assistant", "gpt", "output"):
         return examples
-    if not any(mapping.get(k) in ("system", "input") for k in ("article", "passage", "context")):
+    material = reading_columns(examples) if paragraph else _READING_COLUMNS
+    if not any(mapping.get(k) in ("system", "input") for k in material):
         return examples
     keys = [k for k in ("options", "choices") if mapping.get(k) == role and k in examples]
     if len(keys) != 1:
@@ -164,6 +229,9 @@ def join_question_options(examples, mapping):
             return cell_text(question) + "\n\n" + cell_text(options)
         if not 2 <= len(options) <= 26 or not all(isinstance(s, str) for s in options):
             return question + "\n\n" + cell_text(options)
+        if "paragraph" in material and all(map(str.strip, options)):
+            if _lists_options(question, options):
+                return question
         lines = [s.strip() for s in options]
         labels = [chr(65 + i) for i in range(len(lines))]
         if not all(s.startswith((f"{c}. ", f"{c}) ", f"({c}) ")) for c, s in zip(labels, lines)):
@@ -203,12 +271,11 @@ def _column_ids(dataset) -> dict:
 
 
 def typed_csv_columns(dataset) -> frozenset:
-    """CSV columns inferred as numbers, booleans, or all missing by the loader."""
     return frozenset(column for column, tag in _column_ids(dataset).items() if tag == _CSV_TYPED)
 
 
 def text_cell_check(dataset):
-    """`(column, cell) -> bool`: `False` for CSV cells the loader would not parse as strings."""
+    """Returns (column, cell) -> bool: False for CSV cells the loader would not parse as strings."""
     ids = _column_ids(dataset)
 
     def is_text(column, cell):
@@ -246,8 +313,7 @@ def csv_as_text_kwargs(files):
             "keep_default_na": False,
             "na_values": [""],
         }
-    # Features needs every column in every file, so read text columns through converters;
-    # columns numeric in every file stay typed, as the default loader reads them.
+    # Features needs every column in every file, so read text columns through converters.
     text = set()
     for path in files:
         text |= _string_columns(

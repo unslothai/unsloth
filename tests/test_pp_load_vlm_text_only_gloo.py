@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pipeline_sharded_loading of a VLM (gloo pp 2) defers text_only to the split; without it the split refuses."""
-
 import multiprocessing
 import os
 
@@ -138,6 +136,7 @@ def _spawn(ckpt, world = 2):
 def test_sharded_load_of_multimodal_checkpoint_trains_text_only(arch):
     if _torch_pipelining_error():
         pytest.skip(_torch_pipelining_error())
+    pytest.importorskip(f"transformers.models.{arch}")
     with tempfile.TemporaryDirectory() as ckpt:
         model = tiny.build(arch, LAYERS, lora = False)
         model.generation_config.pad_token_id = None

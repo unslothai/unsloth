@@ -1,18 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-click Restyle setup: the pinned sd.cpp build, then NVIDIA's Cosmos3-Nano-Sim-Transfer weights in the
-single-file layout sd-server reads, written to Studio's cache.
-
-The transformer shards are merged the way the sd.cpp fork's ``scripts/convert_cosmos3.py`` does (sorted names,
-``lm_head`` and the understanding-path final norm dropped, bytes copied unchanged). The VAE is Wan-AI's own Wan2.2
-release (``Wan2.2_VAE.pth``, fp32, original tensor names, which is what sd.cpp reads for Cosmos3) stored as fp16:
-tensor for tensor the file the fork's docs use, so renders match the fork's validated setup. The bf16 diffusers VAE in
-NVIDIA's repo is the same network rounded to bf16, and that rounding alone moved a 4-step Restyle to 21.7 dB PSNR
-against the fork's setup. A card with too little memory for bf16 gets sd-cli's q8_0 conversion."""
-
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -24,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from loggers import get_logger
+from .torch_free import torch_absent, torch_required_for
 from utils.download_capacity import download_free_bytes
 
 logger = get_logger(__name__)
@@ -33,6 +25,7 @@ DIR_ENV = "UNSLOTH_COSMOS3_TRANSFER_DIR"
 SETUP_DIRNAME = "cosmos3_sim_transfer"
 RECORD_NAME = "setup.json"
 RECORD_VERSION = 1
+FETCHED_NAME = "setup.fetched.json"
 TRANSFORMER_INDEX = "transformer/diffusion_pytorch_model.safetensors.index.json"
 # Wan-AI's original Wan2.2 VAE (fp32 state dict, loaded weights-only).
 VAE_REPO = "Wan-AI/Wan2.2-TI2V-5B"
@@ -45,7 +38,7 @@ VAE_OUT = "wan2.2_vae.safetensors"
 UNUSED_TENSORS = frozenset({"lm_head.weight", "norm.weight"})
 _COPY_CHUNK = 8 * 1024 * 1024
 _GIB = 1024**3
-# Whole-card peaks measured at 832x480, 121 frames on an RTX PRO 6000: 39.8 GiB bf16, 28.95 GiB q8_0.
+# Set above the whole-card peaks measured at 832x480, 121 frames.
 BF16_MIN_VRAM_GIB = 42.0
 Q8_MIN_VRAM_GIB = 31.0
 # q8_0 stores 34 bytes per 32 bf16 weights (64 bytes).
@@ -82,7 +75,6 @@ def _read_record(root: Optional[Path] = None) -> Optional[dict[str, Any]]:
 
 
 def installed_files(root: Optional[Path] = None) -> Optional[tuple[str, str]]:
-    """(transformer, vae) a finished setup wrote, when both are still there at their recorded sizes."""
     root = setup_dir() if root is None else root
     record = _read_record(root)
     if record is None:
@@ -100,17 +92,15 @@ def installed_files(root: Optional[Path] = None) -> Optional[tuple[str, str]]:
     return out[0], out[1]
 
 
-# ---- hardware -------------------------------------------------------------------------------------------------
-
-
-def _metal_working_set() -> Optional[int]:
+def metal_working_set(*, allow_import: bool = True) -> Optional[int]:
+    """allow_import=False never imports MLX: a broken one can park."""
     from utils.hardware import is_apple_silicon
 
     if not is_apple_silicon():
         return None
     from core.inference.mlx_diffusion_backend import working_set_bytes
 
-    return working_set_bytes()
+    return working_set_bytes(allow_import = allow_import)
 
 
 def _sized_plan(vram: float, short: str) -> dict[str, Any]:
@@ -129,26 +119,32 @@ def _sized_plan(vram: float, short: str) -> dict[str, Any]:
     }
 
 
-def hardware_plan(
+def hardware_plan(**probes: Any) -> dict[str, Any]:
+    """PyTorch is asked for only where the GPU could then run Restyle."""
+    plan = gpu_plan(**probes)
+    if plan["refusal"] is None and torch_absent():
+        return {**plan, "weights": None, "refusal": torch_required_for("Setting up Restyle")}
+    return plan
+
+
+def gpu_plan(
     *,
     platform: Optional[str] = None,
     devices: Any = "probe",
     working_set: Any = "probe",
 ) -> dict[str, Any]:
-    """Returns {weights: bf16 | q8_0 | None, refusal, vram_gib}; devices from get_cuda_device_info()
-    ([] no CUDA; None unknown, not refused); working_set is Metal's bytes, else None."""
+    """devices: [] means no CUDA, None unknown (not refused); working_set is Metal's bytes, else None."""
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":
-            working_set = _metal_working_set()
+            working_set = metal_working_set(allow_import = not torch_absent())
         if not working_set:
             return {
                 "weights": None,
                 "vram_gib": None,
                 "refusal": "Restyle on a Mac needs Apple Silicon and a native (arm64) Unsloth install.",
             }
-        # The working set (2/3 to 3/4 of RAM) bounds the whole footprint, measured at 121 frames in bf16 on an M3 Max:
-        # 29.2 GiB on Metal + 11.1 GiB for a CPU-side VAE, or 41.4 GiB all on Metal with an IM2COL_3D build.
+        # Metal's working set bounds the whole footprint, a CPU-side VAE included.
         return _sized_plan(
             int(working_set) / _GIB,
             "Restyle needs at least {need} GB of GPU memory; this Mac's GPU can use {have} GB.",
@@ -176,9 +172,6 @@ def hardware_plan(
         int(first[2]) / _GIB,
         "Restyle needs a GPU with at least {need} GB of memory; this one has {have} GB.",
     )
-
-
-# ---- safetensors merge and rename ------------------------------------------------------------------------------
 
 
 def read_safetensors_header(path: Path) -> tuple[dict[str, Any], int]:
@@ -223,8 +216,7 @@ def write_safetensors(
     cancel: Optional[threading.Event] = None,
     on_bytes: Optional[Callable[[int], None]] = None,
 ) -> int:
-    """Stream ``entries`` into one safetensors file at ``out`` (via ``out.partial``), then verify it; returns the
-    payload size. Memory stays at one copy buffer."""
+    """Stream ``entries`` via ``out.partial``, then verify; returns the payload size."""
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
     for name, info, _, _ in entries:
@@ -283,7 +275,7 @@ def merge_shards(
     cancel: Optional[threading.Event] = None,
     on_bytes: Optional[Callable[[int], None]] = None,
 ) -> int:
-    """The fork's ``convert_cosmos3.py``: every shard's tensors but the unused two, sorted, bytes unchanged."""
+    """As the fork's ``convert_cosmos3.py``: every tensor but the unused two, sorted, bytes unchanged."""
     entries = _entries(shards, drop = UNUSED_TENSORS)
     if not entries:
         raise SetupError("The Cosmos3 transformer shards hold no tensors.")
@@ -301,8 +293,7 @@ def convert_vae(
     *,
     cancel: Optional[threading.Event] = None,
 ) -> int:
-    """Wan2.2_VAE.pth (fp32, original names) -> fp16 safetensors at ``out`` (via ``out.partial``); returns the payload
-    size. Loaded weights-only, so the pickle can only hold tensors."""
+    """fp32 to fp16, original names; loaded weights-only, so the pickle can only hold tensors."""
     import torch
     from safetensors.torch import save_file
 
@@ -332,9 +323,6 @@ def convert_vae(
         partial.unlink(missing_ok = True)
         raise
     return sum(t.numel() * 2 for t in half.values())
-
-
-# ---- the setup job --------------------------------------------------------------------------------------------
 
 
 def _hub_blob_dir(repo_id: str = MODEL_ID) -> Optional[Path]:
@@ -367,9 +355,43 @@ def _blob_bytes(
 
 
 def _outputs(root: Path) -> list[Path]:
-    """Every file setup writes in ``root`` before its record, finished or partial."""
     names = (MODEL_BF16, MODEL_Q8, VAE_OUT)
     return [root / n for n in names] + [root / (n + ".partial") for n in names]
+
+
+def _discard_unrecorded_outputs(root: Path) -> None:
+    if (root / RECORD_NAME).exists():
+        return
+    for path in _outputs(root):
+        # The 8-bit copy is made inside a folder, which stays behind when Studio is closed meanwhile.
+        if path.name == MODEL_Q8 + ".partial" and path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok = True)
+
+
+def _source(repo_dir: Optional[Path], revision: str, filename: str) -> Optional[list[Any]]:
+    """Identifies the cached file; a new download of it, or one by branch name, changes the result."""
+    if repo_dir is None:
+        return None
+    try:
+        st = (repo_dir / "snapshots" / revision / filename).stat()
+        refs = sorted(
+            str(ref)
+            for ref in (repo_dir / "refs").rglob("*")
+            if ref.is_file() and ref.read_text(encoding = "utf-8").strip() == revision
+        )
+    except (OSError, ValueError):
+        return None
+    return [str(repo_dir), revision, filename, st.st_ino, st.st_size, st.st_mtime_ns, refs]
+
+
+def _read_fetched(root: Path) -> list[Any]:
+    try:
+        fetched = json.loads((root / FETCHED_NAME).read_text(encoding = "utf-8"))
+        return [s for s in fetched if s] if isinstance(fetched, list) else []
+    except (OSError, ValueError):
+        return []
 
 
 def _size(path: Path) -> int:
@@ -397,8 +419,7 @@ def _hub_repo_dir(repo_id: str = MODEL_ID) -> Optional[Path]:
 def _was_cached(
     repo_id: str, filename: str, revision: Optional[str], repo_dir: Optional[Path]
 ) -> bool:
-    """Whether a file was already in the Hub cache holding ``repo_dir`` before setup ran (the user's own download is
-    not ours to drop)."""
+    """The user's own earlier download is not ours to drop."""
     if repo_dir is None:
         return True
     try:
@@ -412,9 +433,7 @@ def _was_cached(
 
 
 def _remove_cached(path: str, repo_dir: Optional[Path] = None) -> None:
-    """Drop a shard this setup downloaded from Studio's Hub cache: the snapshot entry, and its blob unless any other
-    snapshot link of the repo still resolves to it (blobs are content-addressed, so another revision may hold the same
-    blob under a different file name). A path outside Studio's cache for this repo is left alone."""
+    """Keeps a blob another snapshot link still resolves to, and any path outside Studio's cache."""
     repo_dir = _hub_repo_dir() if repo_dir is None else repo_dir
     if repo_dir is None:
         return
@@ -429,20 +448,26 @@ def _remove_cached(path: str, repo_dir: Optional[Path] = None) -> None:
         return
     try:
         target = p.resolve() if p.is_symlink() else None
+        # The repo's own blob. With huggingface_hub 1.32+ it links on into a store that all repos share.
+        blob = Path(os.path.abspath(p.parent / os.readlink(p))) if target is not None else None
         p.unlink(missing_ok = True)
-        if target is None or not target.is_relative_to(repo_dir.resolve() / "blobs"):
+        if blob is None:
             return
         for other in snapshots.rglob("*"):
             if other.is_symlink() and other.resolve() == target:
                 return
-        target.unlink(missing_ok = True)
-    except OSError as exc:
+        _remove_blob(blob, repo_dir)
+    except (OSError, RuntimeError) as exc:
         logger.info("restyle setup: could not remove %s: %s", path, exc)
 
 
-class RestyleSetup:
-    """At most one setup at a time; every outcome lands in ``progress()``."""
+def _remove_blob(blob: Path, repo_dir: Path) -> None:
+    from hub.services.models.deletion import _is_own_blob, _unlink_variant_blob
+    if _is_own_blob(blob, repo_dir):
+        _unlink_variant_blob(blob, repo_dir.parent)
 
+
+class RestyleSetup:
     def __init__(
         self,
         *,
@@ -580,22 +605,20 @@ class RestyleSetup:
             for (repo, _, f), size in zip(wanted, sizes)
             if size > 0 and _blob_bytes(_hub_blob_dir(repo), f.get("sha256"), final = True) >= size
         )
-        # Outputs go to .partial and replace their file only once verified, so an existing copy
-        # keeps its space meanwhile; unrecorded leftovers are removed first; recorded outputs are
-        # kept, not counted free.
-        if not (root / RECORD_NAME).exists():
-            for leftover in _outputs(root):
-                leftover.unlink(missing_ok = True)
+        # Outputs replace files only once verified, so recorded outputs keep their space and are not counted free.
+        _discard_unrecorded_outputs(root)
         out_bytes = transformer_bytes + sizes[-1] // 2
         if weights == "q8_0":
             out_bytes += int(transformer_bytes * _Q8_RATIO)
         self._check_disk(blobs, total - cached, root, out_bytes)
         # Read the cache once: a cache-home change mid-setup must not make the new cache's files count as ours.
         repo_dirs = {repo: _hub_repo_dir(repo) for repo, _, _ in wanted}
+        fetched = _read_fetched(root)
         ours = {
             (repo, f["name"])
             for repo, rev, f in wanted
-            if not _was_cached(repo, f["name"], rev, repo_dirs[repo])
+            if _source(repo_dirs[repo], rev, f["name"]) in fetched
+            or not _was_cached(repo, f["name"], rev, repo_dirs[repo])
         }
         self._update(bytes_total = total, bytes_done = cached)
         local: dict[str, Path] = {}
@@ -627,21 +650,26 @@ class RestyleSetup:
             finally:
                 stop.set()
                 ticker.join(timeout = 5)
+            source = _source(repo_dirs[repo], rev, entry["name"])
+            if (repo, entry["name"]) in ours and source and source not in fetched:
+                fetched.append(source)
+                tmp = root / (FETCHED_NAME + ".partial")
+                tmp.write_text(json.dumps(fetched), encoding = "utf-8")
+                os.replace(tmp, root / FETCHED_NAME)
             done += size
             self._update(bytes_done = done)
         self._check()
         try:
             self._write_outputs(root, local, shard_names, transformer_bytes, weights, revision)
         except BaseException:
-            # No record means no usable setup: drop the ~30 GB of outputs instead of leaving them unreachable.
-            if not (root / RECORD_NAME).exists():
-                for leftover in _outputs(root):
-                    leftover.unlink(missing_ok = True)
+            with contextlib.suppress(OSError):
+                _discard_unrecorded_outputs(root)
             raise
-        # The outputs are verified, so the sources this run downloaded (about 33 GB) are no longer needed.
         for repo, _, entry in wanted:
             if (repo, entry["name"]) in ours:
                 _remove_cached(str(local[entry["name"]]), repo_dirs[repo])
+        with contextlib.suppress(OSError):
+            (root / FETCHED_NAME).unlink(missing_ok = True)
 
     def _write_outputs(
         self,
@@ -749,16 +777,21 @@ def install_accelerator() -> str:
 
 
 def _ensure_engine(cancel: threading.Event) -> str:
-    """The pinned prebuilt through Studio's own installer (release checksum verified before extraction)."""
-    from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
-    from core.inference.video_restyle import binary_supports_cosmos3
+    """The installer verifies the release checksum before extraction."""
+    from core.inference.sd_cpp_backend import (
+        _install_allowed,
+        ensure_sd_server_binary,
+        install_stops_when,
+    )
+    from core.inference.video_restyle import binary_supports_cosmos3, engine_problem
 
     if not _install_allowed():
         raise SetupError(
             "Installing stable-diffusion.cpp is turned off (UNSLOTH_DIFFUSION_SD_CPP_INSTALL). Unset it, or "
             "point SD_SERVER_PATH at a build with Cosmos3 support."
         )
-    binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
+    with install_stops_when(cancel.is_set):
+        binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
     if not binary:
         raise SetupError(
             "Could not install the stable-diffusion.cpp server. If an image is generating, try again "
@@ -769,6 +802,8 @@ def _ensure_engine(cancel: threading.Event) -> str:
             f"The stable-diffusion.cpp server at {binary} has no Cosmos3 support. Remove that build "
             "(or unset SD_SERVER_PATH) so Studio can install its own."
         )
+    if problem := engine_problem(binary):
+        raise SetupError(problem)
     return binary
 
 

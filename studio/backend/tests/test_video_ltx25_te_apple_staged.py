@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on a Mac with 48 to 64 GB: the int8 Gemma 4 encoder streams from its file for each new prompt instead of
-holding 12 GB of Metal memory through the denoise and the decode."""
-
 from __future__ import annotations
 
 import sys
@@ -17,7 +14,7 @@ torch = pytest.importorskip("torch")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_video_backend as tvb  # noqa: E402
-from _sparse_file import extend_sparse  # noqa: E402
+from _whole_model_files import write_whole  # noqa: E402
 from test_video_backend import fake_runtime  # noqa: E402,F401
 
 # unsloth/LTX-2.5-GGUF distilled UD-Q4_K_XL, the default pick (14.00 GB).
@@ -74,8 +71,7 @@ def _load(monkeypatch, tmp_path, total_gib, **kwargs):
         lambda *_a, **_k: tvb._FakeTransformer(),
     )
     gguf = tmp_path / "model.gguf"
-    with open(gguf, "wb") as fh:
-        extend_sparse(fh, _GGUF_BYTES)
+    write_whole(gguf, size = _GGUF_BYTES)
     status = tvb.VideoBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "model.gguf",
@@ -236,7 +232,7 @@ def _model():
 
 @pytest.mark.parametrize("stream", ["1", "0"])
 def test_a_staged_encode_leaves_the_weights_on_their_file_view(monkeypatch, stream):
-    """The worker's real encode path. "mps" is mapped to the CPU, with every copy counted."""
+    """ "mps" is mapped to the CPU, with every copy counted."""
     from core.inference import video_ltx25_te_worker as worker
 
     monkeypatch.setenv("UNSLOTH_LTX25_TE_STREAM", stream)

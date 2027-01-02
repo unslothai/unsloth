@@ -14,8 +14,8 @@ import {
   getAuthToken,
 } from "./session";
 
-/** Display policy only; the server validates the token and enforces owner access. */
-// Reserved: validate_account_username rejects it, so no managed account can take it.
+/** Display only; server enforces access. */
+// Reserved: validate_account_username rejects it.
 export const OWNER_USERNAME = "unsloth";
 
 export function sessionAccount(
@@ -72,7 +72,6 @@ export function useLoginMode() {
   useEffect(ensureLoginMode, []);
   return mode;
 }
-/** The server enforces the same owner-only rule for unsandboxed tool calls. */
 export function useFullAccessAllowed(): boolean {
   return useIsAccountOwner();
 }

@@ -8,13 +8,11 @@ import type { SearchEngineId } from "./address";
 export type BookmarksToolbarMode = "always" | "newtab" | "never";
 export type ChatSide = "left" | "right";
 
-/** Whether sending annotations also attaches a screenshot of the page. */
 export type AnnotationScreenshots = "always" | "never";
 
-/** Page zoom a new tab starts at, and that resetting zoom returns to. */
 export const DEFAULT_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
-/** How long visits are kept, in days; 0 keeps them until cleared. */
+/** In days; 0 keeps visits until cleared. */
 export const HISTORY_RETENTION_DAYS = [0, 90, 30, 7, 1];
 
 interface BrowserPrefsState {
@@ -25,24 +23,24 @@ interface BrowserPrefsState {
   bookmarksToolbar: BookmarksToolbarMode;
   showBookmarkEditor: boolean;
   hiddenSuggestions: string[];
-  /** Show ⌘/Ctrl-clicked links' tabs at once instead of in the background. */
   switchToNewTabs: boolean;
   defaultZoom: number;
   showSuggestedSites: boolean;
   showRecentPages: boolean;
   saveHistory: boolean;
-  /** Days visits are kept (HISTORY_RETENTION_DAYS); 0 for until cleared. */
   historyRetentionDays: number;
   saveDownloadHistory: boolean;
   askWhereToSave: boolean;
   askBeforeDownloading: boolean;
-  /** Files that can run programs; asked about even with askBeforeDownloading off, unless this is off too. */
+  /** Programs are asked about even if askBeforeDownloading is off, unless this is off too. */
   askBeforeProgramDownloads: boolean;
   annotationScreenshots: AnnotationScreenshots;
   chatSide: ChatSide;
   dockWidth: number | null;
-  /** Desktop pages skip known ad, pop-up and redirect hosts. */
+  /** Desktop pages skip known ad, tracker, pop-up and redirect hosts. */
   blockAds: boolean;
+  /** Desktop pages cannot reach known malware and phishing hosts. */
+  blockHarmful: boolean;
   setOpenLinksInBrowser: (value: boolean) => void;
   setOpenFilesInBrowser: (value: boolean) => void;
   setSearchEngine: (value: SearchEngineId) => void;
@@ -63,8 +61,9 @@ interface BrowserPrefsState {
   setAskBeforeProgramDownloads: (value: boolean) => void;
   setAnnotationScreenshots: (value: AnnotationScreenshots) => void;
   setChatSide: (value: ChatSide) => void;
-  setDockWidth: (percentage: number) => void;
+  setDockWidth: (percentage: number | null) => void;
   setBlockAds: (value: boolean) => void;
+  setBlockHarmful: (value: boolean) => void;
 }
 
 export const useBrowserPrefsStore = create<BrowserPrefsState>()(
@@ -91,6 +90,7 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       chatSide: "left",
       dockWidth: null,
       blockAds: true,
+      blockHarmful: true,
       setOpenLinksInBrowser: (openLinksInBrowser) => set({ openLinksInBrowser }),
       setOpenFilesInBrowser: (openFilesInBrowser) => set({ openFilesInBrowser }),
       setSearchEngine: (searchEngine) => set({ searchEngine }),
@@ -118,6 +118,7 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       setChatSide: (chatSide) => set({ chatSide }),
       setDockWidth: (dockWidth) => set({ dockWidth }),
       setBlockAds: (blockAds) => set({ blockAds }),
+      setBlockHarmful: (blockHarmful) => set({ blockHarmful }),
     }),
     {
       name: "unsloth_browser_prefs",
@@ -136,7 +137,6 @@ if (typeof window !== "undefined") {
   });
 }
 
-/** The zoom a page is at unless the reader zooms it. */
 export function defaultZoom(): number {
   return useBrowserPrefsStore.getState().defaultZoom;
 }

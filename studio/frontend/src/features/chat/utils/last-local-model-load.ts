@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import { accountDatabaseName } from "@/lib/account-transition";
 
 export type LastLocalModelKind = "gguf" | "model";
 
@@ -18,8 +19,18 @@ export type LastLocalModelLoad = {
 };
 
 const API_PATH = "/api/settings/last-local-model";
-// Legacy pre-backend key; still read so an upgrade does not forget the model.
 const LEGACY_STORAGE_KEY = "unsloth.last-local-model-load.v1";
+
+let observedRestoreId: string | null | undefined;
+
+function currentRestoreId(): string | null | undefined {
+  if (observedRestoreId !== undefined) return observedRestoreId;
+  try {
+    return localStorage.getItem(accountDatabaseName("unsloth_client_prefs_restore")) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function isLastLocalModelKind(value: unknown): value is LastLocalModelKind {
   return value === "gguf" || value === "model";
@@ -52,20 +63,25 @@ function sameRecord(a: LastLocalModelLoad, b: LastLocalModelLoad): boolean {
 }
 
 function writeLegacyRecord(
-  record: LastLocalModelLoad,
+  record: LastLocalModelLoad | null,
   pendingSync: boolean,
   loadedAt: number,
+  restoreId: string | null | undefined,
 ): void {
   try {
+    if (!record) {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+      return;
+    }
     localStorage.setItem(
       LEGACY_STORAGE_KEY,
       JSON.stringify({
         id: record.id,
         kind: record.kind,
         ggufVariant: record.ggufVariant,
-        // Old bundles reject entries without a numeric loadedAt.
         loadedAt,
         pendingSync,
+        restoreId,
       }),
     );
   } catch {
@@ -77,6 +93,7 @@ type LegacyEntry = {
   record: LastLocalModelLoad;
   pendingSync: boolean;
   loadedAt: number | null;
+  restoreId: string | null;
 };
 
 function readLegacyEntry(): LegacyEntry | null {
@@ -93,6 +110,7 @@ function readLegacyEntry(): LegacyEntry | null {
     return {
       record,
       pendingSync: parsed.pendingSync === true,
+      restoreId: typeof parsed.restoreId === "string" ? parsed.restoreId : null,
       loadedAt: typeof parsed.loadedAt === "number" ? parsed.loadedAt : null,
     };
   } catch {
@@ -109,26 +127,28 @@ export async function readLastLocalModelLoad(
       const data = (await res.json()) as {
         id?: unknown;
         kind?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         gguf_variant?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         loaded_at?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         server_now?: unknown;
+        restoreId?: string | null;
       };
       const record = toRecord({
         id: data.id,
         kind: data.kind,
         ggufVariant: data.gguf_variant,
       });
+      observedRestoreId = data.restoreId;
+      const legacy = readLegacyEntry();
+      let backendLoadedAt =
+        typeof data.loaded_at === "number" ? data.loaded_at : null;
+      if (backendLoadedAt !== null && typeof data.server_now === "number") {
+        backendLoadedAt -= data.server_now - Date.now();
+      }
+      if (data.restoreId && legacy?.restoreId !== data.restoreId) {
+        writeLegacyRecord(record, false, backendLoadedAt ?? Date.now(), data.restoreId);
+        return record;
+      }
       if (record) {
-        const legacy = readLegacyEntry();
-        let backendLoadedAt =
-          typeof data.loaded_at === "number" ? data.loaded_at : null;
-        if (backendLoadedAt !== null && typeof data.server_now === "number") {
-          // Shadow stamps live in this clock's frame: compare like with like.
-          backendLoadedAt -= data.server_now - Date.now();
-        }
         if (
           legacy &&
           legacy.loadedAt !== null &&
@@ -136,7 +156,6 @@ export async function readLastLocalModelLoad(
             ? legacy.pendingSync
             : legacy.loadedAt > backendLoadedAt)
         ) {
-          // Re-sync an unseen local record with its original stamp; only a pending shadow outranks an unstamped one.
           recordLastLocalModelLoad({
             ...legacy.record,
             loadedAt: legacy.loadedAt,
@@ -144,18 +163,19 @@ export async function readLastLocalModelLoad(
           return legacy.record;
         }
         if (legacy?.pendingSync) {
-          writeLegacyRecord(record, false, backendLoadedAt ?? Date.now());
+          writeLegacyRecord(record, false, backendLoadedAt ?? Date.now(), data.restoreId);
         }
         return record;
       }
     }
   } catch (err) {
-    // Name, not instanceof: the retry wrapper surfaces aborts as a plain Error.
     if ((err as { name?: string } | null)?.name === "AbortError") {
       throw err;
     }
   }
-  return readLegacyEntry()?.record ?? null;
+  const legacy = readLegacyEntry();
+  const restoreId = currentRestoreId();
+  return restoreId && legacy?.restoreId !== restoreId ? null : legacy?.record ?? null;
 }
 
 export function recordLastLocalModelLoad(input: {
@@ -170,40 +190,38 @@ export function recordLastLocalModelLoad(input: {
   }
   const loadedAt =
     typeof input.loadedAt === "number" ? input.loadedAt : Date.now();
-  // Write the shadow synchronously first: a pending fetch is dropped at teardown.
-  writeLegacyRecord(record, true, loadedAt);
+  const restoreId = currentRestoreId();
+  writeLegacyRecord(record, true, loadedAt, restoreId);
   authFetch(API_PATH, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       id: record.id,
       kind: record.kind,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_variant: record.ggufVariant,
-      // biome-ignore lint/style/useNamingConvention: API schema
       loaded_at: loadedAt,
-      // biome-ignore lint/style/useNamingConvention: API schema
       client_now: Date.now(),
+      // Only retries need a restore precondition; a fresh pick wins even in an old tab.
+      restoreId: input.loadedAt === undefined ? undefined : restoreId,
     }),
   })
     .then(async (res) => {
       if (!res.ok) {
         return;
       }
-      // The server may clamp or reject this write; mirror what is stored.
+      let serverRestoreId = restoreId;
       let serverRecord: LastLocalModelLoad | null = null;
       let serverLoadedAt: number | null = null;
       try {
         const body = (await res.json()) as {
           id?: unknown;
           kind?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           gguf_variant?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           loaded_at?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           server_now?: unknown;
+          restoreId?: string | null;
         };
+        serverRestoreId = body.restoreId;
         serverRecord = toRecord({
           id: body.id,
           kind: body.kind,
@@ -217,19 +235,23 @@ export function recordLastLocalModelLoad(input: {
       } catch {
         // Pre-loaded_at backend or opaque response: fall back to our stamp.
       }
-      // Clear only this write's marker: the stamp must match, since a newer load may have replaced it.
       const legacy = readLegacyEntry();
       if (
         !legacy?.pendingSync ||
         !sameRecord(legacy.record, record) ||
-        legacy.loadedAt !== loadedAt
+        legacy.loadedAt !== loadedAt ||
+        legacy.restoreId !== (restoreId ?? null)
       ) {
         return;
       }
-      if (serverRecord && !sameRecord(serverRecord, record)) {
-        writeLegacyRecord(serverRecord, false, serverLoadedAt ?? Date.now());
+      if (serverRestoreId) observedRestoreId = serverRestoreId;
+      if (
+        (serverRestoreId && serverRestoreId !== restoreId) ||
+        (serverRecord && !sameRecord(serverRecord, record))
+      ) {
+        writeLegacyRecord(serverRecord, false, serverLoadedAt ?? Date.now(), serverRestoreId);
       } else {
-        writeLegacyRecord(record, false, serverLoadedAt ?? loadedAt);
+        writeLegacyRecord(record, false, serverLoadedAt ?? loadedAt, restoreId);
       }
     })
     .catch(() => {

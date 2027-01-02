@@ -25,6 +25,12 @@ CACHE_ENV = {
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
     "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
 }
+_PROFILE_FIXED = {
+    # Forces 3p: a 1p choice in claude_desktop_config.json otherwise overrides appliedId.
+    "deploymentMode": "3p",
+    # Auto mode needs a server judge for each command, which a local model can't run; keep it off.
+    "autoModeEnabled": False,
+}
 _BUNDLE = "com.anthropic.claudefordesktop"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _APP_BEHAVIOR_KEYS = {
@@ -182,6 +188,7 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
+            **_PROFILE_FIXED,
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
@@ -217,7 +224,7 @@ def set_model(expected: dict, label: str, window: int) -> None:
     except FileNotFoundError:
         raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**current, "inferenceModels": models})
+    _write(profile, {**current, **_PROFILE_FIXED, "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 
@@ -267,10 +274,14 @@ def _powershell(script: str) -> str:
     return _run(["powershell", "-NoProfile", "-Command", script]).stdout.strip()
 
 
-def _windows_app() -> Optional[list[str]]:
+def _windows_app() -> Optional[str]:
     squirrel = _local_app_data() / "AnthropicClaude" / "Update.exe"
     if squirrel.is_file():
-        return [str(squirrel), "--processStart", "claude.exe"]
+        return subprocess.list2cmdline([str(squirrel), "--processStart", "claude.exe"])
+    # Windows denies a packaged app's own .exe to other programs. WMI can't run its alias, cmd can.
+    alias = _local_app_data() / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
+    if os.path.lexists(alias):
+        return f'cmd.exe /d /c start "" "{alias}"'
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         executable = _powershell(
             """
@@ -284,7 +295,7 @@ def _windows_app() -> Optional[list[str]]:
             """
         )
         if executable:
-            return [executable]
+            return subprocess.list2cmdline([executable])
     return None
 
 
@@ -298,7 +309,7 @@ def _open_windows_app(settings: dict) -> None:
         $command = $env:UNSLOTH_DESKTOP_COMMAND
         Remove-Item Env:UNSLOTH_DESKTOP_COMMAND
         $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
-            CreateFlags = [uint32]1024
+            CreateFlags = [uint32]1032  # Unicode environment, no console
             EnvironmentVariables = [string[]](Get-ChildItem Env: | ForEach-Object {
                 $_.Name + '=' + $_.Value
             })
@@ -309,7 +320,7 @@ def _open_windows_app(settings: dict) -> None:
         }
         if ($result.ReturnValue -ne 0) { exit 1 }
     """
-    env = {**os.environ, **settings, "UNSLOTH_DESKTOP_COMMAND": subprocess.list2cmdline(command)}
+    env = {**os.environ, **settings, "UNSLOTH_DESKTOP_COMMAND": command}
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -321,7 +332,24 @@ def _open_windows_app(settings: dict) -> None:
     except subprocess.TimeoutExpired as exc:
         raise OSError("Timed out starting Claude Desktop.") from exc
     if result.returncode:
-        raise OSError("Windows couldn't start Claude Desktop.")
+        raise OSError("Windows couldn't start Claude Desktop. Update it, then try again.")
+    if command.startswith("cmd.exe "):
+        _wait_for_windows_app()
+
+
+def _wait_for_windows_app() -> None:
+    # WMI only confirms that cmd.exe started. Seeing one PID twice rules out a crash at startup.
+    deadline = time.monotonic() + 20
+    previous = set()
+    while (remaining := deadline - time.monotonic()) > 0:
+        # A failed check is retried: giving up would revoke the key of an app that did open.
+        with contextlib.suppress(OSError):
+            running = set(pids(timeout = remaining))
+            if previous & running:
+                return
+            previous = running
+        time.sleep(1)
+    raise OSError("Could not confirm Claude Desktop started within 20 seconds. Please retry.")
 
 
 def installed() -> bool:
@@ -336,7 +364,7 @@ def installed() -> bool:
     return bool(display and shutil.which("claude-desktop"))
 
 
-def pids() -> list:
+def pids(timeout: float = 15) -> list:
     if os.name == "nt":
         # claude.exe is also Claude Code, so match the desktop app's install folders.
         command = [
@@ -352,7 +380,7 @@ def pids() -> list:
         name = "Claude" if sys.platform == "darwin" else "claude-desktop"
         command = ["pgrep", "-u", str(os.getuid()), "-x", name]
     try:
-        result = _run(command)
+        result = _run(command, timeout = timeout)
     except (OSError, subprocess.SubprocessError):
         result = None
     if result is None or result.returncode not in (0, 1):
@@ -369,22 +397,34 @@ def _linux_main_pid(running: list) -> Optional[int]:
     return None
 
 
+_TRAY_GRACE_S = 5
+
+
 def quit_app(timeout: float = 30) -> bool:
+    """Call only after the user agrees to lose unsent work."""
     running = pids()
     if not running:
         return True
-    if sys.platform == "darwin":
-        command = ["osascript", "-e", f'quit app id "{_BUNDLE}"']
-    elif os.name == "nt":
+    if os.name == "nt":
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
     else:
-        command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
-    deadline = time.monotonic() + timeout
+        # Not AppleScript on macOS: it needs an Automation permission Unsloth Desktop can't request.
+        main = _linux_main_pid(running) if sys.platform != "darwin" else None
+        command = ["kill", "-TERM", str(main or running[0])]
+    started = time.monotonic()
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         _run(command, timeout)
-    while time.monotonic() < deadline:
-        if not pids():
+    pending = set(running) if os.name == "nt" else set()
+    while time.monotonic() < started + timeout:
+        running = pids()
+        if not running:
             return True
+        pending.intersection_update(running)
+        if pending and time.monotonic() >= started + min(_TRAY_GRACE_S, timeout / 2):
+            command = ["taskkill", "/F", "/T", *(a for pid in pending for a in ("/PID", str(pid)))]
+            pending.clear()
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _run(command, timeout)
         time.sleep(0.3)
     return False
 

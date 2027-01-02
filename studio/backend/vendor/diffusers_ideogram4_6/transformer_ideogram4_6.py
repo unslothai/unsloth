@@ -416,7 +416,8 @@ class Ideogram46Transformer2DModel(ModelMixin, ConfigMixin, AttentionMixin, Peft
             timestep (`torch.Tensor` of shape `(batch_size,)` or `(batch_size, sequence_length)`):
                 Flow-matching time in `[0, 1]` (0 is pure noise, 1 is clean data).
             encoder_hidden_states (`torch.Tensor` of shape `(batch_size, sequence_length, llm_features_dim)`):
-                Per-token text conditioning features. Non-text positions are masked out internally.
+                Per-token text conditioning features. Non-text positions are masked out internally. May cover only the
+                first positions of the sequence, as long as every text token is among them (Unsloth patch).
             position_ids (`torch.Tensor` of shape `(batch_size, sequence_length, 3)`):
                 `(t, h, w)` coordinates consumed by the multi-axis RoPE.
             segment_ids (`torch.Tensor` of shape `(batch_size, sequence_length)`):
@@ -452,6 +453,10 @@ class Ideogram46Transformer2DModel(ModelMixin, ConfigMixin, AttentionMixin, Peft
         llm_token_mask = (indicator == LLM_TOKEN_INDICATOR).to(hidden_states.dtype).unsqueeze(-1)
         output_image_mask = (indicator == OUTPUT_IMAGE_INDICATOR).to(hidden_states.dtype).unsqueeze(-1)
 
+        # Unsloth patch: the text features may stop where the text ends instead of being zero-padded over the whole
+        # sequence; a row is 53,248 wide, so projecting the empty ones costs gigabytes.
+        text_len = encoder_hidden_states.shape[1]
+        llm_token_mask = llm_token_mask[:, :text_len]
         encoder_hidden_states = encoder_hidden_states * llm_token_mask
         hidden_states = hidden_states * output_image_mask
         hidden_states = self.input_proj(hidden_states) * output_image_mask
@@ -465,7 +470,12 @@ class Ideogram46Transformer2DModel(ModelMixin, ConfigMixin, AttentionMixin, Peft
         encoder_hidden_states = self.llm_cond_norm(encoder_hidden_states)
         encoder_hidden_states = self.llm_cond_proj(encoder_hidden_states) * llm_token_mask
 
-        hidden_states = hidden_states + encoder_hidden_states
+        if text_len == seq_len:
+            hidden_states = hidden_states + encoder_hidden_states
+        else:
+            hidden_states = torch.cat(
+                [hidden_states[:, :text_len] + encoder_hidden_states, hidden_states[:, text_len:]], dim=1
+            )
         if reference_hidden_states is not None:
             ref_latent_mask = (indicator == INPUT_IMAGE_LATENT_INDICATOR).to(hidden_states.dtype).unsqueeze(-1)
             reference_hidden_states = reference_hidden_states * ref_latent_mask

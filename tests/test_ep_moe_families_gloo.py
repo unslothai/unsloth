@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel (gloo CPU, 2 ranks, fp32) on tiny MoE families vs one process on the concatenated batch.
+"""Expert parallel parity on tiny MoE families, including per-expert Linear lists."""
 
-Each rank trains its own rows (rank 1 a shorter sequence: uneven all-to-all splits) through torch DDP with the
-routed experts sharded by index; LoRA on every Linear (the routers included) and on the fused expert stacks.
-Models without routed experts, and experts kept as per-expert Linear lists (the load_in_4bit gpt-oss layout), are
-refused before anything changes."""
-
+import importlib
 import multiprocessing
 import os
 
@@ -18,6 +14,7 @@ if multiprocessing.parent_process() is not None or getattr(
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -28,7 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sh
 FAMILIES = {
     "qwen3_moe": "trl-internal-testing/tiny-Qwen3MoeForCausalLM",
     "olmoe": "hf-internal-testing/tiny-random-OlmoeForCausalLM",
-    "glm4_moe": "trl-internal-testing/tiny-Glm4MoeForCausalLM",  # shared experts + grouped routing
+    "glm4_moe": "trl-internal-testing/tiny-Glm4MoeForCausalLM",
     # (hidden_states, router_indices, routing_weights), transposed stacks, per-expert biases
     "gpt_oss": "trl-internal-testing/tiny-GptOssForCausalLM",
     "mixtral": "hf-internal-testing/tiny-random-MixtralForCausalLM",
@@ -65,7 +62,6 @@ FAMILIES = {
             shared_expert_intermediate_size = 16,
         )
     ),
-    # Experts directly on the decoder layer, beside a dense mlp.
     "gemma4": dict(
         config = dict(
             model_type = "gemma4_text",
@@ -88,8 +84,7 @@ FAMILIES = {
         ),
         experts = "experts",
     ),
-    # Hunyuan-A13B layout (E from config, a top-k per layer, a shared expert), shrunk. Its default config has
-    # num_experts = 1, which once put the family in the ep blocked-family table.
+    # Hunyuan's default num_experts = 1 must not put it in the ep blocked-family table.
     "hunyuan_v1_moe": dict(
         config = dict(
             model_type = "hunyuan_v1_moe",
@@ -107,9 +102,7 @@ FAMILIES = {
             use_qk_norm = True,
         )
     ),
-    # Expert LoRA factors trained swapped against vanilla PEFT's (unsloth_zoo moe_lora_factor_swap): Llama 4 flags
-    # its [E, in, out] stacks is_transposed, Qwen3-VL-MoE is stored [E, H, 2I] on transformers 5.x. gate_up is
-    # not square, so the save rewrite to vanilla factors engages.
+    # unsloth_zoo trains these expert LoRA factors swapped; non-square gate_up makes the save rewrite them.
     "llama4": dict(
         config = dict(
             model_type = "llama4_text",
@@ -129,7 +122,7 @@ FAMILIES = {
         ),
         experts = "feed_forward.experts",
         zoo = "llama4_moe",
-        # Llama4Router is an nn.Linear returning (scores, logits): PEFT's Linear LoRA cannot wrap it
+        # PEFT's Linear LoRA cannot wrap Llama4Router, which returns (scores, logits).
         exclude_modules = ["router"],
     ),
     "qwen3_vl_moe": dict(
@@ -167,7 +160,6 @@ FAMILIES = {
         exclude_modules = r".*\.visual\..*",
     ),
 }
-# Families whose zoo patch swaps the expert LoRA factors (on transformers 5.x for Qwen3-VL-MoE).
 SWAPPED = ("llama4", "qwen3_vl_moe")
 REFUSED = {
     "llama": "hf-internal-testing/tiny-random-LlamaForCausalLM",
@@ -175,12 +167,59 @@ REFUSED = {
 EXPERT_LORA = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
 _SEQ = (7, 5, 6, 4)
 
+_QWEN4 = dict(
+    vocab_size = 128,
+    hidden_size = 32,
+    num_hidden_layers = 2,
+    layer_types = ["linear_attention", "full_attention"],
+    full_attention_interval = 2,
+    num_attention_heads = 2,
+    num_key_value_heads = 1,
+    head_dim = 16,
+    linear_conv_kernel_dim = 4,
+    linear_num_key_heads = 2,
+    linear_num_value_heads = 2,
+    linear_key_head_dim = 8,
+    linear_value_head_dim = 8,
+    num_experts = 4,
+    num_experts_per_tok = 2,
+    moe_intermediate_size = 16,
+    shared_expert_intermediate_size = 16,
+    hc_count = 4,
+    hc_lowrank = 8,
+    indexer_budget = 4,
+    indexer_compress_ratio = 2,
+    indexer_head_dim = 16,
+    indexer_kv_heads = 1,
+    indexer_n_heads = 2,
+    ple_layer_ids = [1],
+    ple_embed_dim = 32,
+    heads_per_ngram = 8,
+    ngram_size = 3,
+    ngram_vocab_size_base = 127,
+    split_ngram_parts = 4,
+    make_ngram_vocab_size_divisible_by = 8,
+    ple_conv_kernel_size = 4,
+    mtp_num_hidden_layers = 0,
+    max_position_embeddings = 64,
+    bos_token_id = 1,
+    eos_token_id = 2,
+    pad_token_id = 0,
+)
+# The indexer only picks positions: a LoRA on it gets no gradient and would hold back DDP's bucket all-reduce.
+_NO_INDEXER = r".*\.indexer\..*"
+FAMILIES["qwen4_exp"] = dict(
+    config = dict(_QWEN4, model_type = "qwen4_exp_text"), exclude_modules = _NO_INDEXER
+)
+FAMILIES["qwen4_moe"] = dict(
+    config = dict(_QWEN4, model_type = "qwen4_moe_text"), exclude_modules = _NO_INDEXER
+)
+
 
 def _modules():
     from test_tp_native_oracle import build, tpn
 
-    # Not test_tp_inkling2_gloo's loader: that file importorskips Inkling 2 at import, which on a
-    # transformers without it raised Skipped in every rank and left these families with no result.
+    # test_tp_inkling2_gloo's loader importorskips Inkling 2, which would skip these families.
     from unsloth_models_loader import load_models_module
     return build, tpn, load_models_module("ep_native")
 
@@ -233,8 +272,6 @@ def _zoo_checkpoint_routing():
 
 
 def _zoo_patch(name):
-    """Apply unsloth_zoo's patch for one family in this rank (as model load does), plus the save-side factor
-    rewrite; return whether its experts class trains swapped LoRA factors."""
     import importlib
     import importlib.util
 
@@ -385,13 +422,12 @@ def _case_family(
     ep = ep or world
     if ep == world:
         mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
-    else:  # replica groups of ep ranks, ep innermost
+    else:
         mesh = init_device_mesh("cpu", (world // ep, ep), mesh_dim_names = ("ep_rep", "ep"))
     ref = _fused_only(tpn, _build(build, repo, overrides, experts, model_class, exclude_modules))
     vocab = tpn._text_config(ref).vocab_size
     rows = [_rows(vocab, r) for r in range(world)]
     n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
-    # One process: one backward per rank's rows, the token mean over all of them.
     for ids, lab in rows:
         (_sum_loss(ref, ids, lab) / n).backward()
     want = {k: p.grad.detach().clone() for k, p in ref.named_parameters() if p.grad is not None}
@@ -414,6 +450,8 @@ def _case_family(
                 lambda m, a, out: unsorted.append(int((out[-1].diff(dim = -1) < 0).any(-1).sum()))
             )
     group = epn._mesh(model).get_group()
+    # As after a load: transformers 5.0 to 5.15 order the RoPE buffers by set order, and DDP copies them by position.
+    importlib.import_module("unsloth._rope_buffers").keep_rope_out_of_ddp(model)
     ddp = DistributedDataParallel(model)
     loss = _sum_loss(ddp, *rows[rank]) * world / n
     loss.backward()
@@ -458,7 +496,6 @@ def _case_family(
 
 
 def _case_bypass(rank, world, tmp, repo):
-    """A block forward that computes its experts without the experts call (a fused / decode-only path) raises."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
@@ -468,7 +505,7 @@ def _case_bypass(rank, world, tmp, repo):
     block = tpn.moe_blocks_with_experts(model)[0]
     ids = torch.randint(0, 50, (1, 4), generator = torch.Generator().manual_seed(0))
     with torch.no_grad():
-        model(input_ids = ids)  # the normal path: no error
+        model(input_ids = ids)
     block.forward = lambda hidden_states, *a, **k: torch.zeros_like(hidden_states)
     try:
         with torch.no_grad():
@@ -480,9 +517,7 @@ def _case_bypass(rank, world, tmp, repo):
 
 
 def _zoo_like_gpt_oss_decode(enable, last_expert = False):
-    """GptOssMLP.forward with unsloth_zoo's shape: a 1-token eval decode reads the expert stacks directly
-    (here: the experts class forward called unbound, around the experts call). last_expert routes every token
-    to expert E - 1, a global id past this rank's E / ep local stacks."""
+    """last_expert routes every token to expert E - 1, a global id past this rank's local stacks."""
     from transformers.models.gpt_oss import modeling_gpt_oss as mod
 
     if not enable:
@@ -514,15 +549,18 @@ def _case_generate(
     zoo_decode = False,
     plain_block = True,
     last_expert = False,
+    whole = False,
 ):
     _zoo_like_gpt_oss_decode(zoo_decode, last_expert = last_expert)
-    """generate under expert parallel: each rank its own prompt and max_new_tokens (rank 1 stops 3 tokens early);
-    synced_gpus keeps the finished rank stepping, and every rank's tokens equal one process' greedy decode."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
+    from unsloth.models import ep_rollout
+
+    if not whole:
+        ep_rollout._fits = lambda *args: False
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
-    ref = _build(build, repo).eval()
+    ref = _fused_only(tpn, _build(build, repo).eval())
     model = _build(build, repo).eval()
     if not plain_block:
         epn._BLOCK_FORWARDS.clear()
@@ -538,7 +576,20 @@ def _case_generate(
             got = model.generate(input_ids = prompt, **kw)
         except RuntimeError as exc:
             return {"want": want, "got": None, "refused": str(exc)}
-    return {"want": want, "got": got}
+        exchanges = []
+        sharded = epn._ep_experts
+        epn._ep_experts = lambda *args: exchanges.append(1) or sharded(*args)
+        again = model.generate(input_ids = prompt, **kw)
+        ids = prompt[:, :3]
+        logits = [m(input_ids = ids).logits for m in (ref, model)]
+    return {
+        "want": want,
+        "got": got,
+        "again": torch.equal(again, got),
+        "exchanged": len(exchanges),
+        "stats": dict(ep_rollout.STATS),
+        "after": torch.allclose(*logits, atol = 1e-5),
+    }
 
 
 def _case_refused(rank, world, tmp, repo):
@@ -562,9 +613,7 @@ def _case_refused(rank, world, tmp, repo):
 
 
 class _PerExpertListExperts(torch.nn.Module):
-    """unsloth_zoo's GptOssExpertsBnb4bit layout (every load_in_4bit gpt-oss): one Linear per expert in
-    gate_up_projs / down_projs, empty stack buffers, the gpt-oss experts call. bitsandbytes needs a GPU for real
-    Linear4bit, and the layout alone is what expert parallel reads."""
+    """bitsandbytes needs a GPU for real Linear4bit, and expert parallel only reads this layout."""
 
     def __init__(self, config):
         super().__init__()
@@ -641,9 +690,6 @@ def _case_save(
     exclude_modules = None,
     lora_b_layout = None,
 ):
-    """A direct save_pretrained of a LoRA model with unquantized experts: the adapter equals one process', and
-    the gather receives only the expert LoRA factors, on rank 0 alone (never a frozen base stack). Then the merged
-    / GGUF exports Unsloth binds on the model are refused without any Trainer (a custom training loop)."""
     import torch.distributed as dist
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh
@@ -664,10 +710,16 @@ def _case_save(
     lora = sum(n for k, n in sizes.items() if "lora_" in k)
 
     model = _build(build, repo, overrides, experts, model_class, exclude_modules)
-    calls = []
+    calls, whole = [], {k: p.detach().clone() for k, p in ref.named_parameters()}
+
+    def export(attr):
+        seen = dict(model.named_parameters())
+        same = seen.keys() == whole.keys() and all(torch.equal(seen[k], whole[k]) for k in whole)
+        calls.append((attr, same))
+
     for level in tpn._tp_chain(model):  # what patch_saving_functions binds on an Unsloth model
         for attr in _EXPORTS:
-            setattr(level, attr, lambda *a, attr = attr, **k: calls.append(attr))
+            setattr(level, attr, lambda *a, attr = attr, **k: export(attr))
     epn.apply_expert_parallel(model, mesh)
     received = []
     all_gather, gather = dist.all_gather, dist.gather
@@ -708,7 +760,6 @@ def _case_save(
         if sorted(got) == sorted(want)
         else None,
         "expert_keys": sum(1 for k in got if ".experts." in k),
-        # factor shapes as trained vs as saved: they differ when the save rewrote swapped factors to vanilla's
         "trained_shapes": sorted(
             tuple(p.shape) for k, p in ref.named_parameters() if ".experts." in k and "lora_" in k
         ),
@@ -729,8 +780,6 @@ def _case_save(
 
 
 def _case_lora_b_flip(rank, world, tmp, repo):
-    """Rank state saved with lora_B cut rank_major, resumed under grouped_by_expert (same local shapes, other
-    columns): refused, as is a checkpoint from before the layout was recorded; the matching layout loads."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
@@ -835,9 +884,8 @@ def test_ep_family_matches_one_process(family):
     results = _spawn("_case_family", **_family(family))
     _check_family(results, 2)
     if family == "qwen3_vl_moe" and _transformers_major() >= 5:
-        # zoo stores the stacks [E, H, 2I] on 5.x: the swapped-factor layout this family is here for
         assert all(r["swapped"] for r in results), [r["swapped"] for r in results]
-    if family == "gpt_oss":  # its per-expert biases are sharded with the stacks
+    if family == "gpt_oss":
         assert results[0]["has_bias_shards"] == ["down_proj_bias", "gate_up_proj_bias"], results[0][
             "has_bias_shards"
         ]
@@ -884,8 +932,7 @@ def test_ep_gpt_oss_dense_routing_weights_with_every_expert_selected(arm):
 
 
 def test_ep_three_ranks_pad_experts_and_leave_one_rank_only_padding():
-    # 4 experts over 3 ranks: 2 per rank, padded to 6, so rank 2 owns only zero experts the router never picks
-    # (every call it receives no token: the empty-receiver path) and the splits are uneven three ways.
+    # 4 experts over 3 ranks are padded to 6, so rank 2 gets no token (the empty-receiver path).
     _check_family(_spawn("_case_family", world = 3, repo = FAMILIES["olmoe"]), 3)
 
 
@@ -907,12 +954,12 @@ def _check_family(
         assert set(got) == set(want), sorted(set(got) ^ set(want))[:6]
         assert any(".experts." in k and "lora_" in k for k in want)
         for k in want:
-            torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = 1e-6, msg = k)
+            # Tokens grouped another way round differently, also in one process: about 1e-5 of the largest gradient.
+            atol = max(1e-6, 5e-5 * float(want[k].abs().max()))
+            torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = atol, msg = k)
 
 
 def test_ep_two_replica_groups_of_two_match_one_process():
-    # ep=2 over 4 ranks: two groups each hold all 4 experts once (2 per rank); expert gradients are summed over
-    # the groups. Each rank its own rows (4 different lengths).
     _check_family(_spawn("_case_family", world = 4, repo = FAMILIES["olmoe"], ep = 2), 4, ep = 2)
 
 
@@ -923,31 +970,40 @@ def test_ep_refuses_a_block_forward_that_skips_the_experts_call():
         assert r["message"] is not None and "without calling" in r["message"], r["message"]
 
 
-def test_ep_generate_with_uneven_lengths_matches_one_process():
-    results = _spawn("_case_generate", repo = FAMILIES["qwen3_moe"])
+@pytest.mark.parametrize("whole", [True, False], ids = ["all-experts", "split-experts"])
+@pytest.mark.parametrize("family", ["qwen3_moe", "gpt_oss", "olmoe"])
+def test_ep_generate_with_uneven_lengths_matches_one_process(family, whole):
+    results = _spawn("_case_generate", repo = FAMILIES[family], whole = whole)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert torch.equal(r["got"], r["want"]), (r["got"], r["want"])
+        assert r["again"] and r["after"]
+        assert r["stats"] == {"whole": 2 if whole else 0, "split": 0 if whole else 2, "kept": 0}
     assert results[0]["got"].shape[1] != results[1]["got"].shape[1]
+    # Where every rank holds all experts, only the forward after the generations exchanges tokens.
+    layers = results[0]["exchanged"] if whole else 0
+    assert [r["exchanged"] for r in results] == [layers] * 2 or not whole
+    if whole:
+        assert 0 < layers <= 4
+
+
+def test_ep_generate_reads_all_experts_on_a_path_around_the_experts_call():
+    kw = dict(zoo_decode = True, plain_block = False, last_expert = True, whole = True)
+    for r in _spawn("_case_generate", repo = FAMILIES["gpt_oss"], **kw):
+        assert r is not None and "error" not in r and torch.equal(r["got"], r["want"]), r
 
 
 def test_ep_gpt_oss_decode_path_around_the_experts_call():
-    # zoo's GptOssMLP decodes 1 token in eval from the stacks directly: under expert parallel the block runs the
-    # plain router -> experts forward instead, and decodes as one process does.
     results = _spawn("_case_generate", repo = FAMILIES["gpt_oss"], zoo_decode = True)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["got"] is not None and torch.equal(r["got"], r["want"]), r
-    # Without that replacement the bypass guard refuses rather than decoding from E / ep experts.
     results = _spawn("_case_generate", repo = FAMILIES["gpt_oss"], zoo_decode = True, plain_block = False)
     for r in results:
         assert r is not None and "without calling" in (r.get("refused") or ""), r
 
 
 def test_ep_bypass_reading_a_global_expert_id_is_refused():
-    # A decode path around the experts call that indexes this rank's E / ep local stacks with a global id >= E / ep
-    # raised IndexError before the bypass guard's post hook (AMD gfx1151 hosts, torch 2.11: the router picked
-    # expert 3 of 4 with 2 local). Every token routed to expert E - 1 makes that deterministic.
     results = _spawn(
         "_case_generate",
         repo = FAMILIES["gpt_oss"],
@@ -969,8 +1025,7 @@ def test_ep_refuses_models_it_cannot_shard(family):
 
 
 def test_ep_shards_per_expert_linear_lists():
-    """The load_in_4bit gpt-oss experts layout (one experts call over per-expert Linear lists) is no longer refused:
-    each rank keeps its experts of gate_up_projs / down_projs (parity in test_ep_expert_lists_gloo.py)."""
+    """Expert parallel shards per-expert Linear lists (the load_in_4bit gpt-oss layout)."""
     results = _spawn("_case_refused_per_expert_lists", repo = FAMILIES["gpt_oss"])
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
@@ -991,42 +1046,184 @@ def _saved():
 
 def test_ep_adapter_save_gathers_only_lora_factors_onto_rank0():
     rank0, rank1 = _saved()
-    for r in (rank0, rank1):  # every rank reads the one file rank 0 wrote: the 1-GPU adapter
+    for r in (rank0, rank1):
         assert r["worst"] == 0 and r["expert_keys"] > 0, r
-    # No base expert stack is gathered anywhere, and only the writing rank receives anything.
     assert rank1["received"] == 0, rank1
     assert rank0["received"] == rank0["lora"], rank0
     if not rank0["listed"]:
         assert rank0["lora"] < rank0["smallest_base"], rank0
 
 
-def test_ep_exports_refused_without_a_trainer():
-    for r in _saved():
-        assert not r["calls"], r["calls"]
-        assert r["refused"] and all(
-            m is not None and "not supported under expert parallel" in m
-            for m in r["refused"].values()
-        ), r["refused"]
+def _exports_whole(results):
+    rank0, *others = results
+    for r in results:
+        if r["listed"]:
+            assert not r["calls"] and all(
+                m is not None and "one module per expert" in m for m in r["refused"].values()
+            ), r["refused"]
+        else:
+            assert r["refused"] and not any(r["refused"].values()), r["refused"]
+    if not rank0["listed"]:
+        assert len(rank0["calls"]) == len(rank0["refused"]), rank0["calls"]
+        assert all(same for _, same in rank0["calls"]), rank0["calls"]
+    assert not any(r["calls"] for r in others), others
+
+
+def test_ep_exports_see_the_whole_model_without_a_trainer():
+    _exports_whole(_saved())
+
+
+def _case_export_fails(rank, world, tmp, repo):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    build, tpn, epn = _modules()
+    model = _fused_only(tpn, _build(build, repo))
+    whole = {k: p.detach().clone() for k, p in model.named_parameters()}
+    fail = []
+
+    def export(*args, **kwargs):
+        if fail:
+            raise OSError("disk full")
+        return all(torch.equal(p, whole[k]) for k, p in model.named_parameters())
+
+    for level in tpn._tp_chain(model):
+        level.save_pretrained_merged = export
+    if world == 2:
+        mesh = init_device_mesh("cpu", (2,), mesh_dim_names = ("ep",))["ep"]
+    else:
+        mesh = init_device_mesh("cpu", (world // 2, 2), mesh_dim_names = ("ep_rep", "ep"))
+    epn.apply_expert_parallel(model, mesh)
+    ex = importlib.import_module(f"{epn.__package__}.ep_export")
+    in_place = lambda fn, args, kwargs: kwargs.get("save_method") in ("merged_4bit_forced",) or None  # noqa: E731
+    sys.modules["unsloth.save"] = SimpleNamespace(_is_in_place_merge = in_place)
+    ids, labels = _rows(model.config.get_text_config().vocab_size, 0)
+
+    def state():
+        marks = [
+            (n, key, id(value))
+            for n, m in model.named_modules()
+            for key, value in m.__dict__.items()
+            if key in (epn._EP, epn._EP_REP, epn._EP_PRIOR, "_unsloth_tp_expert_shard")
+            or key
+            in ("save_pretrained", "push_to_hub", "num_experts", "out_features", "in_features")
+        ]
+        return [(n, id(p), p.detach().clone()) for n, p in model.named_parameters()], sorted(marks)
+
+    def same(a, b):
+        return a[1] == b[1] and all(
+            x[:2] == y[:2] and torch.equal(x[2], y[2]) for x, y in zip(a[0], b[0], strict = True)
+        )
+
+    def step():
+        model.zero_grad(set_to_none = True)
+        loss = _sum_loss(model, ids, labels)
+        loss.backward()
+        epn.ep_sync_expert_grads(model)
+        return {"loss": loss.detach()} | {
+            n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None
+        }
+
+    def out_of_memory(name, on, after):
+        real, calls = getattr(ex, name), [0]
+
+        def broken(*args, **kwargs):
+            result = real(*args, **kwargs) if after else None
+            calls[0] += 1
+            if rank == on and calls[0] == 2:
+                raise torch.OutOfMemoryError("injected")
+            return result if after else real(*args, **kwargs)
+
+        return name, broken
+
+    first = step()
+    wanted, received = [], []  # bytes per expert stack
+    for param, owners in ex._expert_items(model):
+        wanted.append(sum(ex._gather_buffers(param, 2)))
+        whole_stack = epn._gather_expert(param, epn._mesh(model).get_group())
+        pieces = getattr(param, epn._EP)[:2] != (0, 1)
+        received.append(whole_stack.numel() * whole_stack.element_size() * (1 + pieces))
+    assert (
+        wanted == received
+        and len(set(getattr(p, epn._EP)[:2] for p, _ in ex._expert_items(model))) > 1
+    )
+    before, seen = state(), {}
+    for case, (name, broken) in {
+        "first process, before a gather": out_of_memory("_reserve", 0, False),
+        "first process, after a gather": out_of_memory("_whole", 0, True),
+        "its peer": out_of_memory("_whole", 1, True),
+        "no room": ("_pick_device", None),
+        "marks": ("_without_layout", None),
+        "export": (None, None),
+        "in place": (None, None),
+    }.items():
+        kwargs, real = {}, getattr(ex, name) if name else None
+        if case == "no room":
+            broken = lambda *args: dist.barrier()  # noqa: E731
+        elif case == "marks":
+            broken = lambda model: 1 / 0  # noqa: E731
+        elif case == "export":
+            fail.append(True)
+        elif case == "in place":
+            kwargs = dict(save_method = "merged_4bit_forced")
+        if name:
+            setattr(ex, name, broken)
+        try:
+            model.save_pretrained_merged("unused", **kwargs)
+            seen[case] = None
+        except Exception as exc:
+            seen[case] = f"{type(exc).__name__}: {exc}"
+        finally:
+            fail.clear()
+            if name:
+                setattr(ex, name, real)
+        seen[case] = (seen[case], same(before, state()))
+    for module in model.modules() if rank else ():
+        module._parameters = dict(reversed(module._parameters.items()))
+    works = model.save_pretrained_merged("unused", save_method = "merged_16bit")
+    again = step()
+    return dict(
+        seen = seen,
+        works = works,
+        after = {x[:2] for x in before[0]} == {x[:2] for x in state()[0]},
+        trains = first.keys() == again.keys() and all(torch.equal(first[k], again[k]) for k in first),
+        grads = len(first),
+    )
+
+
+@pytest.mark.parametrize("world", (2, 4))
+def test_a_failed_export_ends_on_every_process_and_training_goes_on(world):
+    results = _spawn("_case_export_fails", world, repo = FAMILIES["gpt_oss"])
+    for rank, r in enumerate(results):
+        assert r is not None and "error" not in r, results
+        for case, (message, same) in r["seen"].items():
+            assert message is not None and same, (rank, case, message, same)
+        assert r["works"] is True and r["after"] and r["trains"] and r["grads"] > 1, r
+        seen = {case: message for case, (message, _) in r["seen"].items()}
+        assert "neither its GPU nor its host RAM" in seen["no room"]
+        assert "merges in place" in seen["in place"]
+        assert "disk full" in seen["export"] and "ZeroDivisionError" in seen["marks"]
+        for case, on in (
+            ("first process, before a gather", 0),
+            ("first process, after a gather", 0),
+            ("its peer", 1),
+        ):
+            assert ("injected" if rank == on else "failed on another process") in seen[case], seen
 
 
 @pytest.mark.parametrize("layout", ("rank_major", "grouped_by_expert"))
 @pytest.mark.parametrize("family", SWAPPED)
 def test_ep_swapped_factor_family_saves_the_one_process_adapter(family, layout):
-    # The EP gather cuts lora_A rows [E*R] and lora_B columns [R*E] by expert whichever stack side they factor; the
-    # save then writes vanilla PEFT's factors (or the legacy [out, E, R] lora_B) from the gathered ones with the
-    # whole expert count, not this rank's: bitwise the one-process file.
     results = _spawn("_case_save", lora_b_layout = layout, **_family(family))
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["worst"] == 0 and r["expert_keys"] > 0, r
         assert r["layouts"] == [layout], r["layouts"]
-        assert r["refused"] and all(m is not None for m in r["refused"].values()), r["refused"]
-        if layout == "rank_major":  # the save rewrote the factors exactly when they train swapped
+        if layout == "rank_major":
             assert (r["saved_shapes"] != r["trained_shapes"]) == r["swapped"], r
     if family == "qwen3_vl_moe" and _transformers_major() >= 5:
-        assert results[0]["swapped"], results[
-            0
-        ]  # else this case would not cover the swapped layout
+        assert results[0]["swapped"], results[0]
+    _exports_whole(results)
 
 
 def _transformers_major():

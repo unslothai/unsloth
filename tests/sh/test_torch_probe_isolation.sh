@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# #11980: the installer's venv torch probes must ignore a torch on PYTHONPATH (NGC 2.9.0a0+...nv25.9).
+# #11980: venv torch probes must ignore a torch on PYTHONPATH (NGC 2.9.0a0+...nv25.9).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

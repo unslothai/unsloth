@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audiocpp_server is started again on a new port when another process binds its port first.
-
-The port is reserved, released, then bound by the server, so a parallel test or app can take it in
-between. Seen in CI: the fake server died with "OSError: [Errno 98] Address already in use" and the
-transcription test failed. Here the port really is taken, by a listener bound as the reservation closes.
-"""
+"""A parallel process can bind the reserved port before audiocpp_server does."""
 
 import socket
 import sys
@@ -30,6 +25,8 @@ FAKE_SERVER = textwrap.dedent(
         log.write(f"{cfg['port']}\n")
     if os.environ.get("FAKE_BROKEN"):
         sys.exit("error: tensor 'blk.0.attn_q.weight' has the wrong shape")
+    if os.environ.get("FAKE_OLD_PROCESSOR"):
+        os._exit(-1073741795) if os.name == "nt" else os.kill(os.getpid(), 4)  # illegal instruction
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -54,20 +51,6 @@ MODEL = types.SimpleNamespace(
 )
 
 
-class _Thief:
-    """A reservation whose close() hands the port straight to another listener."""
-
-    def __init__(self, reservation, port, taken):
-        self._reservation, self._port, self._taken = reservation, port, taken
-
-    def close(self):
-        self._reservation.close()
-        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        blocker.bind(("127.0.0.1", self._port))
-        blocker.listen(1)
-        self._taken.append(blocker)
-
-
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     script = tmp_path / "fake_server.py"
@@ -89,6 +72,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "select_backend", lambda binary, force_cpu: "cpu")
     monkeypatch.setenv("FAKE_STARTS", str(starts))
     monkeypatch.delenv("FAKE_BROKEN", raising = False)
+    monkeypatch.delenv("FAKE_OLD_PROCESSOR", raising = False)
 
     taken: list[socket.socket] = []
     state = types.SimpleNamespace(steal = 0, taken = taken, starts = starts, dirs = [])
@@ -98,7 +82,8 @@ def fake(tmp_path, monkeypatch):
         reservation, port = real_reserve()
         if state.steal:
             state.steal -= 1
-            return _Thief(reservation, port, taken), port
+            reservation.listen()
+            taken.append(reservation.dup())
         return reservation, port
 
     def mkdtemp(*args, **kwargs):
@@ -121,9 +106,9 @@ def test_a_port_taken_before_the_server_binds_it_is_retried_on_a_new_one(fake):
     server = srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
     try:
         assert server.alive()
-        first, second = _ports(fake)
+        first, *_, last = _ports(fake)
         assert first == fake.taken[0].getsockname()[1]
-        assert server.port == second != first
+        assert server.port == last != first
         assert not fake.dirs[0].exists(), "the failed attempt left its config dir behind"
     finally:
         server.stop()
@@ -142,6 +127,23 @@ def test_any_other_early_exit_fails_at_once(fake, monkeypatch):
     monkeypatch.setenv("FAKE_BROKEN", "1")
     with pytest.raises(srv.AudioCppUnavailableError, match = "wrong shape"):
         srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
+    assert len(_ports(fake)) == 1
+
+
+@pytest.mark.parametrize("machine", ["x86_64", "AMD64", "arm64", "ARM64", "aarch64"])
+def test_a_processor_without_the_needed_instructions_is_named_not_the_model_file(
+    fake, monkeypatch, machine
+):
+    monkeypatch.setenv("FAKE_OLD_PROCESSOR", "1")
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    with pytest.raises(srv.AudioCppUnavailableError, match = "processor") as err:
+        srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
+    message = str(err.value)
+    assert "incomplete" not in message
+    x86 = machine in ("x86_64", "AMD64")
+    assert [word in message for word in ("AVX2", "Intel", "too old")] == [x86] * 3
+    if not x86:
+        assert message == "The audio runtime uses instructions this computer's processor lacks."
     assert len(_ports(fake)) == 1
 
 

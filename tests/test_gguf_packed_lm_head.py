@@ -3,6 +3,7 @@
 """Untied quantized GGUF lm_head stays packed (`gguf_packed_head`) and matches the dense head."""
 
 import pathlib
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -152,6 +153,26 @@ def test_training_lm_head_decodes_it_first(pair, how, capsys):
         if "lm_head" in n and p.requires_grad and p.grad is not None
     ]
     assert trained, "lm_head gets a gradient"
+
+
+def test_a_packed_head_offloaded_first_trains_and_is_saved(pair, tmp_path):
+    # get_peft_model of FastLanguageModel moves the head to disk before PEFT copies it.
+    peft = pytest.importorskip("peft")
+    from peft.utils import get_peft_model_state_dict
+    from unsloth.models._utils import offload_output_embeddings
+
+    dense, packed = pair
+    offload_output_embeddings(packed, str(tmp_path))
+    config = peft.LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = ["q_proj"], modules_to_save = ["lm_head"]
+    )
+    model = peft.get_peft_model(packed, config)
+    ids = torch.randint(0, _VOCAB, (1, 7), generator = torch.Generator().manual_seed(2))
+    model(input_ids = ids, labels = ids).loss.backward()
+    trained = {n: p for n, p in model.named_parameters() if "lm_head" in n and p.requires_grad}
+    assert len(trained) == 1 and next(iter(trained.values())).grad.abs().sum() > 0
+    saved = get_peft_model_state_dict(model)
+    assert torch.equal(saved["base_model.model.lm_head.weight"], dense.lm_head.weight)
 
 
 def test_dense_base_export_writes_the_head(pair, tmp_path):
@@ -310,3 +331,79 @@ def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_p
     reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.float32).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, live, rtol = 1e-5, atol = 1e-5)
+
+
+@pytest.mark.parametrize(
+    "rocm,arch,env,triton,kernel",
+    [
+        (True, "gfx1201", None, True, True),
+        (True, "gfx1151", None, True, True),
+        (True, "gfx1200", None, True, True),
+        (True, "gfx1151", None, False, False),
+        (True, "gfx1200", None, False, False),
+        (True, "gfx1100", None, True, False),
+        (True, "gfx1201", "0", True, False),
+        (False, "", None, False, False),
+    ],
+)
+def test_radeon_unpacks_the_head_with_the_kernel(
+    pair, monkeypatch, rocm, arch, env, triton, kernel
+):
+    dense, packed = pair
+    head = packed.lm_head
+    reference = SimpleNamespace(**{**vars(gp.gguf_ops()), "name": "reference"})
+    calls = []
+
+    def dequantize(*args):
+        calls.append(args[2])
+        return gp._ref.dequantize_gguf(*args)
+
+    monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: SimpleNamespace(dequantize = dequantize))
+    monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: triton)
+    properties = SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: properties)
+    measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0))
+    monkeypatch.setattr(gph, "_kernel_decode_measured", lambda device: measured)
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_GGUF_HEAD_KERNEL", env)
+    gph._kernel_decode.cache_clear()
+    try:
+        want = dense.lm_head.weight
+        assert torch.equal(head.unsloth_decode_rows(2, 9), want[2:9])
+        assert torch.equal(head.unsloth_gather_rows(torch.tensor([5, 1, 5])), want[[5, 1, 5]])
+        x = torch.randn(3, want.shape[1], requires_grad = True)
+        y = head(x)
+        g = torch.randn_like(y)
+        torch.testing.assert_close(y, x @ want.t(), rtol = 1e-5, atol = 1e-5)
+        torch.testing.assert_close(torch.autograd.grad(y, x, g)[0], g @ want, rtol = 1e-5, atol = 1e-5)
+        assert len(calls) == (4 if kernel else 0)
+    finally:
+        gph._kernel_decode.cache_clear()
+
+
+def test_eager_cuda_head_uses_kernel_when_the_decode_cannot_be_traced(monkeypatch):
+    reference, eager = SimpleNamespace(name = "reference"), object()
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
+    monkeypatch.setattr(gph, "_kernel_decode", lambda: eager)
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: device.type == "cuda")
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
+    monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL", raising = False)
+    cuda = SimpleNamespace(device = torch.device("cuda", 0))
+    assert gph._head_ops(torch.empty(1, device = "cpu")) is reference
+    assert gph._head_ops(cuda) is eager
+    monkeypatch.setenv("UNSLOTH_GGUF_HEAD_KERNEL", "0")
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL")
+    monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "reference")
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS")
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
+    assert gph._head_ops(cuda) is eager
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: False)
+    assert gph._head_ops(cuda) is reference

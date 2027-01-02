@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+from types import SimpleNamespace
 
 import pytest
 from real_accelerator import has_real_cuda
@@ -354,8 +355,7 @@ def test_bf16_checkpoint_loads_exactly(tmp_path, hub_cache):
     view = mf.prepare_mistral_format_checkpoint(str(source))
     assert view is not None and mf.is_mistral_format_view(view)
     assert str(hub_cache.parent) in view
-    # No weight copies: shards are links to the source (transformers >= 5.27 refuses absolute
-    # shard paths in an index, so the view links them under their relative names).
+    # transformers >= 5.27 refuses absolute shard paths.
     shards = [n for n in os.listdir(view) if n.endswith(".safetensors")]
     assert shards and all(os.path.samefile(os.path.join(view, n), source / n) for n in shards)
     assert mf.prepare_mistral_format_checkpoint(str(source)) == view
@@ -885,6 +885,76 @@ def test_view_downloads_honour_cache_dir(tmp_path, monkeypatch):
     )
     assert mf.prepare_mistral_format_checkpoint("org/repo", cache_dir = str(tmp_path)) is None
     assert seen == [str(tmp_path)]
+
+
+@pytest.mark.parametrize("api_up", [True, False])
+@pytest.mark.parametrize("shard", ["consolidated.safetensors", "weights/part-1.safetensors"])
+def test_tokenizer_files_are_asked_for_only_when_the_snapshot_lacks_them(
+    tmp_path, hub_cache, monkeypatch, shard, api_up
+):
+    import huggingface_hub
+
+    root = tmp_path / "snapshot"
+    (root / shard).parent.mkdir(parents = True)
+    (root / shard).write_bytes(b"weights")
+    (root / "params.json").write_text("{}")
+    (root / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": shard}})
+    )
+    remote = {"tokenizer.json": "the tokenizer"}
+    asked = []
+
+    def hf_hub_download(repo, name, **kwargs):
+        asked.append(name)
+        if name in remote:
+            (root / name).write_text(remote[name])
+        if not (root / name).is_file():
+            raise FileNotFoundError(name)
+        return str(root / name)
+
+    listed = []
+
+    def snapshot_download(repo, **kwargs):
+        listed.append((kwargs["token"], kwargs["revision"], kwargs["local_files_only"]))
+        assert set(mf._TOKENIZER_FILES) <= set(kwargs["allow_patterns"])
+        if api_up:
+            (root / "tokenizer.json").write_text(remote["tokenizer.json"])
+        return str(root)
+
+    def model_info(repo, **kwargs):
+        assert (kwargs["token"], kwargs["revision"]) == ("tok", "r1")
+        if not api_up:
+            raise OSError("429")
+        names = [shard, "params.json", *remote]
+        return SimpleNamespace(siblings = [SimpleNamespace(rfilename = n) for n in names])
+
+    monkeypatch.setattr(huggingface_hub, "model_info", model_info)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(mf, "mistral_params_to_mistral4_config", lambda params: {"a": 1})
+    view = mf.prepare_mistral_format_checkpoint("org/repo", token = "tok", revision = "r1")
+    with open(os.path.join(view, "tokenizer.json")) as f:
+        assert f.read() == "the tokenizer"
+    assert listed == [("tok", "r1", False)]
+    assert asked[:2] == ["params.json", "consolidated.safetensors.index.json"]
+    assert sorted(asked[2:]) == ([] if api_up else sorted(mf._TOKENIZER_FILES))
+
+
+def test_view_without_a_tokenizer_is_not_reused_once_the_tokenizer_exists(
+    tmp_path, hub_cache, monkeypatch
+):
+    monkeypatch.setattr(mf, "mistral_params_to_mistral4_config", lambda params: {"a": 1})
+    (tmp_path / "src" / "weights").mkdir(parents = True)
+    (tmp_path / "src" / "weights" / "part-1.safetensors").write_bytes(b"weights")
+    (tmp_path / "src" / "params.json").write_text("{}")
+    (tmp_path / "src" / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "weights/part-1.safetensors"}})
+    )
+    view = mf.prepare_mistral_format_checkpoint(str(tmp_path / "src"))
+    assert not os.path.exists(os.path.join(view, "tokenizer.json"))
+    (tmp_path / "src" / "tokenizer.json").write_text("the tokenizer")
+    view = mf.prepare_mistral_format_checkpoint(str(tmp_path / "src"))
+    assert os.path.isfile(os.path.join(view, "tokenizer.json"))
 
 
 def test_adapter_retry_on_a_view_base_refuses_fast_inference(tmp_path, monkeypatch):

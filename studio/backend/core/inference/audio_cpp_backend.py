@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Worker backend for audio.cpp speech, music and separation models in the main audio slot, used in
-place of NativeAudioBackend; weights run in an audiocpp_server child. A cancel stops that server
-(queued GPU work cannot be interrupted); the next request restarts it from the warm file cache."""
-
 from __future__ import annotations
 
 import base64
@@ -32,7 +28,9 @@ from core.inference.audio_cpp_models import (
     filled_options,
     require_runnable,
     resolve,
+    runtime_spec,
     takes_seed,
+    with_current_voice_name,
     workflow_options,
 )
 from core.inference.audio_cpp_server import (
@@ -44,17 +42,16 @@ from core.inference.audio_cpp_server import (
 )
 from core.inference.audio_cpp_failures import attach_failure, classify_audio_cpp_failure, failure_of
 from core.inference.audio_cpp_music import music_rules
+from core.inference.audio_cpp_voices import SPEAKER_FILE_OPTION, spoken_code
 from core.inference.audio_task_outputs import task_outputs, wav_header
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 logger = get_logger(__name__)
 
-# Upper bound for one request; music generation at long durations takes minutes.
 _GENERATE_TIMEOUT_SECONDS = 3600.0
-# Frames of a 30-second clip, the MiniMax convention the Audio page's music budget speaks in.
 _DEFAULT_MUSIC_SECONDS = 30.0
-_MAX_MUSIC_SECONDS = 240.0
+_MAX_MUSIC_SECONDS = 600.0
 
 
 def _raise_if_cancelled(cancel_event) -> None:
@@ -64,12 +61,10 @@ def _raise_if_cancelled(cancel_event) -> None:
 
 
 def _runtime_stopped(exc: BaseException) -> BaseException:
-    """A runtime that died or went silent mid-request, as a 500 with code runtime_stopped."""
     from core.inference.audio_cpp_failures import AudioCppFailure
     from core.inference.audio_errors import AudioRuntimeError, sanitize_runtime_detail
 
     reason = sanitize_runtime_detail(str(exc)).removeprefix("The audio runtime ")
-    # "stopped while serving the request. Last output: ..." -> "it quit while serving ..."
     if reason.startswith("stopped "):
         reason = "it quit " + reason.removeprefix("stopped ")
     reason = reason.rstrip(".").strip() or "no reason given"
@@ -86,8 +81,7 @@ _inflight: dict[tuple[str, str, str], tuple[threading.Event, list]] = {}
 
 
 def _download_or_cancel(key, download, cancel_event) -> None:
-    """hf_hub_download has no cancel hook: it runs on its own thread and the caller stops waiting on
-    cancel. The thread still finishes into the Hub cache; a retry meanwhile joins it."""
+    """hf_hub_download can't be cancelled; its thread finishes into the Hub cache and a retry joins it."""
     with _inflight_lock:
         flight = _inflight.get(key)
         if flight is None:
@@ -125,7 +119,7 @@ def _wav_sample_rate(wav_bytes: bytes) -> int:
 
 
 def _music_seconds(max_new_tokens: Optional[int]) -> float:
-    """Maps the shared speech-token budget to seconds at 25 frames per second, MiniMax's music rate."""
+    """Speech-token budget to seconds at MiniMax's 25 frames per second."""
     try:
         frames = int(max_new_tokens or 0)
     except (TypeError, ValueError):
@@ -135,7 +129,7 @@ def _music_seconds(max_new_tokens: Optional[int]) -> float:
     return max(5.0, min(_MAX_MUSIC_SECONDS, frames / 25.0))
 
 
-# Qwen3-TTS answers "unsupported language: en"; it wants the language's English name.
+# Qwen3-TTS rejects "en"; it wants the language's English name.
 _LANGUAGE_NAMES = {
     "zh": "Chinese",
     "en": "English",
@@ -154,7 +148,6 @@ _MIN_SPEED, _MAX_SPEED = 0.5, 2.0
 
 
 def _seed_option(value: Any) -> Optional[int]:
-    """A typed seed option as an int in the seed field's range, else None."""
     if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
         return None
     try:
@@ -164,17 +157,20 @@ def _seed_option(value: Any) -> Optional[int]:
     return seed if 0 <= seed <= 2147483647 else None
 
 
+def slot_workflows(model: AudioCppModel) -> list[str]:
+    return [name for name in model.workflows if name != "transcribe"]
+
+
 def _primary_workflow(model: AudioCppModel) -> str:
-    workflows = list(model.workflows)
+    workflows = slot_workflows(model)
     return "speak" if "speak" in workflows or not workflows else workflows[0]
 
 
 def options_by_workflow(model: AudioCppModel, primary: str) -> Optional[dict[str, list[dict]]]:
-    """Each workflow's options where they differ from ``audio_options``; convert always listed."""
     base = workflow_options(model, primary)
     out = {
         name: [dict(option) for option in options]
-        for name in model.workflows
+        for name in slot_workflows(model)
         if (options := workflow_options(model, name)) != base
         or (name == "convert" and model.convert is not None)
     }
@@ -182,7 +178,7 @@ def options_by_workflow(model: AudioCppModel, primary: str) -> Optional[dict[str
 
 
 def _reread_after_download(model: AudioCppModel, hf_token: Optional[str]) -> AudioCppModel:
-    """Model re-resolved from the served file, since quants can embed different specs."""
+    """Re-resolve from the served file, since quants can embed different specs."""
     forget(model.id)
     fresh = resolve(model.id, model.variant.key, hf_token, network = False)
     if fresh is None or fresh.unsupported or fresh.variant.key != model.variant.key:
@@ -190,14 +186,17 @@ def _reread_after_download(model: AudioCppModel, hf_token: Optional[str]) -> Aud
     return fresh
 
 
-# Families that read the request's top-level language, not an option (audio.cpp extract_request_language:
-# VoxCPM1 keeps Cantonese text Traditional with zh-HK; Supertonic generation_options_from_request).
+# These families read the request's top-level language, not an option.
 _READS_TOP_LEVEL_LANGUAGE = frozenset({"voxcpm1", "audio8_tts", "supertonic"})
-# voxcpm2 reads voice only as a leading (description) on the text; it takes no instruct option.
+# voxcpm2 takes no instruct option; it reads a leading (description) on the text.
 _DESCRIPTION_IN_TEXT = frozenset({"voxcpm2"})
-# Supertonic's tokenizer refuses anything but a bare ISO code (src/models/supertonic/tokenizer_text.cpp).
+# Engines before v0.9.2 read their speaker only from this option.
+_VOICE_ID_OPTION_TOO = frozenset({"magpie_tts", "neutts"})
+# session.cpp ignores both, whatever the spec accepts.
+_READS_NO_DESCRIPTION = frozenset({"pocket_tts"})
+# Supertonic's tokenizer refuses anything but a bare ISO code.
 _LANGUAGE_CODE_FAMILIES = frozenset({"supertonic"})
-# English names of the languages Supertonic reads (model_specs/supertonic.json).
+# Languages Supertonic reads (model_specs/supertonic.json).
 _CODE_LANGUAGE_NAMES = {
     **_LANGUAGE_NAMES,
     "ar": "Arabic",
@@ -226,13 +225,14 @@ _CODE_LANGUAGE_NAMES = {
 
 
 def model_info_fields(model: AudioCppModel) -> dict[str, Any]:
-    """What status reports for a loaded audio.cpp model, beyond the common audio fields."""
     primary = _primary_workflow(model)
     return {
         "audio_family": model.family,
         "audio_options": [dict(option) for option in workflow_options(model, primary)],
         "gguf_variant": model.variant.key,
-        "audio_workflows": list(model.workflows),
+        "gguf_file": model.exact_file,
+        "audio_workflows": slot_workflows(model),
+        "audio_tools": [tool for tool in model.tools if tool != "transcribe"],
         "audio_reference_text": model.clone.reference_text if model.clone else None,
         "audio_required_inputs": list(model.required_inputs),
         "audio_clone": clone_rules(model),
@@ -247,12 +247,14 @@ def model_info_fields(model: AudioCppModel) -> dict[str, Any]:
         },
         "audio_options_by_workflow": options_by_workflow(model, primary),
         # Null when the spec takes any option; else the request fields it declares.
-        "audio_request_inputs": None
+        "audio_request_inputs": []
+        if model.family in _READS_NO_DESCRIPTION
+        else None
         if model.request_keys is None
         else sorted(
             n
             for n in ("instruct", "instruction", "language")
-            if n in model.request_keys
+            if (n in model.request_keys and (model.family, n) != ("ming3_tts", "instruct"))
             or (n == "language" and model.family in _READS_TOP_LEVEL_LANGUAGE)
         ),
         "audio_workflow_tasks": audio_cpp_convert.workflow_tasks(model),
@@ -264,7 +266,6 @@ def model_info_fields(model: AudioCppModel) -> dict[str, Any]:
 
 
 def server_runtime_fields(model: AudioCppModel, running: Optional[AudioCppModel]) -> dict[str, Any]:
-    """Task and Seed-VC route of the running server (``model``'s own when none runs)."""
     served = running or model
     return {
         "audio_server_task": served.server_task,
@@ -286,8 +287,13 @@ def clone_rules(model: AudioCppModel) -> Optional[dict[str, Any]]:
     }
 
 
+def _description_option(model: AudioCppModel) -> Optional[str]:
+    # Breeze and Irodori v4 call it instruction, DramaBox has neither.
+    keys = model.request_keys
+    return next((n for n in ("instruct", "instruction") if keys is None or n in keys), None)
+
+
 def clone_description(model: AudioCppModel) -> Optional[str]:
-    """How a Clone run delivers a voice description: "text" (a leading tag), "instructions", or None."""
     clone = model.clone
     if clone is None or not clone.description:
         return None
@@ -299,7 +305,6 @@ def clone_description(model: AudioCppModel) -> Optional[str]:
 
 
 def with_description(text: str, description: Optional[str]) -> str:
-    """``text`` behind a "(description)" tag; a text that opens with its own tag keeps it."""
     tag = " ".join(str(description or "").replace("(", " ").replace(")", " ").split())
     if not tag or (text or "").lstrip().startswith("("):
         return text
@@ -317,10 +322,6 @@ def edit_rules(model: AudioCppModel) -> Optional[dict[str, Any]]:
     }
 
 
-def edit_options(model: AudioCppModel) -> tuple[dict, ...]:
-    return workflow_options(model, "edit")
-
-
 def edit_request_bodies(
     model: AudioCppModel,
     text: str,
@@ -330,8 +331,7 @@ def edit_request_bodies(
     seed: Optional[int],
     model_id: str,
 ) -> list[dict[str, Any]]:
-    """The ``/v1/tasks/run`` bodies an edit posts, in order, without the recording field: the
-    first call reads the source, each later one the previous call's output."""
+    """/v1/tasks/run bodies in order, without the recording; later calls read the previous output."""
     spec = model.edit
     if spec is None:
         raise RuntimeError(f"{model.display_name} cannot edit speech.")
@@ -374,7 +374,6 @@ def edit_request_bodies(
 
 
 def language_name(language: Optional[str]) -> Optional[str]:
-    """``en`` -> ``English``; None for Auto or an unknown code."""
     text = str(language or "").strip()
     if not text or text.lower() == "auto":
         return None
@@ -389,7 +388,6 @@ def language_name(language: Optional[str]) -> Optional[str]:
 
 
 def language_code(language: Optional[str]) -> Optional[str]:
-    """``de-DE`` or ``German`` -> ``de``; None for Auto."""
     text = str(language or "").strip()
     if not text or text.lower() == "auto":
         return None
@@ -400,7 +398,6 @@ def language_code(language: Optional[str]) -> Optional[str]:
 
 
 def speech_input(model: AudioCppModel, text: str) -> str:
-    """VibeVoice refuses a script with no ``Speaker N:`` line."""
     if model.family == "vibevoice" and not _SPEAKER_LINE_RE.search(text or ""):
         return f"Speaker 1: {text}"
     return text
@@ -415,8 +412,6 @@ def _option_string(value: Any) -> str:
 
 
 class AudioCppBackend:
-    """One-model backend proxying to an ``audiocpp_server`` child."""
-
     def __init__(self, device_preference: Optional[str] = None) -> None:
         from core.inference.audio_device import audio_device_forces_cpu
 
@@ -429,21 +424,18 @@ class AudioCppBackend:
         self._model: Optional[AudioCppModel] = None
         self._server: Optional[AudioCppServer] = None
         self._server_lock = threading.RLock()
-        # ``model_options`` is not part of model equality: a changed overlap is only seen here.
+        # model_options is not part of model equality: a changed overlap is only seen here.
         self._served_session: dict = {}
         # Request-raised session options (Stable Audio max_batch); cleared when another model loads.
         self._session_overrides: dict[str, str] = {}
         self._status_patch: Optional[dict[str, Any]] = None
-        # "cpu" once a GPU start failed and the model was restarted on the CPU.
         self._device_fallback: Optional[str] = None
 
-    # Loading
     @_invalidates_gpu_memory("audio load")
     def load_model(self, config, *args, **kwargs) -> bool:
         try:
             return self._load_model(config, *args, **kwargs)
         except Exception as exc:
-            # Unsloth Studio's own refusals (runtime missing, eSpeak, newer runtime) are named here.
             if failure_of(exc) is None:
                 model = getattr(config, "audio_cpp", None)
                 attach_failure(exc, classify_audio_cpp_failure(str(exc), model = model))
@@ -477,13 +469,13 @@ class AudioCppBackend:
             )
         if (
             model_name in self.models
-            and self._model == model
+            and self._model == audio_cpp_files.with_voices_here(model)
             and self._server is not None
             and self._server.alive()
         ):
             self.active_model_name = model_name
             return True
-        # Before any download: a runtime that cannot serve this model must fail fast, not after gigabytes.
+        # Before any download: a runtime that cannot serve this model must fail fast.
         from core.inference.audio_cpp_server import model_runtime_problem
 
         problem = model_runtime_problem(model)
@@ -493,6 +485,7 @@ class AudioCppBackend:
         try:
             if self._ensure_downloaded(model, hf_token):
                 model = _reread_after_download(model, hf_token)
+            model = audio_cpp_files.with_voices_here(model)
             self._session_overrides = {}
             self._status_patch = None
             from core.inference.audio_device import audio_device_forces_cpu
@@ -520,14 +513,14 @@ class AudioCppBackend:
             self.loading_models.discard(model_name)
 
     def _ensure_downloaded(self, model: AudioCppModel, hf_token: Optional[str]) -> bool:
-        """Fetch what the model and its companions still lack; True when the model's own files were."""
+        """True when the model's own files were fetched."""
         from core.inference.audio_cpp_server import stale_runtime_download_problem
 
         companions = [
             (companion, _resolve_companion(model, companion, hf_token, network = True))
             for companion in model.companions
         ]
-        # The model itself passed model_runtime_problem; its companions download separately.
+        # The model passed model_runtime_problem already; companions download separately.
         for _companion, companion_model in companions:
             problem = stale_runtime_download_problem(companion_model)
             if problem:
@@ -546,8 +539,7 @@ class AudioCppBackend:
         cache_dir: str,
         cancel_event = None,
     ) -> bool:
-        """Place a republished GGUF whose tensors are unchanged from the cached older copy, fetching
-        only its new header. False means download it as usual; never raises."""
+        """Reuses an older GGUF with unchanged tensors, fetching only the new header; False: download. Never raises."""
         try:
             from hub.utils import gguf_header_delta as delta
             from core.inference.audio_cpp_models import snapshot_dirs
@@ -575,7 +567,7 @@ class AudioCppBackend:
             commit = getattr(meta, "commit_hash", None) or ""
             if (listed and listed != etag) or not commit:
                 return False
-            # Pinned to the new commit: refs/main still names the old snapshot, which holds this path.
+            # Pin the new commit: refs/main still names the old snapshot, which holds this path.
             result = delta.prepare_media_gguf(
                 model.repo_id,
                 path,
@@ -604,6 +596,7 @@ class AudioCppBackend:
         if not missing:
             return False
         from huggingface_hub import hf_hub_download
+        from huggingface_hub.errors import HfHubHTTPError
 
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -616,7 +609,10 @@ class AudioCppBackend:
         if rebuilt:
             # refs/main now names the rebuilt commit; unchanged files link in from blobs on disk.
             missing = audio_cpp_files.missing_files(model)
-        for path, _size in missing:
+        weights = [path for path, _size in missing if not audio_cpp_files.is_voice(path)]
+        voices = [path for path, _size in missing if audio_cpp_files.is_voice(path)]
+        fetched = False
+        for path in (*weights, *voices):
             if cancel_event is not None and cancel_event.is_set():
                 raise AudioCppRequestCancelledError("Request cancelled.")
             logger.info("audio.cpp: downloading %s from %s", path, model.repo_id)
@@ -629,12 +625,21 @@ class AudioCppBackend:
                     cache_dir = cache_dir,
                 )
 
-            if cancel_event is None:
-                fetch()
-            else:
-                # Cache root in the key: a retry after the cache moved must not join the old transfer.
-                _download_or_cancel((cache_dir, model.repo_id, path), fetch, cancel_event)
-        return True
+            try:
+                if cancel_event is None:
+                    fetch()
+                else:
+                    # Cache root in the key: a retry after the cache moved must not join the old transfer.
+                    _download_or_cancel((cache_dir, model.repo_id, path), fetch, cancel_event)
+            except Exception as exc:  # noqa: BLE001 - a missing weight is raised, a voice is left out
+                if path not in voices or isinstance(exc, AudioCppRequestCancelledError):
+                    raise
+                logger.warning("audio.cpp: %s loads without all its voices: %s", model.id, exc)
+                if isinstance(exc, HfHubHTTPError):
+                    continue
+                break
+            fetched = True
+        return fetched or bool(rebuilt)
 
     def _start_server(
         self,
@@ -671,7 +676,6 @@ class AudioCppBackend:
             self.device = "cpu" if self._server.backend == "cpu" else self._server.backend
 
     def _runtime_error(self, what: str, exc: AudioCppRequestError) -> Exception:
-        """The runtime's refusal as an ``AudioRuntimeError``, with any known failure attached."""
         from core.inference.audio_errors import AudioRuntimeError
 
         backend = getattr(self._server, "backend", None)
@@ -686,7 +690,6 @@ class AudioCppBackend:
         )
 
     def _may_retry_on_cpu(self, exc: BaseException, cancel_event) -> bool:
-        """One CPU retry for a GPU that could not start, unless the user pinned the GPU."""
         from core.inference.audio_device import audio_device_default, normalize_audio_device
         from utils.process_lifetime import is_process_shutting_down
 
@@ -722,7 +725,6 @@ class AudioCppBackend:
                     self._record_runtime()
             return self._server
 
-    # Generation
     def generate_audio_response(
         self,
         text: str,
@@ -772,15 +774,25 @@ class AudioCppBackend:
             and any(o["name"] == "speed" for o in workflow_options(model, wf))
         ):
             audio_options["speed"] = speed
+        audio_options = with_current_voice_name(model, wf, audio_options)
         ignored = ignored_options(model, wf, audio_options)
         audio_options = {k: v for k, v in audio_options.items() if k not in ignored}
+        if (
+            wf == "speak"
+            and str(instructions or "").strip()
+            and model.design
+            and model.family not in _DESCRIPTION_IN_TEXT
+            and _description_option(model) is None
+        ):
+            # Irodori v3 VoiceDesign before v0.9.2: the engine refuses the description under any name.
+            ignored = sorted({*ignored, "instructions"})
         seeded = takes_seed(model, wf)
         if typed is not None and not seeded:
             # A strict spec refuses an undeclared seed.
             ignored = sorted({*ignored, "seed"})
             typed = None
         seed = seed if seed is not None else typed
-        # Music keeps its own rule (_run_music); a music model's legacy speak path sends none.
+        # Music seeds in _run_music; a music model's legacy speak path sends none.
         if seed is None and seeded and wf in ("speak", "clone") and model.task != "music":
             seed = cm.random_seed()
         self.last_generation_stats = {"seed": seed, "ignored_options": ignored}
@@ -910,7 +922,7 @@ class AudioCppBackend:
             running = server.model if server is not None and server.alive() else None
         fields = server_runtime_fields(model, running)
         if self._device_fallback:
-            # A restart fell back to the CPU: the parent stops counting VRAM, the page can say so.
+            # The parent stops counting VRAM after a CPU fallback.
             fields.update(
                 audio_device_fallback = self._device_fallback,
                 audio_cpp_backend = "cpu",
@@ -930,8 +942,6 @@ class AudioCppBackend:
         options: Optional[dict] = None,
         cancel_event = None,
     ) -> list[dict[str, Any]]:
-        """Split a prepared WAV into stems under ``output_dir``, or filter it into one file (s2s);
-        [] when none decodes."""
         from core.inference.audio_cpp_models import validate_options, workflow_options
         from core.inference.audio_cpp_outputs import SeparationOutputError, extract_named_outputs
 
@@ -997,7 +1007,7 @@ class AudioCppBackend:
         return outputs
 
     def _restart_after_cancel(self) -> None:
-        # Server keeps computing an abandoned request; stopping it frees the GPU for the next request
+        # The server keeps computing an abandoned request; stopping it frees the GPU.
         with self._server_lock:
             self._stop_server_locked()
             self._record_runtime()
@@ -1022,12 +1032,27 @@ class AudioCppBackend:
             "input": speech_input(model, text),
             **defaults,
         }
-        # Family defaults win: Studio's generic temperature can stop one emitting its stop token (MOSS-TTS-Nano).
+        # Family defaults win: Studio's temperature can stop a model emitting its stop token.
         del temperature, top_p
         chosen = dict(options)
         voice = chosen.pop("voice", None)
         if voice:
             body["voice"] = voice
+            if model.family in _VOICE_ID_OPTION_TOO and "voice_id" in (model.request_keys or ()):
+                default_options["voice_id"] = voice
+        described = bool(instructions and str(instructions).strip())
+        if model.family == "ming3_tts":
+            # ming3_tts/session.cpp: no voice without its template, and a description replaces it.
+            named = body.pop("voice", None)
+            if described:
+                default_options["template_name"] = "voice_design"
+            elif named:
+                default_options.update(template_name = "ip", voice_id = named)
+        if (voice_file := model.voice_files.get(body.get("voice") or "")) is not None:
+            spoken = spoken_code(body.pop("voice"))
+            default_options[SPEAKER_FILE_OPTION] = str(Path(server.model_path).parent / voice_file)
+            if spoken in ((runtime_spec(model.family) or {}).get("languages") or ()):
+                default_options["language"] = spoken
         default_options.update(chosen)
         requested: dict[str, Any] = {}
         # A strict contract refuses undeclared options; the retry would then drop the description too.
@@ -1035,8 +1060,7 @@ class AudioCppBackend:
         if instructions and str(instructions).strip() and model.family in _DESCRIPTION_IN_TEXT:
             body["input"] = with_description(body["input"], str(instructions).strip())
         elif instructions and str(instructions).strip():
-            # Breeze and Irodori v4 call it instruction, DramaBox has neither.
-            name = next((n for n in ("instruct", "instruction") if keys is None or n in keys), None)
+            name = _description_option(model)
             if name:
                 requested[name] = str(instructions).strip()
             else:
@@ -1071,11 +1095,9 @@ class AudioCppBackend:
                 cancel_event = cancel_event,
             )
         except AudioCppRequestError as exc:
-            # 503 is a busy model, not a refused option. The server answers an option a family lacks with a
-            # 4xx or a 500 depending on where the family validates it, so both count as a refusal here.
+            # 503 means busy; a refused option may answer 4xx or 500, depending on the family.
             if not (requested or top_language) or exc.status == 503 or not 400 <= exc.status < 600:
                 raise
-            # Retry without description/language hints when rejected, except 503; defaults and user options stay
             logger.info(
                 "audio.cpp: %s rejected %s (%s); retrying without them",
                 model.family,
@@ -1110,7 +1132,6 @@ class AudioCppBackend:
         options: dict,
         cancel_event,
     ) -> bytes:
-        """Speaks text in the voice of audio_inputs reference, a server-local WAV path; an emotion clip goes to /v1/tasks/run as top-level audio"""
         clone = model.clone or CloneSpec()
         reference = audio_inputs.get("reference")
         if not reference:
@@ -1180,9 +1201,7 @@ class AudioCppBackend:
         seed: Optional[int],
         cancel_event,
     ) -> bytes:
-        """Edit ``audio_inputs["source"]`` (a server-local WAV). A chain hands each output to the
-        next call through a temporary WAV. The runtime's answer ``text`` is not the edited
-        transcript (FireRedAudio), so it is never read."""
+        """The answer's `text` is not the edited transcript (FireRedAudio), so never read it."""
         source = audio_inputs.get("source")
         if not source:
             raise RuntimeError(f"{model.display_name} needs a recording to edit.")
@@ -1243,7 +1262,7 @@ class AudioCppBackend:
             return 1
 
     def _server_for_batch(self, model: AudioCppModel, batch: int, cancel_event) -> AudioCppServer:
-        """Restarted once with max_batch raised to the cap, so later batches never reload."""
+        """Restarts once with max_batch raised to the cap, so later batches never reload."""
         with self._server_lock:
             if batch <= self._max_batch():
                 return self._running_server(model, cancel_event)
@@ -1277,7 +1296,7 @@ class AudioCppBackend:
         output_dir: Optional[str],
         cancel_event,
     ) -> Tuple[bytes, int]:
-        """Outputs go to output_dir with an outputs.json manifest; the first is returned."""
+        """Writes outputs and an outputs.json manifest to output_dir; returns the first."""
         if model.task != "music" or model.music is None:
             raise RuntimeError(f"{model.display_name} does not make music in the Music studio.")
         mode_id = str(music.get("mode") or "song")
@@ -1294,7 +1313,6 @@ class AudioCppBackend:
         if seed is None:
             seed = cm.random_seed()
         if music.get("take"):
-            # One take of a run the page sends take by take.
             seed = cm.take_seed(seed, int(music["take"]))
         self.last_generation_stats = {**(self.last_generation_stats or {}), "seed": seed}
         batch = variations if mode.variations == "batch" else 1
@@ -1337,7 +1355,7 @@ class AudioCppBackend:
         except cm.MusicRequestError as exc:
             raise RuntimeError(str(exc)) from exc
         server = self._server_for_batch(model, batch, cancel_event)
-        # Wait sized from the full work (extend, continue length); the orchestrator outlasts that budget
+        # Timeout covers the full work (extend, continue); the orchestrator outlasts it.
         timeout = float(music.get("timeout_s") or 0) or cm.timeout_seconds(
             model.family, seconds, variations, server.backend
         )
@@ -1371,7 +1389,6 @@ class AudioCppBackend:
         first = outputs[0][1]
         return first, _wav_sample_rate(first)
 
-    # Unloading
     @_invalidates_gpu_memory("audio unload")
     def unload_model(self, model_name: str) -> bool:
         self.models.pop(model_name, None)
@@ -1408,7 +1425,6 @@ def _served_for_edit(model: AudioCppModel) -> AudioCppModel:
 
 
 def _with_companions(model: AudioCppModel) -> AudioCppModel:
-    """``model`` with each companion's served path in its session options (MioTTS's codec)."""
     if not model.companions:
         return model
     session = dict((model.model_options or {}).get("session_options") or {})
@@ -1435,7 +1451,7 @@ def _with_session_overrides(model: AudioCppModel, overrides: dict[str, str]) -> 
 
 
 def _write_outputs(output_dir: str, outputs) -> None:
-    """Bare file names only: the route refuses any path outside ``output_dir``."""
+    """Bare file names only: the route refuses any path outside output_dir."""
     directory = Path(output_dir)
     directory.mkdir(parents = True, exist_ok = True)
     manifest = []
@@ -1456,7 +1472,6 @@ def _write_outputs(output_dir: str, outputs) -> None:
 
 
 def _audio_from_task_response(content_type: str, data: bytes) -> bytes:
-    """WAV bytes from ``/v1/tasks/run``: raw audio, or JSON carrying base64 audio."""
     try:
         return task_outputs(content_type, data)[0][1]
     except RuntimeError:

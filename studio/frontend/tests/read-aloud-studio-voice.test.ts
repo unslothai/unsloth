@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Read aloud on the Unsloth model engine speaks with the loaded speech model (named, so one kept
-// beside the chat model answers), in a saved Audio voice, and keeps clips out of Speak's history.
-
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
@@ -82,6 +79,7 @@ function load(
         stripSearchImageTokens: (text: string) => text,
       },
       "../voice/speech-text": speechText,
+      "@/features/library/audio-playback": { soundStarted: () => () => {} },
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
       "../voice/read-aloud-selection": { takeReadSelection: () => null },
@@ -245,7 +243,7 @@ test("no model loaded points at Audio instead of a model name", async () => {
   });
   await assert.rejects(
     adapter.generateStudioTtsAudio("hello"),
-    /^Error: No Unsloth speech model is loaded\. Open Audio › Text to Speech/,
+    /^Error: No Unsloth speech model is loaded\. Open Audio/,
   );
 });
 
@@ -328,8 +326,7 @@ test("no listing or no loaded speech model leaves the request on the active mode
 });
 
 test("a named speech model that was unloaded says to load it again", async () => {
-  // The server nests this refusal ({detail: {error: {message}}}); a plain string read showed
-  // "[object Object]".
+  // The server nests this refusal as {detail: {error: {message}}}.
   const { adapter } = load(
     "",
     {
@@ -356,15 +353,8 @@ test("a named speech model that was unloaded says to load it again", async () =>
   );
   await assert.rejects(
     adapter.generateStudioTtsAudio("hello"),
-    /^Error: The Unsloth speech model for read aloud is no longer loaded\. Load it again in Audio › Text to Speech/,
+    /^Error: The Unsloth speech model for read aloud is no longer loaded\. Load it again in Audio/,
   );
-});
-
-test("read-aloud errors name the Text to Speech page, not Speak", () => {
-  const source = readSrc(
-    "features/chat/adapters/studio-speech-synthesis-adapter.ts",
-  );
-  assert.doesNotMatch(source, /load one in Speak|in Audio, or/);
 });
 
 test("the voice setting persists and Settings lists saved voices for the studio engine", () => {

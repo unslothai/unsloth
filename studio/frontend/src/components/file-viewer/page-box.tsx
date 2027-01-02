@@ -41,6 +41,7 @@ export function PageBox({
       data-moving={moving || undefined}
       onSubmit={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         const next = Number.parseInt(typed ?? "", 10);
         if (next > 0) onGoTo(Math.min(next, pages));
         inputRef.current?.blur();

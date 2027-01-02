@@ -283,7 +283,7 @@ def test_alias_rows_follow_the_visible_catalog(store):
 def test_catalog_listing_drops_the_model_row_an_alias_shadows(store, monkeypatch):
     import routes.inference as inference
 
-    async def catalog(quant_pins = False):
+    async def catalog(quant_pins = False, stale_ok = False):
         return [
             {"id": "unsloth/Qwen3-4B-GGUF", "object": "model", "loaded": False},
             {"id": "local-model", "object": "model", "loaded": False},
@@ -347,7 +347,7 @@ def test_retrieve_prefers_an_alias_over_a_same_named_loaded_model(store, monkeyp
 
     loaded = [{"id": "local-model", "object": "model"}]
 
-    async def catalog(quant_pins = False):
+    async def catalog(quant_pins = False, stale_ok = False):
         return [{"id": "unsloth/Qwen3-4B-GGUF", "object": "model", "loaded": False}, *loaded]
 
     monkeypatch.setattr(inference, "_openai_model_objects", lambda: loaded)
@@ -360,7 +360,7 @@ def test_retrieve_prefers_an_alias_over_a_same_named_loaded_model(store, monkeyp
 def test_list_keeps_quant_pin_rows_next_to_aliases(store, monkeypatch):
     import routes.inference as inference
 
-    async def catalog(quant_pins = False):
+    async def catalog(quant_pins = False, stale_ok = False):
         rows = [{"id": "unsloth/Qwen3-4B-GGUF", "object": "model", "loaded": False}]
         if quant_pins:
             rows.append({"id": "unsloth/Qwen3-4B-GGUF:Q4_K_M", "object": "model", "loaded": False})
@@ -414,7 +414,7 @@ def test_retrieve_alias_to_an_unloaded_pin_reports_status(store, monkeypatch):
     import core.inference.local_model_resolver as resolver
     import routes.inference as inference
 
-    async def catalog(quant_pins = False):
+    async def catalog(quant_pins = False, stale_ok = False):
         return [
             {
                 "id": "unsloth/Qwen3-4B-GGUF",

@@ -5,8 +5,11 @@
 
 from pathlib import Path, PureWindowsPath
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from typing import Annotated, List, Optional, Literal, Dict, Any, Union
+
+from models.inference import resolve_inventory_handle
+from utils.lazy_model import BaseModel
 
 
 def _validate_save_directory(value: str) -> str:
@@ -37,6 +40,8 @@ class LoadCheckpointRequest(BaseModel):
     """Request for loading a checkpoint into the export backend."""
 
     checkpoint_path: str = Field(..., description = "Path to the checkpoint directory")
+    # An API key is shown a run's folder as `ref:...`; see `resolve_inventory_handle`.
+    _resolve_the_handle = field_validator("checkpoint_path")(resolve_inventory_handle)
     max_seq_length: int = Field(
         2048,
         ge = 128,
@@ -63,6 +68,11 @@ class LoadCheckpointRequest(BaseModel):
     hf_token: Optional[str] = Field(
         None,
         description = "Hugging Face token used to scan/load gated checkpoints and their base models.",
+    )
+    adapter_only: bool = Field(
+        False,
+        description = "Only LoRA exports follow: a plain LoRA then loads without its base model's weights. "
+        "/api/export/run sets it by itself.",
     )
     op_id: Optional[str] = Field(
         None,
@@ -180,9 +190,11 @@ class DecisionExportInfo(BaseModel):
 
 
 class DiffusionLmExportInfo(BaseModel):
-    """Export limits for a text-diffusion LM checkpoint (LLaDA, Dream, SDAR, DiffusionGemma, ...)."""
+    """Export limits for a text-diffusion LM (LLaDA, Dream, SDAR, DiffusionGemma, ...) or embedding checkpoint."""
 
-    profile: str = Field(..., description = "Text-diffusion family of the checkpoint's base model")
+    profile: str = Field(
+        ..., description = "Text-diffusion family of the checkpoint's base model, or 'embedding'"
+    )
     disabled_methods: List[str] = Field(
         default_factory = list, description = "Export methods this checkpoint cannot use"
     )
@@ -280,6 +292,9 @@ class ExportCommonOptions(BaseModel):
         description = "Export only while this checkpoint is still the loaded one. A client that loads and then "
         "exports in two calls sends it so another load in between is refused instead of exported.",
     )
+    _resolve_the_checkpoint_handle = field_validator("expected_checkpoint")(
+        resolve_inventory_handle
+    )
     op_id: Optional[str] = Field(
         None,
         max_length = 128,
@@ -350,6 +365,9 @@ class ExportGGUFRequest(BaseModel):
         max_length = 4096,
         description = "Export only while this checkpoint is still the loaded one. A client that loads and then "
         "exports in two calls sends it so another load in between is refused instead of exported.",
+    )
+    _resolve_the_checkpoint_handle = field_validator("expected_checkpoint")(
+        resolve_inventory_handle
     )
     op_id: Optional[str] = Field(
         None,
@@ -426,6 +444,7 @@ class ConvertQ4NXRequest(BaseModel):
         "its config.json and tokenizer files.",
     )
     hf_token: Optional[str] = Field(None, description = "Hugging Face token for gated repos")
+    _resolve_the_handles = field_validator("gguf_path", "base_model")(resolve_inventory_handle)
 
 
 class ExportDiffusionLoRARequest(BaseModel):

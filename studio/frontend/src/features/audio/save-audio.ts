@@ -10,23 +10,21 @@ import {
 } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 
-/** desktop reloads blob: URLs because the page CSP blocks fetch() and the native save dialog needs bytes. */
+/** CSP blocks fetch() of blob: URLs on desktop. */
 export async function saveAudio(
   filename: string,
   url: string | null,
   load: (() => Promise<Blob>) | null,
 ): Promise<void> {
   try {
-    let savedFileName: string | undefined;
     if (load && (!url || (isTauri && url.startsWith("blob:")))) {
       const blob = await load();
-      savedFileName = isTauri
-        ? await downloadBlobStreaming(blob, filename)
-        : await downloadFile(blob, filename, blob.type || "audio/wav");
+      await (isTauri
+        ? downloadBlobStreaming(blob, filename)
+        : downloadFile(blob, filename, blob.type || "audio/wav"));
     } else if (url) {
-      savedFileName = await downloadUrl(url, filename);
+      await downloadUrl(url, filename);
     }
-    if (savedFileName !== undefined) toast.success("Audio saved", { description: savedFileName });
   } catch (error) {
     if (isDownloadCancelled(error)) return;
     toast.error("Could not save audio", {

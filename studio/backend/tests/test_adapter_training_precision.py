@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A 16-bit CPT-tagged adapter matched neither lora nor qlora, so Chat loaded its base in 4-bit."""
-
 import ast
 import json
 import logging
@@ -35,13 +33,14 @@ def _self_attrs(fn, ctx):
 
 
 def _trainer(is_cpt, load_in_4bit):
-    """A trainer as UnslothTrainer.__init__ leaves it, for the attributes _patch_adapter_config reads."""
-    return SimpleNamespace(is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None)
+    """As UnslothTrainer.__init__ leaves it, for what _patch_adapter_config reads."""
+    return SimpleNamespace(
+        is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None, _applied_base_precision = None
+    )
 
 
 class _RaisingLogger(logging.Logger):
-    # _patch_adapter_config turns its own errors into a warning: raise it, so a fake trainer missing
-    # an attribute fails with that error instead of a KeyError on keys that were never written.
+    # The code logs its errors as warnings; raising here surfaces a missing fake attribute.
     def warning(self, msg, *args, **kwargs):
         raise AssertionError(msg % args if args else msg)
 
@@ -53,6 +52,7 @@ def _patch_adapter_config(bnb_usable = True):
         "json": json,
         "logger": _RaisingLogger(__name__),
         "_bitsandbytes_allows_4bit": lambda: bnb_usable,
+        "write_base_precision_note": lambda *_args: None,
     }
     exec(compile(ast.Module(body = [fn], type_ignores = []), str(_TRAINER), "exec"), namespace)
     return namespace["_patch_adapter_config"]
@@ -122,7 +122,6 @@ def test_method_and_precision_never_disagree(tmp_path):
 
 
 def _forced_16bit_branches_in_load_model():
-    """Audio branches of load_model that pass a literal load_in_4bit=False to from_pretrained."""
     tree = ast.parse(_TRAINER.read_text(encoding = "utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "UnslothTrainer")
     load_model = next(
@@ -160,7 +159,7 @@ def _forced_16bit_branches_in_load_model():
 
 
 def _declared_forced_16bit_audio_types():
-    """Read _FORCED_16BIT_AUDIO_TYPES from source: importing the trainer needs torch and unsloth."""
+    """Parses the source, since importing the trainer needs torch and unsloth."""
     for node in ast.parse(_TRAINER.read_text(encoding = "utf-8")).body:
         if isinstance(node, ast.Assign) and any(
             getattr(t, "id", None) == "_FORCED_16BIT_AUDIO_TYPES" for t in node.targets
@@ -231,7 +230,6 @@ def test_fake_trainer_carries_every_attribute_the_patch_reads():
     read = _self_attrs(methods["_patch_adapter_config"], ast.Load)
     missing = read - set(vars(_trainer(False, False)))
     assert not missing, f"add {sorted(missing)} to _trainer(): _patch_adapter_config reads them"
-    # Each is set by UnslothTrainer.__init__, so a real trainer always has it.
     unset = read - _self_attrs(methods["__init__"], ast.Store)
     assert not unset, unset
 
@@ -245,3 +243,35 @@ def test_gguf_run_records_its_base_file(tmp_path):
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
     assert cfg["unsloth_gguf_file"] == os.path.abspath(gguf)
     assert cfg["unsloth_training_method"] == "lora"
+
+
+@pytest.mark.parametrize(
+    "folder, own, run_base, expected",
+    [
+        ("checkpoint-2", {}, "org/dense", True),
+        ("checkpoint-2", {"unsloth_load_in_4bit": False}, "org/dense", False),
+        ("checkpoint-2", {}, "org/other", False),
+        ("exported", {}, "org/dense", False),
+        ("checkpoint-best", {}, "org/dense", False),
+    ],
+)
+def test_an_unmarked_checkpoint_loads_as_its_run_does(tmp_path, folder, own, run_base, expected):
+    from hub.services.models.common import _read_adapter_config
+    from routes.inference import _effective_load_in_4bit
+    from utils.models.checkpoints import with_run_precision
+
+    marks = {"unsloth_training_method": "qlora", "unsloth_load_in_4bit": True}
+    _adapter(tmp_path, {"base_model_name_or_path": run_base, **marks}, run_base)
+    (tmp_path / folder).mkdir()
+    base = {"base_model_name_or_path": "org/dense"}
+    mc = _adapter(tmp_path / folder, {**base, **own}, "org/dense")
+    assert _resolve_lora_4bit(mc, True) is _effective_load_in_4bit(mc, True) is expected
+    if expected:
+        read = with_run_precision(mc.path, _read_adapter_config(Path(mc.path)))
+        assert read == {**base, **marks}
+
+
+def test_a_checkpoint_that_names_no_base_takes_nothing(tmp_path):
+    from utils.models.checkpoints import with_run_precision
+    (tmp_path / "adapter_config.json").write_text(json.dumps({"unsloth_load_in_4bit": True}))
+    assert with_run_precision(tmp_path / "checkpoint-2", {"r": 8}) == {"r": 8}

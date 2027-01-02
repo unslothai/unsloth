@@ -2,12 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
-import { fetchWithTimeout } from "../lib/network";
 import type { HubModelType } from "../types";
-import { listDatasets } from "@huggingface/hub";
+import { listDatasets } from "@/lib/hf-hub-client";
 import { datasetModalities, datasetSizeBucket } from "../lib/dataset-filters";
 import { useCallback, useMemo } from "react";
 
+import { makeSortFetch } from "./use-hub-model-search";
 import { useHubPaginatedSearch } from "./use-hub-paginated-search";
 
 interface DatasetInfoSplit {
@@ -127,43 +127,6 @@ type DatasetSortKey =
   | "createdAt";
 type DatasetSortDirection = "desc" | "asc";
 
-const DESC_ONLY_DATASET_SORTS = new Set<DatasetSortKey>(["trendingScore"]);
-const HF_DATASET_SEARCH_TIMEOUT_MS = 15_000;
-
-function makeDatasetSortFetch(
-  sortBy: DatasetSortKey,
-  direction: DatasetSortDirection,
-  signal?: AbortSignal,
-): typeof fetch {
-  return (input, init) => {
-    const rawUrl =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    const url = new URL(rawUrl);
-
-    if (!url.searchParams.has("sort")) {
-      url.searchParams.set("sort", sortBy);
-    }
-    const effectiveSort = (url.searchParams.get("sort") ?? sortBy) as
-      | DatasetSortKey
-      | undefined;
-    const effectiveDir =
-      effectiveSort && DESC_ONLY_DATASET_SORTS.has(effectiveSort)
-        ? "desc"
-        : direction;
-    url.searchParams.set("direction", effectiveDir === "asc" ? "1" : "-1");
-
-    return fetchWithTimeout(
-      url,
-      signal ? { ...init, signal } : init,
-      HF_DATASET_SEARCH_TIMEOUT_MS,
-    );
-  };
-}
-
 type DatasetRelevance = "incompatible" | "neutral" | "boosted";
 
 const BOOSTED_TASK_CATEGORIES: Record<HubModelType, Set<string>> = {
@@ -251,20 +214,13 @@ const CURATED_EMPTY_QUERY_DATASET_IDS: Partial<Record<HubModelType, string[]>> =
     "unsloth/LaTeX_OCR",
     "unsloth/llava-instruct-mix-vsft-mini",
     "unsloth/Radiology_mini",
-    "AI4Math/MathVista",
-    "AI4Math/MathVerse",
     "ChongyanChen/VQAonline",
-    "lmms-lab/VQAv2",
     "hezarai/parsynth-ocr-200k",
   ],
   audio: [
-    "MrDragonFox/Elise",
-    "keithito/lj_speech",
     "parler-tts/mls_eng_10k",
-    "parler-tts/libritts-r-filtered-speaker-descriptions",
     "openslr/librispeech_asr",
     "MikhailT/hifi-tts",
-    "mozilla-foundation/common_voice_17_0",
     "facebook/voxpopuli",
     "speechcolab/gigaspeech",
     "kth-tmh/vctk",
@@ -436,7 +392,7 @@ export function useHubDatasetSearch(
       return listDatasets({
         search: hasQuery ? { query } : {},
         additionalFields: ["cardData", "tags", "createdAt", "downloadsAllTime"],
-        fetch: makeDatasetSortFetch(sortBy, sortDirection, signal),
+        fetch: makeSortFetch(sortBy, sortDirection, signal),
         hubUrl: getHfEndpoint(),
         ...(accessToken ? { credentials: { accessToken } } : {}),
       }) as AsyncGenerator<unknown>;

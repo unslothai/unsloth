@@ -46,7 +46,7 @@ function harness(exported: ExportedMessageRepository, failure?: Error) {
     new URL("../src/features/chat/utils/delete-thread-message.ts", import.meta.url),
     {
       "@assistant-ui/core/internal": { MessageRepository },
-      "../api/chat-api": { listChatMessages: async () => { reads++; return []; } },
+      "../api/chat-api": { isLongChat: () => false, listChatMessages: async () => { reads++; return []; } },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => { reads++; },
         isThreadIncognito: () => false,

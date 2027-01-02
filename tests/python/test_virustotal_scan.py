@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bundles over the 32 MB cap must upload via `GET /files/upload_url`; a missing key must skip."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -30,7 +28,7 @@ vt = _load_module()
 
 
 class FakeTransport:
-    """Records every call and replays a queued (status, body) per URL fragment."""
+    """Replays a queued (status, body) per URL fragment."""
 
     def __init__(self, routes: dict[str, tuple[int, bytes]]):
         self.routes = routes
@@ -233,6 +231,75 @@ class TestHashLookupFirst:
         assert report.stats.malicious == 0
 
 
+class TestFilesSentEarly:
+    DONE = b'{"data":{"attributes":{"status":"completed","stats":{"undetected":70},"results":{}}}}'
+
+    def _main(self, monkeypatch, routes, *args):
+        client, transport = _client(routes)
+        with monkeypatch.context() as patch:
+            patch.setenv("VT_API_KEY", "fake-key")
+            patch.setattr(vt, "VirusTotalClient", lambda *_a, **_k: client)
+            code = vt.main([str(arg) for arg in args])
+        return code, [f"{method} {url.split('/api/v3')[-1]}" for method, url, *_ in transport.calls]
+
+    def _routes(self, new = True):
+        known = b'{"data":{"attributes":{"last_analysis_stats":{"undetected":70}}}}'
+        return {
+            "/files/upload_url": (200, b'{"data":"https://upload.example/x"}'),
+            "upload.example": (200, b'{"data":{"id":"analysis-1"}}'),
+            "/analyses/analysis-1": (200, self.DONE),
+            "/files/": (404, b"") if new else (200, known),
+        }
+
+    def test_a_file_is_sent_once_and_the_scan_only_waits_for_it(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        folder, state = tmp_path / "files", tmp_path / "state.json"
+        folder.mkdir()
+        (folder / "a.exe").write_bytes(b"a")
+        early = (folder, "--state", state, "--submit-only")
+        code, calls = self._main(monkeypatch, self._routes(), *early)
+        assert code == 0 and [call.split()[0] for call in calls] == ["GET", "GET", "POST"]
+        assert self._main(monkeypatch, self._routes(), *early) == (0, [])
+        code, calls = self._main(monkeypatch, self._routes(), folder, "--state", state)
+        assert code == 0 and calls == ["GET /analyses/analysis-1"]
+        out = capsys.readouterr().out
+        assert "source='uploaded' malicious=0" in out and "fake-key" not in state.read_text()
+
+    def test_a_known_file_is_looked_up_by_the_scan(self, tmp_path, monkeypatch):
+        (tmp_path / "a.exe").write_bytes(b"a")
+        state = tmp_path / "s" / "state.json"
+        state.parent.mkdir()
+        early = (tmp_path / "a.exe", "--state", state, "--submit-only")
+        assert len(self._main(monkeypatch, self._routes(new = False), *early)[1]) == 1
+        scan = (tmp_path / "a.exe", "--state", state, "--fail-threshold", "1")
+        code, calls = self._main(monkeypatch, self._routes(new = False), *scan)
+        assert code == 0 and len(calls) == 1 and calls[0].startswith("GET /files/")
+
+    def test_a_file_that_could_not_be_sent_is_sent_by_the_scan(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "a.exe").write_bytes(b"a")
+        state = tmp_path / "s" / "state.json"
+        state.parent.mkdir()
+        down = {**self._routes(), "/files/": (403, b"")}
+        early = (tmp_path / "a.exe", "--state", state, "--submit-only")
+        assert self._main(monkeypatch, down, *early)[0] == 0
+        assert not state.exists() and "HTTP 403" in capsys.readouterr().out
+        code, calls = self._main(monkeypatch, self._routes(), tmp_path / "a.exe", "--state", state)
+        assert code == 0 and calls[-1] == "GET /analyses/analysis-1"
+
+    def test_a_detection_in_a_file_sent_early_stops_the_release(self, tmp_path, monkeypatch):
+        (tmp_path / "a.exe").write_bytes(b"a")
+        state = tmp_path / "s" / "state.json"
+        state.parent.mkdir()
+        flagged = self.DONE.replace(
+            b'"results":{}', b'"results":{"Microsoft":{"category":"malicious"}}'
+        )
+        routes = {**self._routes(), "/analyses/analysis-1": (200, flagged)}
+        self._main(monkeypatch, routes, tmp_path / "a.exe", "--state", state, "--submit-only")
+        scan = (tmp_path / "a.exe", "--state", state, "--fail-engines", "Microsoft")
+        assert self._main(monkeypatch, routes, *scan)[0] == 1
+
+
 class TestFailureDegradation:
     def test_transport_failure_degrades_to_a_note_not_an_exception(self, tmp_path):
         bundle = tmp_path / "a.exe"
@@ -248,8 +315,7 @@ class TestFailureDegradation:
 
 
 class TestSignedUrlMasking:
-    """The signed upload URL is a credential and is NOT a registered GitHub secret,
-    so the runner will not mask it unless we register it with ::add-mask::."""
+    """The signed upload URL is a credential the runner masks only after ::add-mask::."""
 
     def test_upload_registers_the_signed_url_with_add_mask(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -287,8 +353,7 @@ class TestSignedUrlMasking:
 
 
 class TestSingleUseUploadUrl:
-    """A signed upload URL is single use, so replaying one can only ever be
-    rejected. A failed upload must go back for a fresh URL instead."""
+    """A signed upload URL is single use, so a failed upload must fetch a fresh one."""
 
     def test_upload_post_is_not_retried_on_the_same_url(self, tmp_path):
         bundle = tmp_path / "big.exe"
@@ -346,8 +411,7 @@ class TestSingleUseUploadUrl:
 
 
 class TestDeadlineEnforcement:
-    """One attempt can block for the full socket timeout, so the deadline must be checked before
-    each request, or the step timeout kills the process before any summary is written."""
+    """The deadline is checked before each request, or the step timeout kills the run before the summary."""
 
     def test_request_checks_deadline_before_issuing(self):
         calls = []
@@ -594,8 +658,6 @@ class TestSocketBudgetIsClampedToTheDeadline:
 
 
 class TestMalformedUploadAcknowledgement:
-    """An unparsable ack after an accepted upload is a failed attempt to retry, not an immediate error."""
-
     def test_malformed_ack_retries_with_a_fresh_signed_url(self, tmp_path):
         bundle = tmp_path / "big.exe"
         bundle.write_bytes(b"payload")
@@ -644,8 +706,7 @@ class TestMalformedUploadAcknowledgement:
 
 
 class TestNoCompletedAnalysis:
-    """A known hash with no finished analysis must not read as clean. Reporting
-    zero detections when no engine ran is the worst outcome available here."""
+    """A known hash with no finished analysis must not read as clean."""
 
     def _report(
         self,
@@ -692,8 +753,7 @@ class TestNoCompletedAnalysis:
 
 
 class TestMarkdownEscaping:
-    """The summary is a second sink for third-party text, appended to
-    $GITHUB_STEP_SUMMARY and rendered as Markdown."""
+    """$GITHUB_STEP_SUMMARY renders third-party text as Markdown."""
 
     def _summary(self, report):
         return vt.render_markdown([report], 0)
@@ -730,8 +790,7 @@ class TestMarkdownEscaping:
 
 
 class TestAnnotationEscaping:
-    """Engine names, detection labels and error strings are third-party data; Actions truncates an
-    annotation at its first newline, dropping the engine list."""
+    """Actions truncates an annotation at its first newline, dropping the engine list."""
 
     def test_percent_is_escaped_before_the_newlines(self):
         # Escaping % last would double-encode %0A into %250A.
@@ -764,9 +823,6 @@ class TestAnnotationEscaping:
 
 
 class TestRetryBackoffRespectsTheDeadline:
-    """Retry sleeps grow exponentially, so a late 429 could otherwise sleep well
-    past --timeout-seconds before the loop notices and writes its summary."""
-
     def _client(self, status, now, slept, interval):
         def transport(
             method,
@@ -810,8 +866,6 @@ class TestRetryBackoffRespectsTheDeadline:
 
 
 class TestWorkflowOrdering:
-    """What publish-release may do, and in which order."""
-
     def _workflow(self):
         yaml = pytest.importorskip("yaml")
         workflow = REPO_ROOT / ".github" / "workflows" / "release-desktop.yml"
@@ -868,7 +922,7 @@ class TestWorkflowOrdering:
         tolerant_jobs = [name for name, job in jobs.items() if "continue-on-error" in job]
         assert tolerant_jobs == ["smart-app-control-windows"]
 
-        # Only free-capacity (it just asks CI to release runners) and a step repeated after its failure may fail.
+        # Only free-capacity and a step repeated after its failure may fail.
         def repeated(step, later):
             failed = f"steps.{step.get('id')}.outcome == 'failure'"
             return "uses" in step and any(

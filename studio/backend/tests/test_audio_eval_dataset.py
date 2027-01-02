@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for preserving codec-audio evaluation datasets."""
-
 from __future__ import annotations
 
 import sys
@@ -24,7 +22,6 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stub dependencies missing from the backend test environment."""
     if name in sys.modules:
         return
     try:
@@ -117,6 +114,97 @@ def test_no_eval_upload_still_returns_no_eval_split(
     assert eval_dataset is None
 
 
+@pytest.mark.parametrize("eval_split", ["train", None])
+@pytest.mark.parametrize("kind", [*CODEC_TYPES, "whisper", "audio_vlm"])
+def test_clips_are_held_out_when_there_is_no_separate_evaluation_split(
+    audio_trainer, monkeypatch, kind, eval_split
+):
+    datasets = pytest.importorskip("datasets")
+    clips = datasets.Dataset.from_dict({"text": [str(i) for i in range(42)]})
+    monkeypatch.setattr(tmod, "load_dataset", lambda **kw: clips)
+    monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
+    monkeypatch.setattr(audio_trainer, "_auto_detect_eval_split_from_hf", lambda **kw: None)
+    audio_trainer.is_audio_vlm = kind == "audio_vlm"
+    audio_trainer._audio_type = None if kind == "audio_vlm" else kind
+    seen = []
+
+    def usable(rows, *args, **kwargs):
+        seen.append(len(rows))
+        return rows.select(range(40)) if len(rows) == 42 else rows
+
+    if kind == "whisper":
+        monkeypatch.setattr(datasets.Dataset, "cast_column", lambda self, *a: self)
+        monkeypatch.setattr(tmod, "require_audio_columns", lambda *a: ("audio", "text", None))
+        monkeypatch.setattr(
+            audio_trainer, "_encode_audio_rows", lambda rows, *a, **k: _NoFormat(rows)
+        )
+        audio_trainer.tokenizer = types.SimpleNamespace(feature_extractor = None)
+    else:
+        method = (
+            "_format_audio_vlm_dataset" if kind == "audio_vlm" else f"_preprocess_{kind}_dataset"
+        )
+        monkeypatch.setattr(audio_trainer, method, usable)
+
+    def load(**kwargs):
+        train, evaluation = audio_trainer.load_and_format_dataset(
+            "org/data", train_split = "train", eval_split = eval_split, **kwargs
+        )
+        if isinstance(train, dict):
+            assert train["final_format"] == f"audio_{kind}"
+            train = train["dataset"]
+        return train["text"], evaluation and evaluation["text"]
+
+    train, evaluation = load(eval_steps = 0.1)
+    assert (len(train), len(evaluation)) == ((39, 3) if kind == "whisper" else (24, 16))
+    assert not set(train) & set(evaluation)
+    assert seen == ([] if kind == "whisper" else [42])
+    assert not audio_trainer.training_progress.warnings
+
+    train, evaluation = load(eval_steps = 0.1, audio_holdout = False)
+    if kind == "whisper" and eval_split:
+        assert (len(train), len(evaluation)) == (39, 3)
+    else:
+        assert evaluation is None
+        assert len(train) == (42 if kind == "whisper" else 40)
+        assert any(
+            "resumes without evaluation" in w for w in audio_trainer.training_progress.warnings
+        )
+
+    assert load(eval_steps = 0)[1] is None
+
+
+@pytest.mark.parametrize("eval_steps", [0.1, 0])
+def test_one_whisper_clip_trains_and_says_that_it_has_no_evaluation(
+    audio_trainer, monkeypatch, eval_steps
+):
+    datasets = pytest.importorskip("datasets")
+    clip = datasets.Dataset.from_dict({"text": ["a"]})
+    monkeypatch.setattr(tmod, "load_dataset", lambda **kw: clip)
+    monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
+    monkeypatch.setattr(datasets.Dataset, "cast_column", lambda self, *a: self)
+    monkeypatch.setattr(tmod, "require_audio_columns", lambda *a: ("audio", "text", None))
+    monkeypatch.setattr(audio_trainer, "_encode_audio_rows", lambda rows, *a, **k: _NoFormat(rows))
+    audio_trainer.tokenizer = types.SimpleNamespace(feature_extractor = None)
+    audio_trainer._audio_type = "whisper"
+    train, evaluation = audio_trainer.load_and_format_dataset(
+        "org/data", eval_split = "train", eval_steps = eval_steps
+    )
+    assert train["text"] == ["a"] and evaluation is None
+    warnings = audio_trainer.training_progress.warnings
+    assert any("only one clip" in w for w in warnings) is bool(eval_steps)
+
+
+class _NoFormat:
+    def __init__(self, rows):
+        self._text = list(rows["text"])
+
+    def __getitem__(self, column):
+        return self._text
+
+    def with_format(self, *args, **kwargs):
+        return self
+
+
 def test_an_unpreparable_eval_split_warns_instead_of_failing_the_run(audio_trainer):
     def explode(dataset, custom_format_mapping = None):
         raise ValueError("no audio column found in dataset")
@@ -183,7 +271,6 @@ def test_missing_batch_size_falls_back_instead_of_passing_none(audio_trainer):
 
 
 def test_a_stop_during_eval_preprocessing_is_not_reported_as_a_bad_eval_file(audio_trainer):
-    """A stop is reported as "no valid examples"; that is the cancel, not the user's upload."""
     audio_trainer.should_stop = True
 
     def stopped(dataset, custom_format_mapping = None):
@@ -233,7 +320,6 @@ def test_explicit_batch_sizes_are_preserved(audio_trainer, batch_size):
 
 @pytest.mark.parametrize("eval_steps,expected", [(0.1, 0.1), (0.25, 0.25), (1, 1), (2, 2)])
 def test_transformers_accepts_the_produced_config(audio_trainer, tmp_path, eval_steps, expected):
-    """Normalising eval_steps to float must not change the cadence transformers ends up with."""
     transformers = pytest.importorskip("transformers")
 
     training_args = {
@@ -256,7 +342,7 @@ def test_transformers_accepts_the_produced_config(audio_trainer, tmp_path, eval_
 
 
 def test_a_stop_skips_the_eval_preprocessor_entirely(audio_trainer):
-    """A stopped train pass returns partial rows, so eval would reload a codec model to abort."""
+    """A stopped pass returns partial rows; eval would reload a codec model to abort."""
     audio_trainer.should_stop = True
     calls = []
 
@@ -274,7 +360,7 @@ def test_a_stop_skips_the_eval_preprocessor_entirely(audio_trainer):
 def test_an_invalid_cadence_never_preprocesses_the_eval_split(
     audio_trainer, tmp_path, monkeypatch, audio_type, eval_steps
 ):
-    """Gating on `eval_steps > 0` let inf and NaN codec-encode a split _audio_eval_config drops."""
+    """Gating on eval_steps > 0 let inf and NaN codec-encode a split the config drops."""
     audio_trainer._audio_type = audio_type
     monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
     seen = []
@@ -303,7 +389,7 @@ def test_an_invalid_cadence_never_preprocesses_the_eval_split(
 def test_the_generic_sft_path_uses_the_same_cadence_gate(
     audio_trainer, tmp_path, monkeypatch, eval_steps, expect_enabled
 ):
-    """BiCodec and DAC fall through here, so this gate must match the one in _audio_eval_config."""
+    """BiCodec and DAC fall through here, so this gate must match _audio_eval_config."""
     captured = {}
 
     class _FakeSFTConfig:

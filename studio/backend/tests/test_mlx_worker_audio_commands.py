@@ -213,6 +213,67 @@ def test_a_prompt_cache_save_keeps_its_directory_only_with_a_manifest(monkeypatc
         assert manifest is None and list(root.iterdir() if root.exists() else ()) == []
 
 
+def test_a_restored_save_stays_until_it_is_written_again_or_the_worker_ends(monkeypatch, tmp_path):
+    import threading
+
+    from core.inference import llama_keepwarm as kw
+    from core.inference import orchestrator as orch_mod
+    from utils.paths import storage_roots
+
+    root = tmp_path / "mlx-prompt-cache"
+    monkeypatch.setattr(storage_roots, "mlx_prompt_cache_root", lambda: root)
+    monkeypatch.setattr(kw, "_kv_holders", type(kw._kv_holders)())
+    orch = orch_mod.InferenceOrchestrator.__new__(orch_mod.InferenceOrchestrator)
+    orch.active_model_name, orch.models = "m", {"m": {"is_mlx": True}}
+    orch._managed_engine, orch._unload_pending, orch._worker_kept = None, False, False
+    orch._gen_lock, orch._mailbox_lock, orch._mailboxes = (
+        threading.Lock(),
+        threading.Lock(),
+        {},
+    )
+    monkeypatch.setattr(orch, "_replies_in_flight", lambda: False)
+    again = []
+
+    def reply(
+        cmd,
+        timeout,
+        cancelled = None,
+    ):
+        if cmd["type"] == "restore_prompt_cache":
+            return {"result": len(cmd["manifest"]["slots"])}
+        if again:
+            return {"result": again.pop()}
+        (Path(cmd["directory"]) / "text-0.safetensors").write_bytes(b"kv")
+        return {
+            "result": {
+                "engine": "mlx",
+                "dir": cmd["directory"],
+                "slots": [{"filename": "text-0.safetensors", "store": "text"}],
+            }
+        }
+
+    monkeypatch.setattr(orch, "_prompt_cache_resume_reply", reply)
+    folders = lambda: [str(path) for path in root.iterdir()]
+
+    first = orch.save_prompt_cache_for_resume()
+    kw.restore_kv_resume(orch, dict(first))
+    assert folders() == [first["dir"]] and kw.kept_kv_bytes() == 2
+    again.append(first)
+    assert orch.save_prompt_cache_for_resume() == first
+    assert folders() == [first["dir"]] and kw.kept_kv_bytes() == 0
+
+    kw.restore_kv_resume(orch, dict(first))
+    second = orch.save_prompt_cache_for_resume()
+    assert folders() == [second["dir"]] != [first["dir"]]
+
+    kw.restore_kv_resume(orch, dict(second))
+    orch._proc = None
+    monkeypatch.setattr(orch, "_stop_dispatcher", lambda: None)
+    monkeypatch.setattr(orch, "_stop_shutdown_drainer", lambda: None)
+    assert orch._shutdown_subprocess_locked(1.0) is True
+    assert folders() == []
+
+
 @pytest.mark.parametrize("cmd_type", ["generate_audio", "generate_video"])
 def test_every_mlx_command_gets_exactly_one_reply(monkeypatch, cmd_type):
     """One reply, not zero and not a duplicate that would confuse the mailbox."""

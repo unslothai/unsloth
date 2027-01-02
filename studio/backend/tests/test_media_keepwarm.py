@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Idle auto-unload of image/video backends, tested with fakes: no torch, GPU or model download."""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +16,6 @@ from core.inference.llama_keepwarm import LlamaKeepWarmMiddleware
 
 
 class _FakeEngine:
-    """Minimal stand-in for the diffusers / sd.cpp / video backends."""
-
     def __init__(
         self,
         repo_id = "unsloth/FLUX.1-dev",
@@ -59,7 +55,6 @@ class _FakeEngine:
 
 @pytest.fixture
 def media(monkeypatch):
-    """Both trackers reset, both engines faked, the arbiter left unowned."""
     monkeypatch.setattr(arb, "_owner", None)
     engines = {arb.DIFFUSION: _FakeEngine(), arb.VIDEO: _FakeEngine("unsloth/Wan2.2")}
     for owner, engine in engines.items():
@@ -72,6 +67,7 @@ def media(monkeypatch):
         monkeypatch.setattr(tracker, "seen", None)
         monkeypatch.setattr(tracker, "was_busy", False, raising = False)
         monkeypatch.setattr(tracker, "completed", None, raising = False)
+        monkeypatch.setattr(tracker, "pool_used", False, raising = False)
     monkeypatch.setattr(mk, "_LOAD_ORIGINS", {})
     return engines
 
@@ -80,20 +76,17 @@ _BOTH = (arb.DIFFUSION, arb.VIDEO)
 
 
 def _idle(*owners):
-    """Backdate the trackers as if nothing had touched these backends for an hour."""
     for owner in owners:
         mk._TRACKERS[owner]._last_active = time.monotonic() - 3600.0
 
 
 def _step(*idle_owners):
-    """One idle tick, with the named backends backdated past the TTL first."""
     _idle(*idle_owners)
     asyncio.run(mk.idle_unload_step())
 
 
 @pytest.fixture
 def store(monkeypatch):
-    """The app settings map in memory, read back through the real stored readers."""
     values: dict = {}
     monkeypatch.setattr(
         settings, "_cached_setting", lambda key, default = None: values.get(key, default)
@@ -104,7 +97,7 @@ def store(monkeypatch):
 
 
 def test_the_chat_ttl_alone_does_not_unload_media(store):
-    # Chat auto-switch must not opt users into media unloading: separate setting, default off.
+    # Chat auto-switch must not opt users into media unloading.
     store[settings.OPENAI_AUTO_SWITCH_SETTING_KEY] = True
     store[settings.AUTO_UNLOAD_IDLE_SETTING_KEY] = 600
     assert settings.get_auto_unload_idle_seconds() == 600
@@ -123,7 +116,6 @@ def test_the_media_ttl_unloads_media_without_touching_chat(store):
 
 
 def test_media_ttl_env_behaves_like_the_chat_env(store, monkeypatch):
-    # UNSLOTH_MEDIA_IDLE_TTL: startup default while unset, floored, outranked by stored value.
     monkeypatch.setenv(settings.MEDIA_IDLE_TTL_ENV_VAR, "900")
     assert settings.get_media_auto_unload_idle_seconds() == 900
     assert settings.get_stored_media_auto_unload_idle_seconds() == 900
@@ -195,7 +187,7 @@ def test_an_in_flight_load_is_not_unloaded(media, monkeypatch):
     engine.loading = ("unsloth/FLUX.1-schnell",)
     _step(arb.DIFFUSION)
     assert engine.unloads == 0
-    # A load outliving its POST stamps no activity, so the tick that sees it done starts the TTL.
+    # A load outliving its POST stamps no activity; the tick seeing it done starts the TTL.
     engine.loading = ()
     _step(arb.DIFFUSION)
     assert engine.unloads == 0
@@ -240,7 +232,7 @@ def test_reload_after_an_idle_unload_works(media, monkeypatch):
 
 
 def test_the_ttl_starts_when_the_background_work_ends(media, monkeypatch):
-    # Video jobs outlive their POST; the tick that finds the work done starts the TTL.
+    # Video jobs outlive their POST.
     monkeypatch.setattr(settings, "get_media_auto_unload_idle_seconds", lambda: 60)
     engine = media[arb.VIDEO]
     engine.active = True
@@ -329,7 +321,7 @@ def test_a_different_model_restarts_the_ttl(media, monkeypatch):
 
 
 def test_api_only_spares_a_model_the_user_loaded(media, store):
-    # Unknown provenance reads as user-loaded, preserving pre-auto-switch behaviour.
+    # Unknown provenance reads as user-loaded.
     store[settings.MEDIA_AUTO_UNLOAD_IDLE_SETTING_KEY] = 60
     store[settings.AUTO_UNLOAD_API_ONLY_SETTING_KEY] = True
     mk.note_load_origin(arb.DIFFUSION, "unsloth/FLUX.1-dev", None, user_action = True)
@@ -424,7 +416,7 @@ def test_a_chat_ttl_alone_leaves_the_media_backends_alone(media, store, monkeypa
 
 
 def test_the_off_tick_does_not_import_the_media_modules(store, monkeypatch):
-    # The tick runs every 15s from startup and must not import torch; no engine fakes here.
+    # The tick runs from startup and must not import torch, so no engine fakes here.
     store[settings.OPENAI_AUTO_SWITCH_SETTING_KEY] = True
     store[settings.AUTO_UNLOAD_IDLE_SETTING_KEY] = 600
     media_modules = {
@@ -452,6 +444,175 @@ def test_a_failing_unload_does_not_stop_the_other_backend(media, monkeypatch):
     assert media[arb.VIDEO].unloads == 1
 
 
+@pytest.fixture
+def mac(media, monkeypatch):
+    """A Mac whose pool keeps 10 GiB; the step itself is the real one."""
+    import types
+
+    import core.inference.diffusion_gc_settle as settle
+
+    pool = types.SimpleNamespace(kept = 10 << 30, emptied = 0, busy = False, available = True)
+
+    def _empty():
+        pool.emptied += 1
+        pool.kept = 0
+
+    torch = types.SimpleNamespace(
+        backends = types.SimpleNamespace(
+            mps = types.SimpleNamespace(is_available = lambda: pool.available)
+        ),
+        mps = types.SimpleNamespace(
+            empty_cache = _empty, driver_allocated_memory = lambda: pool.kept + (17 << 30)
+        ),
+        device = lambda kind: types.SimpleNamespace(type = kind),
+        zeros = lambda *_a, **_k: types.SimpleNamespace(cpu = lambda: None),
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(settle, "_BUSY", [lambda: lambda: pool.busy])
+    monkeypatch.delitem(sys.modules, "core.inference.diffusion_gguf_dense_cache", raising = False)
+    monkeypatch.delitem(sys.modules, "core.inference.diffusion_segment", raising = False)
+    monkeypatch.setattr(settings, "get_media_auto_unload_idle_seconds", lambda: 0)
+    return pool
+
+
+def _draw(owner = arb.DIFFUSION):
+    asyncio.run(mk.begin_request(owner))
+    mk.end_request(owner)
+
+
+def test_the_kept_mac_memory_goes_back_once_per_pause(mac):
+    _step(*_BOTH)
+    assert mac.emptied == 0  # nothing was drawn: PyTorch is not touched
+    _draw()
+    _step()
+    assert mac.emptied == 0
+    _step(*_BOTH)
+    _step(*_BOTH)
+    assert mac.emptied == 1
+    _draw(arb.VIDEO)
+    _step(*_BOTH)
+    assert mac.emptied == 2
+
+
+def test_pictures_in_a_row_keep_the_mac_memory(mac):
+    for _ in range(5):
+        _draw()
+        _step()
+    assert mac.emptied == 0
+
+
+def test_the_mac_memory_stays_while_something_runs(mac):
+    _draw(arb.VIDEO)
+    mac.busy = True  # a clip or a load, after its request has ended
+    _step(*_BOTH)
+    mac.busy = False
+    _step()
+    assert mac.emptied == 0  # the minute starts when it was last seen busy
+
+    asyncio.run(mk.begin_request(arb.DIFFUSION))
+    _step(*_BOTH)
+    assert mac.emptied == 0
+    mk.end_request(arb.DIFFUSION)
+
+    with mk._TRACKERS[arb.VIDEO].gate:  # a model swap
+        _step(*_BOTH)
+    assert mac.emptied == 0
+    _step(*_BOTH)
+    assert mac.emptied == 1
+
+
+def test_the_mac_memory_stays_while_the_mask_finder_runs(mac, monkeypatch):
+    import threading
+    import types
+
+    lock = threading.Lock()
+    segment = types.SimpleNamespace(_segmenter = types.SimpleNamespace(_run_lock = lock))
+    monkeypatch.setitem(sys.modules, "core.inference.diffusion_segment", segment)
+    _draw()
+    with lock:
+        _step(*_BOTH)
+        assert mac.emptied == 0
+    _step(*_BOTH)
+    assert mac.emptied == 1 and not lock.locked()
+
+
+def test_a_background_copy_and_the_mac_memory_step_exclude_each_other(mac, monkeypatch):
+    import threading
+
+    import core.inference.diffusion_gc_settle as settle
+
+    class _Backend:
+        def __init__(self):
+            self._generate_lock = threading.Lock()
+
+        def busy(self):
+            return self._generate_lock.locked()
+
+    backend, seen = _Backend(), []
+    monkeypatch.setattr(settle, "_BUSY", [])
+    settle.register_busy(backend.busy)
+    real = sys.modules["torch"].mps.empty_cache
+
+    def _empty():
+        seen.append(backend._generate_lock.locked())
+        real()
+
+    monkeypatch.setattr(sys.modules["torch"].mps, "empty_cache", _empty)
+    _draw()
+    # The copy takes its turn right after the busy check.
+    with monkeypatch.context() as patch:
+        patch.setattr(settle, "_busy", lambda: False)
+        with backend._generate_lock:
+            _step(*_BOTH)
+    assert seen == []
+    _step(*_BOTH)
+    assert seen == [True]
+    assert not backend._generate_lock.locked()
+
+
+def test_the_low_memory_step_does_not_empty_the_mac_memory_twice(mac, monkeypatch):
+    import types
+
+    freed = [3 << 30]
+    dense = types.SimpleNamespace(release_if_tight = lambda _reason: freed[0])
+    monkeypatch.setitem(sys.modules, "core.inference.diffusion_gguf_dense_cache", dense)
+    _draw()
+    _step(*_BOTH)
+    freed[0] = 0
+    _step(*_BOTH)
+    assert mac.emptied == 0
+    _draw()
+    _step(*_BOTH)
+    assert mac.emptied == 1
+
+
+@pytest.mark.parametrize(
+    "platform, available", [("linux", True), ("win32", True), ("darwin", False)]
+)
+def test_only_a_mac_with_a_gpu_empties_the_pool(mac, monkeypatch, platform, available):
+    monkeypatch.setattr(sys, "platform", platform)
+    mac.available = available
+    _draw()
+    _step(*_BOTH)
+    assert mac.emptied == 0
+
+
+def test_a_request_waits_for_the_mac_memory_to_go_back(mac, monkeypatch):
+    seen = []
+    real = sys.modules["torch"].mps.empty_cache
+
+    def _empty():
+        seen.append([tracker.gate.locked() for tracker in mk._TRACKERS.values()])
+        real()
+
+    monkeypatch.setattr(sys.modules["torch"].mps, "empty_cache", _empty)
+    _draw()
+    _step(*_BOTH)
+    assert seen == [[True, True]]
+    assert not any(tracker.gate.locked() for tracker in mk._TRACKERS.values())
+
+
 def test_an_unimported_backend_is_not_imported_to_check_it(monkeypatch):
     for module in ("core.inference.diffusion", "core.inference.sd_cpp_backend"):
         monkeypatch.delitem(sys.modules, module, raising = False)
@@ -470,7 +631,7 @@ def test_generate_routes_map_to_their_backend():
 
 
 def test_a_path_that_is_not_a_mounted_route_is_not_tracked():
-    # Unrouted paths 404 without auth and must not stamp activity (would pin the model forever).
+    # Unrouted paths 404 without auth and must not stamp activity (would pin the model).
     assert mk.owner_for_path("/v1/not-a-route/images/generations") is None
     assert mk.owner_for_path("/api/inference/nope/video/generate") is None
     assert mk.owner_for_path("/v1/images/generate") is None
@@ -501,6 +662,7 @@ def test_every_tracked_path_is_a_route_that_is_actually_mounted():
     for path in ("/v1/videos", "/api/inference/videos"):
         assert path in mounted, path
         assert mk.owner_for_path(path) == arb.VIDEO, path
+    mounted.discard("/api/inference/images/computers/load")  # loads on another computer
     for path in mounted:
         if ("/images/" in path or "/video/" in path) and path.rsplit("/", 1)[-1] in (
             "generate",
@@ -520,7 +682,7 @@ def test_load_routes_map_to_their_backend():
 
 
 def test_a_load_that_has_not_registered_yet_is_not_unloaded(media, monkeypatch):
-    # Check/start race: pin the tick between route start and backend registering the load.
+    # Check/start race: tick between route start and the backend registering the load.
 
     monkeypatch.setattr(settings, "get_media_auto_unload_idle_seconds", lambda: 60)
     _step()
@@ -622,8 +784,6 @@ _BEARER = [(b"authorization", b"Bearer sk-unsloth-test")]
 
 
 def _stalled_media_request(path, headers):
-    """The count is taken in middleware ahead of body parsing, so nothing downstream sees this request."""
-
     async def _run():
         started = asyncio.Event()
 
@@ -646,7 +806,7 @@ def _stalled_media_request(path, headers):
 
 
 def test_an_unauthenticated_stalled_request_cannot_pin_the_pipeline(media, monkeypatch):
-    # A POST that withholds its body must not keep the pipeline resident forever.
+    # A POST withholding its body must not keep the pipeline resident forever.
     monkeypatch.setattr(settings, "get_media_auto_unload_idle_seconds", lambda: 60)
     _step()
     _stalled_media_request("/api/inference/images/generate", [])
@@ -663,7 +823,7 @@ def test_an_authenticated_request_is_still_counted_before_its_body(media, monkey
 
 
 def test_the_openai_videos_route_never_claims_the_llama_slot():
-    """/v1/videos must be a non-LLM route too, or its completion clears the llama preview slot ownership."""
+    """/v1/videos must be a non-LLM route, or its completion clears llama's slot ownership."""
     from core.inference import llama_keepwarm as kw
 
     for path in ("/v1/videos", "/api/inference/videos"):

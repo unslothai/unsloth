@@ -307,8 +307,7 @@ def test_full_finetuning_converts_the_fp4_experts_to_bf16(monkeypatch):
 
 
 def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, monkeypatch):
-    """Local directories are used as they are (str, Path, relative, ~); a missing local path is a FileNotFoundError,
-    not a Hub lookup (which raised HFValidationError for '/w/pl4/ds_tiny'); a repo id still goes to the Hub."""
+    """A missing local path must not become a Hub lookup."""
     import huggingface_hub
 
     asked = []
@@ -341,3 +340,87 @@ def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, 
     (tmp_path / "ns" / "repo").write_text("")
     assert convert._source_dir("ns/repo") == str(tmp_path / "hub")
     assert asked[-1] == "ns/repo"
+
+
+@pytest.mark.parametrize("prefix", ["", "model."])
+@pytest.mark.parametrize(
+    "one_scale_per",
+    ["row", "tensor", "block", "exponent", "int8", "int8 zero", "int8 one zero"],
+)
+def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
+    tmp_path, cache_root, prefix, one_scale_per
+):
+    src = tmp_path / "export"
+    os.makedirs(src)
+    quantization = {"quant_method": "compressed-tensors"}
+    with open(src / "config.json", "w") as f:
+        json.dump({"model_type": "deepseek_v41", "quantization_config": quantization}, f)
+    generator, want, stored = torch.Generator().manual_seed(0), {}, {}
+    for expert in range(2):
+        for which, shape in (("w1", (6, 4)), ("w3", (6, 4)), ("w2", (4, 6))):
+            weight = torch.randn(shape, generator = generator)
+            zero = None
+            if one_scale_per == "row" or one_scale_per.startswith("int8"):
+                scale = weight.abs().amax(1, keepdim = True)
+            elif one_scale_per == "tensor":
+                scale = weight.abs().max()[None]
+            else:
+                scale = weight.reshape(shape[0] // 2, 2, shape[1] // 2, 2).abs().amax((1, 3))
+            scale = (scale / 448).to(torch.bfloat16)
+            if one_scale_per == "exponent":
+                scale = scale.float().log2().ceil()
+                saved, scale = (scale + 127).to(torch.uint8), scale.exp2()
+            else:
+                saved = scale
+            full = scale.float()
+            if full.dim() == 2 and full.shape[1] > 1:
+                full = full.repeat_interleave(2, 0).repeat_interleave(2, 1)
+            if one_scale_per.startswith("int8"):
+                saved = full = saved.float() * 448 / 100
+                rows = (1,) if one_scale_per == "int8 one zero" else (shape[0], 1)
+                zero = torch.full(rows, 27 if "zero" in one_scale_per else 0)
+                codes = ((weight / full).round() + zero).to(torch.int8)
+            else:
+                codes = (weight / full).to(torch.float8_e4m3fn)
+            numbers = codes.float() - (0 if zero is None else zero)
+            want[expert, which] = (numbers * full).to(torch.bfloat16)
+            name = f"{prefix}layers.0.ffn.experts.{expert}.{which}.weight"
+            stored.update({name: codes, name + "_scale": saved})
+            if "zero" in one_scale_per:
+                stored[name + "_zero_point"] = zero.to(torch.int8)
+    linear = {
+        "weight": torch.arange(24, dtype = torch.int8).view(6, 4),
+        "weight_scale": torch.rand(6, 1).to(torch.bfloat16),
+        "weight_zero_point": torch.ones(6, 1, dtype = torch.int8),
+    }
+    stored.update({f"{prefix}layers.0.attn.wo_b.{kind}": x for kind, x in linear.items()})
+    shards = {
+        "a.safetensors": {k: v for k, v in stored.items() if k.endswith(".weight")},
+        "b.safetensors": {k: v for k, v in stored.items() if not k.endswith(".weight")},
+    }
+    for shard, tensors in shards.items():
+        safetensors_torch.save_file(tensors, str(src / shard))
+    with open(src / "model.safetensors.index.json", "w") as f:
+        json.dump({"weight_map": {k: shard for shard, x in shards.items() for k in x}}, f)
+
+    made = convert.convert_released_checkpoint(str(src))
+    tensors = _read_converted(made)
+
+    experts = "model.layers.0.mlp.experts."
+    for kind, x in linear.items():
+        got = tensors.pop(f"model.layers.0.self_attn.o_b_proj.{kind}")
+        assert got.dtype == x.dtype and torch.equal(got, x)
+    with open(os.path.join(made, "config.json")) as f:
+        assert json.load(f)["quantization_config"] == quantization
+    assert set(tensors) == {experts + "gate_up_proj", experts + "down_proj"}
+    for expert in range(2):
+        gate_up = torch.cat([want[expert, "w1"], want[expert, "w3"]])
+        assert torch.equal(tensors[experts + "gate_up_proj"][expert], gate_up)
+        assert torch.equal(tensors[experts + "down_proj"][expert], want[expert, "w2"])
+
+    marker = os.path.join(made, ".unsloth_converted")
+    finished = os.stat(marker).st_mtime_ns
+    assert convert.convert_released_checkpoint(str(src)) == made
+    assert os.stat(marker).st_mtime_ns == finished
+    open(marker, "w").close()
+    assert convert.convert_released_checkpoint(str(src)) == made and os.path.getsize(marker) > 0

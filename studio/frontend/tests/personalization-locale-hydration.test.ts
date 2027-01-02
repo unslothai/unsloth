@@ -294,8 +294,7 @@ function setup(
       isLocalePreference: (value: unknown) => typeof value === "string",
       setLocale: async (value: unknown, options?: { timeoutMs?: number }) => {
         localeCalls.push(value);
-        // A catalog request the network accepted but never completed; it rejects nothing, so only
-        // the caller asking the store to bound it can end the wait.
+        // A stalled request never rejects; only a caller-passed timeoutMs ends it.
         if (localeResult === "stalled") {
           if (typeof options?.timeoutMs !== "number") {
             return new Promise<string>(() => {});
@@ -546,8 +545,6 @@ test("an older server without attachment display keys preserves the local choice
 });
 
 test("an edit made while the personalization request is in flight is not overwritten by it", async () => {
-  // The server still holds an older size (a save cut short by a reload); the user changes it
-  // before that answer arrives.
   let releaseRemote!: () => void;
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
@@ -670,6 +667,34 @@ test("an appearance edit uploads only that change, keeping newer values from oth
       customization: { uiFont: "Arial", headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
     },
   });
+  app.host.unmount();
+});
+
+test("the steps of a drag are turned into text once, when it rests", async () => {
+  const app = setup("stalled", { remote: { ...remotePersonalization("auto"), version: 7 } });
+  app.render();
+  await settle();
+  app.render();
+  app.runTimers();
+  const stringify = JSON.stringify;
+  let whole = 0;
+  JSON.stringify = ((value: unknown, ...rest: []) => {
+    if (value && typeof value === "object" && "appearance" in value && "profile" in value) whole += 1;
+    return stringify(value, ...rest);
+  }) as typeof JSON.stringify;
+  try {
+    for (let step = 1; step <= 20; step++) {
+      app.edit({ elementOutline: step });
+      app.render();
+    }
+    assert.equal(whole, 0);
+    app.runTimers();
+    assert.equal(whole, 1);
+  } finally {
+    JSON.stringify = stringify;
+  }
+  await settle();
+  assert.deepEqual(app.saves.at(-1)?.appearance, { customization: { elementOutline: 20 } });
   app.host.unmount();
 });
 

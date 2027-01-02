@@ -11,6 +11,7 @@ import {
   recordRecentDictation,
   requestSttDownload,
   resolveModelDictationLanguage,
+  type SttDevice,
   sttModelVariant,
   useSettingsDialogStore,
   useVoiceSettingsStore,
@@ -37,6 +38,7 @@ import {
   transcribeAudioBlob,
 } from "../adapters/studio-model-dictation-adapter";
 import { resolveDictationChatId } from "../adapters/studio-web-speech-dictation-adapter";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import {
   ChatAudioReadinessRefreshQueue,
   type ChatAudioUploadFence,
@@ -60,6 +62,8 @@ export interface UseChatAudioUploadOptions {
   writeDraft: (value: string) => void;
   focusDraft?: () => void;
   attachTranscript?: (file: File) => Promise<unknown>;
+  /** The transcription ended without a transcript to attach. */
+  onRecordingLost?: () => void;
 }
 
 export type ChatAudioUploadReadiness =
@@ -73,7 +77,7 @@ interface ChatAudioUploadSnapshot extends ChatAudioUploadFence {
   /** quant of a package folder model, pinned with it */
   ggufVariant: string | null;
   language: string;
-  device: "auto" | "cpu";
+  device: SttDevice;
   chatId: string | undefined;
 }
 
@@ -99,6 +103,7 @@ export function useChatAudioUpload({
   writeDraft,
   focusDraft,
   attachTranscript,
+  onRecordingLost,
 }: UseChatAudioUploadOptions) {
   const t = useT();
   const model = useVoiceSettingsStore((state) => state.sttModel);
@@ -128,6 +133,7 @@ export function useChatAudioUpload({
   const writeDraftRef = useRef(writeDraft);
   const focusDraftRef = useRef(focusDraft);
   const attachTranscriptRef = useRef(attachTranscript);
+  const onRecordingLostRef = useRef(onRecordingLost);
   // A long recording survives `disabled` and a sent message; a dictation does not.
   const recordingRunRef = useRef(false);
 
@@ -142,6 +148,7 @@ export function useChatAudioUpload({
   }, []);
 
   const clearOperation = useCallback(() => {
+    if (recordingRunRef.current) onRecordingLostRef.current?.();
     invalidateRefs();
     retainedRef.current = null;
     setRetained(null);
@@ -158,11 +165,12 @@ export function useChatAudioUpload({
     writeDraftRef.current = writeDraft;
     focusDraftRef.current = focusDraft;
     attachTranscriptRef.current = attachTranscript;
+    onRecordingLostRef.current = onRecordingLost;
     if (ownerChanged && recordingRunRef.current) {
       toast.info(t("settings.voice.dictation.recordingStopped"));
     }
     if (ownerChanged) clearOperation();
-  }, [attachTranscript, clearOperation, focusDraft, owner, readDraft, t, writeDraft]);
+  }, [attachTranscript, clearOperation, focusDraft, onRecordingLost, owner, readDraft, t, writeDraft]);
 
   useLayoutEffect(() => {
     if (!disabled || recordingRunRef.current) return;
@@ -228,7 +236,12 @@ export function useChatAudioUpload({
           return;
         }
         try {
-          const status = await fetchSttStatus(undefined, targetModel, signal);
+          const status = await fetchSttStatus(
+            undefined,
+            targetModel,
+            signal,
+            target.engine,
+          );
           // status tracks rows; a pinned quant is ready only when its own files are
           const quantDownloaded = await sttQuantDownloaded(
             targetModel,
@@ -467,6 +480,7 @@ export function useChatAudioUpload({
     const current = () =>
       controllerRef.current === controller && !controller.signal.aborted;
     let error: string | null = null;
+    let attached = false;
     try {
       const { transcribeRecording } = await import(
         "@/features/audio/transcribe-recording"
@@ -486,6 +500,8 @@ export function useChatAudioUpload({
               source.model,
               source.language,
             ),
+            // The transcript goes into the chat itself, so saving the chat still keeps it.
+            persist: !useChatRuntimeStore.getState().incognito,
             signal: controller.signal,
           },
           (update) => {
@@ -504,6 +520,7 @@ export function useChatAudioUpload({
             type: "text/plain",
           }),
         );
+        attached = true;
       } else {
         error = t("settings.voice.dictation.audioUploadNoSpeech");
       }
@@ -514,6 +531,7 @@ export function useChatAudioUpload({
           : t("settings.voice.dictation.audioUploadFailed");
     } finally {
       if (current()) {
+        if (!attached) onRecordingLostRef.current?.();
         controllerRef.current = null;
         recordingRunRef.current = false;
         setBusy(false);
@@ -618,6 +636,7 @@ export function useChatAudioUpload({
     language: display.language,
     device: display.device,
     busy,
+    transcribingRecording: busy && recording !== null,
     progress,
     dialogOpen: dialogOpen && !disabled,
     readiness,

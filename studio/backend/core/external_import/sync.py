@@ -18,14 +18,14 @@ from storage import studio_db
 logger = get_logger(__name__)
 
 SETTINGS_KEY = "external_import"
-# {source: {"lastImportedAt": ms, "excluded": [project keys], "path": folder (another Unsloth)}}
+# Source states carry "documentsCutoff": ms of the last import that kept no document marks.
 SOURCES_KEY = "external_import_sources"
 SYNC_INTERVAL_SECONDS = 15 * 60
 _FIRST_SYNC_DELAY_SECONDS = 60
 
-# One import at a time: a manual click during a background sync waits instead of racing its writes.
+# A manual click waits for a background sync.
 _lock = threading.Lock()
-# Guards read-modify-write of a source's state, so a selection saved mid-import survives it.
+# Guards source-state read-modify-write, so a selection saved mid-import survives.
 _state_lock = threading.Lock()
 
 
@@ -74,10 +74,6 @@ def import_source(
     excluded: Optional[list[str]] = None,
     automatic: bool = False,
 ) -> ImportSummary:
-    """Imports one source; ``excluded`` None reuses the stored selection, a list replaces it.
-
-    ``automatic`` (background sync) skips unchanged sessions and never lifts deleted-chat tombstones.
-    """
     with _lock:
         stored = (source_states().get(key) or {}).get("excluded") or []
         use = excluded if excluded is not None else [str(k) for k in stored]
@@ -89,7 +85,10 @@ def import_source(
             skip_unchanged = automatic,
         )
         with _state_lock:
-            entry = {**(source_states().get(key) or {}), "lastImportedAt": int(time.time() * 1000)}
+            entry, now = source_states().get(key) or {}, int(time.time() * 1000)
+            if sources()[key].copy_documents:
+                entry.setdefault("documentsCutoff", entry.get("lastImportedAt") or now)
+            entry["lastImportedAt"] = now
             if excluded is not None:
                 entry["excluded"] = sorted(set(excluded))
             if home is not None:
@@ -99,7 +98,6 @@ def import_source(
 
 
 def sync_all() -> dict[str, ImportSummary]:
-    """Re-imports every source imported before, with its stored selection; one failing source skips only itself."""
     if not auto_sync_enabled():
         return {}
     results = {}

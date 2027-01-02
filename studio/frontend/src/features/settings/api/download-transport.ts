@@ -18,21 +18,15 @@ export type DownloadTransportSettings = {
 
 type ApiDownloadTransportSettings = {
   mode: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   xet_available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   xet_unavailable_reason: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_resolves_to: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_reason: string | null;
 };
 
 let cachedTransport: DownloadTransportSettings | null = null;
 let inFlightTransport: Promise<DownloadTransportSettings> | null = null;
-// A refresh must not reuse a GET answered before it asked.
 let inFlightIsRefresh = false;
-// Newest request wins so an older overlapping GET cannot re-cache a replaced value.
 let latestRequest = 0;
 
 export function subscribeDownloadTransportSettings(
@@ -56,7 +50,6 @@ function fromApi(
   settings: ApiDownloadTransportSettings,
 ): DownloadTransportSettings {
   return {
-    // Unknown values read as auto, never as a user choice.
     mode: asMode(settings.mode, "auto"),
     xetAvailable: settings.xet_available,
     xetUnavailableReason: settings.xet_unavailable_reason,
@@ -83,7 +76,6 @@ async function fetchDownloadTransportSettings(): Promise<DownloadTransportSettin
   return fromApi(await res.json());
 }
 
-/** `refresh` skips the cache; refreshing callers never share a plain hydration GET. */
 export async function loadDownloadTransportSettings(
   opts: { refresh?: boolean } = {},
 ) {
@@ -100,7 +92,6 @@ export async function loadDownloadTransportSettings(
       if (request === latestRequest) {
         return cacheTransport(settings);
       }
-      // Superseded: returning the stale payload would revert the newer write.
       return cachedTransport ?? settings;
     })
     .finally(() => {
@@ -113,7 +104,6 @@ export async function loadDownloadTransportSettings(
   return pending;
 }
 
-// Serialize writes so the last selection is also the last PUT to land.
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 async function putDownloadTransport(
@@ -129,7 +119,6 @@ async function putDownloadTransport(
       await readFastApiError(res, "Failed to update download transport"),
     );
   }
-  // Any GET issued before this write is now stale.
   latestRequest += 1;
   return cacheTransport(fromApi(await res.json()));
 }
@@ -137,7 +126,6 @@ async function putDownloadTransport(
 export function updateDownloadTransportSettings(
   mode: DownloadTransportMode,
 ): Promise<DownloadTransportSettings> {
-  // Survive a rejected write, or one failure strands every later selection.
   const next = writeQueue.catch(() => undefined).then(() => putDownloadTransport(mode));
   writeQueue = next.catch(() => undefined);
   return next;

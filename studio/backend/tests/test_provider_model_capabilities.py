@@ -199,10 +199,25 @@ def test_route_maps_and_caches_the_openrouter_catalog(capability_route):
 
 def test_route_reads_a_custom_listing_again_each_time(capability_route):
     url = "https://gateway.example/v1"
+    _FakeClient.raw = [{**_RAW_GPT, "owned_by": "rapid-mlx"}, _RAW_R1]
     assert [m["id"] for m in capability_route("custom", url)] == ["openai/gpt-5.5"]
-    _FakeClient.raw = [{"id": "m", "reasoning": {"efforts": ["low"]}}]
+    _FakeClient.raw = [{"id": "m", "owned_by": "splash", "reasoning": {"efforts": ["low"]}}]
     [entry] = capability_route("custom", url)
     assert (entry["id"], entry["reasoning"]["supported_efforts"]) == ("m", ["low"])
+
+
+def test_the_form_learns_the_engine_and_whether_it_states_thinking(capability_route):
+    def detect(owner, **fields):
+        thinks = {"thinks": owner == "splash"}
+        _FakeClient.raw = [{"id": "m", "owned_by": owner, "reasoning": thinks}]
+        payload = {"provider_type": "custom", "base_url": "https://g.example/v1", **fields}
+        payload = ProviderModelsRequest(**payload)
+        return asyncio.run(providers_route.detect_custom_engine(payload, "tester", False))
+
+    found = [detect(owner) for owner in ("splash", "sglang")]
+    assert [(f.engine, f.reasoning) for f in found] == [("Splash", True), ("SGLang", False)]
+    assert detect("splash", provider_type = "openai").engine is None
+    assert detect("splash", api_type = "responses").engine is None
 
 
 def test_route_answers_empty_for_providers_without_a_capability_catalog(capability_route):
@@ -437,8 +452,6 @@ def test_the_context_window_reaches_the_served_catalog():
         }
     }
     catalog = trim_models_dev_catalog(raw)
-    # limit.input is the prompt share and limit.output the completion cap; neither is the window,
-    # so the prompt share is kept apart, for agents that may only fill that much.
     assert catalog["openrouter"]["openai/gpt-4o"] == {
         "input": ["text", "image"],
         "context": 128_000,
@@ -570,8 +583,7 @@ def test_the_registry_lists_the_catalog_chat_models_newest_first(listed_catalog)
 def test_the_registry_never_fetches_and_is_never_empty_before_a_catalog_exists(listed_catalog):
     rows = asyncio.run(providers_route.list_registry(current_subject = "tester"))
     listed = {row["provider_type"] for row in rows if row["default_models"]}
-    # Perplexity ships a fixed list: its /models names Agent API ids that /chat/completions does not take.
-    # Claude Agent ships the CLI's own aliases.
+    # Perplexity's /models names ids /chat/completions rejects; Claude Agent ships CLI aliases.
     assert listed == set(MODELS_DEV_MODEL_LIST_SOURCES) | {"perplexity", "claude_agent"}
     assert _FakeCatalogClient.calls == 0
 

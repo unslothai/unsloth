@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Evaluates the lifted guard from __root.tsx (not importable here) instead of pattern-matching it.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -16,7 +14,7 @@ function lift(pattern: RegExp, what: string): string {
   return found[0];
 }
 
-// The predicate signatures are stripped by hand; a changed signature fails to parse below.
+// Signatures are stripped by hand; a changed one fails to parse.
 const declarations = [
   lift(/const CHAT_ONLY_ALLOWED = new Set\(\[[\s\S]*?\n\]\);/, "CHAT_ONLY_ALLOWED"),
   lift(/const SELF_GATED_WHILE_UNKNOWN = \[[^\]]*\];/, "SELF_GATED_WHILE_UNKNOWN"),
@@ -27,7 +25,7 @@ const declarations = [
   .replaceAll("(pathname: string): boolean", "(pathname)")
   .replaceAll("(pathname: string, trainAvailable: boolean): boolean", "(pathname, trainAvailable)");
 
-const guard = /if \(\s*isChatOnly\(\) &&([\s\S]*?)\)\s*\{\s*throw redirect/.exec(src);
+const guard = /if \(\s*isChatOnly\(\) &&([\s\S]*?)\)\s*\{\s*if \(!preload[^\n]*\n\s*throw redirect/.exec(src);
 assert.ok(guard, "could not find the chat-only redirect in beforeLoad");
 const condition = `isChatOnly() &&${guard[1]}`
   .replaceAll("isChatOnly()", "chatOnly")
@@ -51,7 +49,6 @@ const redirectsToChatWith = new Function(
   trainUnavailable: boolean,
   detectionDeferred?: boolean,
 ) => boolean;
-// A chat-only host that cannot train either, which is every chat-only reason but a CPU training host.
 const redirectsToChat = (pathname: string, chatOnly: boolean, unmeasured: boolean) =>
   redirectsToChatWith(pathname, chatOnly, unmeasured, chatOnly);
 
@@ -71,13 +68,14 @@ test("a measured chat-only host reaches /video and its own explanation", () => {
   );
 });
 
-// The Train page has no capability message, so /studio still redirects on chat-only hosts.
+// Train has no capability message, so /studio redirects.
 test("a measured chat-only host is still redirected off /studio", () => {
   assert.equal(measuredChatOnly("/studio"), true);
   assert.equal(measuredChatOnly("/studio/runs"), true);
+  assert.match(src, /if \(!preload && usePlatformStore\.getState\(\)\.chatOnlyReason === "no_torch"\) openFullInstall\(location\.pathname\);/);
 });
 
-// "no_gpu" with PyTorch: Train runs on the CPU backend while chat stays GGUF-only.
+// "no_gpu" with PyTorch: Train runs on CPU, chat stays GGUF-only.
 test("a measured CPU training host reaches /studio and nothing else that chat-only blocks", () => {
   for (const path of ["/studio", "/studio/runs"]) {
     assert.equal(redirectsToChatWith(path, true, false, false), false, path);

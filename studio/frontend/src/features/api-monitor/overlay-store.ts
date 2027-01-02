@@ -4,7 +4,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-/** localStorage that cannot throw (private browsing, blocked cookies, opaque origins). */
 const safeStorage = {
   getItem: (name: string): string | null => {
     try {
@@ -17,7 +16,7 @@ const safeStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // Quota exceeded or denied; the preference stays session-only.
+      // Over quota or denied.
     }
   },
   removeItem: (name: string): void => {
@@ -31,12 +30,11 @@ const safeStorage = {
 
 interface ApiMonitorOverlayState {
   isOpen: boolean;
-  /** Set on close so the panel does not pop back in the same burst. */
   suppressed: boolean;
-  /** Persisted opt out: when false the panel never opens itself. */
   autoOpen: boolean;
   focusRequestId: string | null;
   open: () => void;
+  openForTraffic: () => void;
   close: () => void;
   setAutoOpen: (autoOpen: boolean) => void;
   focusRequest: (id: string | null) => void;
@@ -50,8 +48,16 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       autoOpen: true,
       focusRequestId: null,
       open: () => set({ isOpen: true, suppressed: false }),
+      openForTraffic: () =>
+        set((state) =>
+          state.autoOpen && !state.suppressed && !state.isOpen
+            ? { isOpen: true }
+            : state,
+        ),
+      // No timed re-arm: it popped up again mid-batch.
       close: () => set({ isOpen: false, suppressed: true }),
-      setAutoOpen: (autoOpen) => set({ autoOpen }),
+      setAutoOpen: (autoOpen) =>
+        set(autoOpen ? { autoOpen, suppressed: false } : { autoOpen }),
       focusRequest: (focusRequestId) => set({ focusRequestId }),
     }),
     {
@@ -59,9 +65,9 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       version: 1,
       storage: createJSONStorage(() => safeStorage),
       partialize: (state) => ({ autoOpen: state.autoOpen }),
-      // Without this a version bump discards the payload and revives a disabled popup.
+      // Else bumps revive disabled popups.
       migrate: (persisted) => persisted,
-      // Explicit merge so an older stored payload cannot resurrect `isOpen`.
+      // Drop old `isOpen`
       merge: (persisted, current) => ({
         ...current,
         autoOpen:

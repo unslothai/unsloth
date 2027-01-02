@@ -95,7 +95,7 @@ def test_load_checkpoint_uses_16bit_for_unquantized_full_finetunes(
 def test_load_checkpoint_resolves_hub_ids_before_choosing_4bit(
     monkeypatch, tmp_path, adapter_on_hub, hub_config, expected
 ):
-    """A Hub id never touches the local filesystem, so its config.json has to be fetched."""
+    """A Hub id is never read locally, so its config.json must be fetched."""
     import huggingface_hub
 
     config_file = tmp_path / "config.json"
@@ -155,7 +155,7 @@ def test_route_leaves_unset_load_in_4bit_to_the_backend(monkeypatch, tmp_path, e
 
 
 def test_route_defaults_offload_layers_to_auto(monkeypatch, tmp_path):
-    """#13696: Output export load defaults offload_layers='auto' without a UI control."""
+    """#13696: export load defaults offload_layers='auto' without a UI control."""
     monkeypatch.setattr(export_routes, "_ensure_export_supported", _fake_ensure_export_supported)
     backend = MagicMock()
     backend.load_checkpoint.return_value = (True, "loaded")
@@ -176,8 +176,7 @@ def test_route_defaults_offload_layers_to_auto(monkeypatch, tmp_path):
 
 
 def test_hub_lookup_failure_keeps_the_old_default(monkeypatch):
-    """Offline, gated without a token, or no such repo: fail OPEN to the historical 4-bit
-    default rather than guessing 16-bit and OOMing a load that used to fit."""
+    """Fail open to 4-bit: guessing 16-bit could OOM a load that used to fit."""
 
     def _boom(
         repo_id,

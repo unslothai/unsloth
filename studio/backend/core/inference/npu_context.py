@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto NPU context: largest KV-cache window fitting host RAM after weights, as GGUF does."""
-
 from __future__ import annotations
 
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from core.inference import npu_memory
 from utils import host_memory
@@ -22,26 +20,32 @@ logger = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
 _GIB = 1024 * _MIB
-# Floor and fallback: the old fixed default, and GGUF's _FIT_MIN_CTX.
+# Matches GGUF's _FIT_MIN_CTX.
 DEFAULT_CONTEXT_LENGTH = 8192
-# GGUF's Auto ceiling on unified memory (_APPLE_AUTO_CTX).
+# Matches GGUF's _APPLE_AUTO_CTX.
 AUTO_CONTEXT_CEILING = 65536
 # GGUF's _HOST_RAM_HEADROOM_MIB.
 HOST_RAM_HEADROOM_MIB = 2048
 CONTEXT_STEP = 1024
 # FastFlowLM keeps K and V in bf16, for full-attention layers only.
 _KV_BYTES = 2
-# flm serve's --prefix-slots / --prefix-cache-mb defaults (FastFlowLM 1.0.12), host RAM; lemond sets neither.
+# flm serve's prefix cache defaults (FastFlowLM 1.0.12), in host RAM.
 _PREFIX_SLOTS = 8
 _PREFIX_CACHE_MIB = 4096
-# Recurrent layers in hybrid models (Qwen3.5/3.6 linear attention, LFM2 conv) keep no KV.
+# RAM besides the weights, measured on Strix Halo with FastFlowLM 1.0.17 after several unrelated long
+# prompts: (fixed MiB, KiB per token). The mtp tag needs far more per token than its KV cache.
+_MEASURED_RAM = {
+    "qwen3.8-mtp:27b": (3660, 495),
+    "qwen3.8-dflash2:27b": (3950, 64),
+}
+# Recurrent layers in hybrid models keep no KV.
 _NO_KV_LAYER_TYPES = frozenset({"linear_attention", "conv", "mamba", "recurrent"})
 
 
 @dataclass(frozen = True)
 class ContextPlan:
     context_length: int
-    # Largest token window in budget, including zero; None when it could not be priced.
+    # Largest token window that fits the budget (may be 0); None when it could not be priced.
     fits: Optional[int]
 
 
@@ -54,7 +58,6 @@ def _npu_window_gb() -> Optional[float]:
 
 
 def _npu_window_bytes(weights: int) -> Optional[int]:
-    """Window left after weights and load margin (half of RAM on Windows); None if RAM unknown."""
     window = _npu_window_gb()
     needed = npu_memory.npu_memory_needed_gb(weights / _GIB)
     if window is None or needed is None:
@@ -81,7 +84,6 @@ class KvLayout:
 
 
 def _kv_layout(config_path: Optional[Path]) -> Optional[KvLayout]:
-    """Read the cache layout from the installed FastFlowLM checkpoint."""
     if config_path is None:
         return None
     try:
@@ -114,11 +116,10 @@ def _kv_layout(config_path: Optional[Path]) -> Optional[KvLayout]:
         sliding = cached_types.count("sliding_attention") if window else 0
         layers = sum(kind not in _NO_KV_LAYER_TYPES for kind in cached_types) - sliding
     elif window and pattern:
-        # Gemma 3 uses full attention on every sixth layer (one-based).
         full = layers // pattern
         sliding, layers = layers - full, full
     elif isinstance(indices, list) and all(type(i) is int and 0 <= i < layers for i in indices):
-        # LFM2 lists the attention layers explicitly; the others are convolutions.
+        # LFM2 lists its attention layers; the others are convolutions.
         layers = len(set(indices))
     elif interval:
         layers //= interval
@@ -142,12 +143,18 @@ def _cost(ctx: int, kv: KvLayout) -> int:
     return active + prefix
 
 
-def _largest_fitting(budget: int, kv: KvLayout, ceiling: int) -> int:
-    """Price exact token counts so an arbitrary pin and the fit estimate agree."""
+def _measured_cost(checkpoint: str) -> Optional[Callable[[int], int]]:
+    if checkpoint not in _MEASURED_RAM:
+        return None
+    fixed_mib, kib_per_token = _MEASURED_RAM[checkpoint]
+    return lambda ctx: fixed_mib * _MIB + ctx * kib_per_token * 1024
+
+
+def _largest_fitting(budget: int, cost: Callable[[int], int], ceiling: int) -> int:
     lo, hi = 0, ceiling
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _cost(mid, kv) <= budget:
+        if cost(mid) <= budget:
             lo = mid
         else:
             hi = mid - 1
@@ -157,8 +164,7 @@ def _largest_fitting(budget: int, kv: KvLayout, ceiling: int) -> int:
 def plan_context(
     model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
 ) -> ContextPlan:
-    """The context to load ``model`` with. A positive ``requested`` is honored up to the model's
-    limit; otherwise Auto. Sample RAM after releasing the previous model."""
+    """Call after releasing the previous model: this samples free RAM."""
     limit = model.max_context_length
     requested = requested if requested and requested > 0 else None
     floor = min(DEFAULT_CONTEXT_LENGTH, limit or DEFAULT_CONTEXT_LENGTH)
@@ -168,11 +174,15 @@ def plan_context(
     available = _available_mib() if kv and weights else None
     if available is not None:
         budget = (available - HOST_RAM_HEADROOM_MIB) * _MIB - weights
+        ceiling = limit or max(AUTO_CONTEXT_CEILING, requested or 0)
+
+        def kv_cost(ctx: int) -> int:
+            return _cost(ctx, kv)
+
+        fits = _largest_fitting(budget, _measured_cost(model.checkpoint) or kv_cost, ceiling)
         window = _npu_window_bytes(weights)
         if window is not None:
-            budget = min(budget, window)
-        ceiling = limit or max(AUTO_CONTEXT_CEILING, requested or 0)
-        fits = _largest_fitting(budget, kv, ceiling)
+            fits = _largest_fitting(window, kv_cost, fits)
     if requested is not None:
         ctx = min(requested, limit) if limit else requested
         if fits is not None and ctx > fits:
@@ -186,5 +196,7 @@ def plan_context(
         return ContextPlan(ctx, fits)
     if fits is None:
         return ContextPlan(floor, None)
-    auto = min(fits, AUTO_CONTEXT_CEILING) // CONTEXT_STEP * CONTEXT_STEP
+    # Round a RAM estimate down; an engine limit is exact (FastFlowLM's 16377).
+    auto = fits if limit and fits >= limit else fits // CONTEXT_STEP * CONTEXT_STEP
+    auto = min(auto, AUTO_CONTEXT_CEILING)
     return ContextPlan(max(floor, auto), fits)

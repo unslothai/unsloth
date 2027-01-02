@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Only a spawned backend holds UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET, so `isTauri` alone
-// is not enough. No React renderer here, so this asserts on source.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -57,7 +54,7 @@ test("the unsupported branch distinguishes desktop connections from browser clie
 test("the capability is read from /api/health and only latches on true", () => {
   assert.match(
     READINESS,
-    /native_path_leases_supported\s*!==\s*true/,
+    /native_path_leases_supported\s*!==\s*true\s*&&\s*health\?\.desktop_path_key_supported\s*!==\s*true/,
     "an absent field on an older backend must not read as supported",
   );
   assert.ok(
@@ -67,21 +64,21 @@ test("the capability is read from /api/health and only latches on true", () => {
 });
 
 test("the health bit alone does not enable the picker inside the app", () => {
-  // An adopted survivor holds its own lease key, so it answers true while every grant fails.
+  // The bit says the backend checks grants, not that this app has its key.
   assert.ok(
     READINESS.includes("native_path_leases_usable"),
-    "the hook must also ask the app whether the live backend is one it spawned",
+    "the hook must also ask the app whether it can sign for the live backend",
   );
   const gate = READINESS.slice(READINESS.indexOf("native_path_leases_usable"));
   assert.match(
     gate,
     /if\s*\(usable\)\s*setSupported\(true\)/,
-    "setSupported must be reached only when the app confirms the backend is ours",
+    "setSupported must be reached only when the app confirms it has the key",
   );
 });
 
-test("an adopted backend keeps running and only loses lease-backed actions", () => {
-  // owned_stale routes through startRepair(), a network update, so a key mismatch must not force one.
+test("a backend this app did not start keeps running and is asked for its key", () => {
+  // owned_stale starts a network update, so a lease key mismatch must not force it.
   assert.ok(
     !PREFLIGHT.includes("native_path_lease_secret_not_persisted") &&
       !PREFLIGHT.includes("native_path_lease_secret_not_shared"),
@@ -89,8 +86,7 @@ test("an adopted backend keeps running and only loses lease-backed actions", () 
   );
   assert.match(
     COMMANDS,
-    /fn native_path_leases_usable[\s\S]*?Some\(snapshot\) if !snapshot\.is_adopted/,
-    "usable must require a spawned, non-adopted backend, not merely the absence " +
-      "of an adopted one: attached_ready installs no snapshot at all",
+    /fn native_path_leases_usable[\s\S]*?path_lease_key\([\s\S]*?Ok\(key\.is_ok\(\)\)/,
+    "usable must mean the app holds the live backend's key, whoever started it",
   );
 });

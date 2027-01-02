@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** OpenAI shell-tool container management (OpenAI cloud, gpt-5.5 models only). */
-
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -38,11 +36,11 @@ import {
 } from "../utils/chat-history-storage";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { isImeKey } from "@/lib/ime-key";
 
 const DEFAULT_TTL_MINUTES = 20;
 const TTL_MIN = 1;
 const TTL_MAX = 20; // OpenAI hard cap on expires_after.minutes
-// OpenAI TTL flips at minute granularity, so 30s is enough.
 const REFRESH_POLL_MS = 30_000;
 
 function shortContainerId(id: string): string {
@@ -399,8 +397,6 @@ export function OpenAICodeExecSection({
           </Button>
         </div>
         {sortedContainers.length === 0 ? (
-          // Quiet placeholder with the same muted border as row cards so an empty section does not look
-          // like an active control. The first container is lazy-created on first send.
           <div className="flex h-9 w-full items-center rounded-full border border-dashed border-border/60 bg-muted/20 px-2 text-xs text-muted-foreground">
             None yet - one will be created on first send.
           </div>
@@ -503,6 +499,7 @@ export function OpenAICodeExecSection({
             value={createName}
             onChange={(e) => setCreateName(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeKey(e.nativeEvent)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 if (createName.trim() && !creating && hasCredential) {

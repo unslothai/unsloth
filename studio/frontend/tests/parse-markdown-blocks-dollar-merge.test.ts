@@ -11,7 +11,7 @@ import {
   parseMarkdownIntoBlocks,
 } from "../src/lib/parse-markdown-blocks.ts";
 
-// Pieces that move the `$$` parity, open or close HTML, or end a block at a code fence.
+// Pieces that shift `$$` parity, open or close HTML, or end a block at a fence.
 const PIECES = [
   "$",
   "$$",
@@ -99,7 +99,7 @@ function fastest(markdown: string): number {
   return best;
 }
 
-// The quadratic rescan costs ~500x the unmerged split; the bound leaves room for loaded runners.
+// The loose bound leaves room for loaded runners.
 test("blocks merged after a stray $$ cost about as much as unmerged ones", () => {
   const body = paragraphs(3000);
   const stray = `Bash keeps the shell PID in $$ here.\n\n${body}`;

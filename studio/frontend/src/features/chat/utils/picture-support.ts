@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  loadConnectionsEnabled,
   loadExternalProviders,
   parseExternalModelId,
   providerModelSupportsVision,
@@ -18,7 +17,7 @@ export function pickedModelTakesPictures(): boolean {
   const activeModel = state.models.find((model) => model.id === checkpoint);
   const external = parseExternalModelId(checkpoint);
   const provider =
-    external && loadConnectionsEnabled()
+    external
       ? loadExternalProviders().find((candidate) => candidate.id === external.providerId)
       : undefined;
   if (external && !providerModelTakesMcpImages(provider?.providerType, external.modelId, provider)) return false;
@@ -37,6 +36,7 @@ export function pickedModelTakesPictures(): boolean {
       loadedIsMultimodal: state.loadedIsMultimodal,
       modelLoaded,
       visionDisabledByUser: state.loadedVisionDisabledByUser,
+      visionNeedsGpu: state.loadedVisionNeedsGpu,
       mmprojFallbackReason: state.mmprojFallbackReason,
     }) === null
   );

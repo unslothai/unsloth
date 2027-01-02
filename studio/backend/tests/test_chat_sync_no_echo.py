@@ -195,3 +195,56 @@ def test_a_message_deleted_in_another_window_is_not_reported_missing(client):
     )
     assert _put_left_out(client, [], messages).status_code == 200
     assert len(_stored("t1")) == 3
+
+
+def _delete(messages, target):
+    gone = [target["id"]]
+    if target["role"] == "user":
+        gone += [
+            m["id"] for m in messages if m["parentId"] == target["id"] and m["role"] == "assistant"
+        ]
+    parents = {m["id"]: m["parentId"] for m in messages}
+
+    def kept_parent(parent):
+        while parent in gone:
+            parent = parents[parent]
+        return parent
+
+    kept = [{**m, "parentId": kept_parent(m["parentId"])} for m in messages if m["id"] not in gone]
+    return kept, [m for m in kept if m["parentId"] != parents[m["id"]]], gone
+
+
+@pytest.mark.parametrize("deleted", range(8))
+def test_a_delete_that_leaves_out_stored_messages_ends_like_the_whole_one(client, deleted):
+    ends = []
+    for whole in (True, False):
+        thread_id = f"t{whole}"
+        url = f"/api/chat/threads/{thread_id}/messages"
+        _create(client, thread_id)
+        messages = _messages(thread_id, 3)
+        for name, at in (("b", 50), ("other-window", 60)):
+            messages.append({**messages[1], "id": f"{thread_id}-{name}", "createdAt": at})
+        client.put(url, json = {"messages": messages})
+        seen = messages[:-1]
+        kept, relinked, gone = _delete(seen, messages[deleted])
+        body = {"messages": kept, "storedMessageIds": []}
+        if not whole:
+            sent = {m["id"] for m in relinked}
+            left_out = [m["id"] for m in kept if m["id"] not in sent]
+            body = {"messages": relinked, "storedMessageIds": left_out}
+        response = client.put(
+            f"{url}?echoMessages=false",
+            json = {**body, "pruneMissing": True, "deletedMessageIds": gone},
+        )
+        assert response.status_code == 200
+        conn = studio_db.get_connection()
+        tombstones = conn.execute(
+            "SELECT message_id, parent_id, role FROM chat_message_tombstones WHERE thread_id = ? "
+            "ORDER BY message_id",
+            (thread_id,),
+        ).fetchall()
+        conn.close()
+        end = [_stored(thread_id), [tuple(t) for t in tombstones]]
+        ends.append(repr(end).replace(thread_id, "t"))
+    assert ends[0] == ends[1]
+    assert len(tombstones) >= 1

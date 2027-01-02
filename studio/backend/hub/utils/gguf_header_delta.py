@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rebuilds header-only GGUF changes from the cached copy; opt-in; no network unless the target-
-commit file is missing and an older snapshot has it; falls back to normal download, never raises;
-keeps only if sha256 matches Hub."""
+"""Rebuild of a GGUF from a cached one with the same tensors and another header; kept only if sha256 matches Hub."""
 
 from __future__ import annotations
 
@@ -14,13 +12,15 @@ import os
 import re
 import shutil
 import struct
+import sys
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
+from hub.utils.download_heartbeat import last_speed
 from loggers import get_logger
 from utils.gguf_dims import drop_padded_dims
 
@@ -30,15 +30,17 @@ DELTA_ENV = "UNSLOTH_GGUF_HEADER_DELTA"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _GGUF_MAGIC = b"GGUF"
-# The first Range asks for the cached header's size plus this, so a header that only gained a few KVs takes one request.
+# The first Range asks for cached header size plus this, so small KV additions take one request.
 _HEADER_SLACK = 64 << 10
 _FIRST_RANGE = 64 << 10
-# Text encoder GGUFs carry a tokenizer (tens of MB); past this a full download is the better deal.
+# Text encoder tokenizers make big headers; past this a full download is better.
 _MAX_HEADER_BYTES = 256 << 20
 _COPY_CHUNK = 16 << 20
+_FLUSH_EVERY = 1 << 30
+_SPEED_AFTER_SECONDS = 3.0
 _DISK_MARGIN = 256 << 20
 _METADATA_TIMEOUT = 10.0
-# "image-diffusion-unsupported" is an image / video family this install cannot run yet; still rebuilt.
+# "image-diffusion-unsupported" (family this install can't run yet) is still rebuilt.
 _MEDIA_TASKS = frozenset({"text-to-image", "text-to-video", "image-diffusion-unsupported"})
 
 _SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
@@ -46,7 +48,7 @@ _STRING, _ARRAY, _UINT32 = 8, 9, 4
 
 FetchRange = Callable[[int, int], bytes]
 
-# Refused (repo cache dir, path, new sha256), persisted under Studio's state dir so a restart does not retry them.
+# Refused (repo cache dir, path, new sha256), persisted so restarts don't retry.
 _REFUSED_FILE = "gguf_header_delta_refused.json"
 _REFUSED_LIMIT = 512
 _refused: Optional[list] = None
@@ -79,8 +81,7 @@ def delta_enabled() -> bool:
 
 
 def parse_gguf_layout(buf: bytes) -> GgufLayout:
-    """Tensor table and data offset of a GGUF v2/v3 header held in ``buf``. Raises ``_NeedMore`` when ``buf`` ends
-    inside the header (the data offset itself may lie past it), ``ValueError`` when it is not a GGUF this can read."""
+    """Raises _NeedMore if buf ends inside the header, ValueError if unreadable GGUF."""
     pos = 0
 
     def take(n: int) -> bytes:
@@ -117,7 +118,6 @@ def parse_gguf_layout(buf: bytes) -> GgufLayout:
                 for _ in range(count):
                     string()
             else:
-                # Nested arrays are legal but no published GGUF writes them; not worth a reader here.
                 raise ValueError(f"unsupported array item type {item}")
         else:
             raise ValueError(f"unknown value type {vtype}")
@@ -152,7 +152,7 @@ def parse_gguf_layout(buf: bytes) -> GgufLayout:
         offset = u64()
         tensors.append((name, dims, ggml_type, offset))
     data_offset = -(-pos // alignment) * alignment
-    # Newer llama.cpp pads shapes to 4 dims; drop the padding so re-uploads compare equal.
+    # Newer llama.cpp pads shapes to 4 dims; drop padding so re-uploads compare equal.
     shapes = drop_padded_dims([dims for _name, dims, _type, _offset in tensors])
     return GgufLayout(
         data_offset,
@@ -177,8 +177,6 @@ def _layout_of_local(path: Path, cap: int) -> GgufLayout:
 def _layout_of_remote(
     fetch: FetchRange, size: int, cap: int, first: int
 ) -> tuple[GgufLayout, bytes]:
-    """Layout plus the new file's bytes up to its data offset. One Range of ``first`` bytes, grown only if the header
-    turns out longer."""
     buf = b""
     want = min(max(first, 1), size, cap)
     while True:
@@ -205,7 +203,6 @@ def _layout_of_remote(
 
 
 def _other_snapshot_copies(repo_dir: Path, commit: str, rel_path: str) -> list[Path]:
-    """Copies of ``rel_path`` in snapshots other than ``commit``, newest first. Local only."""
     try:
         snaps = [p for p in (repo_dir / "snapshots").iterdir() if p.is_dir() and p.name != commit]
     except OSError:
@@ -278,12 +275,55 @@ def _lock_path(repo_dir: Path, digest: str) -> Path:
 
 
 def _is_media_gguf(path: Path, repo_id: str, rel_path: str) -> bool:
-    """Whether Studio lists this GGUF for the Images or Video page (header + name, as the catalog does)."""
     try:
         from hub.services.models.catalog_classification import _gguf_file_task
         return _gguf_file_task(path, (repo_id, rel_path)) in _MEDIA_TASKS
     except Exception:  # noqa: BLE001 - unclassifiable is not a media model
         return False
+
+
+def _clone(source: Path, target: Path) -> bool:
+    """APFS, btrfs and XFS let two files share their blocks: no second copy is written or stored."""
+    try:
+        if sys.platform == "darwin":
+            from hub.services.models.ollama_mlx import _clonefile
+            _clonefile(source, target)
+            return True
+        import fcntl
+
+        with open(source, "rb") as src, open(target, "wb") as out:
+            fcntl.ioctl(out.fileno(), 0x40049409, src.fileno())  # FICLONE
+        return True
+    except (ImportError, OSError, ValueError):
+        return False
+
+
+def _same_samples(
+    path: Path, data_offset: int, data_len: int, samples: Sequence[tuple[int, bytes]]
+) -> bool:
+    """A table of another revision can have the same layout: tell before all of it is copied."""
+    try:
+        with open(path, "rb") as f:
+            for at, data in samples:
+                f.seek(data_offset + at)
+                if f.read(len(data)) != data:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def resumable_bytes(repo_dir: Path, digest: str) -> int:
+    """What a stopped download of this file already has."""
+    from hub.utils.hf_cache_state import blob_bytes_present, partial_is_resumable
+
+    partial = repo_dir / "blobs" / f"{digest}.incomplete"
+    try:
+        if partial.is_file() and partial_is_resumable(partial.name, repo_dir.parent):
+            return blob_bytes_present(partial)
+    except OSError:
+        pass
+    return 0
 
 
 def _build(
@@ -294,12 +334,18 @@ def _build(
     size: int,
     digest: str,
     cancel_event: Optional[threading.Event],
+    on_write: Optional[Callable[[int], Optional[bool]]] = None,
 ) -> bool:
-    """Write prefix + the old tensor data to ``tmp`` and check the sha256 in the same pass."""
+    """on_write returns True to stop. Flushed, as a power cut must not leave a whole-looking file."""
     h = hashlib.sha256(prefix)
     written = len(prefix)
-    with open(tmp, "wb") as out, open(old_path, "rb") as src:
+    cloned = old_data_offset == len(prefix) and _clone(old_path, tmp)
+    with (
+        open(tmp, "r+b" if cloned else "wb") as out,
+        open(tmp if cloned else old_path, "rb") as src,
+    ):
         out.write(prefix)
+        out.flush()
         src.seek(old_data_offset)
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -307,11 +353,19 @@ def _build(
             chunk = src.read(_COPY_CHUNK)
             if not chunk:
                 break
-            out.write(chunk)
+            if not cloned:
+                out.write(chunk)
             h.update(chunk)
-            written += len(chunk)
+            before, written = written, written + len(chunk)
             if written > size:
                 return False
+            if before // _FLUSH_EVERY != written // _FLUSH_EVERY:
+                out.flush()
+                os.fsync(out.fileno())
+            if on_write is not None and on_write(len(chunk)):
+                return False
+        out.flush()
+        os.fsync(out.fileno())
     return written == size and h.hexdigest() == digest
 
 
@@ -326,10 +380,11 @@ def rebuild_from_older_snapshot(
     protected_blob_hashes: frozenset = frozenset(),
     cancel_event: Optional[threading.Event] = None,
     media_gate: Optional[Callable[[Path], bool]] = None,
+    tables: Optional[Sequence[Path]] = None,
+    on_write: Optional[Callable[[int], None]] = None,
 ) -> DeltaResult:
-    """Place ``rel_path`` at ``commit`` (blob + pointer, in the cache's own layout) from an older snapshot's copy when
-    only the header differs. ``media_gate`` (old copy -> bool) restricts it to some files. Never raises; ``placed``
-    False means use the normal download."""
+    """Never raises; placed=False means use the normal download. media_gate filters old copies.
+    tables: cached files of this repo that hold the same Engram table under another name, read in their place."""
     t0 = time.perf_counter()
     tmp: Optional[Path] = None
     fetched = 0
@@ -352,7 +407,8 @@ def rebuild_from_older_snapshot(
     try:
         if not delta_enabled():
             return done("disabled")
-        if not rel_path.lower().endswith(".gguf") or not _SHA256.match(digest or "") or size <= 0:
+        names = (".gguf", ".gguf_file") if tables else ".gguf"
+        if not rel_path.lower().endswith(names) or not _SHA256.match(digest or "") or size <= 0:
             return done("not a sha256-addressed GGUF")
         if digest in protected_blob_hashes:
             return done("blob protected")
@@ -360,10 +416,12 @@ def rebuild_from_older_snapshot(
         blob = repo_dir / "blobs" / digest
         if os.path.lexists(pointer) or os.path.exists(blob):
             return done("already cached")
-        olds = _other_snapshot_copies(repo_dir, commit, rel_path)
+        olds = list(tables) if tables else _other_snapshot_copies(repo_dir, commit, rel_path)
         if not olds:
             return done("no older copy")
-        if _was_refused(repo_dir, rel_path, digest):
+        # A table of another precision or a damaged one says nothing about the next one.
+        refuse = (lambda *_args: None) if tables else _refuse
+        if not tables and _was_refused(repo_dir, rel_path, digest):
             return done("refused before")
         if media_gate is not None and not media_gate(olds[0]):
             return done("not an image / video GGUF")
@@ -377,7 +435,7 @@ def rebuild_from_older_snapshot(
             except (OSError, ValueError):
                 continue
         if not local:
-            _refuse(repo_dir, rel_path, digest)
+            refuse(repo_dir, rel_path, digest)
             return done("cached copy unreadable")
 
         def counted_fetch(start: int, end: int) -> bytes:
@@ -390,26 +448,49 @@ def rebuild_from_older_snapshot(
             counted_fetch, size, cap, local[0][2].data_offset + _HEADER_SLACK
         )
         data_len = size - layout.data_offset
+        samples = []
+        if tables and any(old_layout.tensors == layout.tensors for *_old, old_layout in local):
+            for at in (data_len // 2, max(0, data_len - _FIRST_RANGE)):
+                start = layout.data_offset + at
+                samples.append((at, counted_fetch(start, min(start + _FIRST_RANGE, size) - 1)))
         old = next(
             (
                 (path, old_layout)
                 for path, old_size, old_layout in local
                 if old_size - old_layout.data_offset == data_len
                 and old_layout.tensors == layout.tensors
+                and _same_samples(path, old_layout.data_offset, data_len, samples)
             ),
             None,
         )
         if old is None:
-            _refuse(repo_dir, rel_path, digest)
+            refuse(repo_dir, rel_path, digest)
             return done("tensor table differs")
         decided = time.perf_counter() - t0
         old_path, old_layout = old
         symlinked = os.path.islink(old_path)
-        stage_dir = (repo_dir / "blobs") if symlinked else pointer.parent
+        stage_dir = (repo_dir / "blobs") if symlinked or tables else pointer.parent
         stage_dir.mkdir(parents = True, exist_ok = True)
         if shutil.disk_usage(stage_dir).free < size + _DISK_MARGIN:
             return done("not enough disk")
         from filelock import FileLock, Timeout
+
+        progress = on_write
+        if tables:
+            speed, left = last_speed(), size - resumable_bytes(repo_dir, digest)
+            began, copied = time.monotonic(), 0
+
+            def progress(n: int) -> bool:
+                nonlocal copied
+                copied += n
+                if on_write is not None:
+                    on_write(n)
+                took = time.monotonic() - began
+                return (
+                    bool(speed)
+                    and took > _SPEED_AFTER_SECONDS
+                    and (copied * left < took * speed * size)
+                )  # the rest of the download would be here first
 
         lock = _lock_path(repo_dir, digest)
         lock.parent.mkdir(parents = True, exist_ok = True)
@@ -422,11 +503,21 @@ def rebuild_from_older_snapshot(
                     except OSError:
                         pass
                 tmp = stage_dir / f".{digest}.delta-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+                if tables:
+                    # huggingface_hub's own name: it shows as progress, and after a kill it is cleaned, never resumed.
+                    tmp = stage_dir / f"{digest}.{uuid.uuid4().hex[:8]}.incomplete"
                 if not _build(
-                    old_path, old_layout.data_offset, prefix, tmp, size, digest, cancel_event
+                    old_path,
+                    old_layout.data_offset,
+                    prefix,
+                    tmp,
+                    size,
+                    digest,
+                    cancel_event,
+                    progress,
                 ):
                     if cancel_event is None or not cancel_event.is_set():
-                        _refuse(repo_dir, rel_path, digest)
+                        refuse(repo_dir, rel_path, digest)
                     return done("sha256 mismatch", build_s = time.perf_counter() - t_build)
                 if os.path.lexists(pointer) or os.path.exists(blob):
                     return done("raced")
@@ -443,6 +534,9 @@ def rebuild_from_older_snapshot(
                     tmp = None
         except Timeout:
             return done("blob locked")
+        if tables:
+            from hub.utils.snapshot_reuse import _drop_superseded_partial
+            _drop_superseded_partial(repo_dir, digest, protected_blob_hashes)
         build_s = time.perf_counter() - t_build
         logger.info(
             "gguf header delta: rebuilt %s from the cached copy, fetched %.2f MB of %.2f GB "
@@ -473,8 +567,7 @@ def hub_range_fetcher(
     repo_type: str = "model",
     revision: Optional[str] = None,
 ) -> FetchRange:
-    """Range GETs on the file's resolve URL, authenticated like huggingface_hub's own downloads. A server that ignores
-    Range (status 200) is refused before its body is read."""
+    """A server ignoring Range (status 200) is refused before its body is read."""
     from huggingface_hub import hf_hub_url
     from huggingface_hub.utils import build_hf_headers, get_session
 
@@ -510,8 +603,9 @@ def prepare_media_gguf(
     cancel_event: Optional[threading.Event] = None,
     metadata_fn: Optional[Callable] = None,
     fetcher_fn: Optional[Callable] = None,
+    table: bool = False,
 ) -> DeltaResult:
-    """Tries to rebuild the GGUF from an older snapshot before hf_hub_download; local checks come first."""
+    """table: a split shard that may be the Engram table this repo's cache already holds under another name."""
     t0 = time.perf_counter()
     try:
         if not delta_enabled() or not str(filename).lower().endswith(".gguf"):
@@ -531,7 +625,10 @@ def prepare_media_gguf(
                 local_commit = ""
         if local_commit and os.path.lexists(repo_dir / "snapshots" / local_commit / filename):
             return DeltaResult(reason = "already cached", decide_s = time.perf_counter() - t0)
-        if not _other_snapshot_copies(repo_dir, local_commit, filename):
+        if table:
+            from core.inference.engram_tables import cached_table_files
+            tables = cached_table_files(repo_dir)
+        if not (tables if table else _other_snapshot_copies(repo_dir, local_commit, filename)):
             return DeltaResult(reason = "no older copy", decide_s = time.perf_counter() - t0)
         if constants.HF_HUB_OFFLINE:
             return DeltaResult(reason = "offline", decide_s = time.perf_counter() - t0)
@@ -550,11 +647,22 @@ def prepare_media_gguf(
         size = int(getattr(meta, "size", 0) or 0)
         if not _COMMIT.match(commit) or not _SHA256.match(digest) or size <= 0:
             return DeltaResult(reason = "no sha256 for this file", decide_s = time.perf_counter() - t0)
+        if table:
+            tables = [path for path in tables if os.path.getsize(path) == size]
+            if not tables:
+                return DeltaResult(reason = "no such table", decide_s = time.perf_counter() - t0)
         fetch = (fetcher_fn or hub_range_fetcher)(
             repo_id, filename, token, repo_type = repo_type, revision = commit
         )
         result = rebuild_from_older_snapshot(
-            repo_dir, commit, filename, size, digest, fetch, cancel_event = cancel_event
+            repo_dir,
+            commit,
+            filename,
+            size,
+            digest,
+            fetch,
+            cancel_event = cancel_event,
+            tables = tables if table else None,
         )
         if result.placed and ref != commit:
             from huggingface_hub.file_download import _cache_commit_hash_for_specific_revision

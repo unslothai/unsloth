@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The module, not the barrel: the barrel pulls in page components the store tests cannot load.
+// The barrel breaks the store tests.
 import { authFetch } from "@/features/auth/api";
 import type { SttDevice } from "../stores/voice-settings-store";
 
-type SttDeviceState = { device: SttDevice | "gpu"; saved?: boolean };
+type SttDeviceState = { device: SttDevice; saved?: boolean };
 
-// Serialize saves so the last choice lands last.
+// Serialize saves so the last choice wins.
 let pending: Promise<unknown> = Promise.resolve();
-// Bumped per save, so a read that started before one is not applied after it.
 let revision = 0;
 
 export function syncSttDevicePreference(
@@ -31,14 +30,13 @@ export function syncSttDevicePreference(
       if (onlyIfUnset && response.ok) {
         const state = (await response.json()) as SttDeviceState;
         if (revision === saving && state.device !== device) {
-          adopt?.(state.device === "cpu" ? "cpu" : "auto");
+          adopt?.(state.device);
         }
       }
     })
     .catch(() => undefined);
 }
 
-// Adopt a saved server choice; otherwise migrate the local choice.
 export async function reconcileSttDevicePreference(
   local: SttDevice,
   adopt: (device: SttDevice) => void,
@@ -55,11 +53,11 @@ export async function reconcileSttDevicePreference(
       return;
     }
     if (state.saved) {
-      adopt(state.device === "cpu" ? "cpu" : "auto");
+      adopt(state.device);
     } else if (local !== "auto") {
       syncSttDevicePreference(local, true, adopt);
     }
   } catch {
-    // Offline or not the owner: the local choice still drives this browser's own loads.
+    // ok
   }
 }

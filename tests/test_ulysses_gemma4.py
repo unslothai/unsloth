@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP for Gemma 4 text models on CPU gloo ranks: fp64 parity and the per-layer head split."""
-
 import copy
 import os
 import tempfile
@@ -208,6 +206,16 @@ def _cp_groups(world, size):
     return mine
 
 
+def _layer_heads(text):
+    layers = getattr(text, "per_layer_config", None)
+    if layers:
+        return [(layer.num_key_value_heads, layer.head_dim) for layer in layers]
+    fewer = text.attention_k_eq_v and text.num_global_key_value_heads
+    full = (fewer or text.num_key_value_heads, text.global_head_dim)
+    own = (text.num_key_value_heads, text.head_dim)
+    return [full if kind == "full_attention" else own for kind in text.layer_types]
+
+
 def _model_case(
     rank,
     world,
@@ -282,8 +290,8 @@ def _model_case(
         text = _config(case["kind"])
         assert len(calls) == runs * text.num_hidden_layers, (len(calls), runs)
         expected = {
-            (text.num_attention_heads, layer.num_key_value_heads, layer.head_dim)
-            for layer in text.per_layer_config
+            (text.num_attention_heads, kv_heads, head_dim)
+            for kv_heads, head_dim in _layer_heads(text)
         }
         assert set(calls) == expected, (set(calls), expected)
 
@@ -303,7 +311,7 @@ def _model_case(
             grad, expected, rtol = 1e-5, atol = 1e-6, msg = lambda m: f"{name}: {m}"
         )
         assert _grad_status(grad) == _grad_status(expected), name
-    # Large eps: Gemma 4's RMSNorm runs in float32 even under float64, so gradients carry float32 rounding.
+    # Large eps: Gemma 4's RMSNorm runs in float32, so gradients carry float32 rounding.
     for net in (reference, model):
         trainable = [p for p in net.parameters() if p.requires_grad]
         torch.optim.AdamW(trainable, lr = 1e-3, eps = 1e-3, weight_decay = 0.1).step()
@@ -372,8 +380,9 @@ def test_gemma4_negative_controls_fail():
 
 def test_gemma4_head_counts_are_read_per_layer():
     model = _model("moe", dtype = torch.float32)
-    with pytest.raises(RuntimeError, match = "per-layer attribute"):
-        model.config.num_key_value_heads
+    if getattr(model.config, "per_layer_config", None):
+        with pytest.raises(RuntimeError, match = "per-layer attribute"):
+            model.config.num_key_value_heads
     assert cp._model_heads(model) == [(4, 1), (4, 2)]
     assert cp._model_heads(_model("e2b", dtype = torch.float32)) == [(4, 1)]
     cp._check_cp_model(model, 2, "ulysses")
@@ -399,7 +408,7 @@ def test_gemma4_global_layer_heads_that_cannot_split_refuse_before_any_collectiv
     text = _config(
         "moe", num_attention_heads = 6, num_key_value_heads = 6, num_global_key_value_heads = 3
     )
-    assert {layer.num_key_value_heads for layer in text.per_layer_config} == {3, 6}
+    assert {kv_heads for kv_heads, _ in _layer_heads(text)} == {3, 6}
     model = types.SimpleNamespace(config = text)
     assert cp._model_heads(model) == [(6, 3), (6, 6)]
     with pytest.raises(ValueError, match = r"key/value heads \(3\)"):
@@ -409,8 +418,7 @@ def test_gemma4_global_layer_heads_that_cannot_split_refuse_before_any_collectiv
 
 
 def test_gemma4_unused_global_kv_count_does_not_refuse():
-    """A global KV count no layer uses (transformers forces Gemma 4's last layer global, so only hand-built
-    or remote configs get here) must not refuse layers that split."""
+    """A global KV count that no layer uses must not refuse layers that split."""
     sliding = types.SimpleNamespace(num_attention_heads = 6, num_key_value_heads = 6)
     per_layer = types.SimpleNamespace(
         num_attention_heads = 6,
@@ -456,7 +464,7 @@ def test_gemma4_generic_route_gates(monkeypatch):
     assert not cp._supports_context_parallel(model, "ring")
     assert _check(model) is None
     assert "sliding" in _check(model, "ring")
-    assert _check(model, allow_hybrids = False) is not None
+    assert _check(model, allow_hybrids = False) is None  # DPO and GRPO too
     attention = type(model.model.layers[0].self_attn)
     monkeypatch.setattr(attention, "forward", LlamaAttention_fast_forward)
     assert not cp._generic_hf_attention(model)
@@ -464,7 +472,7 @@ def test_gemma4_generic_route_gates(monkeypatch):
     assert "sliding" in _check(model, allow_hybrids = False)
     monkeypatch.undo()
     multimodal = _model("mm_e2b", dtype = torch.float32)
-    # CP batches are text only: vision and audio towers get no CP hooks; text attention does.
+    # CP batches are text only: vision and audio towers get no CP hooks.
     _manager(2, None, local = 0).attach_attention_hooks(multimodal)
     hooked = {
         name
@@ -494,8 +502,6 @@ def test_gemma4_generic_route_gates(monkeypatch):
     text.layer_types = ["chunked_attention"] * 4
     assert cp._unsupported_attention(text, "ulysses", generic = True) == "chunked_attention layers"
 
-
-# A head_dim flash-attn cannot run fails under CP as in one process (no silent switch to SDPA).
 
 _FLASH_MAX_HEAD_DIM = 256  # flash-attn 2's forward / backward limit
 

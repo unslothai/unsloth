@@ -51,12 +51,12 @@ function instructionsPanel(
     families: [],
     workflows,
     title,
-    // Request fields, not spec options, so Advanced keeps every option.
+    summary: (value) => value.instructions.trim() || null,
     claims: [],
     appliesTo: (ctx) =>
       instructionsKindFor(ctx) === kind &&
       (kind !== "music" || legacyMusicDescription(ctx)) &&
-      // A strict model that reads no instruction (Kokoro) would drop the description.
+      // A strict model that reads no instruction would drop the voice description.
       (kind !== "voice" || readsRequestInput(ctx, "instruct", "instruction")),
     initial: () => ({ instructions: "", language: "" }),
     Component: ({ value, onChange, ctx }) => (
@@ -99,11 +99,10 @@ function instructionsPanel(
 
 const INSTRUCTION_PANELS: readonly AudioToolPanel<InstructionsValue>[] =
   [
-    // Qwen3-TTS VoiceDesign and CustomVoice and VoxCPM2 read it; other GGUF speech models ignore it.
-    instructionsPanel("voice-design", "voice", "Voice design", ["speak"]),
+    instructionsPanel("voice-design", "voice", "Style", ["speak"]),
     instructionsPanel("higgs-scene", "scene", "Scene", ["speak"]),
     instructionsPanel("moss-style", "style", "Style", ["speak"]),
-    // MiniMax Music 3 and YuE2 require it; other music models fall back to the lyrics.
+    // MiniMax Music 3 and YuE2 require it.
     instructionsPanel("music-description", "music", "Description", ["music"]),
   ];
 

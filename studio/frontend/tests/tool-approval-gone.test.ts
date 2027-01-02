@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 
 type Module = {
   resolveToolConfirmation: (
@@ -15,6 +14,12 @@ type Module = {
     approvalId: string,
     decision: "allow" | "deny",
     fullAccess?: boolean,
+  ) => Promise<boolean>;
+  resolveNetworkRequest: (
+    sessionId: string,
+    requestId: string,
+    decision: "allow" | "always" | "deny",
+    clicked?: boolean,
   ) => Promise<boolean>;
   ToolApprovalGoneError: new (message?: string) => Error;
 };
@@ -35,7 +40,7 @@ function harness(response: ReturnType<typeof jsonResponse>, epoch = { value: 0 }
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
@@ -117,6 +122,16 @@ test("a matched decision still resolves true", async () => {
   assert.equal(await module.resolveToolConfirmation("sess", "a1", "deny"), true);
   assert.equal(requests.length, 1);
   assert.match(requests[0]!.url, /tool-confirm/);
+});
+
+test("an answer to a website question says whether it was clicked", async () => {
+  const { module, requests } = harness(jsonResponse(200, { resolved: true }));
+  await module.resolveNetworkRequest("s1", "r1", "allow", true);
+  await module.resolveNetworkRequest("s1", "r1", "allow");
+  assert.deepEqual(
+    requests.map(({ init }) => JSON.parse(String(init?.body)).clicked),
+    [true, false],
+  );
 });
 
 const CONTROLS = await import("node:fs").then((fs) =>

@@ -14,7 +14,7 @@ from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 
-# Every tool but export_model, which can upload, acts on this Studio only. MCP assumes destructive unless told otherwise, so plain tools say so.
+# MCP assumes destructive unless told otherwise.
 READ_ONLY = ToolAnnotations(readOnlyHint = True, openWorldHint = False)
 DESTRUCTIVE = ToolAnnotations(readOnlyHint = False, destructiveHint = True, openWorldHint = False)
 WRITES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorldHint = False)
@@ -33,7 +33,6 @@ async def route_json(
 ) -> Any:
     """Forward one call as the MCP caller and return its JSON, or raise a ToolError with ``hints`` guidance."""
     response = await forward(caller or current_caller(), method, path, **kwargs)
-    # hint_if is (marker, hints): hints that apply only when the failed answer's text names the marker.
     if hint_if is not None and response.status_code >= 400 and hint_if[0] in response.text:
         hints = {**(hints or {}), **hint_if[1]}
     return raise_for_route(response, hints = hints)
@@ -57,6 +56,14 @@ def integer(value: Any) -> Optional[int]:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def size_names(presets: Any) -> list[str]:
+    return [
+        f"{preset[0]}x{preset[1]}"
+        for preset in (presets if isinstance(presets, list) else [])
+        if isinstance(preset, list) and len(preset) == 2 and all(integer(side) for side in preset)
+    ]
 
 
 def opt_text(value: Any) -> Optional[str]:

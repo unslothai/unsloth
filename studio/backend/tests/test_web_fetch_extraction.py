@@ -1944,13 +1944,11 @@ def _recording_create_connection(
     answers_above = None,
     overrun = 1.0,
 ):
-    """``socket.create_connection`` on a virtual clock: a dial charges its timeout
-    rather than sleeping it. *stall* burns the whole dial (*overrun* times it),
-    *answers_above* is an ``(ip, seconds)`` that connects only when given more."""
+    from types import SimpleNamespace
+
     calls = []
     spent = [0.0]
-    real_monotonic = time.monotonic
-    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + spent[0])
+    monkeypatch.setattr("core.inference.tools.time", SimpleNamespace(monotonic = lambda: spent[0]))
 
     def create(
         address,
@@ -2077,6 +2075,41 @@ def test_pinned_dial_shares_what_is_left_so_no_address_strands_the_next(monkeypa
     assert sock.timeout == 0.6
 
 
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_pinned_dial_gives_up_on_a_dead_site_after_ten_seconds(monkeypatch, count):
+    import socket as _socket
+
+    from core.inference import tools as tools_mod
+
+    addresses = tuple(f"198.51.100.{i}" for i in range(count))
+    calls, create = _recording_create_connection(monkeypatch, stall = set(addresses))
+    monkeypatch.setattr(_socket, "create_connection", create)
+
+    with pytest.raises(OSError):
+        tools_mod._pinned_create_connection(addresses)((addresses[0], 443), 60)
+
+    assert sum(timeout for _ip, timeout in calls) == pytest.approx(10, rel = 0.01)
+
+
+def test_pinned_dial_still_reaches_a_slow_address_behind_many_dead_ones(monkeypatch):
+    import socket as _socket
+
+    from core.inference import tools as tools_mod
+
+    addresses = tuple(f"198.51.100.{i}" for i in range(12))
+    calls, create = _recording_create_connection(
+        monkeypatch,
+        stall = set(addresses[:-1]),
+        answers_above = (addresses[-1], 0.9),
+    )
+    monkeypatch.setattr(_socket, "create_connection", create)
+
+    sock = tools_mod._pinned_create_connection(addresses)((addresses[0], 443), 20)
+
+    assert sock.address == (addresses[-1], 443)
+    assert sock.timeout == 20
+
+
 def test_pinned_https_connection_walks_a_bracketed_ipv6_host(monkeypatch):
     # http.client strips the brackets; the walk must still see a pinned address.
     import socket as _socket
@@ -2105,15 +2138,13 @@ def test_pinned_https_connection_walks_a_bracketed_ipv6_host(monkeypatch):
 def test_pinned_http_handler_walks_through_a_real_opener(monkeypatch):
     import socket as _socket
     import urllib.request
+    from contextlib import ExitStack
 
     from core.inference import tools as tools_mod
 
     addresses = ("2606:4700::1", "2606:4700::2", "203.0.113.9")
     dialled = []
     real_create_connection = _socket.create_connection
-    server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
 
     def create(
         address,
@@ -2124,8 +2155,8 @@ def test_pinned_http_handler_walks_through_a_real_opener(monkeypatch):
         if address[0] != addresses[2]:
             raise OSError(101, "Network is unreachable")
         sock = real_create_connection(server.getsockname(), timeout)
-        conn, _addr = server.accept()
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nthird one ok")
+        peer = sockets.enter_context(server.accept()[0])
+        peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nthird one ok")
         return sock
 
     monkeypatch.setattr(_socket, "create_connection", create)
@@ -2133,9 +2164,10 @@ def test_pinned_http_handler_walks_through_a_real_opener(monkeypatch):
         tools_mod._PinnedHTTPHandler(addresses),
         urllib.request.ProxyHandler({}),
     )
-    with opener.open(f"http://[{addresses[0]}]/page", timeout = 5) as resp:
-        body = resp.read()
-    server.close()
+    with ExitStack() as sockets:
+        server = sockets.enter_context(_socket.create_server(("127.0.0.1", 0)))
+        with opener.open(f"http://[{addresses[0]}]/page", timeout = 5) as resp:
+            body = resp.read()
 
     assert body == b"third one ok"
     assert dialled == list(addresses)
@@ -4129,6 +4161,28 @@ def test_nested_blockquote_prose_does_not_backtrack():
     start = time.perf_counter()
     html_to_markdown(html, main_content = True)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    "start,card",
+    [
+        (
+            "",
+            '<div aria-label="Shoe {0}, £{0}.50"><a aria-label="£{0}.50"></a><i aria-hidden="true">£{0}.50</i></div>',
+        ),
+        ('<a aria-label="Pan, £5">Pan</a>', '<i aria-hidden="true"> </i>'),
+    ],
+)
+def test_thousands_of_labels_take_no_longer_than_the_same_text(start, card):
+    labels = f"<main>£7.50 {start}" + "".join(card.format(i) for i in range(16_000))
+    text = labels.replace("aria-label", "data-label")
+
+    def seconds(html):
+        start = time.process_time()
+        assert "£7.50" in html_to_markdown(html, main_content = True)
+        return time.process_time() - start
+
+    assert any(seconds(labels) < 5 * seconds(text) for _ in range(3))
 
 
 def test_deeply_nested_tags_stay_linear():

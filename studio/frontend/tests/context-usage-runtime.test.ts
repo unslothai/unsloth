@@ -144,6 +144,8 @@ function harness(name = "ThreadContextUsageRecount") {
   const browserAgentToolsForTurn = runtimeFunction("browserAgentToolsForTurn", {
     useBrowserAgentStore,
     browserPanelAvailable: () => true,
+    offeredChats: new Set(),
+    isMobileViewport: () => false,
     isTauri: false,
     BROWSER_AGENT_TOOLS: ["browser_navigate"],
     BROWSER_SCREENSHOT_TOOL: "browser_screenshot",

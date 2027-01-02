@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""documents.embedding_model names the embedder, since the same model name can mean two vector spaces."""
-
 import math
 
 import pytest
@@ -12,7 +10,7 @@ from core.rag.chunking import Chunk
 from storage import rag_db
 
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-# A model may also be a local path, and on Windows that carries the separator.
+# A model may be a local path, and on Windows that carries the separator.
 WINDOWS_MODEL = r"C:\models\bge-small-en-v1.5"
 
 _VOCAB = ["alpha", "bravo", "charlie", "delta"]
@@ -40,9 +38,6 @@ def _ingest(tmp_path, scope, name, text):
 def test_index_written_by_llama_is_stale_for_a_sentence_transformers_query(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """The scenario a CPU upgrade produces: documents embedded through the GGUF while
-    sentence-transformers was failing, then queried by sentence-transformers once it
-    works. Same model name, different pooling."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: True)
     scope = store.kb_scope("K1")
     _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -58,7 +53,6 @@ def test_index_written_by_llama_is_stale_for_a_sentence_transformers_query(
 def test_index_written_by_sentence_transformers_is_stale_for_a_llama_query(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """And the other direction, which is what a runtime fallback produces."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     scope = store.kb_scope("K2")
     _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -74,7 +68,6 @@ def test_index_written_by_sentence_transformers_is_stale_for_a_llama_query(
 def test_the_same_backend_still_answers_its_own_index(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """The filter must only drop the other backend's rows."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: True)
     scope = store.kb_scope("K3")
     _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -88,8 +81,6 @@ def test_the_same_backend_still_answers_its_own_index(
 def test_re_uploading_after_a_backend_change_reindexes_instead_of_deduping(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Identical bytes used to dedupe against a row from the other backend, so there
-    was no way to repair the index short of renaming the file."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: True)
     scope = store.kb_scope("K4")
     first = _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -107,7 +98,6 @@ def test_re_uploading_after_a_backend_change_reindexes_instead_of_deduping(
 def test_re_resolved_backend_reindexes_before_the_stale_backend_is_rebuilt(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Admission must predict a saved replacement backend, or identical bytes dedupe against the old one."""
     choice = {"backend": "sentence-transformers"}
     monkeypatch.setattr(config, "EMBED_BACKEND", "auto")
     monkeypatch.setattr(
@@ -141,7 +131,6 @@ def test_re_resolved_backend_reindexes_before_the_stale_backend_is_rebuilt(
 def test_ingestion_records_the_backend_that_took_over_mid_job(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """A mid-job swap to llama-server means the identity is only known once the vectors exist."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     swapped = {"done": False}
     real_encode = embeddings.encode
@@ -166,8 +155,7 @@ def test_ingestion_records_the_backend_that_took_over_mid_job(
 def test_legacy_rows_keep_answering_and_are_reported(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Untagged legacy rows may come from either backend; dropping them would empty dense search,
-    and re-embedding unasked is not kinder, so they keep answering and are counted."""
+    """Untagged legacy rows may come from either backend, so they keep answering and are counted."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     scope = store.kb_scope("K6")
     document_id = _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -225,7 +213,6 @@ def test_llama_identity_uses_the_resolved_stored_repo(monkeypatch):
 
 
 def test_identity_for_a_pinned_model_ignores_the_live_setting(monkeypatch):
-    """A job pins its model once and derives the embedding identity from that pin, not the live setting."""
     embeddings._reset_backend()
     reads = []
 
@@ -264,7 +251,6 @@ def _vector(text):
 
 
 def _put(conn, scope, document_id, texts, embedding_model):
-    """Index one document's chunks directly, under a chosen identity."""
     chunks = [
         Chunk(
             text = t,
@@ -290,7 +276,7 @@ def _put(conn, scope, document_id, texts, embedding_model):
 
 
 def test_a_local_model_path_survives_the_identity_round_trip():
-    """A Windows path has a colon, which split the identity so the model read back as C."""
+    """A Windows path has a colon, which must not split the identity."""
     st = config.embedding_identity("sentence-transformers", WINDOWS_MODEL)
     llama = config.embedding_identity(
         "llama-server", WINDOWS_MODEL, gguf_repo = WINDOWS_MODEL + "-GGUF"
@@ -303,7 +289,6 @@ def test_a_local_model_path_survives_the_identity_round_trip():
 
 
 def test_a_local_path_model_keeps_answering_its_legacy_rows(rag_conn):
-    """The upgrade must not empty dense search for a corpus indexed under a path."""
     _put(rag_conn, "kb_w", "d1", ["alpha bravo"], WINDOWS_MODEL)
     hits = store.search_dense(
         rag_conn,
@@ -316,7 +301,6 @@ def test_a_local_path_model_keeps_answering_its_legacy_rows(rag_conn):
 
 
 def test_stale_backend_chunks_do_not_starve_the_current_backend(rag_conn):
-    """Other-backend chunks in one scope can fill every KNN candidate slot and starve current ones."""
     stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
     current = config.embedding_identity("sentence-transformers", MODEL)
     for i in range(40):
@@ -390,9 +374,6 @@ def test_a_scope_the_exact_cache_covers_skips_the_compatible_rescan(rag_conn, mo
 
 
 def test_the_identity_comes_from_the_encode_not_from_the_process_after_it(rag_conn, monkeypatch):
-    """A concurrent ST failure swaps the process embedder for the rest of its life. A
-    query sentence-transformers had already encoded must still be answered by the
-    sentence-transformers half of the index, not by the backend that took over."""
     _put(
         rag_conn,
         "kb_r",
@@ -422,7 +403,6 @@ def test_the_identity_comes_from_the_encode_not_from_the_process_after_it(rag_co
 def test_a_swap_between_batches_re_embeds_the_document(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """A swap between batches mixes two spaces under one identity, so the document re-embeds."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     monkeypatch.setattr(ingestion, "_EMBED_BATCH", 1)
     monkeypatch.setattr(config, "CHUNK_TOKENS", 3)
@@ -464,7 +444,6 @@ def test_a_swap_between_batches_re_embeds_the_document(
 
 
 def test_widening_survives_a_scope_larger_than_one_parameter_batch(rag_conn):
-    """The widened candidate set outgrows a single bound-parameter batch."""
     stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
     current = config.embedding_identity("sentence-transformers", MODEL)
     _put(rag_conn, "kb_b", "old", ["alpha"] * 2000, stale)
@@ -474,7 +453,6 @@ def test_widening_survives_a_scope_larger_than_one_parameter_batch(rag_conn):
 
 
 def test_a_saturated_scope_keeps_widening_after_another_scope_is_full(rag_conn):
-    """A full thread scope must not stop the project scope widening past stale-embedder vectors."""
     stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
     current = config.embedding_identity("sentence-transformers", MODEL)
     _put(rag_conn, "thread_t", "weak", ["alpha bravo charlie delta"] * 5, current)
@@ -487,7 +465,6 @@ def test_a_saturated_scope_keeps_widening_after_another_scope_is_full(rag_conn):
 
 
 def test_the_web_ranker_labels_a_page_with_the_backend_that_encoded_it(rag_home, monkeypatch):
-    """Label a page with the backend that encoded it, since a concurrent ST failure swaps the embedder."""
     from core.rag import web_rank
 
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
@@ -532,7 +509,7 @@ def test_the_web_ranker_labels_a_page_with_the_backend_that_encoded_it(rag_home,
 def test_resolving_the_embedder_does_not_hold_the_write_lock(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Resolve the embedder outside the write lock; it can take seconds and rag.db busy_timeout is 5s."""
+    """Resolving the embedder can take seconds and rag.db busy_timeout is 5s."""
     import sqlite3
 
     from utils.paths import rag_db_path
@@ -558,3 +535,81 @@ def test_resolving_the_embedder_does_not_hold_the_write_lock(
 
     assert probes, "embedding_identity was never called"
     assert all(ok for ok, _ in probes), [err for ok, err in probes if not ok]
+
+
+def test_local_embedding_usage_with_limits_off(monkeypatch):
+    from core.inference import usage_cap
+    from storage import api_usage_db
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[1.0]] * len(texts))
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda model: model)
+    texts = ["first paragraph", "second paragraph"]
+    embeddings.encode_with_identity(texts, model_name = MODEL, prompt_tokens = 31)
+    embeddings.encode_with_identity(texts, model_name = MODEL)
+    embeddings.encode_with_identity([], model_name = MODEL)
+    embeddings.encode_with_identity(texts, model_name = "connection:test/model")
+    token = api_usage_db.request_is_counted.set(True)
+    try:
+        embeddings.encode_with_identity(texts, model_name = MODEL)
+    finally:
+        api_usage_db.request_is_counted.reset(token)
+    estimate, _ = usage_cap._estimate_input({"prompt": texts})
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        (MODEL, "/v1/embeddings", 31),
+        (MODEL, "/v1/embeddings", estimate),
+    ]
+
+
+def test_embeddings_route_records_its_token_count_with_limits_off(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from core.inference import usage_cap
+    from routes import inference
+    from storage import api_usage_db
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[1.0]] * len(texts))
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda model: model)
+    monkeypatch.setattr(embeddings, "max_tokens", lambda model: None)
+    monkeypatch.setattr(embeddings, "token_counter", lambda model: lambda text: 31)
+
+    async def still_here():
+        return False
+
+    request = SimpleNamespace(
+        scope = {"type": "http", "path": "/v1/embeddings"},
+        state = SimpleNamespace(skip_api_monitor = True),
+        is_disconnected = still_here,
+    )
+    body = {"input": ["first paragraph", "second paragraph"]}
+    asyncio.run(inference._studio_embeddings(request, body, "me", MODEL))
+    assert [(e.model, e.total_tokens) for e in entries] == [(MODEL, 62)]
+
+
+def test_local_image_embedding_is_recorded(monkeypatch):
+    from core.inference import usage_cap
+    from storage import api_usage_db
+
+    from .test_rag_media_sources import _fake_backend
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    backend, _, _ = _fake_backend(monkeypatch, mmproj = "p.gguf")
+    monkeypatch.setattr(backend, "_watch_projector", lambda: None)
+    monkeypatch.setattr(embeddings, "_get_backend", lambda model: backend)
+    monkeypatch.setattr(embeddings, "_backend_choice", lambda *args: "llama-server")
+    try:
+        embeddings.encode_media_with_identity([b"a", b"b"], model_name = MODEL)
+    finally:
+        backend._shutdown()
+    estimate, _ = usage_cap._estimate_input({"prompt": [b"a", b"b"]})
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        (MODEL, "/v1/embeddings", estimate)
+    ]

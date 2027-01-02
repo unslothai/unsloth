@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA on a native FSDP2 chunked GGUF load refuses with fsdp2_load's message, not PEFT's shape mismatch.
-Each case runs in a fresh interpreter on this checkout (bare packages, as the gloo ranks do)."""
+"""Each case runs in a fresh interpreter on this checkout, with bare packages."""
 
 import os
 import subprocess
@@ -21,6 +20,8 @@ _SCRIPT = textwrap.dedent(
     sys.path[:0] = [os.path.join(repo, "tests"), os.path.join(repo, "tests", "_shared")]
     from test_gguf_packed_parallel_gloo import _llama_from_gguf, _stub_packages
     _stub_packages()
+    from _layer_major_ddp_worker import _class_old_peft_imports
+    _class_old_peft_imports()
     from types import SimpleNamespace
     import torch
     from peft import LoraConfig, get_peft_model

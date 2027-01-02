@@ -37,7 +37,7 @@ function gateComplex(selector: Selector, root: string): string {
   }
   const first = nodes[0];
   const last = nodes[nodes.length - 1];
-  if (!first || !last) throw new Error(`empty selector in "${String(selector)}"`);
+  if (!first || !last || !String(selector).trim()) throw new Error(`empty selector in "${String(selector)}"`);
   first.spaces.before = "";
   last.spaces.after = "";
   const cut = nodes.findIndex((node) => node.type === "combinator" || isPseudoElement(node));
