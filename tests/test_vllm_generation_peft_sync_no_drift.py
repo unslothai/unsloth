@@ -300,9 +300,50 @@ def test_real_trl_server_sync_before_iter_named_params(main_process):
     for name, param in model.named_parameters():
         assert name not in base or torch.equal(param, base[name]), name
     want = _reference(model) if main_process else {}
-    assert sorted(sent) == sorted(want) and bool(resets) == main_process
+    assert sorted(sent) == sorted(want) and len(resets) == main_process
     for name, tensor in want.items():
         assert torch.equal(sent[name], tensor), name
+
+
+@pytest.mark.parametrize("bits", ["is_loaded_in_4bit", "is_loaded_in_8bit"])
+@pytest.mark.parametrize("stale", ["0", "1"])
+def test_real_trl_sync_never_merges_into_a_quantized_base(monkeypatch, bits, stale):
+    """TRL 0.28 - 1.10 merged into the packed bytes and sent them."""
+    vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
+    from unsloth.models.rl_replacements import (
+        _unsloth_vllm_trl_dequantizes,
+        vllm_generation_init_patch,
+    )
+
+    monkeypatch.setenv("UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS", stale)
+    vllm_generation_init_patch()
+    cls = vllm_generation.VLLMGeneration
+    own = getattr(cls, "_iter_named_params", None)
+    if bits == "is_loaded_in_4bit" and _unsloth_vllm_trl_dequantizes(
+        getattr(own, "__wrapped__", own)
+    ):
+        pytest.skip("this TRL sends 4-bit weights dequantized")
+    model = _tiny_lora()
+    setattr(model, bits, True)
+    merges = []
+    monkeypatch.setattr(model, "merge_adapter", lambda *a, **k: merges.append(1), raising = False)
+    fake = _TrlGeneration(model)
+    generation = cls.__new__(cls)
+    generation.model = model
+    generation.mode = "colocate"
+    generation.enable_sleep_mode = False
+    generation.is_fsdp_enabled = False
+    generation.accelerator, generation._dist, generation.llm = (
+        fake.accelerator,
+        fake._dist,
+        fake.llm,
+    )
+    if stale == "1":
+        generation.sync_weights()
+    else:
+        with pytest.raises(RuntimeError, match = "fast_inference = True"):
+            generation.sync_weights()
+    assert merges == [] and fake.engine.calls == 0
 
 
 @pytest.mark.parametrize("case", ["lora", "zero3", "fsdp", "4bit", "quantization_config"])
@@ -319,6 +360,9 @@ def test_only_an_unsharded_16bit_base_is_merged_by_unsloth(monkeypatch, case):
         model.is_loaded_in_4bit = True
     elif case == "quantization_config":
         model.config.quantization_config = {"quant_method": "gptq"}
+    if case in ("4bit", "quantization_config"):  # the sync itself refuses these
+        assert not rl_replacements._unsloth_vllm_generation_merges_out_of_place(generation)
+        return
     merged = rl_replacements._unsloth_vllm_generation_sync_merged(generation)
     assert merged == bool(sent) == (case == "lora")
 

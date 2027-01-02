@@ -7077,9 +7077,10 @@ def _unsloth_vllm_generation_merges_out_of_place(generation):
 
 
 def _unsloth_vllm_generation_sync_merged(generation):
-    """TRL 0.28 - 1.10 has no `_iter_named_params` to patch: True when Unsloth sent the merged weights instead."""
+    """TRL 0.28 - 1.10 has no `_iter_named_params` to patch: True when TRL's own sync must not run."""
     if not _unsloth_vllm_generation_merges_out_of_place(generation):
-        return False
+        # Before TRL merges: a merge into packed bytes cannot be taken back once the engine refuses them.
+        return _unsloth_vllm_generation_refuses_quantized(generation, None)
     _unsloth_vllm_sync_peft_merged(generation)
     generation._unsloth_vllm_out_of_place_syncs = (
         getattr(generation, "_unsloth_vllm_out_of_place_syncs", 0) + 1
@@ -7159,7 +7160,15 @@ def _unsloth_trl_vllm_engine_check(generation, model):
 def _unsloth_vllm_generation_refuses_quantized(generation, original):
     """TRL 0.28-1.18 sends a quantized base's packed bytes; from 1.19 a quantized colocated engine can't take 4-bit."""
     model = getattr(generation, "model", None)
-    if model is None or not _unsloth_vllm_quantized(model):
+    if model is None:
+        return False
+    if _unsloth_vllm_gguf_modules(model):
+        raise RuntimeError(
+            "Unsloth: this packed GGUF model cannot be synced into vLLM here (sharded "
+            "training, offloaded layers, or an adapter other than plain LoRA). Train it on "
+            "one process with a plain LoRA adapter, or load a 16-bit base."
+        )
+    if not _unsloth_vllm_quantized(model):
         return False
     engine_quantization = generation.__dict__.get("_unsloth_vllm_engine_quantization")
     if (
@@ -7231,12 +7240,6 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
     def _unsloth_iter_named_params_sources(self):
         """Yields (name, tensor, source parameter or None)."""
         if not _unsloth_vllm_generation_merges_out_of_place(self):
-            if _unsloth_vllm_gguf_modules(getattr(self, "model", None) or torch.nn.Module()):
-                raise RuntimeError(
-                    "Unsloth: this packed GGUF model cannot be synced into vLLM here (sharded "
-                    "training, offloaded layers, or an adapter other than plain LoRA). Train it on "
-                    "one process with a plain LoRA adapter, or load a 16-bit base."
-                )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
             # Native FSDP2 is not TRL's FSDP (`_dist.is_fsdp` is False): TRL yields DTensors.
@@ -11594,7 +11597,7 @@ def vllm_generation_init_patch():
         if not hasattr(vllm_generation.VLLMGeneration, "_iter_named_params"):
             patched_src, n_merges = re.subn(
                 r"^([ \t]*)if is_peft_model\(model\):\n",
-                r"\1if _unsloth_vllm_generation_sync_merged(self):\n\1    pass\n\1elif is_peft_model(model):\n",
+                r"\1if _unsloth_vllm_generation_sync_merged(self):\n\1    return\n\1if is_peft_model(model):\n",
                 patched_src,
                 count = 1,
                 flags = re.MULTILINE,
