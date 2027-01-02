@@ -240,8 +240,8 @@ def test_a_refused_download_leaves_no_copy_in_the_room_of_another(tmp_path, hub,
     other.mkdir()
     entry = {"device": os.stat(tmp_path / "hub").st_dev, "root": str(other), "commit_hash": None}
     entry.update(repo_type = "model", repo_id = "Org/Other", files = [("f" * 64, "x", 5 * MIB)])
-    (ledger,) = (tmp_path / "studio").rglob("ledger.lock")
-    path = ledger.with_name("1.json")
+    (reservations,) = (tmp_path / "studio").rglob("reservations")
+    path = reservations / "1.json"
     path.write_text(json.dumps(entry))
     with FileLock(f"{path}.lock"):
         said = _quant(tmp_path, hub, "UD-Q6_K", free = need + 5 * MIB - 1, ok = False)
