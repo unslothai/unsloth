@@ -32,7 +32,6 @@ const tooltip = loadWithStubs<{ TooltipProvider: React.FC }>(src("components/ui/
   "@/lib/utils": { cn },
 });
 
-/** The component's own code and the app's Tooltip are real; everything around them draws nothing. */
 const load = <T>(path: string, stubs: Record<string, unknown>) =>
   loadWithStubs<T>(src(path), loose({ ...common, [`${ui}/tooltip`]: tooltip, "@hugeicons/react": { HugeiconsIcon: nothing }, ...stubs }));
 
@@ -47,7 +46,6 @@ const handlers = (node: SmallNode) => {
     ((event: object) => void) | undefined
   >;
 };
-/** As the browser does: every ancestor hears it. */
 const send = (from: SmallNode, type: string, more: object = {}) => {
   const path: SmallNode[] = [];
   for (let node: SmallNode | null = from; node; node = node.parentNode) path.unshift(node);
@@ -56,7 +54,7 @@ const send = (from: SmallNode, type: string, more: object = {}) => {
   }
 };
 const rest = () => new Promise<void>((done) => setTimeout(done, 5));
-/** The press of a mouse, which also focuses the button. The click comes only if the button is still on the page at the release. */
+/** The press of a mouse, which also focuses the button. */
 const press = (button: SmallNode) => {
   send(button, "onPointerDown", { buttons: 1 });
   send(button, "onFocusCapture", { target: Object.assign(button, { matches: () => false }) });
