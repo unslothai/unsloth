@@ -99,7 +99,7 @@ STAYS = {
 }
 CELLS = {
     **{
-        "linux": ("cuda-linux|" + Q3, _card()),
+        "linux": ("cuda-linux|" + Q3, _card(free = 14000)),
         "vulkan": ("vulkan-linux|" + Q3, _card()),
         "other_file": ("cuda-win|inkling2_mini_q4kxl_dspark|v16|g4|r64", _card(more_files = ())),
     },
