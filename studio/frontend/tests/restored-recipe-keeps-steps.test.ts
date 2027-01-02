@@ -11,7 +11,8 @@ import test from "node:test";
 import { seedMatchResolution, seedReferenceResolution, sizeForModel, smallEditStart } from "../src/features/images/edit-conditioning.ts";
 import * as imageDefaults from "../src/features/images/image-generation-defaults.ts";
 import { DEFAULT_SIZE_LIMITS, fitSize, sizeLimitsFrom } from "../src/features/images/image-size.ts";
-import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
+import { loraPresetRecipe, pickRecipe, recipeForLoras } from "../src/features/images/lib/lora-preset.ts";
+import { withModelDefaults } from "../src/features/images/lib/submitted-form.ts";
 import { overrideAfterFamilyChange, promptUpsamplerCapability } from "../src/features/images/lib/prompt-enhance.ts";
 import { controlnetFromRecipe } from "../src/features/images/lib/controlnet-record.ts";
 import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
@@ -161,12 +162,18 @@ function images() {
     ownDiffusionStatus: (status: unknown) => status,
     loraPresetRecipe,
     pickRecipe,
+    recipeForLoras,
+    withModelDefaults,
+    pendingRecalledGeneration: { current: null },
+    imagePresetParams: {},
+    ownSize: {},
+    useMemo: (fn: unknown) => fn,
   };
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/images/images-page.tsx",
-    /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|openModelKey|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam", lorasListed: "lorasRef.current = loras", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
+    /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|openModelKey|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|followLoras|applyLoraRecipe|keptParams|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
+    { familyLanded: "prevLoraFamilyRef.current = fam", lorasListed: "lorasRef.current = loras", loraRows: "followLoras()", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
@@ -179,6 +186,18 @@ function images() {
     restore: page.restoreSettings,
     reseed: page.reseed,
     lorasListed: page.lorasListed,
+    rows(next: Scope[], added?: Scope) {
+      form.loras = next;
+      if (added) page.applyLoraRecipe(added);
+      page.lorasListed();
+      page.loraRows();
+      return values();
+    },
+    stored() {
+      Object.assign(form.imagePresetParams, values());
+      const { steps, guidance } = page.keptParams();
+      return { steps, guidance };
+    },
     pick(id: string, filename: string | null = null) {
       form.quantRevert.current ??= { prev: null, ...values() };
       page.applyImageModelDefaults(id, "auto", false, filename);
@@ -282,6 +301,104 @@ test("Images: the restored LoRAs outlive a model of another family being replace
     await loaded({ repo_id: picked, family });
     assert.deepEqual(form.loras, kept ? [{ id: "someone/style", weight: 0.8 }] : [], picked);
   }
+});
+
+const PLAIN = { steps: 50, guidance: 4 };
+const EIGHT = { steps: 8, guidance: 1 };
+const FOUR = { steps: 4, guidance: 1 };
+const speed = { id: "org/lightning", weight: 1 };
+const four = { id: "Qwen-Image-Lightning-4steps", weight: 1 };
+const style = { id: "me/style", weight: 1 };
+
+async function qwenPage() {
+  const page = images();
+  const repo_id = "Qwen/Qwen-Image-2512";
+  const status = { repo_id, family: "qwen-image", supports_lora: true, generation_defaults: PLAIN };
+  page.form.sortedLoras = [{ id: speed.id, recommended_steps: 8 }];
+  const load = async (change: Scope = {}) => {
+    page.pick(repo_id);
+    await page.loaded({ ...status, ...change });
+    return page.values();
+  };
+  assert.deepEqual(await load(), PLAIN);
+  return { ...page, status, load, repo_id };
+}
+
+test("Images: a speed LoRA that is taken out gives the steps and guidance back", async () => {
+  const { form, rows, restore, preset, values } = await qwenPage();
+  assert.deepEqual(rows([speed], speed), EIGHT);
+  assert.deepEqual(rows([]), PLAIN, "trash");
+  rows([speed], speed);
+  assert.deepEqual(rows([{ ...speed, weight: 0 }]), PLAIN, "weight 0");
+  assert.deepEqual(rows([{ ...speed, weight: 0.5 }]), EIGHT, "weight back up");
+  assert.deepEqual(rows([style]), PLAIN, "another id");
+
+  rows([style, speed], speed);
+  assert.deepEqual(rows([speed]), EIGHT, "only the style LoRA left");
+  rows([speed, four], four);
+  assert.deepEqual(values(), FOUR);
+  assert.deepEqual(rows([speed]), EIGHT, "the other speed LoRA is still there");
+  assert.deepEqual(rows([]), PLAIN);
+
+  Object.assign(form, { steps: 30, guidance: 3 });
+  rows([speed], speed);
+  assert.deepEqual(rows([]), { steps: 30, guidance: 3 }, "what was typed before");
+  rows([speed], speed);
+  form.steps = 12;
+  assert.deepEqual(rows([]), { steps: 12, guidance: 3 }, "what was typed since stays");
+
+  for (const own of [() => restore({ ...image, ...EIGHT, loras: ["org/lightning:1"] }), () => preset({ ...EIGHT, width: 1024, height: 1024 })]) {
+    rows([speed], speed);
+    own();
+    assert.deepEqual(rows([]), EIGHT, "a restored picture or a preset");
+  }
+});
+
+test("Images: the model's steps come back after a pick, a canceled pick and a reload with a speed LoRA in", async () => {
+  const { form, rows, load, loaded, pick, failed, values, status, repo_id, lorasListed } = await qwenPage();
+  rows([speed], speed);
+  assert.deepEqual(await load(), EIGHT);
+  assert.deepEqual(rows([]), PLAIN);
+
+  rows([speed], speed);
+  pick(repo_id);
+  rows([]);
+  await loaded(status);
+  assert.deepEqual(values(), PLAIN, "taken out while the model loads");
+
+  form.steps = 30;
+  rows([speed], speed);
+  pick(FLUX);
+  rows([]);
+  assert.deepEqual(values(), defaultsFor(FLUX));
+  failed();
+  assert.deepEqual(values(), { steps: 30, guidance: 4 }, "the model that stays");
+  rows([speed], speed);
+  pick(FLUX);
+  failed();
+  assert.deepEqual(values(), EIGHT);
+  assert.deepEqual(rows([]), { steps: 30, guidance: 4 });
+
+  rows([speed], speed);
+  await loaded({ ...status, supports_lora: false });
+  assert.deepEqual(values(), { steps: 30, guidance: 4 });
+  form.loras = [speed];
+  lorasListed();
+  pick(FLUX);
+  failed();
+  assert.deepEqual(values(), { steps: 30, guidance: 4 });
+  await loaded(status);
+  assert.deepEqual(values(), EIGHT);
+});
+
+test("Images: a page that reopens without its speed LoRA does not keep that LoRA's steps", async () => {
+  const { form, rows, stored, restore } = await qwenPage();
+  rows([speed], speed);
+  assert.deepEqual(stored(), PLAIN);
+  form.steps = 12;
+  assert.deepEqual(stored(), { ...PLAIN, steps: 12 });
+  restore({ ...image, ...EIGHT, loras: ["org/lightning:1"] });
+  assert.deepEqual(stored(), EIGHT);
 });
 
 test("Images: the steps of a speed LoRA stay only while that LoRA can run", async () => {
