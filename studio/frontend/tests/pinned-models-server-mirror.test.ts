@@ -375,3 +375,24 @@ test("a connected pin a retry saved stays removed when another tab removes it", 
   assert.deepEqual(server.connected, ["c", "a"]);
   assert.deepEqual(connected().pinned, ["c", "a"]);
 });
+
+test("an edit whose reply was lost is replayed before the next one", async () => {
+  reset();
+  const { server } = serve({ pinned: ["org/a"] });
+  await syncPins();
+  setAuthFetchHandler((_url, init) => {
+    if (init?.method === "PATCH") {
+      server.pinned = [];
+      throw new TypeError("Failed to fetch");
+    }
+    return new Response(JSON.stringify(server), { status: 200 });
+  });
+  toggle("org/a");
+  await syncPins();
+  const online = serve({ pinned: server.pinned });
+  toggle("org/a");
+  await syncPins();
+  assert.deepEqual(online.server.pinned, ["org/a"]);
+  assert.deepEqual(pinned(), ["org/a"]);
+  assert.equal(store.get("unsloth_pins_sent:pinned"), undefined);
+});
