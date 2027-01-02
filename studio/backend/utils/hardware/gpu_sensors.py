@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Display-only sensors and memory use for cards the vendor CLIs miss; never raises."""
 
 import contextlib
 import contextvars
@@ -29,7 +28,6 @@ _energy: dict[str, tuple[float, int, Optional[float]]] = {}
 
 _PROC_ROOT = "/proc"
 _DRM_SCAN_INTERVAL_S = 20.0
-# i915 names its card memory local0, xe vram0 (vram1 on a second tile).
 _DRM_CARD_MEMORY = re.compile(r"drm-resident-(?:local|vram)\d+")
 _DRM_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2}
 _drm_lock = threading.Lock()
@@ -106,14 +104,13 @@ def _energy_watts(path: str) -> Optional[float]:
 
 
 def _drm_client(path: str) -> Optional[tuple[str, str, int]]:
-    """(PCI id, client id, bytes of card memory) of one open DRM file."""
     fields: dict[str, str] = {}
     try:
         with open(path, encoding = "utf-8", errors = "replace") as fh:
             for line in fh:
                 key, _, value = line.partition(":")
                 fields[key] = value.strip()
-    except OSError:  # the program ended, or belongs to someone else
+    except OSError:
         return None
     bdf, client = normalize_bdf(fields.get("drm-pdev")), fields.get("drm-client-id")
     sizes = [value.split() for key, value in fields.items() if _DRM_CARD_MEMORY.fullmatch(key)]
@@ -126,7 +123,6 @@ def _drm_client(path: str) -> Optional[tuple[str, str, int]]:
 
 
 def _open_drm_files() -> list[str]:
-    """fdinfo of every DRM file this user's programs hold open."""
     uid = os.geteuid()
     found = []
     for process in os.scandir(_PROC_ROOT):
@@ -145,10 +141,8 @@ def _open_drm_files() -> list[str]:
 
 
 def _drm_used_bytes() -> dict[str, int]:
-    """Card memory in use by PCI id. Walking /proc is slow, so between walks only known files are read."""
     global _drm_files, _drm_scanned_at, _drm_generation
     from utils import gpu_memory_events
-
     with _drm_lock:
         now, generation = time.monotonic(), gpu_memory_events.generation()
         if (
@@ -158,7 +152,6 @@ def _drm_used_bytes() -> dict[str, int]:
         ):
             _drm_files = _open_drm_files()
             _drm_scanned_at, _drm_generation = now, generation
-        # A file handed to another program is the same client again.
         clients: dict[tuple[str, str], tuple[str, int]] = {}
         for path in _drm_files:
             client = _drm_client(path)
@@ -185,7 +178,6 @@ def fill_intel_memory(device: dict[str, Any], pci_id: Any) -> None:
     if device.get("shared_memory") or not _is_linux_intel(pci_id):
         return
     used = _drm_used_bytes().get(normalize_bdf(pci_id))
-    # torch also lists integrated GPUs, which have no memory of their own to report here.
     if used is None and device.get("index_kind") != "vulkan" and device.get("vram_used_gb"):
         return
     _set_used_memory(device, used)

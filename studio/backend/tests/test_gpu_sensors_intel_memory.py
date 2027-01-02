@@ -59,7 +59,6 @@ def linux(monkeypatch, tmp_path):
 
 
 def _arc(**extra):
-    """What Vulkan says without CAP_PERFMON: a tenth of the card, whatever is loaded."""
     return {
         "index": 0,
         "index_kind": "vulkan",
