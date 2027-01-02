@@ -297,6 +297,7 @@ def _h3_video_task() -> Optional[str]:
 def _ideogram_gguf_task(path: str | Path) -> Optional[str]:
     from core.inference.diffusion_content import inspect_checkpoint
     from core.inference.diffusion_families import (
+        IDEOGRAM4_FAMILY_NAME,
         IDEOGRAM_VERSIONS,
         detect_family,
         family_gguf_loadable,
@@ -308,7 +309,7 @@ def _ideogram_gguf_task(path: str | Path) -> Optional[str]:
         return None
     family = detect_family("", override = name)
     loadable = (
-        not is_unconditional_file(str(path))
+        not (name == IDEOGRAM4_FAMILY_NAME and is_unconditional_file(str(path)))
         and family_gguf_loadable(family)
         and _family_buildable_for_listing(family, model_kind = "gguf")
     )

@@ -64,7 +64,7 @@ from .diffusion_content import (
     whole_pipeline_gguf_family,
 )
 from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gguf_resident_mib
-from .diffusion_hub_evidence import cached_family, prefetch_for_pick
+from .diffusion_hub_evidence import cached_family, cached_family_verdict, prefetch_for_pick
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_rocm_discrete import (
@@ -135,6 +135,7 @@ from .diffusion_families import (
 )
 from .diffusion_compat import (
     assert_flux2_pick_compatible,
+    cached_safetensors_header,
     klein_base_for_pick,
     assert_flux3_pick_compatible,
     assert_pick_is_not_speech,
@@ -1295,12 +1296,28 @@ def _second_file(
     return next((n for n in sizes or () if n != gguf_filename and is_unconditional_file(n)), None)
 
 
+_UNSET = object()
+
+
+def _local_picked_path(repo_id: str, picked: str) -> Path:
+    root = Path(repo_id).expanduser()
+    return root if root.is_file() else root / picked
+
+
 def _second_file_notice(repo_id: str, picked: str, second: Optional[str], base: str) -> str:
     if second is None and _is_local_path(repo_id):
-        second = unconditional_path_for(Path(repo_id).expanduser() / picked)
+        second = unconditional_path_for(_local_picked_path(repo_id, picked), root_dir = repo_id)
     name = re.split(r"[/\\]+", second)[-1] if second else f"the one of {base}"
     counted = "" if _is_local_path(repo_id) else " The size shown counts both."
     return f"Ideogram 4 needs a second model. Unsloth takes {name}.{counted}"
+
+
+def _ideogram4_precision_mismatch(path: Any) -> str:
+    name = re.split(r"[/\\]+", str(path))[-1]
+    return (
+        f"{name} and the picked file are stored in different ways: one is quantized and the other is not. "
+        "Put the two files of one precision beside each other."
+    )
 
 
 def _second_file_refusal(
@@ -1310,19 +1327,48 @@ def _second_file_refusal(
     second: Optional[str],
     hf_token: Any,
     allow_network: bool = True,
+    *,
+    lora: bool = False,
 ) -> Optional[str]:
     """The second file is chosen by its name, so its header has to agree before anything is downloaded."""
     if getattr(fam, "name", None) != IDEOGRAM4_FAMILY_NAME or not picked:
         return None
-    if _is_local_path(repo_id):
-        second = unconditional_path_for(Path(repo_id).expanduser() / picked)
-        found = inspect_checkpoint(second).family if second else None
+    is_local = _is_local_path(repo_id)
+    if is_local:
+        second_ref = unconditional_path_for(_local_picked_path(repo_id, picked), root_dir = repo_id)
+        if not second_ref:
+            return None
+        if inspect_checkpoint(second_ref).family != IDEOGRAM4_FAMILY_NAME:
+            return _not_ideogram4(second_ref)
     elif second:
+        second_ref = second
         prefetch_for_pick(repo_id, second, fam.name, hf_token, allow_network)
-        found = cached_family(repo_id, second)
+        known, found = cached_family_verdict(repo_id, second)
+        if known and found != IDEOGRAM4_FAMILY_NAME:
+            return _not_ideogram4(second)
     else:
         return None
-    return _not_ideogram4(second) if found == IDEOGRAM46_FAMILY_NAME else None
+    if str(picked).lower().endswith(".safetensors") and str(second_ref).lower().endswith(
+        ".safetensors"
+    ):
+        from .diffusion_comfy_quant import foreign_quant_error, has_comfy_quant_marks
+        second_header, second_meta = cached_safetensors_header(
+            str(Path(second_ref).parent) if is_local else repo_id,
+            Path(second_ref).name if is_local else second_ref,
+            hf_token,
+        )
+        if second_header or second_meta:
+            foreign = foreign_quant_error(second_header, Path(second_ref).name, second_meta)
+            if foreign:
+                return foreign
+            first_header, first_meta = cached_safetensors_header(repo_id, picked, hf_token)
+            if first_header or first_meta:
+                plain_fp8 = _single_file_plain_fp8_native(fam, lora = lora)
+                if has_comfy_quant_marks(
+                    first_header, first_meta, plain_fp8 = plain_fp8
+                ) != has_comfy_quant_marks(second_header, second_meta, plain_fp8 = plain_fp8):
+                    return _ideogram4_precision_mismatch(second_ref)
+    return None
 
 
 def _not_ideogram4(path: Any) -> str:
@@ -10851,9 +10897,15 @@ class DiffusionBackend:
                 second_file,
                 kwargs.get("hf_token"),
                 not local_files_only,
+                lora = _has_active_lora(kwargs.get("loras")),
             )
             if refusal:
                 raise ValueError(refusal)
+            if fam is not None and fam.name == IDEOGRAM4_FAMILY_NAME and kind != "pipeline":
+                if second_file:
+                    kwargs["_second_file"] = second_file
+                elif not _is_local_path(kwargs["repo_id"]) and kwargs["repo_id"] in planned_sizes:
+                    kwargs["_second_file"] = ""
             checkpoint_file = [
                 (kwargs["repo_id"], name, size)
                 for name, size in resident_sizes
@@ -12783,7 +12835,9 @@ class DiffusionBackend:
                     }
                 _record_revision(revisions_out, repo_id, info)
             elif gguf_filename and "unconditional_transformer" in (companion_components or ()):
-                beside = unconditional_path_for(Path(repo_id).expanduser() / gguf_filename)
+                beside = unconditional_path_for(
+                    _local_picked_path(repo_id, gguf_filename), root_dir = repo_id
+                )
                 if beside:
                     picked_files.add(beside)
             if kind in ("single_file", "gguf") and single_file_is_pipeline:
@@ -13282,7 +13336,12 @@ class DiffusionBackend:
                     _second_file_notice(repo_id, gguf_filename, second_file, fetch_base)
                 )
                 incompatible = incompatible or _second_file_refusal(
-                    fam, repo_id, gguf_filename, second_file, hf_token
+                    fam,
+                    repo_id,
+                    gguf_filename,
+                    second_file,
+                    hf_token,
+                    lora = _has_active_lora(load_kwargs.get("loras")),
                 )
         te_prequant_bytes = _prequant_plan_bytes(te_files)
         required_total += te_prequant_bytes + _prequant_plan_bytes(vae_hosted_files)
@@ -14402,6 +14461,7 @@ class DiffusionBackend:
         _load_token: Optional[int] = None,
         _base_local_dir: Optional[str] = None,
         _krea_staged_dir: Optional[str] = None,
+        _second_file: Optional[str] = None,
         # Only when True may the dense-quant fallback materialise transformer/ shards.
         _transformer_prefetched: bool = True,
         _dense_fit_unknown: bool = False,
@@ -14678,13 +14738,29 @@ class DiffusionBackend:
                     if kind in ("gguf", "single_file")
                     else None
                 )
-                page_read_ahead.note((single_file_path,))
+                if fam.name == IDEOGRAM4_FAMILY_NAME and single_file_path:
+                    if _second_file:
+                        second_file_path = self._resolve_gguf_path(
+                            repo_id, _second_file, hf_token, local_files_only = local_files_only
+                        )
+                    elif _second_file == "":
+                        second_file_path = None
+                    else:
+                        second_file_path = unconditional_path_for(
+                            single_file_path,
+                            root_dir = repo_id if _is_local_path(repo_id) else None,
+                        )
+                else:
+                    second_file_path = None
+                page_read_ahead.note(tuple(p for p in (single_file_path, second_file_path) if p))
                 # A renamed or hand-picked FLUX.2 GGUF can still land on a different-size base, and no name-based rule
                 # catches that. Say so here, naming the file and the repo, rather than letting the GGUF quantizer
                 # raise a bare shape mismatch.
                 if kind == "single_file" and not _is_trusted_diffusion_repo(repo_id):
                     # Admitted per file: prove it is a safetensors container before any probe or loader opens it.
                     assert_safetensors_file(single_file_path)
+                    if second_file_path:
+                        assert_safetensors_file(second_file_path)
                 assert_flux2_gguf_matches_base(fam, base, single_file_path)
                 assert_flux3_checkpoint_matches_family(fam, single_file_path)
                 # Refuse a format we cannot run from its header, rather than load it with its scales dropped.
@@ -14717,6 +14793,7 @@ class DiffusionBackend:
                     base_local_dir = _base_local_dir,
                     fetch_base = fetch_base,
                     text_encoder_quant = text_encoder_quant,
+                    second_file_path = second_file_path,
                 )
                 if kind == "pipeline" and _fp16_hosted_planned and _pipeline_prequant_skipped:
                     # The cache holds no dense DiT here: price the hosted int8 file as the dense build it stands in for.
@@ -16995,7 +17072,7 @@ class DiffusionBackend:
                             second_transformer = None
                             if fam.name == IDEOGRAM4_FAMILY_NAME:
                                 finish_ideogram4_transformer(transformer)
-                                second_path = unconditional_path_for(single_file_path)
+                                second_path = second_file_path
                                 logger.info(
                                     "diffusion.ideogram4: unconditional model from %s",
                                     Path(second_path).name if second_path else fetch_base,
@@ -20030,15 +20107,15 @@ class DiffusionBackend:
     @staticmethod
     def _ideogram4_second_scan(path: str, first_scan: Any, kind: str) -> Any:
         """The quantization marks of the unconditional file, None for a GGUF or plain weights."""
-        name = Path(path).name
         if inspect_checkpoint(path).family != IDEOGRAM4_FAMILY_NAME:
             raise ValueError(_not_ideogram4(path))
-        scan = refuse_comfy_quant(path) if kind == "single_file" else None
+        scan = (
+            refuse_comfy_quant(path, plain_fp8 = bool(getattr(first_scan, "plain_fp8", False)))
+            if kind == "single_file"
+            else None
+        )
         if (scan is None) != (first_scan is None):
-            raise ValueError(
-                f"{name} and the picked file are stored in different ways: one is quantized and the other is not. "
-                "Put the two files of one precision beside each other."
-            )
+            raise ValueError(_ideogram4_precision_mismatch(path))
         return scan
 
     @staticmethod
@@ -21149,12 +21226,25 @@ class DiffusionBackend:
         gguf_bytes = int(dict(declared_files).get(gguf_filename) or 0)
         if table is None or not gguf_bytes or getattr(fam, "single_file_is_pipeline", False):
             return None, None
-        others = [(name, size) for name, size in declared_files if name != gguf_filename]
+        second_bytes = 0
+        if fam.name == IDEOGRAM4_FAMILY_NAME:
+            others = []
+            for name, size in declared_files:
+                if name == gguf_filename:
+                    continue
+                if name.lower().endswith(".gguf") and is_unconditional_file(name):
+                    gguf_bytes += int(size or 0)
+                elif name.startswith("unconditional_transformer/"):
+                    second_bytes += int(size or 0)
+                else:
+                    others.append((name, size))
+        else:
+            others = [(name, size) for name, size in declared_files if name != gguf_filename]
         companions = min(
             companion_bytes_from_declared(base, others, dtype_scale = dtype_scale) or 0,
             int(sum(table[1:]) * 1000**3 * dtype_scale),
         ) + int(prequant_bytes or 0)
-        return int(gguf_bytes * 1.05) + companions, companions
+        return int(gguf_bytes * 1.05) + second_bytes + companions, companions
 
     def declared_footprint_shortfall(
         self,
@@ -21687,6 +21777,7 @@ class DiffusionBackend:
         device_memory_override: Optional[DeviceMemory] = None,
         text_encoder_quant: Optional[str] = None,
         lora: bool = False,
+        second_file_path: Any = _UNSET,
     ):
         """Cache scans must read fetch_base or companions fold to zero; base_local_dir adds to the scan."""
         single_file_fp8_stored_mib: Optional[int] = None
@@ -21837,7 +21928,14 @@ class DiffusionBackend:
             second_path, second_mib = None, 0
             if fam.name == IDEOGRAM4_FAMILY_NAME and single_file_path:
                 # Both models run in each step: count the second like the first, else the repository's stored one.
-                second_path = unconditional_path_for(single_file_path)
+                second_path = (
+                    unconditional_path_for(
+                        single_file_path,
+                        root_dir = repo_id if repo_id and _is_local_path(repo_id) else None,
+                    )
+                    if second_file_path is _UNSET
+                    else second_file_path
+                )
                 own_second = self._union_over_cached_revs(
                     fetch_base or base,
                     lambda d: {
@@ -21858,6 +21956,7 @@ class DiffusionBackend:
                     fp8_storage: bool,
                     offload: bool = False,
                     path: Any = single_file_path,
+                    include_second: bool = True,
                 ) -> Optional[int]:
                     fp8_upcast = _single_file_fp8_upcast(path, fam)
                     if fp8_upcast and fp8_storage and fam.name == KREA2_FAMILY_NAME:
@@ -21877,10 +21976,15 @@ class DiffusionBackend:
                         )
                         if _comfy_mib is not None:
                             mib = _comfy_mib
-                    if mib is not None and path is single_file_path:
+                    if mib is not None and include_second:
                         mib += second_mib
                         if second_path:
-                            mib += _single_file_resident(fp8_storage, offload, second_path) or 0
+                            mib += (
+                                _single_file_resident(
+                                    fp8_storage, offload, second_path, include_second = False
+                                )
+                                or 0
+                            )
                     return mib
 
                 def _stored_mib(widened: Optional[int], offload: bool = False) -> Optional[int]:
@@ -21919,7 +22023,7 @@ class DiffusionBackend:
                 )
                 companion_mib = int(companion // (1024 * 1024)) if companion else None
                 if companion_mib and single_file_path and fam.name == IDEOGRAM4_FAMILY_NAME:
-                    companion_mib -= own_second
+                    companion_mib = max(0, companion_mib - own_second)
                 text_encoder = self._text_encoder_cache_bytes(
                     fetch_base or base, base_local_dir, load_dtype
                 )

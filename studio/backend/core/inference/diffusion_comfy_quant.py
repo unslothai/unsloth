@@ -310,6 +310,44 @@ def legacy_marker_key(keys: Any) -> Optional[str]:
     return next((k for k in _LEGACY_MARKER_KEYS if k in keys), None)
 
 
+def has_comfy_quant_marks(
+    keys: Any,
+    metadata: Any = None,
+    *,
+    plain_fp8: bool = False,
+) -> bool:
+    """Header-only equivalent of scan_comfy_quant(...) is not None."""
+    key_set = set(keys or ())
+    raw_meta = metadata.get(QUANT_METADATA_KEY) if isinstance(metadata, dict) else None
+    if raw_meta:
+        try:
+            if json.loads(raw_meta).get("layers"):
+                return True
+        except Exception:  # noqa: BLE001
+            return True
+    if not raw_meta and legacy_marker_key(key_set) is not None:
+        return True
+    if any(k.endswith(COMFY_QUANT_SUFFIX) or k.endswith(_SCALE_SUFFIXES) for k in key_set):
+        return True
+    if not plain_fp8 or not isinstance(keys, dict):
+        return False
+    dtypes: set[str] = set()
+    has_2d_weight = False
+    fp8_tags = (*FP8_FORMATS.values(), *FP8_FNUZ_TAGS)
+    for name, entry in keys.items():
+        if isinstance(entry, dict):
+            dtype, shape = entry.get("dtype"), entry.get("shape")
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            dtype, shape = entry[0], entry[1]
+        else:
+            continue
+        if dtype in fp8_tags:
+            dtypes.add(str(dtype))
+            if str(name).endswith(".weight") and len(shape or ()) == 2:
+                has_2d_weight = True
+    return has_2d_weight and len(dtypes) == 1 and not (dtypes & set(FP8_FNUZ_TAGS))
+
+
 def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
     """Unmarked .scale_weight is accepted only if every fp8 matrix has one, all one format; never guess."""
     names = sorted(k[: -len(".scale_weight")] for k in keys if k.endswith(".scale_weight"))

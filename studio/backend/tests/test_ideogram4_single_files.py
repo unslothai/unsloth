@@ -420,3 +420,265 @@ def test_the_memory_plan_counts_both_models(tmp_path, monkeypatch):
     shared._header_file(first.with_name("ideogram4_unconditional_bf16.safetensors"), "4")
     model, companion = planned()
     assert model == pytest.approx(2 * mib, abs = 4) and not companion
+
+
+def test_unconditional_file_for_guards_self_and_prefers_same_folder(tmp_path):
+    assert (
+        ide.unconditional_file_for(
+            "diffusion_models/ideogram4_unconditional_fp8_scaled.safetensors", PACKED
+        )
+        is None
+    )
+    nested = {
+        "a/ideogram4_unconditional_fp8.safetensors": 9,
+        "b/ideogram4_fp8.safetensors": 9,
+        "b/ideogram4_unconditional_fp8.safetensors": 9,
+    }
+    assert (
+        ide.unconditional_file_for("b/ideogram4_fp8.safetensors", nested)
+        == "b/ideogram4_unconditional_fp8.safetensors"
+    )
+    gguf_tie = {
+        "a/ideogram4_unconditional-Q4_0.gguf": 5,
+        "b/ideogram4-Q4_K.gguf": 5,
+        "b/ideogram4_unconditional-iQ4_NL.gguf": 5,
+    }
+    assert (
+        ide.unconditional_file_for("b/ideogram4-Q4_K.gguf", gguf_tie)
+        == "b/ideogram4_unconditional-iQ4_NL.gguf"
+    )
+    cond = tmp_path / "diffusion" / "cond" / "ideogram4-Q5_0.gguf"
+    uncond = tmp_path / "diffusion" / "uncond" / "ideogram4_unconditional_Q5_0.gguf"
+    cond.parent.mkdir(parents = True)
+    uncond.parent.mkdir(parents = True)
+    cond.write_bytes(b"123456")
+    uncond.write_bytes(b"123456")
+    assert ide.unconditional_path_for(cond) is None
+    assert ide.unconditional_path_for(cond, root_dir = tmp_path) == str(uncond)
+
+
+def test_gguf_listing_plan_and_dependency_key_for_ideogram4(monkeypatch, tmp_path):
+    from hub.services.models import gguf_variants as gv
+    from hub.utils import gguf as gguf_utils
+    from hub.utils import gguf_plan
+
+    siblings = [
+        types.SimpleNamespace(rfilename = name, size = int(size * GB)) for name, size in GGUFS.items()
+    ]
+    monkeypatch.setattr(
+        gguf_utils,
+        "_hub_model_info",
+        lambda *_a, **_k: types.SimpleNamespace(siblings = siblings),
+    )
+    variants, _has_vision, _ = gguf_utils.list_gguf_variants("stduhpf/ideogram-4-gguf")
+    listed = {v.filename for v in variants}
+    assert listed == {"ideogram4-Q4_K.gguf", "ideogram4-Q6_K.gguf", "ideogram4-Q8_0.gguf"}
+    assert all(not ide.is_unconditional_file(name) for name in listed)
+
+    plans = gguf_plan.build_gguf_variant_plans(siblings, repo_id = "stduhpf/ideogram-4-gguf")
+    assert set(plans) == {"q4_k", "q6_k", "q8_0"}
+    assert plans["q8_0"].main_filenames == frozenset({"ideogram4-Q8_0.gguf"})
+
+    assert (
+        gguf_utils.pick_best_gguf(["ideogram4_unconditional-Q8_0.gguf", "ideogram4-Q4_K.gguf"])
+        == "ideogram4-Q4_K.gguf"
+    )
+
+    k4 = gv._variant_dependency_key("stduhpf/ideogram-4-gguf", "ideogram4-Q4_K.gguf")
+    k8 = gv._variant_dependency_key("stduhpf/ideogram-4-gguf", "ideogram4-Q8_0.gguf")
+    assert k4 and k8 and k4 != k8
+
+    folder = tmp_path / "ideogram4-local"
+    folder.mkdir()
+    shared._header_file(folder / "ideogram4-Q4_K.gguf", "4")
+    shared._header_file(folder / "ideogram4_unconditional-Q4_K.gguf", "4")
+    local_variants, _ = gguf_utils.list_local_gguf_variants(str(folder))
+    assert [v.filename for v in local_variants] == ["ideogram4-Q4_K.gguf"]
+
+    other = tmp_path / "other-family"
+    other.mkdir()
+    (other / "flux1-dev-uncond-Q4_K.gguf").write_bytes(b"GGUF" + b"\x00" * 32)
+    other_variants, _ = gguf_utils.list_local_gguf_variants(str(other))
+    assert [v.filename for v in other_variants] == ["flux1-dev-uncond-Q4_K.gguf"]
+
+
+def test_predownload_refuses_bad_second_file_with_zero_extra_hub_requests(monkeypatch, tmp_path):
+    from core.inference import diffusion_compat as compat
+    from huggingface_hub.errors import SafetensorsParsingError
+
+    base_shapes = shared._header_shapes("4")
+    plain_tensors = {
+        k: types.SimpleNamespace(dtype = "BF16", shape = list(v)) for k, v in base_shapes.items()
+    }
+    quant_tensors = {
+        **plain_tensors,
+        "layers.0.attention.qkv.weight_scale": types.SimpleNamespace(dtype = "F32", shape = [1]),
+        "layers.0.attention.qkv.comfy_quant": types.SimpleNamespace(dtype = "U8", shape = [16]),
+    }
+    foreign_tensors = {
+        **plain_tensors,
+        "layers.0.attention.qkv.weight.absmax": types.SimpleNamespace(dtype = "F32", shape = [1]),
+        "layers.0.attention.qkv.weight.quant_state.bitsandbytes__nf4": types.SimpleNamespace(
+            dtype = "U8", shape = [16]
+        ),
+    }
+    flux_tensors = {
+        "double_blocks.0.img_attn.qkv.weight": types.SimpleNamespace(
+            dtype = "BF16", shape = [9216, 3072]
+        ),
+        "img_in.weight": types.SimpleNamespace(dtype = "BF16", shape = [3072, 64]),
+        "txt_in.weight": types.SimpleNamespace(dtype = "BF16", shape = [3072, 4096]),
+    }
+    first_name = "diffusion_models/ideogram4_fp8_scaled.safetensors"
+    second_name = "diffusion_models/ideogram4_unconditional_fp8_scaled.safetensors"
+    fam = fams.detect_family("", override = "ideogram-4")
+
+    def run_hub_case(first_spec, second_spec):
+        calls = []
+
+        class _Hub:
+            def parse_safetensors_file_metadata(self, repo_id, filename, **_k):
+                calls.append(filename)
+                spec = first_spec if filename == first_name else second_spec
+                if isinstance(spec, Exception):
+                    raise spec
+                return types.SimpleNamespace(tensors = spec, metadata = {})
+
+        monkeypatch.setattr(evidence, "_HEADER_VERDICTS", {})
+        monkeypatch.setattr(compat, "_SAFETENSORS_HEADER_CACHE", {})
+        monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Hub())
+        evidence.prefetch_for_pick("someone/packed", first_name, "ideogram-4", None)
+        assert d._single_file_refusal(fam, "someone/packed", first_name, None) is None
+        reason = d._second_file_refusal(fam, "someone/packed", first_name, second_name, None)
+        return reason, calls
+
+    # Quantized first + plain second: refused before download with 2 total Hub header reads (not 3-4).
+    reason, calls = run_hub_case(quant_tensors, plain_tensors)
+    assert reason and "stored in different ways" in reason
+    assert calls == [first_name, second_name]
+
+    # Quantized pair: accepted with 2 total Hub header reads.
+    reason, calls = run_hub_case(quant_tensors, quant_tensors)
+    assert reason is None and calls == [first_name, second_name]
+
+    # Foreign quantization on second file: refused before download.
+    reason, _ = run_hub_case(plain_tensors, foreign_tensors)
+    assert reason is not None
+
+    # Non-Ideogram second file (Flux): refused before download.
+    reason, _ = run_hub_case(plain_tensors, flux_tensors)
+    assert reason and "not a file of Ideogram 4" in reason
+
+    # Corrupt Hub header on second file: refused before download.
+    reason, _ = run_hub_case(plain_tensors, SafetensorsParsingError("bad header"))
+    assert reason and "not a file of Ideogram 4" in reason
+
+    # Network error on second file: fails open.
+    reason, _ = run_hub_case(plain_tensors, OSError("network down"))
+    assert reason is None
+
+    # Local mismatched precision: refused before load.
+    from safetensors.torch import save_file
+
+    plain_state = {k: torch.zeros(1, dtype = torch.bfloat16) for k in base_shapes}
+    quant_state = {
+        **plain_state,
+        "layers.0.attention.qkv.weight_scale": torch.ones(1),
+        "layers.0.attention.qkv.comfy_quant": shared._mark(format = "float8_e4m3fn"),
+    }
+    save_file(plain_state, str(tmp_path / "ideogram4_x.safetensors"))
+    save_file(quant_state, str(tmp_path / "ideogram4_unconditional_x.safetensors"))
+    local_reason = d._second_file_refusal(fam, str(tmp_path), "ideogram4_x.safetensors", None, None)
+    assert local_reason and "stored in different ways" in local_reason
+
+
+def test_declared_gguf_bytes_and_ideogram46_uncond_invariance(monkeypatch, tmp_path):
+    from hub.services.models import catalog_classification as cc
+
+    fam4 = fams.detect_family("", override = "ideogram-4")
+    paired = [
+        ("ideogram4-Q4_K.gguf", int(5.8 * GB)),
+        ("ideogram4_unconditional-iQ4_NL.gguf", int(5.8 * GB)),
+        ("text_encoder/model.safetensors", int(8.78 * GB)),
+        ("vae/diffusion_pytorch_model.safetensors", int(0.17 * GB)),
+    ]
+    res_paired, comp_paired = d.DiffusionBackend._declared_gguf_bytes(
+        fam4, fam4.base_repo, "ideogram4-Q4_K.gguf", paired, 0
+    )
+    assert res_paired / GB == pytest.approx(11.6 * 1.05 + 16.5, abs = 0.2)
+    assert comp_paired / GB == pytest.approx(16.5, abs = 0.2)
+
+    solo = [
+        ("ideogram4-Q4_K.gguf", int(5.8 * GB)),
+        ("unconditional_transformer/diffusion_pytorch_model.safetensors", int(9.29 * GB)),
+        ("text_encoder/model.safetensors", int(8.78 * GB)),
+        ("vae/diffusion_pytorch_model.safetensors", int(0.17 * GB)),
+    ]
+    res_solo, _ = d.DiffusionBackend._declared_gguf_bytes(
+        fam4, fam4.base_repo, "ideogram4-Q4_K.gguf", solo, 0
+    )
+    assert res_solo / GB == pytest.approx(5.8 * 1.05 + 9.29 + 16.5, abs = 0.2)
+
+    # Ideogram 4.6 files carrying "uncond" in their name are not treated as Ideogram 4 second files.
+    g46 = shared._header_file(tmp_path / "ideogram4_6_uncond-Q4_0.gguf", "4.6")
+    assert cc._ideogram_gguf_task(g46) == "text-to-image"
+    info46 = shared.dc.classify_tensors(shared._header_shapes("4.6"))
+    monkeypatch.setattr(evidence, "_HEADER_VERDICTS", {})
+    monkeypatch.setattr(evidence, "_read_hub_header", lambda *a, **k: info46)
+    assert evidence.hub_checkpoint_loads_as_sdxl(
+        "someone/Ideogram-4.6", "ideogram4_6_uncond.safetensors", None
+    )
+
+
+def test_ideogram4_second_scan_forwards_plain_fp8(tmp_path):
+    from core.inference import diffusion_comfy_quant as cq
+    from safetensors.torch import save_file
+
+    shapes = shared._header_shapes("4")
+    state = {
+        k: torch.zeros((4, 4) if k.endswith(".weight") else (4,), dtype = torch.float8_e4m3fn)
+        for k in shapes
+    }
+    p1 = tmp_path / "ideogram4_fp8.safetensors"
+    p2 = tmp_path / "ideogram4_unconditional_fp8.safetensors"
+    save_file(state, str(p1))
+    save_file(state, str(p2))
+    first_scan = cq.refuse_comfy_quant(str(p1), plain_fp8 = True)
+    assert first_scan is not None and first_scan.plain_fp8
+    second_scan = d.DiffusionBackend._ideogram4_second_scan(str(p2), first_scan, "single_file")
+    assert second_scan is not None and second_scan.plain_fp8
+
+
+def test_second_file_pinned_in_load_and_memory_plan(tiny, reference, tmp_path, monkeypatch):
+    import numpy as np
+    import shutil
+
+    dir_a = tmp_path / "cache_a"
+    dir_b = tmp_path / "cache_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    first = dir_a / "ideogram4_bf16.safetensors"
+    second = dir_b / "ideogram4_unconditional_bf16.safetensors"
+    shutil.copy(tiny / "files" / "bf16" / first.name, first)
+    shutil.copy(tiny / "files" / "bf16" / second.name, second)
+    backend = d.DiffusionBackend()
+    monkeypatch.setattr(
+        backend,
+        "_resolve_gguf_path",
+        lambda _r, name, *_a, **_k: str(first if name == first.name else second),
+    )
+    backend.load_pipeline(
+        "someone/split-cache",
+        gguf_filename = first.name,
+        base_repo = str(tiny / "base"),
+        family_override = "ideogram-4",
+        local_files_only = True,
+        _second_file = second.name,
+    )
+    try:
+        out = backend.generate(
+            prompt = "a red cube", width = 256, height = 256, steps = 3, guidance = 4.0, seed = 0
+        )
+        assert np.array_equal(np.asarray(out["images"][0]).astype(int), reference)
+    finally:
+        backend.unload()

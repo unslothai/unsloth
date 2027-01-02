@@ -745,34 +745,78 @@ def _file_key(name: str) -> str:
     return re.sub(r"[-_. ]+", "_", _UNCONDITIONAL_RE.sub("", name)).strip("_").lower()
 
 
+def _parent_dir(name: str) -> str:
+    parts = re.split(r"[/\\]+", str(name))
+    return "/".join(parts[:-1]).lower()
+
+
 def is_unconditional_file(name: Optional[str]) -> bool:
     return bool(_UNCONDITIONAL_RE.search(re.split(r"[/\\]+", str(name or ""))[-1]))
 
 
 def unconditional_file_for(filename: str, sizes: Mapping) -> Optional[str]:
     """The second model that belongs to a picked file, out of the files beside it (name -> bytes)."""
+    if is_unconditional_file(filename):
+        return None
     suffix = os.path.splitext(filename)[1].lower()
-    found = [n for n in sorted(sizes) if is_unconditional_file(n) and n.lower().endswith(suffix)]
-    for name in found:
-        if _file_key(name) == _file_key(filename):
-            return name
+    found = [
+        n
+        for n in sorted(sizes)
+        if n != filename and is_unconditional_file(n) and n.lower().endswith(suffix)
+    ]
+    key, parent = _file_key(filename), _parent_dir(filename)
+    exact = [name for name in found if _file_key(name) == key]
+    if exact:
+        return next((name for name in exact if _parent_dir(name) == parent), exact[0])
     size = sizes.get(filename)
     if suffix != ".gguf" or not found or not size:
         return None
-    return min(found, key = lambda n: abs(int(sizes[n] or 0) - int(size)))
+    return min(
+        found,
+        key = lambda n: (abs(int(sizes[n] or 0) - int(size)), _parent_dir(n) != parent, n),
+    )
 
 
-def unconditional_path_for(path: Any) -> Optional[str]:
-    """The same choice on the disk: in the whole snapshot of a Hub repository, else in the file's folder."""
-    path = Path(path)
-    root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
+def _scan_dir_sizes(entries: Any, suffix: str) -> dict[str, int]:
     sizes: dict[str, int] = {}
-    try:
-        for file in root.rglob("*") if root else path.parent.iterdir():
-            if file.suffix.lower() == path.suffix.lower() and file.is_file():
+    for file in entries:
+        try:
+            if file.suffix.lower() == suffix and file.is_file():
                 sizes[str(file)] = file.stat().st_size
+        except OSError:
+            continue
+    return sizes
+
+
+def unconditional_path_for(path: Any, root_dir: Any = None) -> Optional[str]:
+    """The same choice on the disk: in a Hub snapshot, else beside the file (or under root_dir)."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
+    try:
+        own_size = path.stat().st_size if path.is_file() else 0
+    except OSError:
+        own_size = 0
+    try:
+        entries = root.rglob("*") if root else path.parent.iterdir()
+        sizes = _scan_dir_sizes(entries, suffix)
     except OSError:
         return None
+    if own_size:
+        sizes.setdefault(str(path), own_size)
+    match = unconditional_file_for(str(path), sizes)
+    if match or root or not root_dir:
+        return match
+    try:
+        base = Path(root_dir).expanduser().resolve()
+        resolved = path.resolve()
+        if not base.is_dir() or base == path.parent.resolve() or not resolved.is_relative_to(base):
+            return None
+        sizes = _scan_dir_sizes(base.rglob("*"), suffix)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if own_size:
+        sizes.setdefault(str(path), own_size)
     return unconditional_file_for(str(path), sizes)
 
 
