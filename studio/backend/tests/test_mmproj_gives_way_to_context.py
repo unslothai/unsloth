@@ -427,6 +427,16 @@ def test_a_long_context_grows_on_timed_cards(tmp_path):
             "total_mib": 49_140,
             "free_mib": 23_300,
         },
+        "inkling_6000ada": {
+            "cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"),
+            "total_mib": 49_140,
+            "free_mib": 23_300,
+        },
+        "inkling_windows_rtx4090": {
+            "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+            "total_mib": 24_564,
+            "free_mib": 23_300,
+        },
         "rtx5000ada": {
             "cuda_card": ("NVIDIA RTX 5000 Ada Generation", "8.9"),
             "total_mib": 32_760,
@@ -453,7 +463,10 @@ def test_a_long_context_grows_on_timed_cards(tmp_path):
     for name, cell in ids.items():
         now, before = new[cell][2], old[cell][2]
         ctx, was = int(H.flag(now, "-c")), int(H.flag(before, "-c"))
-        if not name.startswith(("eight_bits", "sixteen_bits")) and name != "inkling":
+        if not name.startswith(("eight_bits", "sixteen_bits")) and name not in (
+            "inkling",
+            "inkling_rtx4090",
+        ):
             assert now == before, name
             continue
         # Room left for other programs takes some of the context before.
