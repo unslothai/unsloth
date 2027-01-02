@@ -651,8 +651,7 @@ def _row_features(dataset, cols: dict, method: str) -> dict:
 
 
 def _graded_reply(dataset, cols: dict) -> str:
-    """The column that the label of a KTO row grades: `answer` can be the reference beside a graded attempt.
-    With a rejected reply in the row it shows, as a reply with a false label is the rejected one."""
+    """Return the reply column a KTO label grades; `answer` can be the reference beside a graded attempt."""
     columns = list(dataset.column_names)
     completion = cols["completion"]
     rejected = _pick(columns, None, REJECTED_COLUMN_CANDIDATES, "rejected")
@@ -668,7 +667,7 @@ def _graded_reply(dataset, cols: dict) -> str:
     replies = [name for name in texts if name != rejected]
     if rejected not in texts or completion not in replies or len(replies) < 2:
         return completion
-    # Index True: rows with a false label. A copy of the rejected column is equal in the other rows too.
+    # Index True: rows with a false label. A copy of the rejected column matches the other rows too.
     seen, same = [0, 0], [dict.fromkeys(replies, 0) for _ in range(2)]
     rows = dataset.select(range(min(len(dataset), 10_000)))
     for row in rows.select_columns([cols["label"], *texts]):

@@ -1615,7 +1615,6 @@ def test_kto_column_selection_with_both_formats(settings, expected):
 
 
 def _graded_attempts(**more):
-    """`answer` is the reference; the label grades the attempt in `generated`."""
     wrong = {"answer": "12", "generated": "8", "label": False, "chosen": "12", "rejected": "8"}
     right = {"answer": "12", "generated": "Twelve", "label": True, "chosen": "12", "rejected": "9"}
     return [{"question": "How many edges has a cube?", **row, **more} for row in (wrong, right)]
@@ -1641,16 +1640,12 @@ def test_kto_reads_the_reply_that_the_label_grades(name, wrong, right):
 @pytest.mark.parametrize(
     "rows",
     [
-        # The answer itself is graded.
         _graded_attempts(answer = "8"),
-        # No rejected reply shows what the label is about.
         [{k: v for k, v in row.items() if k != "rejected"} for row in _graded_attempts()],
         _graded_attempts(rejected = "7"),
         _graded_attempts(rejected = None),
         _graded_attempts(label = True),
-        # Two columns hold the rejected reply.
         _graded_attempts(generated = "8", draft = "8", rejected = "8"),
-        # A copy of the rejected column is the rejected reply in every row, whatever the label says.
         [
             {**row, "generated": "x", "rejected_response": row["rejected"]}
             for row in _graded_attempts()
