@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from hub.utils.download_heartbeat import last_speed
 from loggers import get_logger
 from utils.gguf_dims import drop_padded_dims
 
@@ -35,6 +36,8 @@ _FIRST_RANGE = 64 << 10
 # Text encoder tokenizers make big headers; past this a full download is better.
 _MAX_HEADER_BYTES = 256 << 20
 _COPY_CHUNK = 16 << 20
+_FLUSH_EVERY = 1 << 30
+_SPEED_AFTER_SECONDS = 3.0
 _DISK_MARGIN = 256 << 20
 _METADATA_TIMEOUT = 10.0
 # "image-diffusion-unsupported" (family this install can't run yet) is still rebuilt.
@@ -295,6 +298,34 @@ def _clone(source: Path, target: Path) -> bool:
         return False
 
 
+def _same_samples(
+    path: Path, data_offset: int, data_len: int, samples: Sequence[tuple[int, bytes]]
+) -> bool:
+    """A table of another revision can have the same layout: tell before all of it is copied."""
+    try:
+        with open(path, "rb") as f:
+            for at, data in samples:
+                f.seek(data_offset + at)
+                if f.read(len(data)) != data:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def resumable_bytes(repo_dir: Path, digest: str) -> int:
+    """What a stopped download of this file already has."""
+    from hub.utils.hf_cache_state import blob_bytes_present, partial_is_resumable
+
+    partial = repo_dir / "blobs" / f"{digest}.incomplete"
+    try:
+        if partial.is_file() and partial_is_resumable(partial.name, repo_dir.parent):
+            return blob_bytes_present(partial)
+    except OSError:
+        pass
+    return 0
+
+
 def _build(
     old_path: Path,
     old_data_offset: int,
@@ -303,8 +334,9 @@ def _build(
     size: int,
     digest: str,
     cancel_event: Optional[threading.Event],
-    on_write: Optional[Callable[[int], None]] = None,
+    on_write: Optional[Callable[[int], Optional[bool]]] = None,
 ) -> bool:
+    """on_write returns True to stop. Flushed, as a power cut must not leave a whole-looking file."""
     h = hashlib.sha256(prefix)
     written = len(prefix)
     cloned = old_data_offset == len(prefix) and _clone(old_path, tmp)
@@ -324,11 +356,16 @@ def _build(
             if not cloned:
                 out.write(chunk)
             h.update(chunk)
-            written += len(chunk)
+            before, written = written, written + len(chunk)
             if written > size:
                 return False
-            if on_write is not None:
-                on_write(len(chunk))
+            if before // _FLUSH_EVERY != written // _FLUSH_EVERY:
+                out.flush()
+                os.fsync(out.fileno())
+            if on_write is not None and on_write(len(chunk)):
+                return False
+        out.flush()
+        os.fsync(out.fileno())
     return written == size and h.hexdigest() == digest
 
 
@@ -411,12 +448,18 @@ def rebuild_from_older_snapshot(
             counted_fetch, size, cap, local[0][2].data_offset + _HEADER_SLACK
         )
         data_len = size - layout.data_offset
+        samples = []
+        if tables and any(old_layout.tensors == layout.tensors for *_old, old_layout in local):
+            for at in (data_len // 2, max(0, data_len - _FIRST_RANGE)):
+                start = layout.data_offset + at
+                samples.append((at, counted_fetch(start, min(start + _FIRST_RANGE, size) - 1)))
         old = next(
             (
                 (path, old_layout)
                 for path, old_size, old_layout in local
                 if old_size - old_layout.data_offset == data_len
                 and old_layout.tensors == layout.tensors
+                and _same_samples(path, old_layout.data_offset, data_len, samples)
             ),
             None,
         )
@@ -431,6 +474,23 @@ def rebuild_from_older_snapshot(
         if shutil.disk_usage(stage_dir).free < size + _DISK_MARGIN:
             return done("not enough disk")
         from filelock import FileLock, Timeout
+
+        progress = on_write
+        if tables:
+            speed, left = last_speed(), size - resumable_bytes(repo_dir, digest)
+            began, copied = time.monotonic(), 0
+
+            def progress(n: int) -> bool:
+                nonlocal copied
+                copied += n
+                if on_write is not None:
+                    on_write(n)
+                took = time.monotonic() - began
+                return (
+                    bool(speed)
+                    and took > _SPEED_AFTER_SECONDS
+                    and (copied * left < took * speed * size)
+                )  # the rest of the download would be here first
 
         lock = _lock_path(repo_dir, digest)
         lock.parent.mkdir(parents = True, exist_ok = True)
@@ -454,7 +514,7 @@ def rebuild_from_older_snapshot(
                     size,
                     digest,
                     cancel_event,
-                    on_write,
+                    progress,
                 ):
                     if cancel_event is None or not cancel_event.is_set():
                         refuse(repo_dir, rel_path, digest)

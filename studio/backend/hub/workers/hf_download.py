@@ -32,6 +32,7 @@ activate_native_tls()
 activate_happy_eyeballs()
 survive_refused_windows_libraries()
 
+from hub.utils.download_heartbeat import last_speed, speed_path
 from hub.utils.snapshot_filters import (
     SNAPSHOT_IGNORE_PATTERNS,
 )
@@ -659,26 +660,13 @@ _heartbeat = None
 _SPEED_BYTES = 100_000_000
 
 
-def _speed_path() -> Path | None:
-    from hub.utils.state_dir import state_root
-    root = state_root(create = True)
-    return root / "download_speed.txt" if root else None
-
-
-def _last_speed() -> float | None:
-    try:
-        return float(_speed_path().read_text(encoding = "utf-8"))
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def _keep_speed() -> None:
     size, began = _fetching
     if size < _SPEED_BYTES:
         return
     try:
         speed = size / (time.monotonic() - began)
-        _speed_path().write_text(f"{speed:.0f}", encoding = "utf-8")
+        speed_path().write_text(f"{speed:.0f}", encoding = "utf-8")
     except Exception:  # noqa: BLE001
         pass
 
@@ -706,7 +694,7 @@ def _at_lowest_priority(work, *args) -> None:
 
 
 def _copy_cached_tables(
-    repo_id: str, commit_hash, expected_files: list, hf_token: str | None
+    repo_id: str, commit_hash, to_download: list, hf_token: str | None, spare: int | None
 ) -> None:
     """A quant's table shard and the repo's standalone Engram table differ in a few header bytes: copy, don't fetch."""
     try:
@@ -716,9 +704,9 @@ def _copy_cached_tables(
             delta_enabled,
             hub_range_fetcher,
             rebuild_from_older_snapshot,
+            resumable_bytes,
         )
         from hub.utils.snapshot_reuse import _needs_reuse, repo_cache_dir
-        from utils.download_capacity import download_free_bytes
 
         commit = normalized_commit_hash(commit_hash)
         if not commit or not delta_enabled():
@@ -729,49 +717,28 @@ def _copy_cached_tables(
             tables.setdefault(table.stat().st_size, []).append(table)
         if not tables:
             return
-        absent = [
-            item
-            for item in expected_files
-            if _needs_reuse(
-                repo_dir, repo_dir / "snapshots" / commit / item.path, item.sha256 or "-"
-            )
-        ]
-        # A copy takes the room of a download: leave none behind for a download that is refused next.
-        if sum(int(item.size or 0) for item in absent) > download_free_bytes(repo_dir.parent):
-            return
-        speed = _last_speed()
-        for item in absent:
+        for item in to_download:
             size = int(getattr(item, "size", 0) or 0)
             path = getattr(item, "path", None)
+            digest = getattr(item, "sha256", None) or ""
             if size not in tables or not expected_path_is_safe(path):
                 continue
-            slower = threading.Event()
-            began, written = time.monotonic(), 0
-
-            def on_write(
-                n: int,
-                slower = slower,
-                began = began,
-            ) -> None:
-                nonlocal written
-                written += n
-                if _heartbeat is not None:
-                    _heartbeat.add(n)
-                took = time.monotonic() - began
-                if speed and took > 3 and written < took * speed:
-                    slower.set()  # the line is faster than this disk
-
+            if not _needs_reuse(repo_dir, repo_dir / "snapshots" / commit / path, digest or "-"):
+                continue
+            # The reserved room leaves out what a stopped download has, and that stays until the copy is whole.
+            have = resumable_bytes(repo_dir, digest)
+            if have and (spare is None or spare < have):
+                continue
             result = rebuild_from_older_snapshot(
                 repo_dir,
                 commit,
                 path,
                 size,
-                getattr(item, "sha256", None) or "",
+                digest,
                 hub_range_fetcher(repo_id, path, hf_token, revision = commit),
                 protected_blob_hashes = _protected_blob_hashes(),
-                cancel_event = slower,
                 tables = tables[size],
-                on_write = on_write,
+                on_write = _heartbeat.add if _heartbeat is not None else None,
             )
             if result.placed:
                 print(
@@ -818,7 +785,7 @@ def _share_files_of_other_models(
                 get_hf_file_metadata, hf_token, hf_hub_url(repo_id, name, revision = commit)
             ).etag,
             protected = _protected_blob_hashes(),
-            speed = _last_speed(),
+            speed = last_speed(),
             on_read = on_read,
         )
     finally:
@@ -856,7 +823,6 @@ def _reuse_unchanged_files(
     _rebuild_header_only_ggufs(repo_type, repo_id, commit_hash, expected_files, hf_token)
     if repo_type == "model":
         _share_files_of_other_models(repo_id, commit_hash, expected_files, hf_token)
-        _at_lowest_priority(_copy_cached_tables, repo_id, commit_hash, expected_files, hf_token)
     # Already-placed files have no blob for the preflight to discount, so drop them here.
     present = paths_in_snapshot(
         repo_type, repo_id, commit_hash, [getattr(f, "path", None) for f in expected_files]
@@ -970,8 +936,8 @@ def _preflight_disk_space(
     expected_files: list,
     commit_hash: str | None = None,
     hf_token: str | None = None,
-) -> None:
-    """Fail-open: if size or free space cannot be determined, never block the download."""
+) -> int | None:
+    """Returns the room left over, if known. Fail-open: an unknown size or free space never blocks the download."""
     from hub.utils import download_reservations
     from hub.utils.hf_cache_state import hf_cache_root
     from utils.download_capacity import download_free_bytes
@@ -1034,6 +1000,21 @@ def _preflight_disk_space(
             file = sys.stderr,
         )
         sys.exit(1)
+    return free - reserved - remaining
+
+
+def _check_room_then_copy_tables(
+    repo_id: str, commit_hash, to_download: list, hf_token: str | None, online: bool
+) -> None:
+    """In this order: a copy must not take the room that other downloads have reserved."""
+    from hub.utils.snapshot_reuse import paths_in_snapshot
+
+    spare = _preflight_disk_space("model", repo_id, to_download, commit_hash, hf_token)
+    if not online or not to_download or not commit_hash:
+        return
+    _at_lowest_priority(_copy_cached_tables, repo_id, commit_hash, to_download, hf_token, spare)
+    present = paths_in_snapshot("model", repo_id, commit_hash, [f.path for f in to_download])
+    _start_clock("model", repo_id, [f for f in to_download if f.path not in present])
 
 
 def _snapshot_download_plan(info) -> tuple[list[str], list]:
@@ -1280,7 +1261,7 @@ def _download_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
+    _check_room_then_copy_tables(repo_id, commit, to_download, hf_token, info is not None)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1557,7 +1538,7 @@ def _download_gguf_variant(
         if metadata_unavailable
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
-    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
+    _check_room_then_copy_tables(repo_id, commit, to_download, hf_token, not metadata_unavailable)
     from hub.utils.mlx_variants import is_precision_folder
 
     snapshot_path = _pinned_snapshot_download(
@@ -1693,7 +1674,7 @@ def _download_scoped_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
+    _check_room_then_copy_tables(repo_id, commit, to_download, hf_token, info is not None)
 
     def verify(snapshot_path: str) -> None:
         if info is None:

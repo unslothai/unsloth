@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import itertools
+import json
 import os
 import shutil
 import struct
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -138,7 +141,7 @@ def test_what_is_not_the_table_is_downloaded(tmp_path, hub, repo, why):  # noqa:
     path.parent.mkdir(parents = True)
     data = TABLE
     if why == "damaged":
-        data = TABLE[:-1] + b"\0" if TABLE[-1] else TABLE[:-1] + b"\1"
+        data = TABLE[:MIB] + bytes([TABLE[MIB] ^ 1]) + TABLE[MIB + 1 :]
     elif why == "other precision":
         data = _table("F16", (0, 1, 882))
         assert len(data) == len(SHARD)
@@ -226,6 +229,92 @@ def test_a_load_from_the_chat_copies_it_too(tmp_path, hub, repo, have):  # noqa:
         assert _only_header(hub, names[1])
     else:
         assert hub.fetched[A, names[1]] == len(SHARD)
+
+
+def test_a_refused_download_leaves_no_copy_in_the_room_of_another(tmp_path, hub, repo):  # noqa: F811
+    from filelock import FileLock
+
+    _quant(tmp_path, hub, "UD-Q4_K_XL", "--engram", "Q8_0")
+    need = len(_weights(1)) + len(SHARD)
+    other = tmp_path / "other"
+    other.mkdir()
+    entry = {"device": os.stat(tmp_path / "hub").st_dev, "root": str(other), "commit_hash": None}
+    entry.update(repo_type = "model", repo_id = "Org/Other", files = [("f" * 64, "x", 5 * MIB)])
+    (ledger,) = (tmp_path / "studio").rglob("ledger.lock")
+    path = ledger.with_name("1.json")
+    path.write_text(json.dumps(entry))
+    with FileLock(f"{path}.lock"):
+        said = _quant(tmp_path, hub, "UD-Q6_K", free = need + 5 * MIB - 1, ok = False)
+        assert "already in progress" in said and not hub.fetched
+        assert not (_snapshot(tmp_path, A) / _shard("UD-Q6_K", 2)).exists()
+        _quant(tmp_path, hub, "UD-Q6_K", free = need + 5 * MIB)
+    assert _only_header(hub, _shard("UD-Q6_K", 2))
+
+
+@pytest.fixture
+def rebuild(tmp_path, monkeypatch):
+    from hub.utils import gguf_header_delta as delta
+    from hub.utils import hf_cache_state
+
+    repo_dir = tmp_path / "models--Org--Repo"
+    (repo_dir / "blobs").mkdir(parents = True)
+    monkeypatch.setattr(delta, "_COPY_CHUNK", MIB)
+    monkeypatch.setattr(delta, "_clone", lambda *_: False)
+    monkeypatch.setattr(delta, "last_speed", lambda: None)
+    monkeypatch.setattr(hf_cache_state, "hf_partials_are_resumable", lambda *_: True)
+    fetched = []
+
+    def fetch(start, end):
+        fetched.append(end + 1 - start)
+        return SHARD[start : end + 1]
+
+    def run(*tables, **kwargs):
+        paths = []
+        for i, data in enumerate(tables):
+            paths.append(tmp_path / f"table-{i}")
+            paths[-1].write_bytes(data)
+        args = (repo_dir, "a" * 40, "q/m-00002-of-00002.gguf", len(SHARD), _sha(SHARD), fetch)
+        return delta.rebuild_from_older_snapshot(*args, tables = paths, **kwargs)
+
+    run.delta, run.fetched, run.repo_dir = delta, fetched, repo_dir
+    run.made = repo_dir / "snapshots" / ("a" * 40) / "q/m-00002-of-00002.gguf"
+    return run
+
+
+def test_the_table_of_an_older_revision_is_told_before_it_is_copied(rebuild):
+    older, copied = _table("Q8_0", (0, 1, 882), seed = 9), []
+    assert not rebuild(older, on_write = copied.append).placed
+    assert not copied and sum(rebuild.fetched) < MIB
+    assert rebuild(older, TABLE).placed
+    assert rebuild.made.read_bytes() == SHARD
+
+
+@pytest.mark.parametrize("have", [0, 95])
+def test_a_copy_slower_than_the_rest_of_the_download_stops(rebuild, monkeypatch, have):
+    clock = itertools.count(0, 10)
+    times = SimpleNamespace(monotonic = clock.__next__, perf_counter = time.perf_counter)
+    monkeypatch.setattr(rebuild.delta, "time", times)
+    monkeypatch.setattr(rebuild.delta, "last_speed", lambda: len(SHARD) / 100)
+    partial = rebuild.repo_dir / "blobs" / f"{_sha(SHARD)}.incomplete"
+    partial.write_bytes(SHARD[: len(SHARD) * have // 100])
+    assert rebuild(TABLE).placed is (have == 0)
+    assert partial.exists() is (have == 95)
+    monkeypatch.setattr(rebuild.delta, "last_speed", lambda: len(SHARD))
+    rebuild.made.unlink(missing_ok = True)
+    assert not rebuild(TABLE).placed
+
+
+def test_a_copy_gets_its_name_only_once_it_is_on_the_disk(rebuild, monkeypatch):
+    def refused(_fd):
+        assert not rebuild.made.exists()
+        raise OSError("no flush")
+
+    monkeypatch.setattr(rebuild.delta, "_FLUSH_EVERY", 2 * MIB)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", refused)
+        assert not rebuild(TABLE).placed
+    assert not rebuild.made.exists() and not list((rebuild.repo_dir / "blobs").iterdir())
+    assert rebuild(TABLE).placed
 
 
 @pytest.mark.parametrize("cloned", [True, False])
