@@ -191,6 +191,10 @@ def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
         ("mine_ref2va_q4.safetensors", None, False),
         ("mine_fl2va_q4.safetensors", None, False),
         ("minimax_h3_ref2va_int8_convrot.safetensors", None, False),
+        ("minimax_h3_pruned_int8_convrot.safetensors", None, True),
+        ("minimax_h3_pruned_int8_convrot.safetensors", "ref2va", False),
+        ("minimax_h3_pruned_int8_convrot.safetensors", "fl2va", False),
+        ("minimax_h3_fl2va_ref2va_merge_int8_convrot.safetensors", None, True),
     ],
 )
 def test_the_plan_of_an_h3_file_says_when_its_name_leaves_the_mode_open(

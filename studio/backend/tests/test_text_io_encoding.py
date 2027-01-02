@@ -58,34 +58,29 @@ def _has_keyword(node: ast.Call, name: str) -> bool:
     return any(keyword.arg == name for keyword in node.keywords)
 
 
+def _modes(mode: ast.expr) -> list[str | None]:
+    """Every mode the expression can give; None is one only known at runtime."""
+    if isinstance(mode, ast.IfExp):
+        return _modes(mode.body) + _modes(mode.orelse)
+    known = isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+    return [mode.value if known else None]
+
+
 def _mode_is_binary(node: ast.Call) -> bool:
-    mode: str | None = None
-    if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-        value = node.args[1].value
-        mode = value if isinstance(value, str) else None
-    for keyword in node.keywords:
-        if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
-            value = keyword.value.value
-            if isinstance(value, str):
-                mode = value
-    return bool(mode and "b" in mode)
+    modes = [*node.args[1:2], *(k.value for k in node.keywords if k.arg == "mode")]
+    return any(all(m and "b" in m for m in _modes(mode)) for mode in modes)
 
 
 def _open_has_encoding(node: ast.Call) -> bool:
     return _has_keyword(node, "encoding") or len(node.args) > _OPEN_ENCODING_ARG
 
 
-def _path_open_mode(node: ast.Call) -> str | None:
-    if node.args and isinstance(node.args[0], ast.Constant):
-        value = node.args[0].value
-        if isinstance(value, str):
-            return value
-    for keyword in node.keywords:
-        if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
-            value = keyword.value.value
-            if isinstance(value, str):
-                return value
-    return None
+def _path_open_modes(node: ast.Call) -> list[str]:
+    for mode in [*node.args[:1], *(k.value for k in node.keywords if k.arg == "mode")]:
+        modes = _modes(mode)
+        if None not in modes:
+            return modes
+    return []
 
 
 def _is_path_open(node: ast.Call) -> bool:
@@ -93,9 +88,9 @@ def _is_path_open(node: ast.Call) -> bool:
         return False
     if any(k.arg not in _PATH_OPEN_KWARGS for k in node.keywords):
         return False
-    mode = _path_open_mode(node)
-    if mode is not None:
-        return bool(mode) and set(mode) <= _FILE_MODE_CHARS
+    modes = _path_open_modes(node)
+    if modes:
+        return all(mode and set(mode) <= _FILE_MODE_CHARS for mode in modes)
     return not node.args
 
 
@@ -317,7 +312,8 @@ def _offenders(path: Path) -> list[str]:
         if name == "open" and isinstance(node.func, ast.Attribute):
             if not _is_path_open(node) or _path_open_has_encoding(node):
                 continue
-            if _path_open_mode(node) and "b" in _path_open_mode(node):
+            modes = _path_open_modes(node)
+            if modes and all("b" in mode for mode in modes):
                 continue
             found.append(f"{path.name}:{node.lineno}: Path.open() without encoding")
             continue
@@ -678,6 +674,36 @@ def test_the_guard_sees_os_fdopen(tmp_path: Path) -> None:
         if any("fdopen" in line for line in _offenders(path)):
             flagged.add(name)
     assert flagged == {"text.py", "default_mode.py"}, flagged
+
+
+def test_the_guard_reads_a_mode_that_depends_on_a_condition(tmp_path: Path) -> None:
+    cases = {
+        "binary.py": 'open(p, "r+b" if cloned else "wb")\n',
+        "binary_keyword.py": 'open(p, mode = "ab" if again else "wb")\n',
+        "one_side_text.py": 'open(p, "rb" if raw else "r")\n',
+        "other_side_text.py": 'open(p, "w" if text else "wb")\n',
+        "unknown_side.py": 'open(p, "rb" if raw else mode)\n',
+        "path_binary.py": 'p.open("rb" if old else "wb")\n',
+        "path_binary_keyword.py": 'p.open(mode = "rb" if old else "wb")\n',
+        "path_text.py": 'p.open("r" if old else "wb")\n',
+        "path_text_keyword.py": 'p.open(mode = "rb" if old else "w")\n',
+        "path_unknown_keyword.py": 'p.open(mode = "rb" if old else mode)\n',
+        "other_library.py": 'fitz.open("a.pdf" if old else "b.pdf")\n',
+    }
+    flagged = set()
+    for name, source in cases.items():
+        path = tmp_path / name
+        path.write_text(source, encoding = "utf-8")
+        if _offenders(path):
+            flagged.add(name)
+    assert flagged == {
+        "one_side_text.py",
+        "other_side_text.py",
+        "unknown_side.py",
+        "path_text.py",
+        "path_text_keyword.py",
+        "path_unknown_keyword.py",
+    }, flagged
 
 
 def test_the_guard_reads_a_positional_path_text_encoding(tmp_path: Path) -> None:
