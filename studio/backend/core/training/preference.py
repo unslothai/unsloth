@@ -13,8 +13,7 @@ from os.path import commonprefix
 from typing import Any, Iterable, Optional
 
 from .grpo import (
-    _OPTION_CONTEXTS,
-    _READING_COLUMNS,
+    READING_PROMPTS,
     _TOOL_FIELDS,
     _content_text,
     _finite,
@@ -23,6 +22,7 @@ from .grpo import (
     _row_system_prompt,
     _turn_keys,
     map_rows,
+    reading_column,
     row_tools_kwargs,
     text_token_count,
     tools_cell,
@@ -555,44 +555,15 @@ def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]
     return found.pop() or None if len(found) == 1 else None
 
 
-def _is_reading_text(dataset, column: str) -> bool:
-    for batch in dataset.select_columns([column]).iter(100):
-        for cell in batch[column]:
-            if cell is not None and not isinstance(cell, str):
-                return False
-            # Languages without spaces between words are not ASCII.
-            if cell and (len(cell.split()) > 1 or not cell.isascii()):
-                return True
-    return False
-
-
-def _reading_column(dataset, used: Iterable[Optional[str]]) -> Optional[str]:
-    by_name = {c.lower(): c for c in dataset.column_names}
-    context = by_name.get("context")
-    if context is not None and context in used:
-        return None
-    if context is not None and _is_reading_text(dataset, context):
-        return context
-    older = any(
-        name in by_name for name in _OPTION_CONTEXTS if name not in ("paragraph", "context")
-    )
-    found = [
-        by_name[name]
-        for name in _READING_COLUMNS
-        if name in by_name and by_name[name] not in used and not (older and name == "paragraph")
-    ]
-    return found[0] if len(found) == 1 and _is_reading_text(dataset, found[0]) else None
-
-
-def _asks_question(cols: dict) -> bool:
-    return str(cols["prompt"]).lower() == "question"
+def _text_goes_first(cols: dict) -> bool:
+    return str(cols.get("context")).lower() != "input"
 
 
 def _prompt_cell(example: dict, cols: dict) -> Any:
     value, context = example[cols["prompt"]], example.get(cols.get("context"))
     if isinstance(context, str) and context.strip() and isinstance(value, (str, type(None))):
         value_text, context = (value or "").strip(), context.strip()
-        if not _asks_question(cols):
+        if not _text_goes_first(cols):
             return f"{value_text}\n\n{context}".strip()
         if value_text and context not in value_text:
             return f"{context}\n\n{value_text}"
@@ -605,7 +576,7 @@ def _prompt_turns(
     raw = _prompt_cell(example, cols)
     prompts = _prompt_prefixes(example, cols, raw)
     system_prompt = system_prompt or _responses_system(responses, prompts)
-    if cols.get("context") and _asks_question(cols) and system_prompt:
+    if cols.get("context") and _text_goes_first(cols) and system_prompt:
         if (example[cols["context"]] or "").strip() in system_prompt:
             raw = example[cols["prompt"]]
     return _prompt_messages(raw, system_prompt), prompts
@@ -692,17 +663,18 @@ def build_preference_dataset(
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
     cols = resolve_columns(method, columns, settings, getattr(dataset, "features", None))
-    if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
+    asked = "" if settings.get("prompt_column") else str(cols["prompt"]).lower()
+    context = next((c for c in columns if c.lower() == "input"), None)
+    if asked == "instruction" and context is not None:
         # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
-        context = next((c for c in columns if c.lower() == "input"), None)
         first_row = dataset[0] if len(dataset) else {}
         text_pair = all(
             isinstance(first_row.get(c), (str, type(None))) for c in (cols["prompt"], context)
         )
-        if context is not None and context not in cols.values() and text_pair:
+        if context not in cols.values() and text_pair:
             cols["context"] = context
-    elif not settings.get("prompt_column") and _asks_question(cols) and len(dataset):
-        text = _reading_column(dataset, cols.values())
+    elif asked in READING_PROMPTS and len(dataset):
+        text = reading_column(dataset, cols.values())
         question = dataset.select_columns([cols["prompt"]])[0][cols["prompt"]]
         if text is not None and isinstance(question, (str, type(None))):
             cols["context"] = text
