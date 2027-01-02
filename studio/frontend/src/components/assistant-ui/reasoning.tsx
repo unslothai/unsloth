@@ -71,7 +71,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { IconActionButton } from "./icon-action-button";
-import { exceedsFoldCap, foldInPlace, markPinned, unpinBar, watchPinned } from "./code-block-expand";
+import { ACTION_BUTTON_CLASS, exceedsFoldCap, foldInPlace, markPinned, unpinBar, watchPinned } from "./code-block-expand";
 import {
   type CSSProperties,
   type ComponentProps,
@@ -374,12 +374,13 @@ function ReasoningCopyButton({
   return (
     <IconActionButton
       label={copied ? "Copied" : "Copy reasoning"}
+      className={ACTION_BUTTON_CLASS}
       onClick={handleCopy}
     >
       {copied ? (
-        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3" />
+        <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.75} className="size-icon" />
       ) : (
-        <HugeiconsIcon icon={Copy01Icon} className="size-3" />
+        <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
       )}
     </IconActionButton>
   );
@@ -928,10 +929,11 @@ const ReasoningGroupBlock = ({
           foldedToolCount={isOpen ? 0 : foldedToolCount}
         />
         {isOpen && (showExpand || !isReasoningStreaming) && (
-          <span className="ml-auto flex items-center gap-1 leading-none">
+          <span className="-my-1.5 mr-3 ml-auto flex items-center gap-1 leading-none">
             {showExpand && (
               <IconActionButton
                 label={tailExpanded ? "Collapse thinking" : "Expand thinking"}
+                className={ACTION_BUTTON_CLASS}
                 aria-expanded={tailExpanded}
                 onClick={(event) => {
                   const next = !tailExpanded;
@@ -946,7 +948,8 @@ const ReasoningGroupBlock = ({
               >
                 <HugeiconsIcon
                   icon={tailExpanded ? ArrowShrink01Icon : ArrowExpand01Icon}
-                  className="size-3"
+                  strokeWidth={1.75}
+                  className="size-icon"
                 />
               </IconActionButton>
             )}

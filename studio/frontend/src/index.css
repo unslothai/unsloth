@@ -7011,7 +7011,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	height: round(var(--icon-size), 2px);
 }
 
-.aui-root.aui-thread-root [data-code-block-actions] .aui-chat-icon-btn svg {
+.aui-root.aui-thread-root :is([data-code-block-actions], [data-slot="reasoning-header"]) .aui-chat-icon-btn svg {
 	width: round(var(--icon-size) - 2px, 2px);
 	height: round(var(--icon-size) - 2px, 2px);
 }

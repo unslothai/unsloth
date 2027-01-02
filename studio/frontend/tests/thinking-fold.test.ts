@@ -283,7 +283,7 @@ test("the header row keeps its height when Copy appears", () => {
   // A bare span would take the paragraph line-height and push the label down when opened.
   assert.match(
     reasoning,
-    /<span className="ml-auto flex items-center gap-1 leading-none">/,
+    /<span className="-my-1\.5 mr-3 ml-auto flex items-center gap-1 leading-none">/,
   );
 });
 

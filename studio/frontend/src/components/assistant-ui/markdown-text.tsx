@@ -121,7 +121,7 @@ import {
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 import { createCodePlugin } from "./code-plugin";
-import { exceedsFoldCap, markCodePinned, setCodeBlockExpanded, watchPinned } from "./code-block-expand";
+import { ACTION_BUTTON_CLASS, exceedsFoldCap, markCodePinned, setCodeBlockExpanded, watchPinned } from "./code-block-expand";
 import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
@@ -639,8 +639,6 @@ const STREAMDOWN_ALLOWED_TAGS = {
 const COPY_RESET_MS = 2000;
 const ACTION_PANEL_CLASS =
   "pointer-events-auto flex shrink-0 items-center gap-1";
-const ACTION_BUTTON_CLASS =
-  "aui-chat-icon-btn flex size-8 cursor-pointer items-center justify-center rounded-full text-chat-icon-fg transition-all hover:bg-chat-icon-bg-hover hover:text-chat-icon-fg-hover disabled:cursor-not-allowed disabled:opacity-50";
 
 type MermaidFence =
   | { open: true }
