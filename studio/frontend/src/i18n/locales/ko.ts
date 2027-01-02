@@ -8744,6 +8744,13 @@ export const ko = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "다음 답변이 늦어질 수 있습니다: 약 {tokens}개 토큰 재처리",
+      restore: "‘{effort}’ 복원",
+      restoreOn: "생각 다시 켜기",
+      restoreOff: "생각 다시 끄기",
+      restorePreserve: "변경 취소",
+    },
     newChat: "새 채팅",
     projectLocation: "프로젝트 위치",
     projectFallback: "프로젝트",

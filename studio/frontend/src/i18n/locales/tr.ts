@@ -9208,6 +9208,13 @@ export const tr = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Sonraki yanıt gecikebilir: yaklaşık {tokens} token yeniden işlenecek",
+      restore: "“{effort}” düzeyine dön",
+      restoreOn: "Düşünmeyi tekrar aç",
+      restoreOff: "Düşünmeyi tekrar kapat",
+      restorePreserve: "Değişikliği geri al",
+    },
     newChat: "Yeni sohbet",
     projectLocation: "Proje konumu",
     projectFallback: "Proje",

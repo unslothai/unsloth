@@ -8849,6 +8849,13 @@ export const ru = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Следующий ответ может задержаться: около {tokens} токенов на повторную обработку",
+      restore: "Вернуть «{effort}»",
+      restoreOn: "Снова включить размышление",
+      restoreOff: "Снова отключить размышление",
+      restorePreserve: "Отменить изменение",
+    },
     newChat: "Новый чат",
     projectLocation: "Расположение проекта",
     projectFallback: "Проект",

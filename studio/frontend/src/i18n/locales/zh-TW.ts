@@ -8811,6 +8811,13 @@ export const zhTW = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "下一則回覆可能較慢：需重新處理約 {tokens} 個 token",
+      restore: "還原為「{effort}」",
+      restoreOn: "重新開啟思考",
+      restoreOff: "重新關閉思考",
+      restorePreserve: "復原變更",
+    },
     newChat: "新聊天",
     projectLocation: "專案位置",
     projectFallback: "專案",

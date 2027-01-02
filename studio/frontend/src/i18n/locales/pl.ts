@@ -9267,6 +9267,13 @@ export const pl = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Kolejna odpowiedź może się opóźnić: około {tokens} tokenów do ponownego przetworzenia",
+      restore: "Przywróć „{effort}”",
+      restoreOn: "Włącz ponownie myślenie",
+      restoreOff: "Wyłącz ponownie myślenie",
+      restorePreserve: "Cofnij zmianę",
+    },
     newChat: "Nowy czat",
     projectLocation: "Lokalizacja projektu",
     projectFallback: "Projekt",

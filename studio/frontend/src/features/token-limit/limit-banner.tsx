@@ -20,7 +20,7 @@ import {
   useWarningDismissed,
 } from "./store";
 
-function Action({
+export function Action({
   className,
   ...props
 }: Omit<ComponentProps<"button">, "type">) {

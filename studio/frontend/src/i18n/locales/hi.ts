@@ -8823,6 +8823,13 @@ export const hi = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "अगले जवाब में देरी हो सकती है: लगभग {tokens} टोकन फिर से प्रोसेस होंगे",
+      restore: "«{effort}» पर लौटें",
+      restoreOn: "सोचने का मोड फिर चालू करें",
+      restoreOff: "सोचने का मोड फिर बंद करें",
+      restorePreserve: "बदलाव वापस लें",
+    },
     newChat: "नई चैट",
     projectLocation: "प्रोजेक्ट की जगह",
     projectFallback: "प्रोजेक्ट",

@@ -9312,6 +9312,13 @@ export const es419 = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "La próxima respuesta puede tardar: unos {tokens} tokens por reprocesar",
+      restore: "Restaurar «{effort}»",
+      restoreOn: "Reactivar el razonamiento",
+      restoreOff: "Volver a desactivar el razonamiento",
+      restorePreserve: "Deshacer el cambio",
+    },
     newChat: "Nuevo chat",
     projectLocation: "Ubicación del proyecto",
     projectFallback: "Proyecto",

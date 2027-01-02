@@ -8882,6 +8882,13 @@ export const he = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "התשובה הבאה עלולה להתעכב: כ-{tokens} טוקנים לעיבוד מחדש",
+      restore: "שחזור ״{effort}״",
+      restoreOn: "הפעלת החשיבה מחדש",
+      restoreOff: "כיבוי החשיבה שוב",
+      restorePreserve: "ביטול השינוי",
+    },
     newChat: "צ'אט חדש",
     projectLocation: "מיקום הפרויקט",
     projectFallback: "פרויקט",

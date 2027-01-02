@@ -9282,6 +9282,13 @@ export const nl = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Volgende antwoord kan traag zijn: ongeveer {tokens} tokens opnieuw te verwerken",
+      restore: "‘{effort}’ herstellen",
+      restoreOn: "Denken weer inschakelen",
+      restoreOff: "Denken weer uitschakelen",
+      restorePreserve: "Wijziging ongedaan maken",
+    },
     newChat: "Nieuwe chat",
     projectLocation: "Projectlocatie",
     projectFallback: "Project",

@@ -7207,6 +7207,8 @@ export function createOpenAIStreamAdapter(
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
+        // A stopped reply never gets contextUsage, which carries this otherwise.
+        reasoningKey: contextReasoningKey,
         queued: queuedRunSettings ? true : undefined,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,

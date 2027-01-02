@@ -9257,6 +9257,13 @@ export const uk = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Наступна відповідь може затриматися: близько {tokens} токенів на повторну обробку",
+      restore: "Повернути «{effort}»",
+      restoreOn: "Знову ввімкнути міркування",
+      restoreOff: "Знову вимкнути міркування",
+      restorePreserve: "Скасувати зміну",
+    },
     newChat: "Новий чат",
     projectLocation: "Розташування проєкту",
     projectFallback: "Проєкт",

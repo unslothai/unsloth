@@ -8640,6 +8640,13 @@ export const zhCN = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "下一条回复可能较慢：需重新处理约 {tokens} 个 token",
+      restore: "恢复为“{effort}”",
+      restoreOn: "重新开启思考",
+      restoreOff: "重新关闭思考",
+      restorePreserve: "撤销更改",
+    },
     newChat: "新聊天",
     projectLocation: "项目位置",
     projectFallback: "项目",

@@ -8922,6 +8922,13 @@ export const fr = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "La prochaine réponse peut tarder : environ {tokens} tokens à retraiter",
+      restore: "Rétablir « {effort} »",
+      restoreOn: "Réactiver la réflexion",
+      restoreOff: "Désactiver à nouveau la réflexion",
+      restorePreserve: "Annuler la modification",
+    },
     newChat: "Nouveau chat",
     projectLocation: "Emplacement du projet",
     projectFallback: "Projet",

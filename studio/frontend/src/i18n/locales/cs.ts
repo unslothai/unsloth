@@ -9230,6 +9230,13 @@ export const cs = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Další odpověď se může zpozdit: asi {tokens} tokenů ke zpracování znovu",
+      restore: "Obnovit „{effort}“",
+      restoreOn: "Znovu zapnout přemýšlení",
+      restoreOff: "Znovu vypnout přemýšlení",
+      restorePreserve: "Vrátit změnu",
+    },
     newChat: "Nový chat",
     projectLocation: "Umístění projektu",
     projectFallback: "Projekt",

@@ -8911,6 +8911,13 @@ export const de = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Nächste Antwort evtl. verzögert: etwa {tokens} Tokens erneut zu verarbeiten",
+      restore: "„{effort}“ wiederherstellen",
+      restoreOn: "Denken wieder einschalten",
+      restoreOff: "Denken wieder ausschalten",
+      restorePreserve: "Änderung rückgängig machen",
+    },
     newChat: "Neuer Chat",
     projectLocation: "Projektspeicherort",
     projectFallback: "Projekt",

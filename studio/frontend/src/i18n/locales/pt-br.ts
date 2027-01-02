@@ -8853,6 +8853,13 @@ export const ptBR = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "A próxima resposta pode demorar: cerca de {tokens} tokens para reprocessar",
+      restore: "Restaurar “{effort}”",
+      restoreOn: "Reativar o raciocínio",
+      restoreOff: "Desativar o raciocínio novamente",
+      restorePreserve: "Desfazer alteração",
+    },
     newChat: "Novo chat",
     projectLocation: "Local do projeto",
     projectFallback: "Projeto",

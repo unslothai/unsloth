@@ -9058,6 +9058,13 @@ export const sv = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Nästa svar kan dröja: cirka {tokens} token att bearbeta igen",
+      restore: "Återställ ”{effort}”",
+      restoreOn: "Slå på tänkande igen",
+      restoreOff: "Stäng av tänkande igen",
+      restorePreserve: "Ångra ändringen",
+    },
     newChat: "Ny chatt",
     projectLocation: "Projektplats",
     projectFallback: "Projekt",

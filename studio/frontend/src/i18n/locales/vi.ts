@@ -9210,6 +9210,13 @@ export const vi = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Câu trả lời tiếp theo có thể chậm: xử lý lại khoảng {tokens} token",
+      restore: "Khôi phục mức “{effort}”",
+      restoreOn: "Bật lại chế độ suy nghĩ",
+      restoreOff: "Tắt lại chế độ suy nghĩ",
+      restorePreserve: "Hoàn tác thay đổi",
+    },
     newChat: "Cuộc trò chuyện mới",
     projectLocation: "Vị trí dự án",
     projectFallback: "Dự án",

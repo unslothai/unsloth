@@ -8917,6 +8917,13 @@ export const th = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "คำตอบถัดไปอาจช้าลง: ต้องประมวลผลใหม่ประมาณ {tokens} โทเค็น",
+      restore: "กลับไปใช้ “{effort}”",
+      restoreOn: "เปิดการคิดอีกครั้ง",
+      restoreOff: "ปิดการคิดอีกครั้ง",
+      restorePreserve: "เลิกทำการเปลี่ยนแปลง",
+    },
     newChat: "แชทใหม่",
     projectLocation: "ตำแหน่งโปรเจกต์",
     projectFallback: "โปรเจกต์",

@@ -8872,6 +8872,13 @@ export const en = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "Next reply may be slow: about {tokens} tokens to reprocess",
+      restore: "Restore {effort}",
+      restoreOn: "Turn Thinking back on",
+      restoreOff: "Turn Thinking back off",
+      restorePreserve: "Undo change",
+    },
     newChat: "New chat",
     projectLocation: "Project location",
     projectFallback: "Project",

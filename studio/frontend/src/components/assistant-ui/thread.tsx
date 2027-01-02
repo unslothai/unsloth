@@ -255,6 +255,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { ReasoningPrefixNotice } from "@/features/chat/components/reasoning-prefix-notice";
 import { FullAccessBanner } from "@/features/chat/full-access-banner";
 import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
@@ -4106,6 +4107,7 @@ const Composer: FC<{
     [aui],
   );
   const chatActive = useChatActive();
+  const inComparePane = useInComparePane();
   // assistant-ui's Escape cancels the run; yield only if decline is bound to Escape and its card is ready here.
   const declineMounted = useShortcutAvailable("declineToolRequest", true);
   const declineOwnsEscape = useKeyboardShortcutsStore((s) => {
@@ -6879,6 +6881,12 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
+      {chatActive && !inComparePane && !threadEmpty && !threadIsRunning &&
+        !disabled && !overlay && !isDictating && (
+          <ReasoningPrefixNotice
+            onRestoreFocus={() => inputRef.current?.focus({ preventScroll: true })}
+          />
+        )}
       {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card stays mounted while dictating to keep indexing state. */}

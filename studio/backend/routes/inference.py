@@ -53413,8 +53413,9 @@ def _count_response(
     prompt,
     *,
     passthrough = False,
+    reprocess = None,
 ):
-    content = {"input_tokens": int(total), "model": model}
+    content = {"input_tokens": int(total), "model": model, **(reprocess or {})}
     reserve = getattr(payload, "reserve_output_tokens", None)
     if reserve is not None:
         window = _positive_int_or_none(context_length)
@@ -53459,8 +53460,10 @@ def _count_chat_context_tokens(
     skill_sections = (),
     inventory = None,
     branch_states = None,
+    *,
+    next_turn = (),
+    on_prompt = None,
 ):
-    """Returns (total, parts, rendered prompt); the last two only for a breakdown."""
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
@@ -53546,11 +53549,13 @@ def _count_chat_context_tokens(
                 replay_only = True,
                 **_compaction_fit_kwargs(policy, ratio, _request_compaction_percent(payload)),
             )
-            if truncation is not None and not payload.breakdown:
+            if truncation is not None and not payload.breakdown and on_prompt is None:
                 return int(truncation["prompt_tokens_after"]), None, None
             if truncation and truncation.get("thoughts_off"):
                 template_kwargs = {**(template_kwargs or {}), "preserve_thinking": False}
             messages = fitted
+    if on_prompt is not None:
+        return count_tokens([*messages, *next_turn], on_prompt = on_prompt), None, None
     if not payload.breakdown:
         return count_tokens(messages), None, None
     # The first render is the full prompt.
@@ -53588,6 +53593,83 @@ def _count_chat_context_tokens(
 
     total, parts = _count_breakdown(priced, messages, tools, memory_text, skill_sections, inventory)
     return total, parts, rendered.get("prompt")
+
+
+def _count_reasoning_inputs(
+    llama_backend,
+    payload,
+    messages,
+    tools,
+    asked = None,
+):
+    messages = _without_promoted_thought_echo(llama_backend, payload, messages)
+    template_kwargs = llama_backend._request_reasoning_kwargs(
+        payload.enable_thinking,
+        payload.reasoning_effort,
+        _replay_preserve_thinking(llama_backend, payload, messages),
+    )
+    template_kwargs = _with_extra_chat_template_kwargs(payload, template_kwargs)
+    if _takes_tool_passthrough(payload, llama_backend) or _rolling_context_policy(payload) is None:
+        template_kwargs = _switch_for_thoughts_that_fit(
+            llama_backend, asked or messages, tools, template_kwargs
+        )
+    return messages, template_kwargs
+
+
+def _reasoning_reprocess_tokens(
+    llama_backend,
+    payload,
+    messages,
+    tools,
+    nudge,
+    branch_states = None,
+) -> dict:
+    if llama_backend._prompt_cache_off():
+        return {"reprocess_tokens": 0}
+    controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+    before = payload.model_copy(
+        update = {name: getattr(payload.previous_reasoning, name) for name in controls}
+    )
+    _normalize_chat_reasoning_controls(before)
+
+    def render(
+        request,
+        next_turn = (),
+        asked = None,
+    ) -> tuple[str, Optional[bool]]:
+        prompts: list[str] = []
+        rendered, template_kwargs = _count_reasoning_inputs(
+            llama_backend, request, messages, tools, asked
+        )
+        _count_chat_context_tokens(
+            llama_backend,
+            request,
+            rendered,
+            tools,
+            template_kwargs,
+            nudge,
+            branch_states = branch_states,
+            next_turn = next_turn,
+            on_prompt = prompts.append,
+        )
+        return prompts[0], (template_kwargs or {}).get("preserve_thinking")
+
+    # The cache holds the trailing reply as generated, under settings chosen before it existed.
+    cached, preserved = render(before, asked = messages[:-1])
+
+    def uncached_tokens(request) -> int:
+        prompt, _ = render(request, ({"role": "user", "content": ""},))
+        rest = prompt[len(os.path.commonprefix([cached, prompt])) :]
+        body = {"content": rest, "add_special": False}
+        tokens = (llama_backend._llama_post_json("/tokenize", body) or {}).get("tokens")
+        if not isinstance(tokens, list):
+            raise RuntimeError("llama-server tokenizer failed")
+        return len(tokens)
+
+    return {
+        "reprocess_tokens": max(0, uncached_tokens(payload) - uncached_tokens(before)),
+        "previous_preserve_thinking": preserved,
+    }
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
@@ -53873,24 +53955,9 @@ async def chat_count_tokens(
     # Omitted keys fall back to load-time --chat-template-kwargs, pricing the loaded mode.
     _normalize_chat_reasoning_controls(payload)
     # After normalising, so nested preserve_thinking decides as in generation.
-    openai_messages = await asyncio.to_thread(
-        _without_promoted_thought_echo, llama_backend, payload, openai_messages
+    _count_input, _template_kwargs = await asyncio.to_thread(
+        _count_reasoning_inputs, llama_backend, payload, openai_messages, openai_tools
     )
-    _template_kwargs = llama_backend._request_reasoning_kwargs(
-        payload.enable_thinking,
-        payload.reasoning_effort,
-        # Off the loop: first use probes the template.
-        await asyncio.to_thread(_replay_preserve_thinking, llama_backend, payload, openai_messages),
-    )
-    _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
-    if _takes_passthrough or _rolling_context_policy(payload) is None:
-        _template_kwargs = await asyncio.to_thread(
-            _switch_for_thoughts_that_fit,
-            llama_backend,
-            openai_messages,
-            openai_tools,
-            _template_kwargs,
-        )
 
     # Another tab's load can swap the tokenizer unseen, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -53908,7 +53975,7 @@ async def chat_count_tokens(
             _count_chat_context_tokens,
             llama_backend,
             payload,
-            openai_messages,
+            _count_input,
             openai_tools,
             _template_kwargs,
             _count_nudge,
@@ -53916,6 +53983,19 @@ async def chat_count_tokens(
             skill_sections,
             inventory,
             _count_states,
+        )
+        reprocess = (
+            await asyncio.to_thread(
+                _reasoning_reprocess_tokens,
+                llama_backend,
+                payload,
+                openai_messages,
+                openai_tools,
+                _count_nudge,
+                _count_states,
+            )
+            if payload.previous_reasoning is not None
+            else None
         )
     except CountAborted:
         raise HTTPException(
@@ -53940,6 +54020,7 @@ async def chat_count_tokens(
         getattr(llama_backend, "context_length", None),
         prompt,
         passthrough = _takes_passthrough,
+        reprocess = reprocess,
     )
 
 

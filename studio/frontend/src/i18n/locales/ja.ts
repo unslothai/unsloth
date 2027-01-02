@@ -8708,6 +8708,13 @@ export const ja = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "次の返信が遅れる場合があります: 約 {tokens} トークンを再処理",
+      restore: "「{effort}」に戻す",
+      restoreOn: "思考をオンに戻す",
+      restoreOff: "思考をオフに戻す",
+      restorePreserve: "変更を元に戻す",
+    },
     newChat: "新しいチャット",
     projectLocation: "プロジェクトの場所",
     projectFallback: "プロジェクト",
