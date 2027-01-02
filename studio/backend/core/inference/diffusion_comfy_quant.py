@@ -101,6 +101,8 @@ class ComfyQuantScan:
     unmarked_scaled_fp8: bool = False
     # fp8 weights without scales, read as scale 1.0 (only with plain_fp8 = True).
     plain_fp8: bool = False
+    # Marked as fp8 but stored in 16 or 32 bits with a scale of 1: they load as they are, without the scale.
+    unquantized: list = field(default_factory = list)
     problems: list = field(default_factory = list)
 
     def counts(self) -> dict:
@@ -126,13 +128,35 @@ def _read_header(path: str) -> tuple[dict, int]:
 _MAX_COMFY_QUANT_BYTES = 1 << 20
 
 
-def _read_json_tensor(path: str, entry: dict, base: int) -> Any:
+def _read_small_tensor(path: str, entry: dict, base: int) -> bytes:
     start, end = entry["data_offsets"]
     if int(start) < 0 or not 0 <= int(end) - int(start) <= _MAX_COMFY_QUANT_BYTES:
         raise ValueError(f"comfy_quant declaration spans {int(end) - int(start)} bytes")
     with open(path, "rb") as handle:
         handle.seek(base + int(start))
-        return json.loads(handle.read(int(end) - int(start)).decode("utf-8"))
+        return handle.read(int(end) - int(start))
+
+
+def _floats(raw: bytes, dtype: Any) -> Optional[list]:
+    if dtype == "BF16":
+        raw = b"".join(b"\0\0" + raw[i : i + 2] for i in range(0, len(raw), 2))
+    code = {"BF16": "f", "F32": "f", "F16": "e", "F64": "d"}.get(dtype)
+    if code is None or len(raw) % struct.calcsize("<" + code):
+        return None
+    return [value for (value,) in struct.iter_unpack("<" + code, raw)]
+
+
+def _read_json_tensor(path: str, entry: dict, base: int) -> Any:
+    raw = _read_small_tensor(path, entry, base)
+    # A converter that casts every tensor turned the text's bytes into numbers; each byte is exact in 16 bits.
+    numbers = _floats(raw, entry.get("dtype"))
+    return json.loads((raw if numbers is None else bytes(map(_byte, numbers))).decode("utf-8"))
+
+
+def _byte(number: float) -> int:
+    if not number.is_integer():
+        raise ValueError("not a byte")
+    return int(number)
 
 
 def _w4a4_group(raw: Any) -> int:
@@ -195,6 +219,41 @@ def full_precision_mm_honored() -> bool:
 
 def _full_precision_mm(raw: Any) -> bool:
     return isinstance(raw, dict) and bool(raw.get(FULL_PRECISION_MM_KEY, False))
+
+
+_UNQUANTIZED_DTYPES = ("BF16", "F16", "F32", "F64")
+
+
+def _stored_unquantized(path: str, name: str, header: dict, base: int) -> bool:
+    """A layer, or a bare parameter such as a pad token, that the fp8 mark names but the converter left as it was."""
+    entry = header.get(name + ".weight") or header.get(name) or {}
+    if entry.get("dtype") not in _UNQUANTIZED_DTYPES:
+        return False
+    for suffix in _SCALE_SUFFIXES:
+        scale = header.get(name + suffix)
+        if scale is None or suffix in (".input_scale", ".scale_input"):
+            continue
+        if suffix not in (".weight_scale", ".scale_weight"):
+            return False
+        try:
+            values = _floats(_read_small_tensor(path, scale, base), scale.get("dtype"))
+        except (OSError, ValueError):
+            return False
+        if not values or any(value != 1.0 for value in values):
+            return False
+    return True
+
+
+def _formatless_int8(raw: Any, weight: Optional[dict]) -> Any:
+    """ConvRot int8 files of an add-on state convrot but no format; their rows decode as int8_tensorwise."""
+    if (
+        isinstance(raw, dict)
+        and raw.get("format") is None
+        and isinstance(raw.get("convrot"), bool)
+        and (weight or {}).get("dtype") == "I8"
+    ):
+        return {**raw, "format": INT8_TENSORWISE}
+    return raw
 
 
 def _layer_conf(raw: Any) -> tuple[Optional[str], bool, int]:
@@ -319,6 +378,7 @@ def scan_comfy_quant(
     metadata = header.pop("__metadata__", None) or {}
     keys = set(header)
     declared: dict = {}
+    unreadable: list = []
     scan = ComfyQuantScan()
     for key, entry in header.items():
         if not key.endswith(COMFY_QUANT_SUFFIX):
@@ -327,7 +387,7 @@ def scan_comfy_quant(
         try:
             declared[name] = _read_json_tensor(str(path), entry, base)
         except Exception:  # noqa: BLE001
-            scan.problems.append(f"{name}: unreadable comfy_quant declaration")
+            unreadable.append(name)
     raw_meta = metadata.get(QUANT_METADATA_KEY) if isinstance(metadata, dict) else None
     if raw_meta:
         # ComfyUI lets the header's table win over per-layer tensors.
@@ -360,9 +420,14 @@ def scan_comfy_quant(
 
     for name in [n for n in declared if n + ".weight" not in keys]:
         for prefix in _DECLARATION_PREFIXES:
-            if prefix + name + ".weight" in keys and prefix + name not in declared:
+            # only the header's table omits the prefix, so this also replaces the layer's own mark
+            if prefix + name + ".weight" in keys:
                 declared[prefix + name] = declared.pop(name)
                 break
+    # The header's table wins, so only a layer that it does not name needs its own mark.
+    scan.problems.extend(
+        f"{name}: unreadable comfy_quant declaration" for name in unreadable if name not in declared
+    )
     scaled = {
         key[: -len(suffix)] for key in keys for suffix in _SCALE_SUFFIXES if key.endswith(suffix)
     }
@@ -387,9 +452,13 @@ def scan_comfy_quant(
 
     unsupported: dict = {}
     for name, raw in sorted(declared.items()):
-        fmt, convrot, group = _layer_conf(raw)
         weight = header.get(name + ".weight")
+        raw = _formatless_int8(raw, weight)
+        fmt, convrot, group = _layer_conf(raw)
         why = None
+        if fmt in FP8_FORMATS and _stored_unquantized(str(path), name, header, base):
+            scan.unquantized.append(name)
+            continue
         if fmt in GROUPED_BITS:
             why = grouped_layer_problem(name, raw, header, _SCALE_SUFFIXES)
             if why:
@@ -1594,6 +1663,16 @@ def widen_component(
     return len(layers)
 
 
+def drop_quant_marks(state: dict, scan: ComfyQuantScan) -> None:
+    for key in _LEGACY_MARKER_KEYS:
+        state.pop(key, None)
+    for key in [k for k in state if k.endswith(COMFY_QUANT_SUFFIX)]:
+        del state[key]
+    for name in scan.unquantized:
+        for suffix in _SCALE_SUFFIXES:
+            state.pop(name + suffix, None)
+
+
 def _widened_per_stored(layer: ComfyQuantLayer) -> float:
     if layer.format == NVFP4:
         return 2
@@ -1698,14 +1777,16 @@ def load_comfy_quant_transformer(
                 f"{os.path.basename(path)}: ComfyUI-quantized layers outside the denoiser "
                 f"({stray[0]}) are not supported"
             )
-    for key in _LEGACY_MARKER_KEYS:
-        state.pop(key, None)
-    for key in [k for k in state if k.endswith(COMFY_QUANT_SUFFIX)]:
-        del state[key]
+    drop_quant_marks(state, scan)
     for key in list(state):
         for old, new in _LEGACY_RENAME.items():
             if key.endswith(old):
                 state[key[: -len(old)] + new] = state.pop(key)
+    if scan.unquantized and logger is not None:
+        logger.info(
+            "diffusion.comfy_quant: %d tensor(s) marked fp8 are stored unquantized and load as they are",
+            len(scan.unquantized),
+        )
 
     keep_fp32 = getattr(transformer_cls, "_keep_in_fp32_modules", None) or []
     if isinstance(keep_fp32, str):

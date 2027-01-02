@@ -2133,3 +2133,118 @@ def test_a_default_load_keeps_the_fp8_runtime_on_marked_layers(tmp_path, monkeyp
     assert info["fp8"] == 10 and "full_precision_mm" not in info and "fp8_stored" not in info
     assert cq.full_precision_layers(model) == 0
     assert not any(type(m).__name__ == "NativeWeightOnlyLinear" for m in model.modules())
+
+
+def _partly_fp8_file(
+    tmp_path,
+    dtype,
+    *,
+    scale = 1.0,
+) -> tuple:
+    """The old scaled_fp8 form with a scale on every layer, though the converter kept some in 16 or 32 bits."""
+    _path, _dense, tensors = _fp8_file(tmp_path)
+    kept = ("blocks.0.out", "blocks.1.qkv", "blocks.1.adaLN_modulation.0")
+    torch.manual_seed(2)
+    whole = _Tiny()
+    original = {
+        "blocks.0.out": whole.blocks[0].to_out.weight,
+        "blocks.1.qkv": torch.cat(
+            [getattr(whole.blocks[1], n).weight for n in ("to_q", "to_k", "to_v")]
+        ),
+        "blocks.1.adaLN_modulation.0": whole.blocks[1].adaLN_modulation[0].weight,
+    }
+    out = {"scaled_fp8": torch.zeros(2, dtype = torch.float8_e4m3fn)}
+    for key, value in tensors.items():
+        name, leaf = key.rsplit(".", 1)
+        if leaf in ("comfy_quant", "input_scale"):
+            continue
+        if name in kept and leaf == "weight":
+            value = original[name].detach().to(dtype)
+        if leaf == "weight_scale":
+            key, value = name + ".scale_weight", value
+            if name in kept:
+                value = torch.tensor(scale)
+        out[key] = value
+    marked = _save(tmp_path / "partly.safetensors", out)
+    for name in kept:
+        del out[name + ".scale_weight"]
+    return marked, _save(tmp_path / "without_marks.safetensors", out), kept
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_fp8_marks_on_unquantized_weights_load_the_weights_as_they_are(
+    tmp_path, monkeypatch, dtype
+):
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    marked, without, kept = _partly_fp8_file(tmp_path, dtype)
+    scan = cq.refuse_comfy_quant(marked)
+    assert sorted(scan.unquantized) == sorted(kept)
+    assert len(scan.layers) == 3
+    got = _load_bf16(marked).state_dict()
+    want = _load_bf16(without).state_dict()
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[k], want[k]) for k in want)
+
+
+def test_an_fp8_mark_with_another_scale_on_an_unquantized_weight_stays_refused(tmp_path):
+    marked, _without, _kept = _partly_fp8_file(tmp_path, torch.bfloat16, scale = 0.5)
+    with pytest.raises(ValueError, match = "blocks.0.out: float8_e4m3fn weight stored as BF16"):
+        cq.refuse_comfy_quant(marked)
+
+
+def test_an_fp8_mark_on_a_bare_parameter_is_left_out_and_one_on_nothing_is_refused(tmp_path):
+    base = {
+        "scaled_fp8": torch.zeros(2, dtype = torch.float8_e4m3fn),
+        "a.weight": torch.zeros(4, 4).to(torch.float8_e4m3fn),
+        "a.scale_weight": torch.tensor(0.5),
+        "pad_token.scale_weight": torch.tensor(1.0),
+    }
+    path = _save(
+        tmp_path / "pad.safetensors", {**base, "pad_token": torch.zeros(4, dtype = torch.bfloat16)}
+    )
+    assert cq.refuse_comfy_quant(path).unquantized == ["pad_token"]
+    with pytest.raises(ValueError, match = "there is no pad_token.weight"):
+        cq.refuse_comfy_quant(_save(tmp_path / "nothing.safetensors", base))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_marks_cast_to_numbers_are_read_back(comfy_file, tmp_path, dtype):
+    path, _dense, tensors = comfy_file
+    cast = {k: v.to(dtype) if k.endswith(".comfy_quant") else v for k, v in tensors.items()}
+    other = _save(tmp_path / "cast.safetensors", cast)
+    assert cq.refuse_comfy_quant(other).layers == cq.refuse_comfy_quant(path).layers
+    got, want = _load(other).state_dict(), _load(path).state_dict()
+    assert all(torch.equal(got[k], want[k]) for k in want)
+
+
+def test_an_unreadable_mark_counts_only_where_the_header_table_names_no_layer(tmp_path):
+    q, s = _int8(torch.randn(8, GROUP), GROUP)
+    prefix = "model.diffusion_model."
+    tensors = {
+        f"{prefix}a.weight": q,
+        f"{prefix}a.weight_scale": s,
+        f"{prefix}a.comfy_quant": torch.rand(16),
+    }
+    with pytest.raises(ValueError, match = "a: unreadable comfy_quant declaration"):
+        cq.refuse_comfy_quant(_save(tmp_path / "bad.safetensors", tensors))
+    conf = {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": GROUP}
+    table = {cq.QUANT_METADATA_KEY: json.dumps({"layers": {"a": conf}})}
+    for mark in (torch.rand(16), _conf(format = "int8_tensorwise")):
+        tensors[f"{prefix}a.comfy_quant"] = mark
+        scan = cq.refuse_comfy_quant(_save(tmp_path / "table.safetensors", tensors, metadata = table))
+        assert list(scan.layers) == [f"{prefix}a"] and scan.layers[f"{prefix}a"].convrot
+
+
+def test_convrot_int8_marks_without_a_format_load_like_marks_with_one(comfy_file, tmp_path):
+    path, _dense, tensors = comfy_file
+    mark = _conf(convrot = True, convrot_groupsize = GROUP, per_row = True)
+    formatless = {k: mark if k.endswith(".comfy_quant") else v for k, v in tensors.items()}
+    other = _save(tmp_path / "formatless.safetensors", formatless)
+    got, want = _load(other).state_dict(), _load(path).state_dict()
+    assert all(torch.equal(got[k], want[k]) for k in want)
+
+    unknown = {
+        k: _conf(per_row = True) if k.endswith(".comfy_quant") else v for k, v in tensors.items()
+    }
+    with pytest.raises(ValueError, match = "no format"):
+        cq.refuse_comfy_quant(_save(tmp_path / "unknown.safetensors", unknown))
