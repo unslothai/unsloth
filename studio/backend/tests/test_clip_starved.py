@@ -122,7 +122,7 @@ FILL = """
 import ctypes as C, sys
 how = sys.argv[1]; left = 1500 if how == "ram" else 0
 class S(C.Structure): _fields_ = [("n", C.c_uint32), ("l", C.c_uint32)] + [(k, C.c_uint64) for k in "abcdefg"]
-K = C.WinDLL("kernel32"); K.VirtualAlloc.restype = C.c_void_p; K.VirtualAlloc.argtypes = [C.c_void_p, C.c_size_t, C.c_uint32, C.c_uint32]; K.Sleep.argtypes = [C.c_uint32]
+K = C.WinDLL("kernel32"); K.VirtualAlloc.restype = C.c_void_p; K.VirtualAlloc.argtypes = [C.c_void_p, C.c_size_t, C.c_uint32, C.c_uint32]; K.Sleep.argtypes = [C.c_uint32]; K.VirtualFree.argtypes = [C.c_void_p, C.c_size_t, C.c_uint32]
 m = S(); m.n = C.sizeof(m); got = 0; said = False; held = []; turn = 0
 def now(): K.GlobalMemoryStatusEx(C.byref(m)); return m.d >> 20, m.b >> 20
 while True:
@@ -135,6 +135,10 @@ while True:
             if how != "commit": C.memset(q, 1, size << 20); held.append((q, size << 20))
             if how == "ram" and now()[1] < 40: full = True; break
         if how == "ram" and now()[1] < 40: full = True; break
+    if full and not said and how == "thrash":      # the page file has grown to its full size: give 700 MB of commit back, so that the client can hold a clip
+        back = 0
+        while held and back < 700 << 20: q, n = held.pop(); K.VirtualFree(q, 0, 0x8000); back += n; got -= n >> 20
+        left = 700
     if full and not said: said = True; print("FULL", got, "MB taken, commit and RAM free", *now(), flush = True)
     if held: turn = (turn + 1) % len(held); C.memset(*[held[turn][0], turn & 255, held[turn][1]])
     else: K.Sleep(10)
@@ -158,7 +162,7 @@ def filler(how):
     return f, said
 
 
-@pytest.mark.timeout(4200, func_only = True)
+@pytest.mark.timeout(5700, func_only = True)
 def test_fetches_while_the_pc_has_no_ram(kit, capfd):
     """Studio with and without asking again, in turn, against the same engine and clip."""
     from core.inference import sd_cpp_server as new, sd_cpp_server_before as old
@@ -166,7 +170,7 @@ def test_fetches_while_the_pc_has_no_ram(kit, capfd):
     assert hasattr(new.SdCppServer, "_fetch_lost_video") and not hasattr(old.SdCppServer, "_fetch_lost_video")
     e = f = None; rows = []
     try:
-        for port, size, frames, limit in ((18480, (832, 480), 49, 1500), (18481, (640, 384), 33, 900)):
+        for port, size, frames, limit in ((18480, (832, 480), 65, 1500), (18481, (832, 480), 49, 900)):
             e = Engine(kit, port); ok = e.ready(); job = e.clip(limit, size, frames) if ok else {}; show(capfd, "clip", size, frames, ok, job, "engine", gb(memory(e.p)), "pc", pc())
             if job.get("media_url"): break
             e.close()
@@ -188,10 +192,11 @@ def test_fetches_while_the_pc_has_no_ram(kit, capfd):
         def piece(u, a, n):
             t = time.time(); b = real(u, a, n); s.pieces.append((len(b) >> 10, round(time.time() - t, 1))); return b
         s._fetch_piece = piece
-        g, said = filler("commit"); show(capfd, "page file grown first", said, pc()); g.kill(); g.wait(); time.sleep(2)
-        f, said = filler("ram"); show(capfd, "RAM taken", said, pc()); start = time.time(); n = 0
-        while n < 40 and time.time() - start < 1700 and e.p.poll() is None:
-            if f.poll() is not None: f, said = filler("ram"); show(capfd, "RAM taken again", said, pc())
+        f, said = filler("thrash"); t = time.time()
+        while time.time() - t < 400 and not (said and pc()["ram_free"] < 600): time.sleep(2)
+        show(capfd, "RAM taken", said, pc(), f"{time.time() - t:.0f} s"); assert said and pc()["ram_free"] < 900, "the runner still has RAM"; start = time.time(); n = 0
+        while n < 40 and time.time() - start < 2400 and e.p.poll() is None:
+            if f.poll() is not None: f, said = filler("thrash"); show(capfd, "RAM taken again", said, pc())
             name = ("before", "again", "again", "before")[n % 4]; s = sides[name]; s.seen.clear(); s.pieces = []; n += 1
             K.K32EmptyWorkingSet(int(e.p._handle)); time.sleep(1.5); free = pc(); t = time.time()
             try: b = s._fetch_video({"result": job}); end = "home" if hashlib.sha256(b).hexdigest() == sha else "WRONG BYTES"; del b
