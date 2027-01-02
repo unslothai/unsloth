@@ -50,7 +50,7 @@ try:
 except ImportError:
     FSDP2LayerMajorProvider = None
 
-_NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"  # _block_compile.NOISE_WIDTH_KEY
+_NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"
 _TLS = threading.local()
 # UNSLOTH_OFFLOAD_LAYER_MAJOR: unset = "auto" (after copy stalls, if inputs fit), "1" if eligible, "0" never.
 _DEFAULT_MODE = "auto"

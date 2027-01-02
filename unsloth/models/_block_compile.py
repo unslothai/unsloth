@@ -1554,19 +1554,18 @@ def _added_label(trainer, batch):
     return index
 
 
-# A (0, width) tensor in a batch padded for graphs under NEFTune: Accelerate also accepts it where it joins batches.
+# A (0, width) tensor: Accelerate accepts it where batches are joined.
 NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"
 
 
 def _noise_counts_our_padding(trainer):
-    """NEFTune divides its noise by the width of a batch. True where the width before padding cannot reach the step."""
     from ..trainer import _dispatches_batches, _is_streaming_dataset
 
     args = trainer.args
     if getattr(args, "torch_compile", False):
         return True  # one more compile per noise level
     if getattr(trainer, "_unsloth_pipeline_parallel", None) is not None:
-        return True  # as for the rows that stages make (pp_env._to_graph_length)
+        return True
     # Rank 0 joins the batches of all ranks there, each of another width.
     return getattr(args, "world_size", 1) > 1 and (
         _dispatches_batches(args) or _is_streaming_dataset(getattr(trainer, "train_dataset", None))
@@ -1594,7 +1593,6 @@ def _with_noise_of_rows(training_step):
 
 
 def _keep_noise_of_rows(trainer):
-    """Graph padding must not weaken the NEFTune noise of a training step."""
     owner = next(c for c in type(trainer).__mro__ if "training_step" in vars(c))
     if not getattr(owner.training_step, "_unsloth_keeps_noise", False):
         owner.training_step = _with_noise_of_rows(owner.training_step)
@@ -1650,8 +1648,7 @@ class _BucketCollator:
             is True,
             ignore_index = ignore_index,
         )
-        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads. Only the steps of train()
-        # take this key out again.
+        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads.
         if (
             self._noise
             and padded is not batch

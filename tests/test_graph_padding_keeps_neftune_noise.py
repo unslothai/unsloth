@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NEFTune divides its noise by the width of a batch, which padding for CUDA graphs must not change."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -30,7 +28,6 @@ def _train(
     wanted = True,
     **options,
 ):
-    """(width, widest noise as an alpha of the batch before padding, keys of the step's batch) per micro batch."""
     monkeypatch.setattr(blocks, "graph_buckets_wanted", lambda: wanted)
     seen = []
 
@@ -93,7 +90,7 @@ def _train(
     trainer.train()
     assert getattr(embeddings, "neftune_noise_alpha", None) is None
     steps = list(seen)
-    for batch in trainer.get_train_dataloader():  # a loop of the user's own, which no step cleans
+    for batch in trainer.get_train_dataloader():
         assert blocks.NOISE_WIDTH_KEY not in batch
     return steps
 
@@ -158,7 +155,7 @@ def test_a_failed_step_restores_alpha(on_trainer):
             raise RuntimeError("boom")
 
     trainer = Trainer()
-    if on_trainer:  # as the batch report does before training
+    if on_trainer:
         before = trainer.training_step
         trainer.training_step = lambda *args: before(*args)
     blocks._keep_noise_of_rows(trainer)
@@ -175,8 +172,6 @@ def test_a_failed_step_restores_alpha(on_trainer):
 
 
 def test_a_second_train_leaves_later_wrappers_on_top():
-    """auto_fit._drop_previous finds the wrapper of an old optimizer only there."""
-
     class Trainer:
         def training_step(self, model, inputs):
             return None
