@@ -16,6 +16,7 @@ const MAX_UNLOCK_DELAY_MS = 500;
 let audio: AudioContext | null = null;
 let chimes = 0;
 let pendingWakes = 0;
+let previewVersion = 0;
 let unlocked = false;
 
 type AudioContextConstructor = new () => AudioContext;
@@ -29,8 +30,16 @@ function audioContextConstructor(): AudioContextConstructor | null {
   return scope.AudioContext ?? scope.webkitAudioContext ?? null;
 }
 
-/** Play the approval chime. Also the preview when its switch turns on. */
-export async function playApprovalChime(stillWanted = () => true): Promise<void> {
+// Turning the switch back on replaces a preview still waiting for audio.
+// Actual approvals each supply their own independent pending check.
+function latestPreview(): () => boolean {
+  const version = ++previewVersion;
+  return () => version === previewVersion;
+}
+
+export async function playApprovalChime(
+  stillWanted = latestPreview(),
+): Promise<void> {
   const Context = audioContextConstructor();
   if (!Context) return;
   try {
