@@ -244,7 +244,8 @@ export function capturePresetLoadConfig(): PresetLoadConfig | undefined {
   );
   const effectiveContextLength = requestableContextLength(
     capturedContextLength({
-      isGguf,
+      fixedLayers:
+        isGguf && snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? -1) >= 0,
       controlPin: snapshot.customContextLength,
       loadedContextLength: store.loadedContextLength,
     }),
