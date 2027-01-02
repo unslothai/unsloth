@@ -136,6 +136,7 @@ function UploadTile({
 }
 
 const PAGE = 30;
+const EMPTY: ReadonlySet<string> = new Set();
 
 export function PictureGrid({
   active,
@@ -182,7 +183,6 @@ interface PictureStripProps {
   active: boolean;
   current: string | null;
   examples: readonly WallExample[];
-  /** The pictures that the page has loaded. The strip fetches the library again when one is not in it yet. */
   made: readonly { id: string }[];
   /** A tile shown first, after the upload tile, such as the run in progress. */
   lead?: ReactNode;
@@ -221,7 +221,8 @@ const RestingStrip = memo(function RestingStrip({
 }: PictureStripProps) {
   const stacks = usePictures(active);
   const rests = useRests(active, stacks.length > 0);
-  const ready = useLibraryStore((s) => s.status === "ready");
+  const status = useLibraryStore((s) => s.status);
+  const ready = status === "ready";
   const { marks } = useLoadedExampleMarks(active);
   const offered =
     ready && stacks.length === 0 && !rests ? keptExamples(examples, marks) : [];
@@ -256,23 +257,31 @@ const RestingStrip = memo(function RestingStrip({
       <StripDropLine edge={reorder.cue.edge} axis="y" />
     ),
   });
-  const unlisted = active && current?.startsWith("image:") && at < 0;
-  useEffect(() => {
-    if (unlisted) void refresh();
-  }, [unlisted, refresh]);
-  // The last picture of a batch arrives with the answer of the run, while the stage shows the first one.
+  // A batch's last picture arrives in the run reply while the stage still shows the first (or an upload).
   const items = useLibraryStore((s) => s.items);
   const missing = useMemo(() => {
-    if (!active || !ready) return "";
+    if (!active) return [];
+    const unlisted = current?.startsWith("image:") && at < 0 ? current : null;
+    if (status !== "ready" && status !== "idle")
+      return unlisted ? [unlisted] : [];
     const listed = new Set(items.map(({ id }) => id));
-    return made
-      .filter(({ id }) => !listed.has(`image:${id}`))
-      .map(({ id }) => id)
-      .join(" ");
-  }, [active, ready, items, made]);
+    const ids = made
+      .map(({ id }) => `image:${id}`)
+      .filter((id) => !listed.has(id));
+    if (unlisted && !ids.includes(unlisted)) ids.unshift(unlisted);
+    return ids;
+  }, [active, status, current, at, items, made]);
+  const tried = useRef<ReadonlySet<string>>(EMPTY);
   useEffect(() => {
-    if (missing) void refresh();
-  }, [missing, refresh]);
+    if (!active) {
+      tried.current = EMPTY;
+      return;
+    }
+    if (status === "loading") return;
+    const fresh = missing.some((id) => !tried.current.has(id));
+    tried.current = missing.length > 0 ? new Set(missing) : EMPTY;
+    if (fresh) void refresh();
+  }, [active, status, missing, refresh]);
   useEffect(() => {
     if (active && current)
       ref.current

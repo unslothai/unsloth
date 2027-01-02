@@ -19,8 +19,7 @@ const picture = (id: string, createdAt: number) =>
     media: { prompt: id },
   }) as LibraryItem;
 
-/** The real strip over a library that knows only what its last read brought. */
-function strip(saved: LibraryItem[]) {
+function strip(saved: LibraryItem[], status = "ready") {
   const world = {
     saved,
     reads: 0,
@@ -31,11 +30,12 @@ function strip(saved: LibraryItem[]) {
     },
   };
   const library = {
-    items: [...saved],
-    status: "ready",
+    items: status === "ready" ? [...saved] : [],
+    status,
     refresh: async () => {
       world.reads += 1;
       library.items = [...world.saved];
+      library.status = "ready";
     },
   };
   const useLibraryStore = Object.assign(
@@ -85,11 +85,11 @@ function strip(saved: LibraryItem[]) {
 
 const first = picture("first", 2000);
 const second = picture("second", 3000);
+const third = picture("third", 4000);
 const old = picture("old", 1000);
 
 test("the last picture of a batch is in the strip while the stage shows the first one", async () => {
   const { world, view, shown } = strip([old, first]);
-  // The library was read when the first one was ready. The answer of the run brings both.
   world.saved = [old, first, second];
   world.page = {
     ...world.page,
@@ -99,6 +99,33 @@ test("the last picture of a batch is in the strip while the stage shows the firs
   await view.settle();
   assert.deepEqual(shown(), ["second", "first", "old"]);
   assert.equal(world.reads, 1);
+});
+
+test("a single new picture on the stage and a following batch picture each trigger one library read", async () => {
+  const { world, view, shown } = strip([old]);
+  world.page = { ...world.page, made: [{ id: "old" }], current: "image:old" };
+  await view.settle();
+  assert.equal(world.reads, 0);
+
+  world.saved = [old, second];
+  world.page = {
+    ...world.page,
+    made: [{ id: "second" }, { id: "old" }],
+    current: "image:second",
+  };
+  await view.settle();
+  assert.deepEqual(shown(), ["second", "old"]);
+  assert.equal(world.reads, 1);
+
+  world.saved = [old, second, third];
+  world.page = {
+    ...world.page,
+    made: [{ id: "third" }, { id: "second" }, { id: "old" }],
+    current: "image:second",
+  };
+  await view.settle();
+  assert.deepEqual(shown(), ["third", "second", "old"]);
+  assert.equal(world.reads, 2);
 });
 
 test("the rest of a batch is in the strip after the first picture was deleted, with an upload on the stage", async () => {
@@ -114,18 +141,36 @@ test("the rest of a batch is in the strip after the first picture was deleted, w
   assert.deepEqual(shown(), ["second", "old"]);
 });
 
-test("the strip reads the library once for a picture that it does not get, and not at all out of sight", async () => {
-  const { world, view } = strip([old]);
+test("the strip reads the library once per missing picture, does not re-read when another lands, and stays quiet out of sight", async () => {
+  const { world, view, shown } = strip([old]);
   world.page = { ...world.page, made: [{ id: "elsewhere" }, { id: "old" }] };
   await view.settle();
   await view.settle();
   assert.equal(world.reads, 1);
+
+  world.saved = [old, second];
+  world.page = {
+    ...world.page,
+    made: [{ id: "second" }, { id: "elsewhere" }, { id: "old" }],
+  };
+  await view.settle();
+  assert.deepEqual(shown(), ["second", "old"]);
+  assert.equal(world.reads, 2);
+
   world.page = {
     ...world.page,
     active: false,
     made: [{ id: "another" }, { id: "old" }],
   };
   await view.settle();
+  assert.equal(world.reads, 2);
+});
+
+test("an idle library still loads when the strip opens on an upload with loaded pictures", async () => {
+  const { world, view, shown } = strip([old], "idle");
+  world.page = { ...world.page, made: [{ id: "old" }], current: null };
+  await view.settle();
+  assert.deepEqual(shown(), ["old"]);
   assert.equal(world.reads, 1);
 });
 
