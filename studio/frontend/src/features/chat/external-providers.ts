@@ -606,6 +606,7 @@ export function customProviderDefaultBaseUrl(providerType: string | null | undef
   return (providerType && CLOUD_PRESET_DEFAULT_BASE_URLS[providerType]) || "";
 }
 
+// Subscriptions and your own servers.
 const NOT_BILLED_PER_TOKEN = new Set([
   "openai_codex",
   "claude_agent",
@@ -619,7 +620,6 @@ const NOT_BILLED_PER_TOKEN = new Set([
   REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
-/** Subscriptions and your own servers must not trigger the models.dev download. */
 export function billsPerToken(
   provider: Pick<ExternalProviderConfig, "providerType" | "baseUrl">,
 ): boolean {
