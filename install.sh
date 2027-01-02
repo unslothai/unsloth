@@ -1253,7 +1253,6 @@ _prune_stale_studio_venv_rollbacks() {
     done
 }
 
-# Skip records whose process has ended or whose PID has since been reused.
 _running_studio_server() {
     for _rs_record in "$STUDIO_HOME"/studio-*.pid "$STUDIO_HOME"/studio-starting-*.marker; do
         [ -f "$_rs_record" ] || continue
