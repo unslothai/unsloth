@@ -4589,12 +4589,21 @@ def update(
             launcher_update.validate_launcher()
             if verify:
                 _fail_if_install_damaged(package)
+            _drop_version_pin()
     # Tauri desktop owns its own bundle entries; refreshing here would duplicate shortcuts.
     if staging or os.environ.get("UNSLOTH_TAURI_UPDATE") == "1":
         if verbose:
             typer.echo("  refresh-launcher  skipped (Tauri update)")
         return
     _refresh_desktop_shortcuts(verbose = verbose)
+
+
+def _drop_version_pin() -> None:
+    """If X is still the newest release, a leftover pin would stop a later Desktop from updating it."""
+    try:
+        (STUDIO_HOME / "unsloth_studio" / "unsloth_version_pin.json").unlink()
+    except OSError:
+        pass
 
 
 def _discard_orphaned_stage() -> None:

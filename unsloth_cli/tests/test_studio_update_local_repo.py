@@ -8,6 +8,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+import typer
 from typer.testing import CliRunner
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -170,6 +172,24 @@ def test_a_pypi_update_passes_no_checkout(monkeypatch):
     result = CliRunner().invoke(studio.studio_app, ["update"])
     assert result.exit_code == 0, result.output
     assert seen["repo_root"] is None
+
+
+@pytest.mark.parametrize("fails", [None, "_run_setup_script", "_fail_if_install_damaged"])
+def test_only_a_verified_update_drops_the_version_pin(monkeypatch, tmp_path, fails):
+    studio, _ = _neutered(monkeypatch)
+    marker = tmp_path / "unsloth_studio" / "unsloth_version_pin.json"
+    marker.parent.mkdir()
+    marker.write_text('{"version": "2026.12.8"}')
+    monkeypatch.setattr(studio, "STUDIO_HOME", tmp_path)
+
+    def _fail(*a, **k):
+        raise typer.Exit(1)
+
+    if fails:
+        monkeypatch.setattr(studio, fails, _fail)
+    result = CliRunner().invoke(studio.studio_app, ["update"])
+    assert result.exit_code == (1 if fails else 0), result.output
+    assert marker.exists() == bool(fails)
 
 
 def test_windows_is_shown_a_powershell_assignment(monkeypatch, tmp_path):
