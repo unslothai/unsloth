@@ -667,7 +667,8 @@ def _graded_reply(dataset, cols: dict) -> str:
     replies = [name for name in texts if name != rejected]
     if rejected not in texts or completion not in replies or len(replies) < 2:
         return completion
-    # Index True: rows with a false label. A copy of the rejected column matches the other rows too.
+    # A reply with a false label must be the rejected one (index True); a mere copy of the rejected
+    # column matches the other rows too.
     seen, same = [0, 0], [dict.fromkeys(replies, 0) for _ in range(2)]
     rows = dataset.select(range(min(len(dataset), 10_000)))
     for row in rows.select_columns([cols["label"], *texts]):
