@@ -3302,11 +3302,11 @@ _QWEN21_TE_BY_TAG = {
     "Q8_0": "Qwen3-VL-8B-Instruct-Q8_0.gguf",
     "Q4_K_M": _QWEN21_SMALL_TE,
 }
-# Below these RAM sizes the 8-bit encoder (+3.3 GiB) shrinks decode tiles or changes placement; without NVIDIA, weights and decode share RAM.
+# Below these RAM sizes the 8-bit encoder (+3.3 GiB) shrinks decode tiles; without NVIDIA, weights and decode share RAM.
 _QWEN21_LARGE_TE_RAM_MIB = 31 * 1024
 _QWEN21_LARGE_TE_SHARED_RAM_MIB = 60 * 1024
 _QWEN21_HALF_MODEL_EXTRA_MIB = 12 * 1024
-# A card of this size holds a Q5 or smaller model beside the 4-bit encoder, not beside the 8-bit one.
+# A card this size fits a Q5-or-smaller model beside the 4-bit encoder, not the 8-bit one.
 _QWEN21_SMALL_TE_CARD_GIB = (30, 38)
 _QWEN21_LARGE_QUANTS = frozenset({"F16", "FP16", "BF16", "F32"})
 
@@ -3333,7 +3333,6 @@ def _cuda_mask_hides_all(mask: Optional[str]) -> bool:
 
 
 def _nvidia_cards_gib() -> list[float]:
-    """Memory of each NVIDIA card the engine may use; empty where it is the PC's own RAM or cannot be read."""
     import platform
 
     if _cuda_mask_hides_all(
@@ -3391,7 +3390,7 @@ def _qwen21_text_encoder(gguf_filename: Optional[str] = None) -> str:
         return _QWEN21_TE_BY_TAG[tag]
     if not _qwen21_holds_large_text_encoder(gguf_filename):
         return _QWEN21_SMALL_TE
-    # A PC that already has only the 4-bit file keeps it: no download, same pictures for the same seed.
+    # Keep the cached 4-bit file: no download, and the same seed keeps its picture.
     from .diffusion import DiffusionBackend
 
     large, on_disk = _QWEN21_TE_BY_TAG["Q8_0"], DiffusionBackend._hub_file_is_loadable

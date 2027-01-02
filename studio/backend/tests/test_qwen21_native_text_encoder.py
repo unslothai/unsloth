@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which Qwen3-VL-8B file the native engine reads a Qwen-Image-2.1 prompt with."""
-
 import platform
 import types
 
@@ -64,7 +62,6 @@ def pc(monkeypatch):
 
 
 def _encoder(quant = "Q4_K_M", local_only = False):
-    """The file the real plan and load order."""
     backend = bk.SdCppDiffusionBackend(engine = None)
     specs = backend._asset_specs(TURBO, _gguf(quant), FAM, local_only = local_only)
     assert (REPO, "mmproj-F16.gguf", "llm_vision") in specs
@@ -78,7 +75,6 @@ def _encoder(quant = "Q4_K_M", local_only = False):
         (31.2, (8.0,), "Q8_0", LARGE),
         (23.4, (RTX_3090,), "Q4_K_M", SMALL),
         (None, (RTX_3090,), "Q4_K_M", SMALL),
-        # 16-bit and 32-bit denoisers need 12 GiB more.
         (31.2, (RTX_3090,), "F16", SMALL),
         (31.2, (RTX_3090,), "FP16", SMALL),
         (31.2, (RTX_3090,), "F32", SMALL),
@@ -93,7 +89,6 @@ def test_an_nvidia_pc_gets_8_bits_from_32_gb_of_ram(pc, ram_gib, cards, quant, n
 
 @pytest.mark.parametrize("ram_gib, name", [(31.2, SMALL), (47.0, SMALL), (62.5, LARGE)])
 def test_a_shared_chip_or_no_card_keeps_4_bits_below_64_gb(pc, ram_gib, name):
-    """Else the picture would be decoded in smaller tiles."""
     pc(ram_gib)
     assert _encoder() == name
 
@@ -184,7 +179,6 @@ def test_host_ram_limit_env_caps_the_encoder_size(pc, monkeypatch):
 
 @pytest.mark.parametrize("on_disk, name", [((SMALL,), SMALL), ((SMALL, LARGE), LARGE)])
 def test_a_4_bit_file_that_is_there_is_kept(pc, on_disk, name):
-    """No second download, and a seed keeps its picture."""
     pc(62.5, (RTX_3090,), on_disk)
     assert _encoder() == name
 
