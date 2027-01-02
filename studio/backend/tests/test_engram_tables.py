@@ -538,6 +538,25 @@ class TestDownloadJobCarriesTheTable:
         # The built-in shard keeps its protection too.
         assert plan.engram_shard.sha256 in swapped.main_hashes
 
+    def test_a_copy_using_a_standalone_table_is_current_without_the_table_shard(self):
+        from hub.services.models.gguf_variants import (
+            _variant_update_available_from_requirement as update_available,
+        )
+
+        siblings = [
+            SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": f"{i:064x}"})
+            for i, (n, s) in enumerate(_qwen_listing())
+        ]
+        plan = build_gguf_variant_plans(siblings)["ud-iq1_s"]
+        swapped = plan.with_engram("Q8_0")
+        local = {f.path: {f.sha256} for f in swapped.expected_files}
+        assert plan.engram_shard.path not in local
+        assert not update_available(local, plan, "UD-IQ1_S")
+        # A stale table still owes the update, and so does a copy with no table at all.
+        table = _table_name("Q8_0")
+        assert update_available({**local, table: {"f" * 64}}, plan, "UD-IQ1_S")
+        assert update_available({k: v for k, v in local.items() if k != table}, plan, "UD-IQ1_S")
+
     def test_the_active_download_report_names_the_table(self, monkeypatch):
         from hub.schemas.downloads import ActiveDownload
         assert ActiveDownload(state = "running", engram_precision = "Q8_0").engram_precision == "Q8_0"

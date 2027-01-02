@@ -210,3 +210,20 @@ def test_lists_opened_together_probe_the_host_once(monkeypatch):
     for thread in threads:
         thread.join()
     assert len(probes) == 1
+
+
+def test_the_local_blobs_hold_a_standalone_engram_table(hub):
+    """The update check needs the table on disk: a `.gguf_file` is not a `.gguf`."""
+    repo = _cached_repo(hub.cache, REPO)
+    snapshot = repo / "snapshots" / ("c" * 40)
+    table = "engram/Slow-engram-Q5_1.gguf_file"
+    (repo / "blobs" / ("e" * 64)).write_bytes(b"GGUF")
+    (snapshot / "engram").mkdir()
+    (snapshot / table).symlink_to(repo / "blobs" / ("e" * 64))
+    inventory_scan.invalidate_hf_cache_scans()
+    blobs = gv._local_main_gguf_blobs_by_quant(REPO)
+    assert blobs["q4_k_m"][table] == {"e" * 64}
+    # Other callers of the blob map keep their GGUF-only view.
+    own = cache_inventory.cached_model_repo_infos(REPO)
+    assert table not in cache_inventory._repo_gguf_blob_map(own[0], include_companions = True)
+    inventory_scan.invalidate_hf_cache_scans()
