@@ -1334,13 +1334,18 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         ({}, {"qat_scheme": "int4"}, "qat_scheme"),
         ({"quant_method": "gptq"}, {}, "gptq checkpoints"),
         ({"quant_method": "compressed-tensors"}, {}, "compressed-tensors checkpoints"),
+        # Gemma 3 on a card without bf16: its larger margin makes room for 9.5 GiB a tight fit.
+        ({"float32": True, "budget_gib": 9.5}, {}, "training in float32 streams layers no faster"),
     ],
 )
 def test_streamed_ddp_is_refused_where_fsdp2_is_the_safer_layout(clean, setup, kwargs, why):
     mp, _, auto = clean
     setup = dict(setup)
-    env = setup.pop("env", False)
+    env, float32 = setup.pop("env", False), setup.pop("float32", False)
     _offload_env(mp, auto, **setup)
+    if float32:
+        mp.setattr(auto, "_loader_precision", lambda: (False, ["gemma3,"]))
+        mp.setattr(auto, "_model_types", lambda *a: ["gemma3"])
     if env:
         mp.setenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD", "0")
     kwargs = {"load_in_4bit": False, **kwargs}

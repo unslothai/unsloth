@@ -2115,6 +2115,10 @@ def resolve_for_load(loader, args, kwargs):
             # The frozen weights stay in float16 and only the norms load in float32.
             weights += 2 * _norm_numel(tensors)
             probe["share"] = _FORCED_FLOAT32_ACTIVATIONS * _ACTIVATION_SHARE
+            # Two T4s: 7% slower to 5% faster than FSDP2, and Gemma 4 E4B, mostly embeddings, found no plan.
+            probe["refusal"] = (
+                probe["refusal"] or "training in float32 streams layers no faster than FSDP2"
+            )
         if full:
             largest_trainable = max((math.prod(s) if s else 1 for _, _, s in tensors), default = 0)
         else:  # a LoRA A / B matrix: rank x the widest dimension
