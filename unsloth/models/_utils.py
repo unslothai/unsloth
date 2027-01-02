@@ -83,6 +83,7 @@ __all__ = [
     "reject_alora",
     "RESIDUAL_INIT_LORA_WEIGHTS",
     "snapshot_residual_lora_init",
+    "lora_on_original_base",
     "lora_relative_to_original_base",
     "lora_saved_relative_to_original_base",
     "freeze_peft_variant_weights",
@@ -11405,6 +11406,68 @@ def _convertible_adapters(model, selected):
     return names
 
 
+def _converted_state_dict(model, rows, state_dict):
+    from .compressed_tensors_int4 import adapter_state_dict
+
+    state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
+    for module, k, name in rows:
+        key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
+        A0, B0, scaling0 = module._unsloth_initial_lora[k]
+        configured = _configured_scaling(model, module, k)
+        if key_A not in state_dict or key_B not in state_dict or not scaling0 or not configured:
+            return None
+        A, B = state_dict[key_A].detach(), state_dict[key_B].detach()
+        state_dict[key_A] = torch.cat([A, A0.to(A)], 0)
+        state_dict[key_B] = torch.cat(
+            [B * (module.scaling[k] / configured), -B0.to(B) * (scaling0 / configured)], 1
+        )
+    return state_dict
+
+
+def _convert_config(config, kept = ({}, {})):
+    # Mirrors PEFT's save_pretrained(path_initial_model_for_weight_conversion = ...).
+    config["init_lora_weights"] = True
+    config["r"] *= 2
+    config["lora_alpha"] *= 2**0.5 if config.get("use_rslora") else 2
+    for pattern, pinned in zip(("rank_pattern", "alpha_pattern"), kept):
+        doubled = {key: 2 * v for key, v in (config.get(pattern) or {}).items()}
+        if pinned or doubled:
+            config[pattern] = {**pinned, **doubled}
+    config.pop("lora_ga_config", None)
+
+
+def lora_on_original_base(model, adapters, state_dict, config):
+    """The adapters as plain rank-2r LoRAs for an engine that kept the original base: (state_dict, config), or None
+    when that is not the trained model. LoftQ loses a part of the base, and a quantized base was rounded again."""
+    from peft.tuners.lora import LoraLayer
+
+    if getattr(getattr(model, "config", None), "quantization_config", None) is not None:
+        return None
+    for k, adapter in model.peft_config.items():
+        init = str(adapter.init_lora_weights).lower().split("_niter_")[0]
+        # An adapter that is left out changed the base too.
+        if init == "loftq" or (
+            k not in adapters and init in (*RESIDUAL_INIT_LORA_WEIGHTS, "astra")
+        ):
+            return None
+    rows = list(_residual_lora_rows(model, _convertible_adapters(model, adapters)))
+    layers = {
+        (name, k)
+        for name, module in model.named_modules()
+        if isinstance(module, LoraLayer)
+        for k in adapters
+        if k in module.r
+    }
+    if {(name, k) for _, k, name in rows} != layers:
+        return None
+    state_dict = _converted_state_dict(model, rows, state_dict)
+    if state_dict is None:
+        return None
+    config = dict(config)
+    _convert_config(config)
+    return state_dict, config
+
+
 def save_lora_relative_to_original_base(model):
     """Saves a plain rank-2r LoRA on the original base, loadable anywhere; load_adapter slices it back to rank r."""
     import inspect
@@ -11418,23 +11481,6 @@ def save_lora_relative_to_original_base(model):
     original_load = model.load_adapter
     save_signature = inspect.signature(original_save)
 
-    def _converted_state_dict(rows, state_dict):
-        from .compressed_tensors_int4 import adapter_state_dict
-
-        state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
-        for module, k, name in rows:
-            key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
-            A0, B0, scaling0 = module._unsloth_initial_lora[k]
-            configured = _configured_scaling(model, module, k)
-            if key_A not in state_dict or key_B not in state_dict or not scaling0 or not configured:
-                return None
-            A, B = state_dict[key_A].detach(), state_dict[key_B].detach()
-            state_dict[key_A] = torch.cat([A, A0.to(A)], 0)
-            state_dict[key_B] = torch.cat(
-                [B * (module.scaling[k] / configured), -B0.to(B) * (scaling0 / configured)], 1
-            )
-        return state_dict
-
     @functools.wraps(original_save)
     def save_pretrained(save_directory, *args, **kwargs):
         bound = save_signature.bind_partial(save_directory, *args, **kwargs).arguments
@@ -11446,7 +11492,7 @@ def save_lora_relative_to_original_base(model):
             model, list(model.peft_config) if selected is None else selected
         )
         rows = list(_residual_lora_rows(model, adapters))
-        state_dict = _converted_state_dict(rows, extra.get("state_dict")) if rows else None
+        state_dict = _converted_state_dict(model, rows, extra.get("state_dict")) if rows else None
         if state_dict is None:
             return original_save(save_directory, *args, **kwargs)
         out = original_save(save_directory, *args, **{**kwargs, "state_dict": state_dict})
@@ -11456,16 +11502,9 @@ def save_lora_relative_to_original_base(model):
                 path = os.path.join(folder, "adapter_config.json")
                 with open(path, encoding = "utf-8") as f:
                     config = json.load(f)
-                # Mirrors PEFT's save_pretrained(path_initial_model_for_weight_conversion = ...).
-                config["init_lora_weights"] = True
-                config["r"] *= 2
-                config["lora_alpha"] *= 2**0.5 if config.get("use_rslora") else 2
-                kept = _unconverted_patterns(model, {id(m) for m, j, _ in rows if j == k}, k)
-                for pattern, pinned in zip(("rank_pattern", "alpha_pattern"), kept):
-                    doubled = {key: 2 * v for key, v in (config.get(pattern) or {}).items()}
-                    if pinned or doubled:
-                        config[pattern] = {**pinned, **doubled}
-                config.pop("lora_ga_config", None)
+                _convert_config(
+                    config, _unconverted_patterns(model, {id(m) for m, j, _ in rows if j == k}, k)
+                )
                 with open(path, "w", encoding = "utf-8") as f:
                     # No sort_keys: PEFT matches patterns first-come, and the exact pins go first.
                     json.dump(config, f, indent = 2)
@@ -14056,7 +14095,11 @@ def _hold_host_layers_through_dispatch(context):
         def init_hook(self, module):
             layers = getattr(state, "layers", None)
             if not self.offload and layers is not None:
-                held = [layers[i] for i in getattr(state, "done", ())]
+                # `stacked`: their packed experts are still on meta, also where a weight the file lacks kept them from waiting.
+                held = {
+                    i for name in ("done", "waiting", "stacked") for i in getattr(state, name, ())
+                }
+                held = [layers[i] for i in held]
                 held += list(getattr(state, "embeddings", None) or ())
                 if any(module is sub for owner in held for sub in owner.modules()):
                     return module
@@ -15478,6 +15521,7 @@ class _AutoCheckpointSkip:
                 if planner.sizing is not None and planner.applied != planner.planned:
                     planner._apply(planner.planned)
 
+        _seen._unsloth_only_looks = True  # hooks_that_step_wait lets it run
         self.handles.append(hook(_seen))
         self.foreign = _foreign_cuda_bytes(device) - self._graph_bytes()[1]
         self.shared_host = _shares_host_memory(device)
@@ -16321,6 +16365,8 @@ def _step_state(trainer):
 def _restore_step_state(trainer, state):
     metrics, cpu, cuda, buffers = state
     trainer.__dict__.update(metrics)
+    # The next try fills copies: a later micro-batch may still need this state.
+    trainer.__dict__.update(_step_state(trainer)[0])
     torch.set_rng_state(cpu)
     if cuda is not None:
         torch.cuda.set_rng_state_all(cuda)
@@ -16363,6 +16409,81 @@ def _give_back_after_oom(trainer, planner, marks):
         if cache.STATS["oom_clears"] > 1:
             cache._DISABLED = True
     return "less" if again else "kept" if kept else "cached"
+
+
+def _copied_layers_after_oom(trainer, marks, earlier):
+    import sys
+
+    _, swapper = _host_promotion_swapper(trainer)
+    if (
+        swapper is None
+        or not swapper.__dict__.get("_host_promoted")
+        or not callable(getattr(swapper, "demote_host_promotions", None))
+        or _step_runs_once(trainer)
+    ):
+        return None
+    joined = sys.modules.get("unsloth.models._merged_accumulation")
+    if joined is not None and joined.runs_joined(trainer):
+        return None
+    freed = "layers"
+    if marks is None or not _drop_partial_grads(trainer.model, marks):
+        if earlier is None:
+            return None
+        # This micro-batch may have added to the gradients of the ones before it: all of them run again.
+        _drop_partial_grads(trainer.model, {})
+        freed = "step"
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            # Nothing to set aside: a second failure drops what this try added too.
+            trainer.__dict__[varlen_pack.ADDS_TO_GRADS] = False
+    _checkpoint_calls_start_over(recount = True)
+    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+    if isinstance(planner, _AutoCheckpointSkip):
+        planner.step_aborted()
+    return freed
+
+
+def _note_micro_batch(trainer, call, state, first):
+    held = trainer.__dict__
+    micro_batches = (
+        getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None) or 1
+    )
+    earlier = held.pop("_unsloth_earlier_micro_batches", None)
+    if first:
+        earlier = (state, [])
+    if earlier is None or len(earlier[1]) + 1 >= micro_batches:
+        return
+    _, swapper = _host_promotion_swapper(trainer)
+    if swapper is None or not swapper.__dict__.get("_host_promoted"):
+        return
+    earlier[1].append(call)
+    held["_unsloth_earlier_micro_batches"] = earlier
+
+
+def _copied_layers_to_ram(trainer, inputs):
+    _, swapper = _host_promotion_swapper(trainer)
+    held = swapper.__dict__
+    reset = getattr(swapper, "reset", None)
+    if callable(reset):
+        reset()
+    moved, nbytes = swapper.demote_host_promotions()
+    held["_unsloth_host_promoted_now"] = False
+    # The estimate knew no batch this long: only a measured step may copy layers again.
+    held.pop("_unsloth_host_promotion_keep", None)
+    torch.cuda.empty_cache()
+    plan = held.get("_unsloth_measured_promotion")
+    again = plan is not None and not plan.get("oom_seen")
+    if again:
+        step = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0)
+        tokens = _input_tokens(inputs)
+        # Not before the step that the run itself waits for: an earlier peak lacks the optimizer state.
+        after = max(step + 1, plan.get("after") or 0)
+        plan.update(done = False, after = after, seen = tokens if tokens > 0 else -1, oom_seen = True)
+        for device in _layer_devices(find_decoder_layers(trainer.model)):
+            torch.cuda.reset_peak_memory_stats(device)
+    elif plan is not None:
+        plan["done"] = True
+    return moved, nbytes, again
 
 
 def _graphs_stay(planner):
@@ -16501,7 +16622,12 @@ def _oom_retry_covers(trainer):
     return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
 
 
-def _before_oom_retry(trainer, state, freed):
+def _before_oom_retry(
+    trainer,
+    state,
+    freed,
+    inputs = None,
+):
     import gc, sys
 
     trainer.__dict__[_OOM_SEEN] = True
@@ -16531,6 +16657,16 @@ def _before_oom_retry(trainer, state, freed):
             "Out of memory: the faster int8 base of this packed GGUF model needs more room than the packed blocks. "
             "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
             "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
+        )
+    elif freed in ("layers", "step"):
+        moved, nbytes, again = _copied_layers_to_ram(trainer, inputs)
+        note = (
+            f"Out of memory: this step needs the GPU memory of the {moved} host RAM layers ({nbytes / 2**30:.2f} GiB) "
+            "that offload_layers had copied there. Running it again"
+            + (" from its first micro-batch" if freed == "step" else "")
+            + " with them in host RAM"
+            + (", then copying as many as still fit. " if again else ", where they stay. ")
+            + "UNSLOTH_OFFLOAD_HOST_TO_VRAM = 0 never copies them."
         )
     elif freed == "cached":
         note = (
@@ -16577,10 +16713,12 @@ def _retry_step_on_oom(training_step):
         step = getattr(getattr(self, "state", None), "global_step", None)
         if step is not None and self.__dict__.get("_unsloth_last_micro_step") != step:
             self.__dict__["_unsloth_last_micro_step"] = step
+            self.__dict__.pop("_unsloth_earlier_micro_batches", None)
             marks = {}
         else:
             marks = _held_grad_marks(self, planner)
         state, freed, graphs = _step_state(self), None, True
+        first, began, again = marks == {}, state, ()
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
             adds = marks != {} and not _step_runs_once(self)
@@ -16592,27 +16730,38 @@ def _retry_step_on_oom(training_step):
         try:
             while True:
                 try:
+                    for earlier_args, earlier_kwargs in again:
+                        training_step(self, *earlier_args, **earlier_kwargs)
+                        if blocks is not None:
+                            blocks.training_pass_ended()
                     loss = training_step(self, *args, **kwargs)
                     if blocks is not None:
                         blocks.training_pass_ended()
                     finished = True
+                    _note_micro_batch(self, (args, kwargs), began, first)
                     return loss
                 except out_of_memory_errors():
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
+                    earlier = self.__dict__.get("_unsloth_earlier_micro_batches")
                     gives = None
                     if graphs and (freed or not _graphs_stay(planner)):
                         gives, graphs = _graphs_after_oom(self, planner, marks), False
                     if gives is None:
-                        gives = None if freed else _give_back_after_oom(self, planner, marks)
+                        if not freed or freed == "step":
+                            gives = _give_back_after_oom(self, planner, marks)
+                        gives = gives or _copied_layers_after_oom(self, marks, earlier)
                         gives = gives or _gguf_int8_after_oom(self, marks)
                         gives = freed = gives or _rows_alone_after_oom(self, marks, state)
                     if gives is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
-                _before_oom_retry(self, state, gives)
+                if gives == "step":
+                    marks, (state, again), graphs = {}, earlier, True
+                inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+                _before_oom_retry(self, state, gives, inputs)
                 state = _step_state(self)
         finally:
             if held is not None:
@@ -16963,8 +17112,11 @@ def _auto_block_swap_indices(
         return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
 
     def plan(wanted):
+        from ._int8_lora_offload import swap_indices
         with _gguf_planner_view(model):
-            picks, short = auto_swap_indices(layers, wanted, prefetch_depth, **capped_free())
+            picks, short = swap_indices(
+                auto_swap_indices, layers, wanted, prefetch_depth, **capped_free()
+            )
         return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
 
     indices, left = plan(reserve)
@@ -17306,8 +17458,10 @@ def make_room_for_expert_lora(model, lora_config):
             + ' max_seq_length, or train the other layers only: target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"].'
         )
     if picks:
+        from ._int8_lora_offload import grow_swap
+
         _drop_layer_int8(layers, picks)
-        picks = swapper.extend(layers, picks)
+        picks = grow_swap(swapper, layers, picks)
         from ._qat_lora_merged_experts import place_masters_for_offload
 
         place_masters_for_offload(model)
@@ -17491,15 +17645,18 @@ def _layer_devices(layers):
         p = next(layer.parameters(), None)
         device = None if p is None else p.device
         if device is not None and device.type != "cuda":
-            # GGUF blocks held in host RAM next to their int8 codes: the layer still lives on their GPU.
+            # Host-RAM weights beside their int8 codes: the layer still lives on the codes' GPU.
             device = next(
                 (
                     m.__dict__["_unsloth_gguf_packed_home"]
                     for m in layer.modules()
                     if "_unsloth_gguf_packed_home" in m.__dict__
                 ),
-                device,
+                None,
             )
+            if device is None and any("_unsloth_fp8_lora" in m.__dict__ for m in layer.modules()):
+                from ._int8_lora_offload import gpu_of_codes
+                device = gpu_of_codes(layer)
         if device is not None and device.type == "cuda":
             devices.add(device)
     return devices
@@ -17542,10 +17699,14 @@ def _attach_block_swap(
         pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     try:
+        from ._int8_lora_offload import without_codes
+
         extra = {} if device is None else {"device": device}
-        swapper = _new_block_swap(
-            layers, offload_layers, prefetch_depth, placement = "spread", **extra
-        )
+        picks = offload_layers if isinstance(offload_layers, (list, tuple)) else ()
+        with without_codes(model, layers, picks, device):
+            swapper = _new_block_swap(
+                layers, offload_layers, prefetch_depth, placement = "spread", **extra
+            )
     except BaseException:
         if restored:
             # The swap failed: the restored blocks go back to host RAM.
@@ -17689,12 +17850,13 @@ _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDP
 
 def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
+    from ._int8_lora_offload import LayersLeftInRam
     try:
         swapper = replan_auto_offload_for_trainer(trainer)
         _promote_disk_layers_for_trainer(trainer)
         _arm_measured_host_promotion(trainer)
         return swapper
-    except AutoOffloadDoesNotFit:
+    except (AutoOffloadDoesNotFit, LayersLeftInRam):
         raise
     except Exception as e:
         if not _REPLAN_FAILED_PRINTED:
@@ -17945,6 +18107,10 @@ def _tokenized_row_lengths(dataset):
     """Tokens per row, prompt plus longest answer; None when unknown or when rows can come out longer."""
     import pyarrow.compute as pc
 
+    # Reading `data` would prepare every row of a dataset that a run reads a part of.
+    lengths = getattr(dataset, "_unsloth_token_lengths", None)
+    if lengths is not None:
+        return lengths()
     table = getattr(dataset, "data", None)
     names = list(getattr(dataset, "column_names", None) or ())
     if (
@@ -18673,8 +18839,10 @@ def _grow_auto_swap(
     if min(free.values()) >= reserve:
         return
 
+    from ._int8_lora_offload import grow_swap, more_layers, without_codes
+
     with _gguf_planner_view(model):
-        picks, room = swapper.more_layers(layers, reserve, free)
+        picks, room = more_layers(swapper, layers, reserve, free)
         host = _auto_offload_host_bytes(layers, picks)
     before, left = len(swapper.indices), min(room.values())
     if _step_cannot_fit(left, step):
@@ -18691,7 +18859,7 @@ def _grow_auto_swap(
         )
         with _gguf_planner_view(model):
             picks, room = _within_host_ram(
-                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+                lambda wanted: more_layers(swapper, layers, wanted, free), layers, reserve, budget
             )
         left = min(room.values()) if picks else min(free.values())
         if _step_cannot_fit(left, step):
@@ -18706,7 +18874,8 @@ def _grow_auto_swap(
     if picks:
         # int8 codes go before their blocks return; merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
-        swapper.extend(layers, picks)
+        with without_codes(model, layers, picks, getattr(swapper, "device", None)):
+            grow_swap(swapper, layers, picks)
         from ._qat_lora_merged_experts import place_masters_for_offload
 
         place_masters_for_offload(model)

@@ -41,11 +41,15 @@ import contextvars
 import math
 import os
 import threading
+import time
 import weakref
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Callable, Optional
+from loggers import get_logger
 from .diffusion_compiling import is_compiling as _thread_compiling
+
+logger = get_logger(__name__)
 
 INT8_ATTENTION_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL"
 IMPL_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL"
@@ -673,6 +677,7 @@ def _functions(
     config: dict,
     sinks: bool = False,
     fold: Optional[bool] = None,
+    only_compile: bool = False,
 ) -> tuple:
     config = kernel_variant(config, sinks)
     if fold is None:
@@ -696,15 +701,18 @@ def _functions(
                 {**kernel_defines(head_dim, config), **extra, **({"RFOLD": 1} if fold else {})},
                 config.get("max_registers"),
                 shared,
+                only_compile,
             ),
             cuda_kernel.load_quantisers(
                 index,
                 capability,
                 {"HD": head_dim, "BN": int(config["bn"]), "RGX": group.bit_length() - 5, **extra},
+                only_compile,
             ),
             shared,
         )
-        _LOADED[key] = found
+        if not only_compile:
+            _LOADED[key] = found
     return found
 
 
@@ -2075,6 +2083,100 @@ def prebuild_check_kernels(
         pass
 
 
+PREBUILD_ENV = "UNSLOTH_DIFFUSION_ATTENTION_BESIDE_DOWNLOAD"
+CUDA_PREBUILD_HEAD_DIMS: dict = {
+    "Flux3Transformer2DModel": 128,
+    "Krea2Transformer2DModel": 128,
+    "MOSSImageTransformer": 128,
+    "QwenImage21Transformer2DModel": 128,
+    "ZImageTransformer2DModel": 128,
+}
+_PREBUILD_START_S = 120.0
+_PREBUILDS: dict = {}
+_PREBUILD_LOCK = threading.Lock()
+_PREBUILD_BUILDING = threading.RLock()
+
+
+def _cuda_builds(index: int, head_dim: int, sinks: bool) -> list:
+    config = device_config(index, head_dim, "cuda")
+    fold = resid_fold_enabled() and head_dim in RESID_FOLD_HEAD_DIMS
+    builds = []
+    for keys in sorted({0, int(config.get("long_keys") or 0)}):
+        chosen = select_config(config, keys)
+        # Another model may take the card during a build, so none touches it.
+        build = partial(_functions, index, head_dim, chosen, only_compile = True)
+        builds.append(partial(build, sinks = False))
+        if sinks:
+            builds.append(partial(build, sinks = True, fold = fold))
+    return builds
+
+
+def prebuild_beside_download(index: int, transformer_class: Any, downloading: Callable) -> bool:
+    head_dim = CUDA_PREBUILD_HEAD_DIMS.get(transformer_class)
+    if head_dim is None or mode() == "off" or _is_rocm():
+        return False
+    if (os.environ.get(PREBUILD_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if implementation(index, head_dim) != "cuda":
+        return False
+    stop = threading.Event()
+
+    def run() -> None:
+        try:
+            began = time.monotonic()
+            while (now := downloading()) is None:
+                if stop.wait(0.5) or time.monotonic() - began > _PREBUILD_START_S:
+                    return
+            if not now:
+                return
+            done, t0 = 0, time.perf_counter()
+            for build in _cuda_builds(index, head_dim, transformer_class in SINK_DITS):
+                if not downloading():
+                    break
+                with _PREBUILD_BUILDING:
+                    if stop.is_set():
+                        break
+                    build()
+                done += 1
+            logger.info(
+                "diffusion.int8_attention: %d kernel set(s) ready in %.1f s beside the download",
+                done,
+                time.perf_counter() - t0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("diffusion.int8_attention: nothing built beside the download: %r", exc)
+
+    with _PREBUILD_LOCK:
+        if index in _PREBUILDS:
+            _PREBUILDS.pop(index)[1].set()
+        thread = threading.Thread(target = run, name = "unsloth-int8-attention-early", daemon = True)
+        thread.start()
+        _PREBUILDS[index] = (thread, stop)
+    return True
+
+
+def prebuild_running(index: int) -> bool:
+    with _PREBUILD_LOCK:
+        held = _PREBUILDS.get(index)
+    return held is not None and held[0].is_alive()
+
+
+def end_prebuild(index: Optional[int] = None) -> None:
+    """Waits out the running kernel. Never joins the helper: its downloading() takes locks the caller may hold."""
+    if not _PREBUILDS or _thread_compiling():
+        return
+    with _PREBUILD_LOCK:
+        held = {i: entry for i, entry in _PREBUILDS.items() if index is None or i == index}
+        for _thread, stop in held.values():
+            stop.set()
+    with _PREBUILD_BUILDING:
+        pass
+    with _PREBUILD_LOCK:
+        for i, entry in held.items():
+            if _PREBUILDS.get(i) is entry:
+                del _PREBUILDS[i]
+
+
 def _check(
     device: Any,
     dtype: Any,
@@ -2358,6 +2460,9 @@ def verdict(
                 }
                 _VERDICTS[key] = found
             if found is None:
+                if impl == "triton":
+                    from .diffusion_bg_compile import join_triton_key
+                    join_triton_key()
                 with torch.cuda.device(index):
                     found = _adopt_verdict(index, dtype, hd, key)
                     if found is None:

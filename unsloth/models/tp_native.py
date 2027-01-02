@@ -2099,6 +2099,10 @@ def _frozen_local(t):
     return t._local_tensor if _is_dtensor(t) else t
 
 
+def _version_of(t):
+    return None if t.is_inference() else t._version
+
+
 def _head_rows(
     base,
     name,
@@ -2110,8 +2114,18 @@ def _head_rows(
     if rows is None:
         return t
     held = base.__dict__.setdefault("_unsloth_tp_head_cache", {}).get(name)
-    if held is not None and held[0].data_ptr() == t.data_ptr() and held[0].device == t.device:
-        return held[1]
+    compiling = torch.compiler.is_compiling()
+    if held is not None:
+        if compiling:  # the eager checks break the graph
+            same = not base.__dict__["_unsloth_tp_head_swapped"]
+        else:
+            same = (
+                held[0].data_ptr() == t.data_ptr()
+                and held[0].device == t.device
+                and held[1] == _version_of(t)
+            )
+        if same:
+            return held[2]
     if block > 1:
         rows = (
             tuple(r // block for r in rows)
@@ -2119,7 +2133,9 @@ def _head_rows(
             else rows.view(-1, block)[:, 0] // block
         )
     mine = _kv_rows(t, rows)
-    base.__dict__["_unsloth_tp_head_cache"][name] = (t, mine)
+    if not compiling:
+        # Not `t` itself: offload_layers points its `.data` at another buffer.
+        base.__dict__["_unsloth_tp_head_cache"][name] = (t.detach(), _version_of(t), mine)
     return mine
 
 
@@ -2212,18 +2228,21 @@ def _follow_moves(base):
 
 def _set_head_rows(base, rows):
     base.__dict__["_unsloth_tp_head_rows"] = rows
+    base.__dict__["_unsloth_tp_head_swapped"] = False  # set here so that compiled code guards on it
     _follow_moves(base)
 
 
 def follow_swapped_shards(layer):
     """Call after offload_layers took over `layer`; returns the stand-ins, which read the shard it swaps."""
-    from ..kernels.fp8_lora import detach_fp8_lora_base
-
     out = []
     for base in layer.modules():
+        if isinstance(base.__dict__.get("_unsloth_tp_head_rows"), tuple):  # picked rows are a copy
+            base.__dict__["_unsloth_tp_head_swapped"] = True
         held = base.__dict__.get(_LOCAL_BASE)
         if held is None:
             continue
+        from ..kernels.fp8_lora import detach_fp8_lora_base  # needs Triton
+
         local, _, build = held
         detach_fp8_lora_base(local)
         if "_unsloth_tp_kv_replicated" not in base.__dict__:  # else its own copy of one head's rows

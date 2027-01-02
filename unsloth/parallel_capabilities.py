@@ -2700,6 +2700,13 @@ CELLS = (
         ),
     )
 )
+# DeepseekV41DecoderLayer is in _block_compile._SKIP: these runs compare its eager layers.
+CELLS = tuple(
+    dataclasses.replace(cell, compile = f"{cell.compile}; deepseek_v41 layers run eager")
+    if cell.compile and cell.min_torch and "deepseek_v41" in cell.match.get("family", ())
+    else cell
+    for cell in CELLS
+)
 
 
 def _settled_cp_backend(
@@ -3651,6 +3658,14 @@ def check_layout(
     size = cp if cp is not None else getattr(layout, "cp", 1)
     if size > 1:
         cp_backend = _settled_cp_backend(layout, model, args, size, cp_backend)
+        if cp_backend == "ulysses" and hasattr(model, "named_modules"):
+            import os
+
+            from .context_parallel import leave_flex_attention
+
+            attention = leave_flex_attention(model)
+            if attention and int(os.environ.get("RANK", "0") or 0) == 0:
+                print(f"Unsloth: context parallel runs this model with {attention} attention.")
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,

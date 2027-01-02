@@ -37,6 +37,7 @@ def every_card(monkeypatch):
     monkeypatch.setattr(IL, "_FAST_DGRAD_OFF", set())
     monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
     monkeypatch.setattr(IL, "_tma_tail", lambda tiles, device: False)
+    monkeypatch.setattr(IL, "_TMA_LARGE_CARD_ROWS", 0)
     IL.reset_int8_lora_stats()
     yield cap
     IL.reset_int8_lora_stats()
@@ -218,6 +219,7 @@ def test_a_tma_kernel_that_fails_falls_back(monkeypatch, every_card, how):
         def broken(*args, **kwargs):
             raise RuntimeError("no descriptor")
 
+        monkeypatch.setattr(IL, "_TMA_FIELDS", {})
         monkeypatch.setattr(IL.TensorDescriptor, "from_tensor", staticmethod(broken))
     else:
         monkeypatch.setattr(IL, "_close", lambda out, ref: False)
@@ -369,6 +371,9 @@ def test_shapes_that_tma_makes_slower_keep_the_pointer_kernel(monkeypatch):
     monkeypatch.setattr(IL, "_sm_count", lambda index: 36)
     device = torch.device("cuda", 0)
     assert [t for t in range(16, 1217, 16) if IL._tma_tail(t, device)] == [176, 320]
+    # RTX 5090: TMA was faster at every count, also where the rule would give the pointer kernel.
+    monkeypatch.setattr(IL, "_sm_count", lambda index: 170)
+    assert not any(IL._tma_tail(t, device) for t in range(16, 6000, 16))
 
 
 @gpu

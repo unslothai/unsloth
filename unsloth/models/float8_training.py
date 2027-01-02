@@ -1665,11 +1665,15 @@ def _longest_row_tokens(
 
         if "input_ids" not in dataset.column_names or dataset.format.get("type") == "custom":
             return cap
-        lengths = pc.list_value_length(dataset.data.column("input_ids"))
-        if (
-            getattr(dataset, "_indices", None) is not None
-        ):  # filter() / select() keep the dropped rows
-            lengths = lengths.take(dataset._indices.column(0))
+        known = getattr(dataset, "_unsloth_token_lengths", None)
+        if known is not None:  # `data` would prepare every row
+            lengths = known()
+        else:
+            lengths = pc.list_value_length(dataset.data.column("input_ids"))
+            if (
+                getattr(dataset, "_indices", None) is not None
+            ):  # filter() / select() keep the dropped rows
+                lengths = lengths.take(dataset._indices.column(0))
         longest = pc.max(lengths).as_py()
         if not longest:
             return cap

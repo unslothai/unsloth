@@ -23,6 +23,7 @@ RTX5080 = {
     "total_mib": 16_303,
     "free_mib": 14_900,
 }
+WINDOWS = {**RTX5080, "free_mib": 15_400}
 RTX4080 = {**RTX5080, "cuda_card": ("NVIDIA GeForce RTX 4080", "8.9"), "total_mib": 16_376}
 NEW = {
     "rtx5080": RTX5080,
@@ -30,6 +31,22 @@ NEW = {
     "rtx5080_high": {**RTX5080, "free_mib": 15_300},
     "rtx4080": RTX4080,
     "prompt_cache_over_1_gib": {**RTX5080, "avail_mib": 8_000},
+    "rtx3090_held": {
+        "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
+        "total_mib": 24_576,
+        "free_mib": 15_000,
+    },
+    "a4000": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16_376, "free_mib": 14_900},
+    "rtx4090_held": {
+        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+        "total_mib": 24_564,
+        "free_mib": 15_200,
+    },
+}
+DRAFTS_BY_HAND = {
+    "drafts_field": {**RTX5080, "depth": 2},
+    "drafts_argument": {**RTX5080, "extra_args": ["--spec-draft-n-max", "2"]},
+    "drafts_variable": {**RTX5080, "env": {"LLAMA_ARG_SPEC_DRAFT_N_MAX": "3"}},
 }
 AS_BEFORE = {
     "one_chat_with_drafter": {**RTX5080, "free_mib": 14_500},
@@ -39,17 +56,6 @@ AS_BEFORE = {
     "pictures_on_the_cpu": {**RTX5080, "env": {"UNSLOTH_MMPROJ_VISIT": "0"}},
     "little_ram": {**RTX5080, "avail_mib": 5_000},
     "prompt_cache_under_1_gib": {**RTX5080, "avail_mib": 7_000},
-    "rtx3090_held": {
-        "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
-        "total_mib": 24_576,
-        "free_mib": 14_900,
-    },
-    "rtx4090_held": {
-        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
-        "total_mib": 24_564,
-        "free_mib": 15_200,
-    },
-    "a4000": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16_376, "free_mib": 14_900},
     "wsl": {**RTX5080, "wsl": True},
 }
 
@@ -75,7 +81,7 @@ def plans(tmp_path_factory):
     with open(next(models.rglob("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")), "r+b") as f:
         extend_sparse(f, UD_Q2_K_XL_BYTES)
     profiles, cells = {}, {}
-    for name, card in {**NEW, **AS_BEFORE, "windows": {**RTX5080, "free_mib": 15_400}}.items():
+    for name, card in {**NEW, **DRAFTS_BY_HAND, **AS_BEFORE, "windows": WINDOWS}.items():
         profiles[f"g16_{name}"] = card
         system = "win" if name == "windows" else "linux"
         gen = 5 if card["cuda_card"][1] == "12.0" else 4
@@ -116,3 +122,13 @@ def test_the_saved_chats_keep_a_gib_of_ram(plans):
     assert kept == today
     new, today, _ = plans["prompt_cache_over_1_gib"]
     assert 1024 <= int(H.flag(new, "--cache-ram")) < int(H.flag(today, "--cache-ram"))
+
+
+def test_three_and_four_writing_chats_draft_one_token(plans):
+    for name, (_, _, summary) in plans.items():
+        assert ("LLAMA_SPEC_DEPTH_LOAD=3:1" in summary) == name.startswith(
+            ("rtx5080", "prompt_cache_over")
+        ), name
+    for name in DRAFTS_BY_HAND:
+        facts = _facts(plans[name][0])
+        assert (facts["spec"], facts["chats"]) == ("ngram-mod,draft-mtp", "4"), name

@@ -58,6 +58,19 @@ export async function pickNativeWorkingFolder(): Promise<string | null> {
   return invokeNative<string | null>("pick_native_working_folder");
 }
 
+export interface NativeDatasetPick {
+  name: string;
+  intent: NativeIntent | null;
+}
+
+export async function pickNativeDataset(
+  folder: boolean,
+): Promise<NativeDatasetPick | null> {
+  return invokeNative<NativeDatasetPick | null>("pick_native_dataset", {
+    folder,
+  });
+}
+
 export async function registerNativeModelPath(
   path: string,
 ): Promise<NativeIntent> {

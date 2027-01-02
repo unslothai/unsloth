@@ -373,27 +373,31 @@ def _attention_backward(
         return None, None, None, None
 
     def run(grad, q, k, v, bias, o):
-        dq, dk, dv, dbias = torch.ops.aten._efficient_attention_backward(
-            grad.transpose(1, 2),
-            q.transpose(1, 2),
-            k.transpose(1, 2),
-            v.transpose(1, 2),
-            bias,
-            o.transpose(1, 2),
-            None,
-            None,
-            query.shape[2],
-            key.shape[2],
-            log_sumexp,
-            dropout_p,
-            philox_seed,
-            philox_offset,
-            int(is_causal),
-            grad_input_mask[3],
-            scale = scale,
-        )
-        grads = [t.to(query.dtype).transpose(1, 2) for t in (dq, dk, dv)]
-        return *grads, None if dbias is None else dbias.to(query.dtype)
+        grad, q, k, v, o = (t.transpose(1, 2) for t in (grad, q, k, v, o))
+        parts, pieces = [] if dropout_p else _slices(query.shape[0], MOST_BATCHES), []
+        for at in parts or [slice(None)]:
+            found = torch.ops.aten._efficient_attention_backward(
+                *(t[at] for t in (grad, q, k, v)),
+                None if bias is None else bias[at],
+                o[at],
+                None,
+                None,
+                query.shape[2],
+                key.shape[2],
+                log_sumexp[at],
+                dropout_p,
+                philox_seed,
+                philox_offset,
+                int(is_causal),
+                grad_input_mask[3],
+                scale = scale,
+            )
+            pieces.append([None if t is None else t.to(query.dtype) for t in found])
+            found = None
+        if len(pieces) > 1:
+            pieces = [[None if t[0] is None else torch.cat(t) for t in zip(*pieces)]]
+        *grads, dbias = pieces[0]
+        return *(t.transpose(1, 2) for t in grads), dbias
 
     if _float32_attention(query):
         try:
@@ -452,7 +456,8 @@ def _convolution(input, weight, padding, stride, dilation, *rest):
 
 
 def _convolution_backward(grad, input, weight, *rest):
-    if grad.dtype == input.dtype == weight.dtype == HALF and input.device.index in SLOW:
+    half = grad.dtype == input.dtype == weight.dtype == HALF and input.device.index in SLOW
+    if half and weight.shape[1] > 1:
         try:
             # No name for the float32 gradients: it would keep them alive during the retry.
             found = tuple(

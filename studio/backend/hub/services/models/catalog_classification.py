@@ -43,7 +43,6 @@ _SPEECH_TASK = "text-to-speech"
 _AUDIO_CPP_UNSUPPORTED_TASK = "audio-to-audio"
 _UNSUPPORTED_ASR_TASK = "speech-recognition-unsupported"
 _UNSUPPORTED_DIFFUSION_TASK = "image-diffusion-unsupported"
-_H3_DENOISER_GGUF_PREFIXES = ("minimax_h3_fl2va", "minimax_h3_ref2va")
 _LOADABLE_MEDIA_GGUF_TASKS = frozenset({"text-to-image", _VIDEO_GEN_TASK})
 _MAX_TASK_CLASSIFY_GGUFS = 64
 _TASK_CLASSIFY_WALK_SECONDS = 0.75
@@ -82,8 +81,9 @@ def _local_probe_model(model):
 def _is_h3_bundle_gguf_hint(hint: Optional[str]) -> bool:
     if not hint:
         return False
-    name = str(hint).strip().lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-    if name.endswith(".gguf") and name.startswith(_H3_DENOISER_GGUF_PREFIXES):
+    from utils.gguf_names import is_h3_gguf
+
+    if is_h3_gguf(hint):
         return True
     try:
         from hub.utils.gguf import is_h3_bundle_repo
@@ -273,7 +273,21 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
         whole = _whole_pipeline_gguf_task(path)
         if whole is not None:
             return whole
-    return _arch_to_task(arch, name_hints = name_hints)
+    task = _arch_to_task(arch, name_hints = name_hints)
+    if task in (None, _UNSUPPORTED_DIFFUSION_TASK):
+        from core.inference.diffusion_content import inspect_checkpoint
+        if inspect_checkpoint(str(path)).family == "minimax-h3":
+            return _h3_video_task() or task
+    return task
+
+
+def _h3_video_task() -> Optional[str]:
+    from core.inference.video_families import detect_video_family
+    return (
+        _VIDEO_GEN_TASK
+        if _video_family_buildable(detect_video_family("", override = "minimax-h3"))
+        else None
+    )
 
 
 def _whole_pipeline_gguf_task(path: str | Path) -> Optional[str]:
@@ -327,6 +341,9 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
         from core.inference.video_families import detect_video_family
         from core.inference.video_moe_pair import moe_pick_pairs
 
+        image = _foreign_arch_image_task(name_hints) if normalized == "minimax_h3" else None
+        if image is not None:
+            return image
         family = detect_video_family("", override = normalized)
         if family is None:
             for hint in name_hints:
@@ -733,7 +750,7 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
             )
         if info.role == diffusion_content.ROLE_DIT and not info.family:
             what = info.what.replace(" (not supported)", "")
-            return f"The file is {what}, which Unsloth cannot run."
+            return f"The file is {what}, which Unsloth cannot run. {info.hint}".rstrip()
     return "Unsloth does not know this kind of picture or video model, so it cannot run it."
 
 
@@ -763,7 +780,7 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
         _UNSUPPORTED_DIFFUSION_TASK,
     ):
         return None, None
-    from core.inference.damaged_files import damaged_file_reason
+    from core.inference.damaged_files import damaged_denoiser_reason
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     path = Path(model.path)
@@ -773,20 +790,25 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
             name = next((relative_name(file, folder) for file in _iter_gguf_paths(folder)), None)
         else:
             single = resolve_local_single_file(str(folder))
-            damaged = damaged_file_reason(str(folder / single)) if single else None
+            damaged = damaged_denoiser_reason(str(folder / single)) if single else None
             if damaged:
                 return None, damaged
     file = folder / name if name else None
     if name and model.model_format != "gguf" and task == _UNSUPPORTED_DIFFUSION_TASK:
-        return None, damaged_file_reason(str(file)) or _unsupported_media_reason(file, None)
+        return None, damaged_denoiser_reason(str(file)) or _unsupported_media_reason(file, None)
     family = local_pick_family(folder, name, video = task == _VIDEO_GEN_TASK)
     family = getattr(family[1], "name", None) if family else None
     if path.is_file():
-        damaged = damaged_file_reason(str(path))
+        damaged = damaged_denoiser_reason(str(path))
         if damaged:
             return family, damaged
     if task == _UNSUPPORTED_DIFFUSION_TASK:
         return family, _unsupported_media_reason(file, family)
+    if family == "minimax-h3" and file is not None and model.model_format == "gguf":
+        from core.inference.gguf_header_facts import header_facts, reshaped_refusal
+        return family, reshaped_refusal(
+            name, header_facts(file), "Pick another file of this model."
+        )
     return family, None
 
 

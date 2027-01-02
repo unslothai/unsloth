@@ -1679,7 +1679,7 @@ def test_the_ungraphed_step_returns_what_the_step_itself_returns(stub_torch, mon
 def test_a_fixed_length_family_records_as_before(stub_torch):
     handle = _armed(_len_dit("Flux2Transformer2DModel"))
     _render(handle, 512, negative_len = 512)
-    _render(handle, 300, negative_len = 300)  # (cannot happen for FLUX.2: its text is padded to 512)
+    _render(handle, 300, negative_len = 300)
     assert handle.stats["captures"] == 2 and handle.stats.get("length_eager", 0) == 0
     assert not getattr(handle, "length_sealed", False)
 

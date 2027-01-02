@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 from typing import Any, Iterable, Optional
@@ -121,9 +122,12 @@ ZIMAGE_MAX_TOKENS = 1024
 _ZIMAGE_TOKEN_STEP = 32  # the model pads text to this multiple
 
 
+def _switched_on(env: str) -> bool:
+    return (os.environ.get(env) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
 def zimage_long_prompts() -> bool:
-    switch = (os.environ.get(ZIMAGE_LONG_PROMPTS_ENV) or "").strip().lower()
-    return switch not in ("0", "off", "false", "no")
+    return _switched_on(ZIMAGE_LONG_PROMPTS_ENV)
 
 
 def zimage_sequence_length(tokenizer: Any, texts: list, positions: int) -> Optional[int]:
@@ -161,6 +165,54 @@ def zimage_kwarg(
     config = getattr(getattr(pipe, "transformer", None), "config", None)
     axes = getattr(config, "axes_lens", None) or (0,)
     return zimage_sequence_length(getattr(pipe, "tokenizer", None), texts, axes[0])
+
+
+KLEIN_FAMILY = "flux.2-klein"
+KLEIN_LONG_PROMPTS_ENV = "UNSLOTH_FLUX2_KLEIN_LONG_PROMPTS"
+KLEIN_DEFAULT_TOKENS = 512
+KLEIN_MAX_TOKENS = 1024
+_KLEIN_TOKEN_STEP = 32
+
+
+def klein_sequence_length(tokenizer: Any, texts: list) -> Optional[int]:
+    if not texts or not _switched_on(KLEIN_LONG_PROMPTS_ENV):
+        return None
+    try:
+        longest = 0
+        for text in texts:
+            # Counted the way the pipeline encodes it.
+            chat = tokenizer.apply_chat_template(
+                [{"role": "user", "content": text}],
+                tokenize = False,
+                add_generation_prompt = True,
+                enable_thinking = False,
+            )
+            longest = max(longest, len(tokenizer(chat)["input_ids"]))
+    except Exception:  # noqa: BLE001 - an odd tokenizer keeps the pipeline default
+        return None
+    if longest <= KLEIN_DEFAULT_TOKENS:
+        return None
+    return min(KLEIN_MAX_TOKENS, math.ceil(longest / _KLEIN_TOKEN_STEP) * _KLEIN_TOKEN_STEP)
+
+
+def klein_kwarg(family_name: str, pipe: Any, call_params: Any, chunk_kwargs: dict) -> Optional[int]:
+    if family_name != KLEIN_FAMILY or "max_sequence_length" not in call_params:
+        return None
+    if "max_sequence_length" in chunk_kwargs:
+        return None
+    return klein_sequence_length(
+        getattr(pipe, "tokenizer", None), _texts(chunk_kwargs.get("prompt"))
+    )
+
+
+def klein_length_runs(family_name: str, pipe: Any, chunk: list) -> list:
+    """FLUX.2 reads its padding, so only prompts of one text length can share a call."""
+    prompts = list(dict.fromkeys(job[0] for job in chunk))
+    if family_name != KLEIN_FAMILY or len(prompts) < 2:
+        return [chunk]
+    tokenizer = getattr(pipe, "tokenizer", None)
+    length = {p: klein_sequence_length(tokenizer, _texts(p)) for p in prompts}
+    return [list(run) for _, run in itertools.groupby(chunk, key = lambda job: length[job[0]])]
 
 
 def true_cfg_needs_empty_negative(cfg_kwarg: str, guidance: Any) -> bool:

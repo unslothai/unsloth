@@ -895,6 +895,32 @@ def _repo_image_lookup(dataset, column, first_image, dataset_name, revision, not
     return lookup
 
 
+def _number_text(value, as_label):
+    if as_label and isinstance(value, int):
+        return as_label(value) if value >= 0 else ""
+    return cell_text(value)
+
+
+def _shows_choices(dataset, question_column, text_column, as_label):
+    from core.training.grpo import find_choices, show_named_choice
+
+    features = getattr(dataset, "features", None) or {}
+    # Reading the answers must not open picture options.
+    dataset = dataset.select_columns(
+        [name for name in dataset.column_names if "Image(" not in repr(features.get(name))]
+    )
+    # A label's names are in the answer text, not in the numbers of its column.
+    found = [
+        (columns, None if as_label else kind)
+        for columns, kind in find_choices(dataset, text_column, (question_column,))
+    ]
+    named = [choice for choice in found if choice[1]]
+    if not named and len(found) != 1:
+        return lambda question, row, answer: question
+    columns, kind = (named or found)[0]
+    return lambda question, row, answer: show_named_choice(question, row, columns, kind, answer)
+
+
 def convert_to_vlm_format(
     dataset,
     instruction = None,
@@ -941,6 +967,9 @@ def convert_to_vlm_format(
         instruction_column = None
         uses_dynamic = False
 
+    as_label = getattr((getattr(dataset, "features", None) or {}).get(text_column), "int2str", None)
+    if uses_dynamic and instruction_column:
+        show_choices = _shows_choices(dataset, instruction_column, text_column, as_label)
     _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
 
     def _fetch_repo_image(name):
@@ -995,16 +1024,27 @@ def convert_to_vlm_format(
         if isinstance(text_data, list) and len(text_data) > 0:
             import random
             text_data = random.Random(f"{seed}:{index}").choice(text_data)
+        if isinstance(text_data, (int, float)):
+            text_data = _number_text(text_data, as_label)
+            if not text_data:
+                raise _RowProblem("The row has no text")
 
         if uses_dynamic and instruction_column:
             current_instruction = sample[instruction_column]
             if not isinstance(current_instruction, str) or not current_instruction.strip():
                 current_instruction = empty_question_instruction(instruction_column, text_column)
-            elif instruction_column == "question" and sample.get("question_type") == "multi_choice":
-                choices = sample.get("choices")
-                if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
-                    if text_data in choices and "choices:" not in current_instruction.lower():
-                        current_instruction += "\nChoices:\n" + "\n".join(choices)
+            else:
+                shown = show_choices(current_instruction, sample, text_data)
+                if shown.count("<image>") in (current_instruction.count("<image>"), len(images)):
+                    current_instruction = shown
+                if (
+                    instruction_column == "question"
+                    and sample.get("question_type") == "multi_choice"
+                ):
+                    choices = sample.get("choices")
+                    if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
+                        if text_data in choices and "choices:" not in current_instruction.lower():
+                            current_instruction += "\nChoices:\n" + "\n".join(choices)
         else:
             current_instruction = instruction
 
@@ -1050,12 +1090,17 @@ def convert_to_vlm_format(
 
     # A null caption would render as the word "None" in the assistant turn.
     with_text = _non_null_rows(dataset, text_column)
+    first_text = first_cell(dataset.select_columns([text_column]), text_column)
+    if isinstance(first_text, (int, float)):
+        # Here, not per row: a URL dataset would count them as broken pictures.
+        with_text = [
+            i for i, cell in enumerate(dataset[text_column]) if _number_text(cell, as_label)
+        ]
     if len(with_text) < total:
         logger.info(f"Skipping {total - len(with_text)}/{total} rows without text")
         page_reason = page_reason or " First failure: The row has no text"
         dataset = dataset.select(with_text)
         total = len(with_text)
-    first_text = first_cell(dataset, text_column)
     if isinstance(first_text, list) and any(isinstance(item, dict) for item in first_text):
         raise ValueError(f"Column '{text_column}' holds lists of records, not text")
 
@@ -1310,7 +1355,7 @@ def convert_to_vlm_format(
                 f"All {total} samples failed during VLM conversion — no usable images found. "
                 "This dataset may contain only image URLs that are no longer accessible."
             )
-            + first_failure
+            + (first_failure or page_reason)
         )
 
     if len(converted_list) < given and left_out is not None:
@@ -1654,6 +1699,9 @@ def convert_video_to_vlm_format(
         if question_column
         else "Describe this video."
     )
+    show_choices = None
+    if question_column and getattr(dataset, "column_names", None):
+        show_choices = _shows_choices(dataset, question_column, text_column, as_label)
     converted = []
     for row in dataset:
         answer = row.get(text_column)
@@ -1674,12 +1722,15 @@ def convert_video_to_vlm_format(
             for c in clip_columns
             if row.get(c) is not None and not (isinstance(row[c], str) and not row[c].strip())
         ]
+        answer = _number_text(answer, as_label) if isinstance(answer, (int, float)) else answer
         if not clips or answer is None or not str(answer).strip():
             continue
-        answer = as_label(answer) if as_label and isinstance(answer, int) else str(answer)
+        answer = str(answer)
         question = row.get(question_column) if question_column else None
         if not isinstance(question, str) or not question.strip():
             question = default_instruction
+        elif show_choices:
+            question = show_choices(question, row, answer)
         messages = [
             {
                 "role": "user",

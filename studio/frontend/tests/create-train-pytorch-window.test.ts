@@ -91,10 +91,11 @@ function rail(train: () => object, onOpen: () => void = () => assert.fail("a blo
       { id: "restyle", label: "Restyle", blocked: "Restyling a video needs PyTorch.", needsPyTorch: true, unchecked: tools.useTrainUnchecked("video") },
       { id: "edit", label: "Edit", blocked: "This model cannot edit." },
       { id: "create", label: "Create" },
+      { id: "inpaint", label: "Inpaint", blocked: "Another engine can.", fix: { label: "Open settings", onClick: () => {} } },
     ],
     apart: { ...TRAIN_TOOL, onOpen, ...train() },
   }));
-  const button = (id: string) => page.find("button")[["restyle", "edit", "create", "train"].indexOf(id)];
+  const button = (id: string) => page.find("button")[["restyle", "edit", "create", "inpaint", "train"].indexOf(id)];
   return {
     settle: page.settle,
     press: async (id: string) => {
@@ -118,6 +119,18 @@ const audio = () => ({
   unchecked: tools.useTrainUnchecked("audio"),
 });
 const NOTHING = { asked: false, openAfter: undefined, toasts: [] };
+
+test("a tool that another engine has offers the settings, and the others another model", async () => {
+  on();
+  for (const [id, toast] of [
+    ["edit", ["This model cannot edit.", "Select model"]],
+    ["inpaint", ["Another engine can.", "Open settings"]],
+  ] as const) {
+    const page = rail(() => ({}));
+    await page.press(id);
+    assert.deepEqual(page.seen(), { ...NOTHING, toasts: [toast] });
+  }
+});
 
 test("Train without PyTorch looks pressable, opens the window at once and leads back to its page", async () => {
   on();
