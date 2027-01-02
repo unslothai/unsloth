@@ -279,15 +279,33 @@ def _full_is_refused(model: _Model, target: Any) -> bool:
     return not _is_trusted_diffusion_repo(model.base)
 
 
+def _full_is_one_file(model: _Model) -> bool:
+    from .video_families import ltx_pick_version
+    from .video_ltx25 import is_ltx25_single_file_base
+
+    if is_ltx25_single_file_base(model.base):
+        return True
+    return (ltx_pick_version(model.base) or ("",))[0] == "2.3"
+
+
 def _full_cannot_load(model: _Model, target: Any) -> bool:
     if not model.video:
         return False
     from .video import h3_fp16_host_shortfall, ltx25_fp16_host_shortfall
+    from .video_fp16_host import fp16_video_host_shortfall
 
     fam = model.family
     return bool(
         h3_fp16_host_shortfall(fam, target, model_kind = "pipeline")
         or ltx25_fp16_host_shortfall(fam, target, model_kind = "pipeline", **_ltx25_request(model))
+        # "none": the weights alone decide; Auto would look the encoder up on the Hub.
+        or fp16_video_host_shortfall(
+            fam,
+            target,
+            model_kind = "single_file" if _full_is_one_file(model) else "pipeline",
+            base = model.base,
+            text_encoder_quant = "none",
+        )
     )
 
 
@@ -518,10 +536,28 @@ def _small_host_image_cannot_load(model: _Model, target: Any, auto: Optional[str
     )
 
 
+def _radeon_cannot_load(model: _Model, target: Any, *, gguf: bool) -> bool:
+    from . import diffusion_memory as memory
+    from . import diffusion_rocm_host_ram as rocm_ram
+    from . import diffusion_small_host as small_host
+    from utils.host_memory import ram_for_a_load_mib
+
+    total = small_host._capped(memory._host_ram_capacity_mib(), small_host._host_ram_limit_mib())
+    room = ram_for_a_load_mib(total)
+    refusal = rocm_ram.table_refusal(
+        model.family, model.base, target, gguf = gguf, total_mib = total, room_mib = room
+    )
+    return refusal is not None
+
+
 def _only_the_gguf_loads(model: _Model, target: Any, auto: Optional[str]) -> bool:
     """By the refusals of a load that do not change with the programs that run now."""
     if model.video:
         return False
+    if getattr(target, "backend", None) == "rocm":
+        return _radeon_cannot_load(model, target, gguf = False) and not _radeon_cannot_load(
+            model, target, gguf = True
+        )
     refused = _windows_refuses(model, target, auto) or _small_host_image_cannot_load(
         model, target, auto
     )
@@ -544,7 +580,9 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
             return True
         return auto == FAST_FP8 and not _h3_renders(target)
     if getattr(target, "backend", None) != "cuda":
-        return False
+        return getattr(target, "backend", None) == "rocm" and _only_the_gguf_loads(
+            model, target, auto
+        )
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
     if _only_the_gguf_loads(model, target, auto):
@@ -611,6 +649,7 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
                 auto = _auto_build(model, target) if on_a_card else None
                 short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
                 offers = _order(model, target, auto, short_of_ram)
+                refused = on_a_card and GGUF not in offers and _full_cannot_load(model, target)
                 if FULL in offers and _full_is_refused(model, target):
                     offers, auto = [kind for kind in offers if kind == GGUF], None
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
@@ -622,12 +661,13 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
             offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
         )
         row = rows.setdefault(
-            (*offers, needs_card, in_8_bits, weigh_engines),
+            (*offers, needs_card, in_8_bits, weigh_engines, refused),
             {
                 "offers": offers,
                 "needs_card": needs_card,
                 "full_in_8_bits": in_8_bits,
                 "weigh_engines": weigh_engines,
+                "refused": refused,
                 "models": [],
             },
         )

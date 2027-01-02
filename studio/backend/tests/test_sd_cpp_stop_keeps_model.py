@@ -14,11 +14,13 @@ import pytest
 from core.inference import sd_cpp_backend as bk
 from core.inference import sd_cpp_server as srv
 from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG, DIFFUSION_NOT_LOADED_MSG
+from core.inference.sd_cpp_args import ENGINE_RESTARTS_HINT
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+from test_diffusion_routes import client  # noqa: E402, F401
 from test_sd_cpp_backend import _loaded_backend  # noqa: E402
 
 # A prompt "step=N" is one step of N seconds; a cancel counts only when that step is over.
@@ -37,8 +39,18 @@ with open(pids, "a") as f:
     f.write("%d\n" % os.getpid())
 jobs = {}
 
-def run(job, seconds):
+def abort():
+    if sys.platform == "linux":
+        import ctypes
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0
+    os.abort()
+
+def run(job, seconds, crash):
     time.sleep(seconds)
+    if crash:
+        # As the real engine ends: the reason on stderr, then an abort.
+        print("engine error: too many rows, aborting", file = sys.stderr, flush = True)
+        abort()
     job["status"] = "cancelled" if job.pop("stop", False) else "completed"
 
 class H(BaseHTTPRequestHandler):
@@ -65,8 +77,19 @@ class H(BaseHTTPRequestHandler):
         image = {"index": 0, "b64_json": base64.b64encode(png.getvalue()).decode()}
         key = "job%d" % len(jobs)
         jobs[key] = {"id": key, "status": "generating", "result": {"images": [image]}}
+        with open(pids + ".prompts", "a") as f:
+            f.write(body["prompt"] + "\n")
+        if "at once" in body["prompt"]:
+            # A crash writes its report with the connection closed and the process still there.
+            self.connection.shutdown(2)
+            time.sleep(0.5)
+            abort()
+        with open(pids + ".loras", "a") as f:
+            for lora in body.get("lora") or ():
+                with open(os.path.join(sys.argv[3], lora["path"]), "rb") as g:
+                    f.write("%s %s\n" % (lora["multiplier"], g.read(8).hex()))
         seconds = float((re.search(r"step=([\d.]+)", body["prompt"]) or [0, 0])[1])
-        threading.Thread(target = run, args = (jobs[key], seconds), daemon = True).start()
+        threading.Thread(target = run, args = (jobs[key], seconds, "crash" in body["prompt"]), daemon = True).start()
         self.reply({"id": key}, 202)
 
 # Not HTTPServer: its bind looks up the host's name, which takes over 30 s on some Macs.
@@ -74,6 +97,10 @@ ThreadingTCPServer.allow_reuse_address = os.name == "posix"
 ThreadingTCPServer.daemon_threads = True
 ThreadingTCPServer(("127.0.0.1", port), H).serve_forever()
 """
+
+
+_HEADER = b'{"diffusion_model.layers.0.attention.qkv.lora_A.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]}}'
+_LORA = len(_HEADER).to_bytes(8, "little") + _HEADER + bytes(4)
 
 
 class _Call(threading.Thread):
@@ -112,7 +139,7 @@ def rig(monkeypatch, tmp_path):
 
     def command(binary, files, *, port, **kwargs):
         launches.append(kwargs)
-        return [sys.executable, str(script), str(port), str(pids)]
+        return [sys.executable, str(script), str(port), str(pids), str(kwargs.get("scratch_dir"))]
 
     monkeypatch.setattr(srv, "build_sd_cpp_server_command", command)
     monkeypatch.setattr(srv, "runtime_env", lambda _binary, env: env)
@@ -124,6 +151,7 @@ def rig(monkeypatch, tmp_path):
     b._state = dataclasses.replace(b._state, server = server, mode = "server")
     b.launches, b.flag = launches, lambda name: Path(f"{pids}.{name}")
     b.pids = lambda: [int(p) for p in pids.read_text().split()]
+    b.prompts = lambda: b.flag("prompts").read_text().splitlines()
     yield b
     b.flag("slow").unlink(missing_ok = True)
     b.unload()
@@ -183,14 +211,104 @@ def test_stop_that_the_engine_honours_keeps_the_same_process(rig, monkeypatch):
     assert _Call(rig, "next").done().error is None and len(rig.pids()) == 1
 
 
-def test_an_engine_that_died_by_itself_still_drops_the_model(rig):
-    rig._state.server._process.kill()
-    rig._state.server._process.wait()
-    assert _Call(rig, "next").done().error == DIFFUSION_NOT_LOADED_MSG
-    assert rig.status()["loaded"] is False and len(rig.pids()) == 1
+def _shown(error):
+    from routes.inference import _generate_failure_detail
+    return _generate_failure_detail(RuntimeError(error))
 
 
-def test_a_crash_while_stop_waits_still_drops_the_model(rig, monkeypatch):
+def test_a_crash_keeps_the_model_and_the_next_picture_starts_the_engine_again(rig):
+    rig._state = dataclasses.replace(
+        rig._state, load_lora_specs = (("style.safetensors", 0.8),), threads = 3, native_speed = "default"
+    )
+    before = rig._state
+    crashed = _Call(rig, "crash step=0.3").done()
+    assert "too many rows" in crashed.error
+    assert _shown(crashed.error) == f"Image generation failed. {ENGINE_RESTARTS_HINT}"
+    assert rig.status()["loaded"] is True and rig.is_loaded and len(rig.pids()) == 1
+    assert len(_Call(rig, "next").done().result["images"]) == 1
+    assert rig.prompts() == ["crash step=0.3", "next"] and len(rig.pids()) == 2
+    assert rig.launches[-1]["threads"] == 3
+    assert dataclasses.replace(rig._state, server = before.server, crash_restarted = False) == before
+    assert rig._pending_server is None and rig._replacing_server is None
+
+
+def test_the_page_draws_on_after_a_crash_without_a_load(rig, client, monkeypatch):  # noqa: F811
+    import core.inference.diffusion_engine_router as router
+    from core.inference import diffusion
+
+    monkeypatch.setattr(diffusion, "get_diffusion_backend", lambda: rig)
+    monkeypatch.setattr(router, "_active_engine_name", "sd_cpp")
+
+    def order(prompt):
+        body = {"prompt": prompt, "width": 256, "height": 256, "steps": 1}
+        answer = client.post("/api/inference/images/generate", json = body)
+        return answer.status_code, answer.json().get("detail")
+
+    loaded = lambda: client.get("/api/inference/images/status").json()["loaded"]  # noqa: E731
+    assert order("crash") == (500, f"Image generation failed. {ENGINE_RESTARTS_HINT}") and loaded()
+    assert order("next") == (200, None) and loaded()
+    assert order("crash")[0] == 500 and not loaded()
+    assert order("next") == (409, DIFFUSION_NOT_LOADED_MSG)
+
+
+def test_a_crash_that_closes_the_connection_first_counts_too(rig):
+    crashed = _Call(rig, "crash at once").done()
+    assert "img_gen submit" in crashed.error and ENGINE_RESTARTS_HINT in crashed.error
+    assert _Call(rig, "next").done().error is None and len(rig.pids()) == 2
+
+
+def test_the_loras_of_a_picture_reach_the_engine_that_started_again(rig, monkeypatch, tmp_path):
+    from core.inference import diffusion_lora as dl
+
+    lora = tmp_path / "style.safetensors"
+    lora.write_bytes(_LORA)
+    monkeypatch.setattr(dl, "supports_lora", lambda **_: True)
+    found = [dl.ResolvedLora("o/style", "style", str(lora), "safetensors", 0.7)]
+    monkeypatch.setattr(dl, "resolve_specs", lambda *_, **__: found)
+    body = dict(width = 256, height = 256, steps = 1, seed = 1, loras = [("o/style", 0.7)])
+    rig.generate(prompt = "before", **body)
+    with pytest.raises(RuntimeError, match = "too many rows"):
+        rig.generate(prompt = "crash", **body)
+    rig.generate(prompt = "after", **body)
+    drawn = rig.flag("loras").read_text().splitlines()
+    assert drawn == [f"0.7 {_LORA[:8].hex()}"] * 3 and len(rig.pids()) == 2
+
+
+def test_a_second_crash_drops_the_model(rig):
+    _Call(rig, "crash").done()
+    assert _Call(rig, "good").done().error is None
+    again = _Call(rig, "crash").done()
+    assert "too many rows" in again.error and ENGINE_RESTARTS_HINT not in _shown(again.error)
+    assert rig.status()["loaded"] is False
+    assert _Call(rig, "next").done().error == DIFFUSION_NOT_LOADED_MSG and len(rig.pids()) == 2
+
+
+def test_the_same_crashing_picture_cannot_loop(rig):
+    errors = [_Call(rig, "crash").done().error for _ in range(4)]
+    assert rig.prompts() == ["crash"] * 2 and len(rig.pids()) == 2
+    assert errors[2:] == [DIFFUSION_NOT_LOADED_MSG] * 2
+
+
+def test_stops_do_not_use_up_the_restart_after_a_crash(rig):
+    _stop_mid_step(rig)
+    assert _Call(rig, "next").done().error is None
+    assert ENGINE_RESTARTS_HINT in _Call(rig, "crash").done().error
+    assert _Call(rig, "after").done().error is None
+    _stop_mid_step(rig)
+    assert _Call(rig, "after a stop").done().error is None and len(rig.pids()) == 4
+
+
+def test_an_engine_that_died_while_idle_starts_again_once(rig):
+    for loaded in (True, False):
+        rig._state.server._process.kill()
+        rig._state.server._process.wait()
+        assert rig.status()["loaded"] is loaded
+        error = _Call(rig, "next").done().error
+        assert error == (None if loaded else DIFFUSION_NOT_LOADED_MSG)
+    assert len(rig.pids()) == 2
+
+
+def test_a_crash_while_stop_waits_keeps_the_model(rig, monkeypatch):
     monkeypatch.setattr(srv, "_CANCEL_GRACE_S", 0.0)
     server, real = rig._state.server, rig._state.server.cancel
 
@@ -203,7 +321,20 @@ def test_a_crash_while_stop_waits_still_drops_the_model(rig, monkeypatch):
     call = _rendering(rig, "step=20")
     rig.cancel_generate()
     assert call.done().error == DIFFUSION_CANCELLED_MSG
-    assert rig.status()["loaded"] is False
+    assert rig.status()["loaded"] is True and _Call(rig, "next").done().error is None
+
+
+def test_an_engine_that_cannot_start_after_a_crash_drops_the_model(rig):
+    _Call(rig, "crash").done()
+    rig.flag("broken").touch()
+    assert _Call(rig, "next").done().error == DIFFUSION_NOT_LOADED_MSG
+    assert rig.status()["loaded"] is False and rig._pending_server is None
+
+
+def test_a_crashed_replica_lane_never_starts_itself_again(rig):
+    lane = bk._SdCppReplicaLane(rig._state)
+    assert ENGINE_RESTARTS_HINT not in _Call(lane, "crash").done().error
+    assert _Call(lane, "next").done().error == DIFFUSION_NOT_LOADED_MSG and len(rig.pids()) == 1
 
 
 def test_the_time_limit_keeps_the_model(rig, monkeypatch):

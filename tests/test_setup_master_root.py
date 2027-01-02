@@ -767,6 +767,7 @@ def test_a_shared_staging_directory_is_pruned_not_deleted():
     assert "_RemovePath" not in staging, staging
 
 
+@pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_the_windows_uninstaller_refuses_a_note_carried_in_from_elsewhere(tmp_path):
     original = tmp_path / "original"
     (original / "studio").mkdir(parents = True)
@@ -805,6 +806,7 @@ Write-Output "ANSWER:$answer"
     assert out == "ANSWER:", out
 
 
+@pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_the_windows_uninstaller_does_not_borrow_another_installs_note(tmp_path):
     profile = tmp_path / "profile"
     (profile / ".unsloth" / "studio" / "share").mkdir(parents = True)
@@ -829,6 +831,7 @@ Write-Output "ANSWER:$answer"
     assert out == "ANSWER:", out
 
 
+@pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_the_windows_uninstaller_finds_a_master_root_from_the_note(tmp_path):
     master = tmp_path / "portable"
     (master / "studio" / "share").mkdir(parents = True)

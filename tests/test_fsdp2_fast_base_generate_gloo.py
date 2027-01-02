@@ -221,9 +221,22 @@ def test_auto_synced_gpus_forces_dynamic_cache_on_fsdp_multi_rank(monkeypatch):
     assert seen["cache_implementation"] == "static"
 
 
-def test_fast_base_model_fsdp2_generate_and_train_backward(tmp_path):
+@pytest.mark.parametrize("shared_kv", [0, 2])
+def test_fast_base_model_fsdp2_generate_and_train_backward(tmp_path, shared_kv):
+    worker = _WORKER
+    if shared_kv:
+        import transformers
+        if not hasattr(transformers, "Gemma4Config"):
+            pytest.skip("this transformers has no Gemma 4")
+        for old, new in (
+            ("num_hidden_layers = 2", "num_hidden_layers = 4"),
+            ('"full_attention"]', '"full_attention"] * 2'),
+            ("num_kv_shared_layers = 0", f"num_kv_shared_layers = {shared_kv}"),
+        ):
+            assert worker.count(old) == 1
+            worker = worker.replace(old, new)
     script = tmp_path / "worker.py"
-    script.write_text(_WORKER)
+    script.write_text(worker)
     store = tmp_path / "store"
     out = tmp_path / "res"
     env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1")
