@@ -203,8 +203,9 @@ def engine_of(monkeypatch):
         (KLEIN9_GGUF, 16, 12, "sd_cpp", GGUF),
         # Neither the denoiser nor the text encoder fits the card.
         (KLEIN9_GGUF, 16, 8, "diffusers", FULL),
-        # For the decode the denoiser goes into RAM.
-        (KLEIN9_GGUF, 8, 12, "diffusers", FULL),
+        # The RAM does not hold the text encoder while the card draws.
+        (KLEIN9_GGUF, 12, 12, "diffusers", FULL),
+        (FLUX1_PICK, 12, 16, "diffusers", FULL),
         (FLUX1_PICK, 16, 16, "sd_cpp", GGUF),
         # The card does not hold its text encoder, and the RAM not both.
         (FLUX1_PICK, 16, 12, "diffusers", FULL),
@@ -341,12 +342,12 @@ def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
 
 
 @pytest.mark.parametrize(
-    "ram_gib, switch, named", [(16, "0", True), (8, "1", True), (8, "0", False)]
+    "ram_gib, switch, named", [(16, "0", True), (12, "1", True), (12, "0", False)]
 )
 def test_the_refusal_names_a_gguf_that_loads_here(
     pc, zimage_repo, monkeypatch, ram_gib, switch, named
 ):
-    """FLUX.1 is refused in both files. At 8 GB only the engine without PyTorch draws the small model."""
+    """FLUX.1 is refused in both files. At 12 GB only the engine without PyTorch draws the small model."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", switch)
     pc(ram_gib, "gfx1031", 12)
     for repo, file in ((FLUX1, None), ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf")):
@@ -358,8 +359,7 @@ def test_the_refusal_names_a_gguf_that_loads_here(
         )
         assert answer.startswith("Not enough system RAM to load this model")
         assert ("pick FLUX.2 klein 4B as GGUF" in answer) is named
-    # Z-Image: at 16 GB its own GGUF loads.
-    assert ("klein 4B" in (_before() or "")) is (named and ram_gib == 8)
+    assert "klein 4B" not in (_before() or "") or not named
 
 
 def test_the_download_plan_says_it(pc, zimage_repo, monkeypatch):

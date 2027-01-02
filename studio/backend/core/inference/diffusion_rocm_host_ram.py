@@ -24,7 +24,7 @@ _Q4_MIB = {
 _Q4_KLEIN_4B_MIB = 2483
 _KLEIN_9B_Q8_ENCODER_MIB = 8306
 _DESKTOP_MIB = 1024
-# The engine moves the denoiser into RAM for the decode. Held above it on a Radeon PRO W6800: 1,527 MiB (FLUX.2 klein 9B).
+# RAM above the weights that the engine keeps there, with Studio itself: 1,527 MiB for FLUX.2 klein 9B, 1,563 for FLUX.1.
 _ENGINE_RAM_MIB = 1536
 
 
@@ -115,7 +115,8 @@ def engine_draws(
     """Whether the engine without PyTorch takes a GGUF that PyTorch refuses on this PC.
 
     By the RAM of the PC, not the free RAM: the same file then gets the same engine at every load. The denoiser has to
-    fit the card for the steps and the RAM for the decode, beside a text encoder that the card cannot hold."""
+    fit the card. What the card gives up between encoding, steps and decode waits in RAM: the larger of text encoder and
+    denoiser, or both where the card cannot hold the encoder."""
     from utils.host_memory import ram_for_a_load_mib
 
     from . import diffusion_memory as memory
@@ -146,8 +147,8 @@ def engine_draws(
     if not card or encoder is None:
         return False
     on_card = card - _DESKTOP_MIB - _ENGINE_COMPUTE_MIB - _ENGINE_GPU_MARGIN_MIB
-    in_ram = gguf_mib + _ENGINE_RAM_MIB + (encoder if encoder > on_card else 0)
-    return gguf_mib <= on_card and in_ram <= asked["room_mib"]
+    kept = max(gguf_mib, encoder) if encoder <= on_card else gguf_mib + encoder
+    return gguf_mib <= on_card and kept + _ENGINE_RAM_MIB <= asked["room_mib"]
 
 
 def refusal_before_download(
