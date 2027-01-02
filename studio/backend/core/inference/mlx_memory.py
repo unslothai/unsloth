@@ -1021,6 +1021,7 @@ def _solved(near: list, far: list, lengths: tuple, quantized: bool) -> list:
 
 
 def _capture_window(drafter, target) -> Optional[int]:
+    # None: the prefill keeps every prompt row, or could not be asked.
     rows = getattr(drafter, "context_rows", None)
     if not rows:
         return None
@@ -1159,6 +1160,7 @@ def _kv_bytes(plan, n_ctx: int, quant_start, prefill_chunk: int):
 
 
 def _growth_bytes(plan, n_ctx: int, prefill_chunk: int, quantized: bool) -> int:
+    # A growing prefill still holds two layers' outgrown arrays, measured on Metal.
     if n_ctx <= prefill_chunk:
         return 0
     slope = "quant_slope" if quantized else "slope"
