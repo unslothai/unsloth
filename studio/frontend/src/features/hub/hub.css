@@ -707,10 +707,18 @@
 }
 
 @layer utilities {
+  /* The composer's bleed margins overshoot the Hub column and clip; span the column instead. */
   .hub-page .model-defaults-config [data-pinned-footer] {
     bottom: 0;
     margin-bottom: 0;
+    margin-inline: 0;
+    padding-inline: 0;
     background-color: var(--background);
+  }
+
+  /* Clear thins --background to a tint and bans blur, so rows would read through: fill solid like the composer's footer. */
+  html[data-glass-clear] .hub-page .model-defaults-config [data-pinned-footer] {
+    background-color: var(--glass-page-bg);
   }
 
   .hub-tag-soft,
