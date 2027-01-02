@@ -7,6 +7,8 @@ import json
 import re
 from collections.abc import Callable
 
+from utils.prebuilt.child_env import SECRET_ENV_EXACT, SECRET_ENV_MARKERS
+
 REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
@@ -422,3 +424,63 @@ def redact_log_text(text: str) -> str:
     except Exception:
         pass
     return text
+
+
+_ASSIGNED_RE = re.compile(
+    r"""(?<![\w.-])-{0,2}"""
+    r"""(?P<name>(?:(?i:(?:api|access|auth|client|private|refresh|secret)[ ](?=key|token|secret)))?"""
+    r"""[A-Za-z_][\w.-]{0,63})"""
+    r"""\\*["']?(?P<sep>[ \t]*[:=][ \t]*)"""
+    r"""(?:\\*"(?P<double>[^"\\\n]+)|\\*'(?P<single>[^'\\\n]+)|(?P<bare>[^\s"',;]+))"""
+)
+_CAMEL_HUMP_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_PASSWORD_NAME_RE = re.compile(r"(?i)pass(word|wd|phrase)$|secret$")
+# A variable, a template slot, a type or a call.
+_STAND_IN_RE = re.compile(
+    r"(?i)\$[{(]?[a-z_].*|%\w+%?|<[^<>]*>?|\{+\s*[\w.]*|\*+|(?:your|xxx|\.\.\.).*"
+    r"|[a-z_][\w.]*[\[(].*|[a-z_]+(?:\.[a-z_]+)+"
+)
+_WORDS_RE = re.compile(r"[A-Za-z][a-z]{1,18}(?:[-/_][a-z]{1,19})*")
+
+
+def _is_secret_name(name: str) -> bool:
+    snake = _CAMEL_HUMP_RE.sub("_", re.sub(r"[-. ]", "_", name)).upper()
+    # Not max_tokens or tokenizer.
+    words = re.sub(r"TOKENS|TOKENI[SZ]\w*", "", snake)
+    return (
+        snake in SECRET_ENV_EXACT
+        or any(marker in words for marker in SECRET_ENV_MARKERS)
+        or _JSON_SECRET_KEY.search(name) is not None
+    )
+
+
+def _is_secret_value(name: str, value: str, assigned: bool) -> bool:
+    value = value.strip().rstrip(".,:!?)}]")
+    if len(value) < 6 or _STAND_IN_RE.fullmatch(value):
+        return False
+    has_digit = any(char.isdigit() for char in value)
+    if _PASSWORD_NAME_RE.search(name):
+        # After a colon, a plain word is prose: "password: required".
+        return assigned or has_digit or len(value) >= 20 or any(c in "!@#$%^&*+=~" for c in value)
+    if value.isdigit():
+        return False
+    return len(value) >= 8 and (has_digit or len(value) >= 20) and not _WORDS_RE.fullmatch(value)
+
+
+def holds_credential(text: str) -> bool:
+    """Whether text about to be shared holds a secret. Unlike in a log, a harmless word must not count."""
+    for pattern, _ in _PATTERNS:
+        # Shorter ones only name a format: "ghp_...".
+        if pattern is not _URL_LOGIN and any(len(m[0]) >= 16 for m in pattern.finditer(text)):
+            return True
+    if any(_is_secret_value("", match[3], False) for match in _SCHEME_RE.finditer(text)):
+        return True
+    for match in _ASSIGNED_RE.finditer(text):
+        value = match["double"] or match["single"] or match["bare"]
+        if _is_secret_name(match["name"]) and _is_secret_value(
+            match["name"], value, match["sep"] == "="
+        ):
+            return True
+    return any(
+        _is_secret_value(match["key"], match["val"], False) for match in _FLAG_RE.finditer(text)
+    )
