@@ -27209,8 +27209,7 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
-    if _native_cannot_edit(fam):
-        workflows = [w for w in workflows if w not in ("edit", "reference")]
+    workflows = [w for w in workflows if w not in _native_lacks(fam, repo_id)]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]
@@ -27219,12 +27218,31 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     return workflows
 
 
-def _native_cannot_edit(fam: DiffusionFamily) -> bool:
+def _native_lacks(fam: DiffusionFamily, repo_id: str) -> tuple[str, ...]:
     from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
-    from .openai_image_edits import can_edit
-    return (
-        family_sd_cpp_supported(fam) and _only_native_engine() and not can_edit(ENGINE_SD_CPP, fam)
-    )
+    from .generate_image_tool import edit_workflow
+    from .openai_image_edits import _native_workflows, engine_workflows
+
+    if not family_sd_cpp_supported(fam):
+        return ()
+    if _radeon_leaves_torch(fam, repo_id):
+        offers = [_native_workflows(fam)]
+    elif _only_native_engine():
+        offers = engine_workflows(ENGINE_SD_CPP, fam)
+    else:
+        return ()
+    edits = any(edit_workflow(tools) for tools in offers)
+    masks = any("inpaint" in tools for tools in offers)
+    return (() if edits else ("edit", "reference")) + (() if masks else ("inpaint", "outpaint"))
+
+
+def _radeon_leaves_torch(fam: DiffusionFamily, repo_id: str) -> bool:
+    from .diffusion_rocm_host_ram import engine_draws
+
+    if not repo_id.lower().endswith("-gguf"):
+        return False
+    base = resolve_base_repo(fam, named_variant_base(fam, repo_id, None))
+    return engine_draws(fam, base, resolve_diffusion_device_target())
 
 
 def _only_native_engine() -> bool:
