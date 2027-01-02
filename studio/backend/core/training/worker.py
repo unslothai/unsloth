@@ -6700,7 +6700,21 @@ def _embedding_scores(dataset, eval_dataset):
     if eval_dataset is not None:
         eval_column, _ = _embedding_score_column(eval_dataset)
         # Few rows can look different: all scores equal, or class numbers without the third class.
-        if column not in eval_dataset.column_names if column else eval_column and not warning:
+        if column and column in eval_dataset.column_names:
+            eval_column = column
+        if column and eval_column and column != eval_column:
+            # One scale for both: the loss divides the evaluation scores by the highest training score.
+            highest, eval_highest = (
+                max(abs(score) for score in rows.unique(name))
+                for rows, name in ((dataset, column), (eval_dataset, eval_column))
+            )
+            if (highest > 1) != (eval_highest > 1):
+                eval_dataset = None
+                warnings.append(
+                    f"The training scores in '{column}' go up to {highest:g}, but the evaluation scores in "
+                    f"'{eval_column}' go up to {eval_highest:g}. Training will continue without evaluation."
+                )
+        elif not warning and bool(column) != bool(eval_column):
             eval_dataset = None
             warnings.append(
                 f"Only the {'training' if column else 'evaluation'} data has scores in a "
