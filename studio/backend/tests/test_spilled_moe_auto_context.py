@@ -450,6 +450,7 @@ def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(
     backend.probe_server_capabilities = lambda _binary = None: caps
     _qwen4_named(backend)
     monkeypatch.setattr(lc, "_draft_ctx_floor_enabled", lambda: floor)
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
     assert placement._launched(result, "--parallel") == "4"
     assert tuple(placement._launched(result, flag) for flag in ("--spec-type", "-c")) == want

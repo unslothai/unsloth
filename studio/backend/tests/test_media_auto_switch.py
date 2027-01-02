@@ -1421,12 +1421,13 @@ def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_
 @pytest.mark.parametrize(
     "repo, engine, installed, photo, mask",
     [
-        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, "takes no mask"),
+        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, None),
         ("unsloth/FLUX.3-klein-4B-GGUF", "sd_cpp", True, None, None),
         ("unsloth/FLUX.2-klein-4B-GGUF", "diffusers", True, None, None),
         ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", True, "stable-diffusion.cpp", "takes no mask"),
         ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", False, None, None),
         ("unsloth/Qwen-Image-2.1-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "diffusers", True, None, "takes no mask"),
         ("unsloth/Qwen-Image-Edit-2511-GGUF", "sd_cpp", True, None, "takes no mask"),
         ("unsloth/Z-Image-Turbo-GGUF", "sd_cpp", True, "stable-diffusion.cpp", None),
     ],
@@ -1439,10 +1440,23 @@ def test_an_edit_asks_what_the_engine_that_loads_the_model_can_do(
 
     monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: engine)
     monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: installed)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: False)
     pick = mas.MediaModelPick(repo, repo, "model-Q4_K_M.gguf")
     for edit, expected in ((Edit(("photo",)), photo), (Edit(("photo",), "mask"), mask)):
         why = edit.refusal(pick)
         assert why is None if expected is None else expected in why
+
+
+def test_without_a_gpu_no_edit_waits_for_a_fallback_to_pytorch(monkeypatch):
+    import core.inference.diffusion_engine_router as router
+    import core.inference.media_locality as locality
+
+    monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: "sd_cpp")
+    monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: False)
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
+    repo = "unsloth/FLUX.2-klein-4B-GGUF"
+    pick = mas.MediaModelPick(repo, repo, "flux-2-klein-4b-Q4_K_M.gguf")
+    assert "stable-diffusion.cpp" in Edit(("photo",)).refusal(pick)
 
 
 def test_an_edit_goes_to_the_loaded_model_or_names_why_none_can_load(

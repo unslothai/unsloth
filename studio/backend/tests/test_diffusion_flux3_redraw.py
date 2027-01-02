@@ -91,6 +91,82 @@ def test_inpaint_keeps_the_latents_outside_the_mask(variant, request):
     assert changed == [(1, 2)]
 
 
+class _Words(torch.nn.Identity):
+    device = torch.device("cpu")
+    dtype = torch.float32
+
+
+@pytest.fixture(scope = "module", params = ["distilled", "base"])
+def wordless(request):
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler
+    from diffusers import Flux3Transformer2DModel
+
+    distilled = request.param == "distilled"
+    torch.manual_seed(0)
+    transformer = Flux3Transformer2DModel(
+        in_channels = 128,
+        cond_in_channels = 128,
+        num_layers = 1,
+        num_single_layers = 1,
+        attention_head_dim = 32,
+        num_attention_heads = 2,
+        joint_attention_dim = 64,
+        timestep_channels = 16,
+        axes_dims_rope = (8, 8, 8, 8),
+        flow_map = distilled,
+    ).eval()
+    vae = AutoencoderKLFlux2(
+        block_out_channels = (32, 32, 32, 32),
+        layers_per_block = 1,
+        norm_num_groups = 8,
+        latent_channels = 32,
+    ).eval()
+    pipe = f3.flux3_pipeline_class()(
+        transformer = transformer,
+        vae = vae,
+        text_encoder = _Words(),
+        tokenizer = _Words(),
+        scheduler = FlowMatchEulerDiscreteScheduler(),
+        blocks_class_name = f3.FLUX3_DISTILLED_BLOCKS if distilled else f3.FLUX3_BASE_BLOCKS,
+    )
+    pipe.set_progress_bar_config(disable = True)
+    pipe.encode_prompt = lambda **_kwargs: torch.ones(1, 80, 64)
+    return pipe
+
+
+@pytest.mark.parametrize("size", [(32, 32), (256, 48), (48, 320), (W, H)])
+@pytest.mark.parametrize("tool", ["transform", "inpaint", "upscale", "extend"])
+def test_a_picture_with_a_side_under_64_pixels_is_redrawn(wordless, tool, size):
+    picture, mask = _reference(7, size), Image.new("L", size, 0)
+    mask.paste(255, (0, 0, 16, 16))
+    fields = {
+        "transform": {},
+        "inpaint": {"mask_image": mask},
+        "upscale": {"upscaling": True},
+        "extend": {"extending": True, "mask_image": mask},
+    }[tool]
+    out = wordless(
+        prompt = "a cup",
+        image = picture,
+        width = size[0],
+        height = size[1],
+        strength = 0.5,
+        num_inference_steps = STEPS,
+        generator = torch.Generator().manual_seed(5),
+        **fields,
+        **({} if wordless.is_distilled else {"guidance_scale": 3.0}),
+    )
+    assert out.images[0].size == size
+
+
+@pytest.mark.parametrize("size", [(64, 64), (W, H), (512, 80), (2048, 2048)])
+def test_the_picture_is_read_as_the_models_own_processor_reads_it(wordless, size):
+    picture = _reference(8, size)
+    own, _ = wordless.modular_pipeline().image_processor.preprocess(picture, resize_mode = "fill")
+    exact = redraw_mod._image_processor().preprocess(picture, height = size[1], width = size[0])
+    assert torch.equal(own, exact)
+
+
 def test_rows_and_single_images_agree(distilled):
     picture, mask = _reference(5, (W, H)), _mask(16, 16, 60, 40)
     both, _, _ = _draw(distilled, (1, 2), picture, strength = 0.8, mask_image = mask)
@@ -218,7 +294,9 @@ def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, 
     call = flux3_backend._state.pipe.calls[-1]
     assert {k: call[k] for k in sent} == sent
     assert call["prompt"] in ("a cup", ["a cup"])
-    assert redraw_mod.EXTEND_TASK not in repr({k: v for k, v in out.items() if k != "images"})
+    assert redraw_mod.EXTEND_TASK.rstrip(" .") not in repr(
+        {k: v for k, v in out.items() if k != "images"}
+    )
 
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
@@ -237,6 +315,20 @@ def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, fam
     assert status["supports_inpaint_only_masked"] is True
     monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
     assert ("inpaint" in possible_workflows(fam.base_repo)) is fam.sd_cpp_init_image
+
+
+@pytest.mark.parametrize("only_native", [True, False])
+def test_the_model_list_promises_no_reference_that_the_native_engine_lacks(
+    monkeypatch, only_native
+):
+    from core.inference import diffusion_engine_router as router
+    from core.inference.diffusion import possible_workflows
+
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: only_native)
+    klein_2 = possible_workflows("unsloth/FLUX.2-klein-4B-GGUF")
+    assert "txt2img" in klein_2 and ("reference" in klein_2) is not only_native
+    for repo in ("unsloth/flux-3-image-klein-GGUF", "unsloth/Qwen-Image-2.1-GGUF"):
+        assert {"edit", "reference"} < set(possible_workflows(repo))
 
 
 def test_only_extend_shows_the_picture_as_a_reference(distilled, monkeypatch):
@@ -273,10 +365,11 @@ def test_extend_tells_the_model_its_task_and_keeps_the_users_words(distilled, mo
     common = dict(image = picture, strength = 1.0, mask_image = mask)
     _draw(distilled, **common, extending = True)
     _draw(distilled, **common)
-    assert asked == [redraw_mod.EXTEND_TASK + "a cup", "a cup"] or asked == [
-        [redraw_mod.EXTEND_TASK + "a cup"],
-        ["a cup"],
-    ]
+    words = (
+        "Replace the streaks at the edges with a natural continuation of the scene, as if the camera "
+        "had seen more of it, and show there: a cup."
+    )
+    assert asked in ([words, "a cup"], [[words], ["a cup"]])
 
 
 def test_the_memory_guard_prices_the_reference_a_redraw_has():

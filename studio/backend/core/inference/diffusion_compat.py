@@ -28,6 +28,7 @@ from hub.utils.hf_tokens import (
     normalize_token,
 )
 from core.inference.diffusion_families import (
+    _gguf_header_tensors,
     flux2_base_inner_dim,
     flux2_mismatch_reason,
     gguf_flux2_inner_dim,
@@ -558,13 +559,53 @@ def speech_pick_refusal(
     return None
 
 
+def unsupported_pick_refusal(
+    repo_id: str,
+    filename: Optional[str],
+    hf_token: Optional[str] = None,
+    allow_network: bool = True,
+) -> Optional[str]:
+    from .diffusion_content import (
+        CHROMA_RADIANCE,
+        FLUX1_FILL,
+        WAN_OF_ANOTHER_SIZE,
+        classify_tensors,
+        inspect_checkpoint,
+        unsupported_model_refusal,
+    )
+
+    low = str(filename or "").lower()
+    if not repo_id or not low.endswith((".safetensors", ".gguf")):
+        return None
+    local = _local_gguf_path(repo_id, filename)
+    if local is not None:
+        info = inspect_checkpoint(local)
+    elif not allow_network:
+        return None
+    elif low.endswith(".gguf"):
+        header = _shared_gguf_header(repo_id, filename, normalize_token(hf_token), None)
+        tensors = _gguf_header_tensors(header) or []
+        shapes = {str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors}
+        info = classify_tensors(shapes, gguf = True)
+    else:
+        tensors, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, True)
+        info = classify_tensors({k: list(shape) for k, (_, shape) in tensors.items()}, metadata)
+    if info.what == WAN_OF_ANOTHER_SIZE:
+        return None  # a size not seen before is no other model: the load decides
+    if low.endswith(".gguf") and info.what in (CHROMA_RADIANCE, FLUX1_FILL):
+        return None  # stable-diffusion.cpp runs these
+    return unsupported_model_refusal(info, os.path.basename(str(filename)))
+
+
 def assert_pick_is_not_speech(
     repo_id: str,
     gguf_filename: Optional[str],
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    reason = speech_pick_refusal(repo_id, gguf_filename, hf_token, allow_network)
+    reason = speech_pick_refusal(
+        repo_id, gguf_filename, hf_token, allow_network
+    ) or unsupported_pick_refusal(repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
 
@@ -585,12 +626,51 @@ def assert_flux2_pick_compatible(
 _SAFETENSORS_HEADER_CACHE: dict[tuple, tuple[tuple[dict, dict], float]] = {}
 
 
+def _safetensors_header_key(
+    repo_id: str, filename: str, token: Optional[str], local: Optional[str]
+) -> tuple:
+    return (
+        repo_id.strip().lower(),
+        str(filename).strip(),
+        _token_fingerprint(token),
+        _file_identity(local),
+    )
+
+
+def remember_safetensors_header(
+    repo_id: str,
+    filename: str,
+    hf_token: Optional[str],
+    tensors: dict[str, tuple[str, tuple]],
+    metadata: dict,
+) -> None:
+    if not repo_id or not filename or not (tensors or metadata):
+        return
+    token = normalize_token(hf_token)
+    key = _safetensors_header_key(repo_id, filename, token, _local_gguf_path(repo_id, filename))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if len(_SAFETENSORS_HEADER_CACHE) >= _HEADER_PREFIX_CACHE_MAX:
+            _SAFETENSORS_HEADER_CACHE.clear()
+        _SAFETENSORS_HEADER_CACHE[key] = ((tensors, metadata), now + _SPEECH_REMOTE_TTL_SECONDS)
+
+
+def cached_safetensors_header(
+    repo_id: str,
+    filename: str,
+    hf_token: Optional[str] = None,
+) -> tuple[dict[str, tuple[str, tuple]], dict]:
+    if not repo_id or not filename:
+        return {}, {}
+    return _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network = False)
+
+
 def _safetensors_header_for_pick(
     repo_id: str, filename: str, hf_token: Optional[str], allow_network: bool
 ) -> tuple[dict[str, tuple[str, tuple]], dict]:
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, filename)
-    key = (repo_id, filename, _token_fingerprint(token), _file_identity(local))
+    key = _safetensors_header_key(repo_id, filename, token, local)
     now = time.monotonic()
     with _CACHE_LOCK:
         memo = _SAFETENSORS_HEADER_CACHE.get(key)

@@ -157,6 +157,12 @@ def _unload_changes_base(tuner):
     return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
 
 
+def _whole_q_galore_weights(model):
+    q_galore = sys.modules.get("unsloth.optimizers.q_galore_adamw")
+    if q_galore is not None and isinstance(model, torch.nn.Module):
+        q_galore.restore_whole_weights(model)
+
+
 def _mark_peft_unloads():
     for name in ("merge_and_unload", "unload"):
         original = getattr(BaseTuner, name)
@@ -171,6 +177,7 @@ def _mark_peft_unloads():
             _merges = name == "merge_and_unload",
             **kwargs,
         ):
+            _whole_q_galore_weights(self)
             merged = _merges or _unload_changes_base(self)
             model = _original(self, *args, **kwargs)
             model._unsloth_peft_unloaded = True
@@ -1979,6 +1986,7 @@ def _model_parallel_refuses_save(method):
         def wrapper(*args, **kwargs):
             model = args[0] if args else kwargs.get("model", kwargs.get("self"))
             whole_layers_for_export(model)
+            _whole_q_galore_weights(model)
             if model is not None and _is_unsloth_pipeline_parallel(model):
                 # UNSLOTH_PP_SIZE: the whole model is put back on every rank and rank 0 exports; refused otherwise.
                 _refuse_model_parallel_export(model, method)
@@ -3659,6 +3667,11 @@ def save_to_gguf(
     if n_cpus is None:
         n_cpus = 1
     n_cpus *= 2
+    from ._cpu_thread_limit import cpu_limit
+
+    thread_limit = cpu_limit()
+    if thread_limit is not None:
+        n_cpus = thread_limit
 
     if not is_gpt_oss:
         base_gguf = initial_files[0]
@@ -3851,7 +3864,7 @@ def save_to_gguf(
                 print(
                     f"Unsloth: [2] Converting GGUF {first_conversion_dtype} into {quant_method}. This might take 10 minutes..."
                 )
-                quantized_files.append(_quantize_one(quant_method))
+                quantized_files.append(_quantize_one(quant_method, thread_limit))
 
         made = {**already_made, **dict(zip(methods_to_quantize, quantized_files))}
         quantized_files = [made[m] for m in second_pass_methods]
@@ -7053,6 +7066,7 @@ def _move_aside_lora_adapter(save_directory):
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,
+        "unsloth_lora_init.json",
         "frozen_tables.json",
         "mtp_head.safetensors",
         "mtp_head.json",
@@ -8271,8 +8285,9 @@ def _lora_gguf_split_kv_b_adapter(adapter_dir, config, out_dir):
     path = os.path.join(adapter_dir, "adapter_model.safetensors")
     weights = load_file(path, device = "cpu")
     renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
-               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
-    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj.",
+               ".indexer.selector.": ".indexer."}  # fmt: skip
+    if not any(x in k for k in weights for x in (".kv_b_proj.", *renames)):
         return adapter_dir
     out = {}
     for key, value in weights.items():
@@ -8406,9 +8421,13 @@ def _lora_gguf_converter_input(
             r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
+    # gpt-oss bnb-4bit holds one Linear per expert, which the converter cannot map.
+    split_oss = getattr(getattr(model, "config", None), "model_type", None) == "gpt_oss" and any(
+        ".experts.gate_up_projs." in k or ".experts.down_projs." in k for k in weights
+    )
     # Reuse the saved folder only if llama.cpp applies exactly these factors, even once it reads use_rslora.
     if (
-        not (rewritten_base or rslora or alphas or conv1d)
+        not (rewritten_base or rslora or alphas or conv1d or split_oss)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
@@ -8418,6 +8437,8 @@ def _lora_gguf_converter_input(
     for key in conv1d & weights.keys():
         a = key[: -len("B.weight")] + "A.weight"
         weights[a], weights[key] = weights[key].T, weights[a].T
+    if split_oss:
+        _stack_gpt_oss_linear_lora(weights, model.config.num_local_experts)
     # Write to a fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -8511,6 +8532,37 @@ def _gguf_lora_mapped_experts(model_type):
     if len(leaves) != 2:
         return None, False
     return leaves["gate_up_proj"] + leaves["down_proj"], renamed
+
+
+def _stack_gpt_oss_linear_lora(weights, experts):
+    """Stacks gpt-oss bnb-4bit's LoRA, one pair per expert Linear, as llama.cpp reads it (scales already folded in)."""
+    stacks = {}
+    for key in list(weights):
+        match = re.fullmatch(
+            r"(.+)\.mlp\.experts\.(gate_up|down)_projs\.(\d+)\.(lora_[AB])\.weight", key
+        )
+        if match:
+            layer, proj, index, side = match.groups()
+            pairs = stacks.setdefault((layer, proj), {})
+            pairs.setdefault(int(index), {})[side] = weights.pop(key)
+    gate, up, down = _GGUF_LORA_STACKED_EXPERT_NAMES["gpt_oss"]
+    while stacks:  # Frees each stack's pairs once written.
+        (layer, proj), pairs = stacks.popitem()
+        first = next(iter(pairs.values()))
+        rank = max(pair["lora_A"].shape[0] for pair in pairs.values())
+        # Untrained experts stay zero.
+        A = first["lora_A"].new_zeros(experts, rank, first["lora_A"].shape[1])
+        B = first["lora_B"].new_zeros(experts, first["lora_B"].shape[0], rank)
+        for index, pair in pairs.items():
+            r = pair["lora_A"].shape[0]
+            A[index, :r] = pair["lora_A"]
+            # llama.cpp divides by the stack's rank.
+            B[index, :, :r] = pair["lora_B"] * (rank / r)
+        # The Linear's output alternates gate and up. Safetensors refuses a shared A.
+        leaves = (gate, up) if proj == "gate_up" else (down,)
+        for i, leaf in enumerate(leaves):
+            weights[f"{layer}.{leaf}.lora_A.weight"] = A.clone() if i else A
+            weights[f"{layer}.{leaf}.lora_B.weight"] = B[:, i :: len(leaves)].contiguous()
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):

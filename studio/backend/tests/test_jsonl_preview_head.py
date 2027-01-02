@@ -288,3 +288,17 @@ def test_a_plain_text_in_quotes_does_not_read_the_whole_file(tmp_path, monkeypat
 
     dataset, _ = local._stream_file_preview_slice(path, 5)
     assert dataset.to_list() == rows[:5]
+
+
+def test_a_large_json_array_is_shown_without_reading_all_of_it(tmp_path, monkeypatch):
+    rows = [{"day": "2024-01-01", "text": f"row {i}"} for i in range(200_000)]
+    path = tmp_path / "train.json"
+    path.write_text(json.dumps(rows), encoding = "utf-8")
+    before, _ = local._stream_file_preview_slice(path, 3, dates_as_written = True)
+
+    monkeypatch.setattr(local, "_JSON_ARRAY_LOAD_MAX_BYTES", 0)
+    with path.open("r+b") as file:
+        file.seek(path.stat().st_size // 2)
+        file.write(b"\xff" * 100)
+    after, total = local._stream_file_preview_slice(path, 3, dates_as_written = True)
+    assert after.to_list() == before.to_list() == rows[:3] and total is None

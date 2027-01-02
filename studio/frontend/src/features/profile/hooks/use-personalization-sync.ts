@@ -20,6 +20,7 @@ import {
 } from "@/features/settings/stores/theme-store";
 import {
   type Personalization,
+  PersonalizationRejectedError,
   type PersonalizationUpdate,
   loadPersonalization,
   savePersonalization,
@@ -33,6 +34,11 @@ import {
   setLocale,
   useLocalePreference,
 } from "@/i18n";
+import {
+  accountTransitionPending,
+  BROWSER_ACCOUNT_KEY,
+  sameBrowserAccount,
+} from "@/lib/account-transition";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_GREETING,
@@ -45,6 +51,14 @@ import {
 } from "../stores/user-profile-store";
 import type { AvatarShape } from "../stores/user-profile-store";
 import { markPersonalizationHydrated } from "../personalization-hydrated";
+import {
+  addUnsent,
+  changedNames,
+  clearUnsent,
+  keepUnsent,
+  readUnsent,
+  retryDelay,
+} from "../unsent-personalization";
 import { useHolidayStore } from "@/features/holiday/holiday-store";
 import {
   isColorThemeId,
@@ -75,6 +89,13 @@ const LINKED_CUSTOMIZATION_KEYS = [
   ["uiFont", "headingFont", "chatFont", "codeFont", "importedFonts"],
   ["sidebarNav", "sidebarNavAuto"],
 ] as const satisfies readonly (readonly (keyof AppearanceCustomization)[])[];
+const UNSENT_GROUPS: readonly (readonly string[])[] = [
+  GREETING_KEYS.map((key) => `profile.${key}`),
+  ["appearance.palette", "appearance.restorePalette"],
+  ...LINKED_CUSTOMIZATION_KEYS.map((group) =>
+    group.map((key) => `customization.${key}`),
+  ),
+];
 type CustomGreeting = Pick<
   GreetingSettings,
   (typeof CUSTOM_GREETING_KEYS)[number]
@@ -101,6 +122,8 @@ type QueuedSave = {
   generation: number;
   serialized: string;
   replacedRevision: number;
+  edits: number;
+  keepalive: boolean;
 };
 type RefValue<T> = { current: T };
 
@@ -135,6 +158,7 @@ function drainQueuedSave(
   lastSavedRef: RefValue<string>,
   baselineSavedRef: RefValue<boolean>,
   savedRevisionRef: RefValue<number>,
+  afterSave: (save: QueuedSave, error?: unknown) => void,
 ): void {
   if (saveInFlightRef.current) return;
   const next = queuedSaveRef.current;
@@ -148,15 +172,16 @@ function drainQueuedSave(
     baselineSavedRef.current ? lastSavedRef.current : "",
     replaced,
   );
-  void savePersonalization(sent)
+  void savePersonalization(sent, { keepalive: next.keepalive })
     .then(() => {
       if (authGenerationRef.current === next.generation) {
         lastSavedRef.current = next.serialized;
         baselineSavedRef.current = true;
         savedRevisionRef.current = next.replacedRevision;
+        afterSave(next);
       }
     })
-    .catch(() => {
+    .catch((error: unknown) => {
       // The write may have committed anyway, so drop its fields from the baseline to re-send.
       if (authGenerationRef.current === next.generation && lastSavedRef.current) {
         const fields: Partial<PersonalizationUpdate> = { ...sent };
@@ -165,6 +190,7 @@ function drainQueuedSave(
           withoutFields(JSON.parse(lastSavedRef.current), fields),
         );
       }
+      if (authGenerationRef.current === next.generation) afterSave(next, error);
     })
     .finally(() => {
       saveInFlightRef.current = false;
@@ -177,6 +203,7 @@ function drainQueuedSave(
           lastSavedRef,
           baselineSavedRef,
           savedRevisionRef,
+          afterSave,
         );
       }
     });
@@ -196,6 +223,54 @@ function profileSnapshot(): ProfileSnapshot {
     greetingText: s.greetingText,
     greetingImageDataUrl: s.greetingImageDataUrl,
   };
+}
+
+type LiveSettings = {
+  profile: ProfileSnapshot;
+  appearance: {
+    theme: Theme;
+    palette: Palette;
+    restorePalette: Palette | null;
+    language: LocalePreference;
+  };
+  customization: AppearanceCustomization;
+  replacedRevision: number;
+};
+
+function liveSettings(theme: Theme, palette: Palette): LiveSettings {
+  const { customization, replacedRevision } =
+    useAppearanceCustomStore.getState();
+  return {
+    profile: profileSnapshot(),
+    appearance: {
+      theme,
+      palette,
+      restorePalette: useHolidayStore.getState().restorePalette,
+      language: getLocalePreference(),
+    },
+    customization,
+    replacedRevision,
+  };
+}
+
+function editedNames(before: LiveSettings, now: LiveSettings): string[] {
+  const names = [
+    ...changedNames("profile", before.profile, now.profile),
+    ...changedNames("appearance", before.appearance, now.appearance),
+    ...(before.customization === now.customization
+      ? []
+      : changedNames("customization", before.customization, now.customization)),
+  ];
+  if (before.replacedRevision !== now.replacedRevision) {
+    names.push("appearance.palette");
+    for (const key of Object.keys(now.customization)) {
+      names.push(`customization.${key}`);
+    }
+  }
+  for (const group of UNSENT_GROUPS) {
+    if (group.some((name) => names.includes(name))) names.push(...group);
+  }
+  return [...new Set(names)];
 }
 
 function payload(
@@ -376,24 +451,120 @@ export function usePersonalizationSync(enabled: boolean): void {
   const authGenerationRef = useRef(0);
   const latestThemeRef = useRef(theme);
   const latestPaletteRef = useRef(palette);
-  const latestCustomizationRef = useRef(customization);
-  const latestLanguageRef = useRef(language);
   const lastSavedRef = useRef("");
   const baselineSavedRef = useRef(true);
   const savedRevisionRef = useRef(0);
   const saveInFlightRef = useRef(false);
   const queuedSaveRef = useRef<QueuedSave | null>(null);
+  const hydratedRef = useRef(0);
+  const accountRef = useRef<string | null>(null);
+  const seenRef = useRef<LiveSettings | null>(null);
+  const unsentRef = useRef(new Set<string>());
+  const editsRef = useRef(0);
+  const adoptingLocaleRef = useRef(false);
+  const saveFailuresRef = useRef(0);
+  const retryTimerRef = useRef(0);
+  const retryPushRef = useRef<() => void>(() => undefined);
 
-  const drainSaveQueue = useCallback(() => {
-    drainQueuedSave(
-      saveInFlightRef,
-      queuedSaveRef,
-      authGenerationRef,
-      lastSavedRef,
-      baselineSavedRef,
-      savedRevisionRef,
-    );
+  // This page's values must not reach the next account.
+  const switchedAccount = useCallback(
+    () => accountTransitionPending() || !sameBrowserAccount(accountRef.current),
+    [],
+  );
+
+  const rememberUnsent = useCallback((names: readonly string[]) => {
+    editsRef.current += 1;
+    for (const name of names) unsentRef.current.add(name);
+    addUnsent(names);
   }, []);
+
+  const forgetUnsent = useCallback(() => {
+    unsentRef.current.clear();
+    clearUnsent();
+  }, []);
+
+  const noteEdits = useCallback(() => {
+    const before = seenRef.current;
+    const now = liveSettings(latestThemeRef.current, latestPaletteRef.current);
+    seenRef.current = now;
+    if (!before || switchedAccount()) return;
+    if (adoptingLocaleRef.current) {
+      before.appearance.language = now.appearance.language;
+    }
+    const names = editedNames(before, now);
+    if (names.length > 0) rememberUnsent(names);
+  }, [rememberUnsent, switchedAccount]);
+
+  const pushNow = useCallback(
+    (keepalive = false) => {
+      window.clearTimeout(retryTimerRef.current);
+      if (
+        hydratedRef.current !== authGenerationRef.current ||
+        switchedAccount()
+      ) {
+        return;
+      }
+      noteEdits();
+      const live = liveSettings(
+        latestThemeRef.current,
+        latestPaletteRef.current,
+      );
+      const current = payload(
+        live.profile,
+        live.appearance.theme,
+        live.appearance.palette,
+        live.customization,
+        live.appearance.language,
+      );
+      const currentSerialized = serialized(current);
+      if (
+        !saveInFlightRef.current &&
+        currentSerialized === lastSavedRef.current &&
+        live.replacedRevision === savedRevisionRef.current
+      ) {
+        forgetUnsent();
+        return;
+      }
+      queuedSaveRef.current = {
+        data: current,
+        generation: authGenerationRef.current,
+        serialized: currentSerialized,
+        replacedRevision: live.replacedRevision,
+        edits: editsRef.current,
+        keepalive,
+      };
+      drainQueuedSave(
+        saveInFlightRef,
+        queuedSaveRef,
+        authGenerationRef,
+        lastSavedRef,
+        baselineSavedRef,
+        savedRevisionRef,
+        (save, error) => {
+          if (switchedAccount()) return;
+          const retry =
+            error !== undefined &&
+            !(error instanceof PersonalizationRejectedError);
+          if (!retry) {
+            saveFailuresRef.current = 0;
+            if (editsRef.current === save.edits) forgetUnsent();
+            return;
+          }
+          window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(
+            () => retryPushRef.current(),
+            retryDelay(saveFailuresRef.current),
+          );
+          saveFailuresRef.current += 1;
+        },
+      );
+    },
+    [forgetUnsent, noteEdits, switchedAccount],
+  );
+
+  useEffect(() => {
+    retryPushRef.current = () => pushNow();
+  }, [pushNow]);
 
   useEffect(() => {
     latestThemeRef.current = theme;
@@ -404,14 +575,6 @@ export function usePersonalizationSync(enabled: boolean): void {
   }, [palette]);
 
   useEffect(() => {
-    latestCustomizationRef.current = customization;
-  }, [customization]);
-
-  useEffect(() => {
-    latestLanguageRef.current = language;
-  }, [language]);
-
-  useEffect(() => {
     authGenerationRef.current += 1;
     const generation = authGenerationRef.current;
     lastSavedRef.current = "";
@@ -419,22 +582,43 @@ export function usePersonalizationSync(enabled: boolean): void {
     savedRevisionRef.current =
       useAppearanceCustomStore.getState().replacedRevision;
     queuedSaveRef.current = null;
+    seenRef.current = null;
+    unsentRef.current.clear();
+    adoptingLocaleRef.current = false;
+    saveFailuresRef.current = 0;
+    window.clearTimeout(retryTimerRef.current);
     markPersonalizationHydrated(false);
     if (!enabled) {
       return;
     }
+    accountRef.current = localStorage.getItem(BROWSER_ACCOUNT_KEY);
     let cancelled = false;
     const localeHydrationController = new AbortController();
-    const customizationBeforeLoad =
-      useAppearanceCustomStore.getState().customization;
+    const finishHydration = () => {
+      hydratedRef.current = generation;
+      setHydratedGeneration(generation);
+      markPersonalizationHydrated(true);
+    };
+    const loadUntilDone = async () => {
+      for (let failures = 0; !cancelled; failures += 1) {
+        try {
+          return await loadPersonalization();
+        } catch {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, retryDelay(failures));
+          });
+        }
+      }
+      return null;
+    };
     void (async () => {
       try {
-        const remote = await loadPersonalization();
-        if (cancelled) return;
-        // A local edit made during the load must not be overwritten by the server.
-        const editedDuringLoad =
-          useAppearanceCustomStore.getState().customization !==
-          customizationBeforeLoad;
+        const remote = await loadUntilDone();
+        if (!remote || cancelled || switchedAccount()) return;
+        noteEdits();
+        // Edits the server never got beat its copy.
+        const unsent = new Set([...readUnsent(), ...unsentRef.current]);
+        unsentRef.current = unsent;
         if (remote.saved) {
           // Legacy records return defaults for missing fields, so keep and re-push local values.
           const localGreeting =
@@ -450,7 +634,7 @@ export function usePersonalizationSync(enabled: boolean): void {
           const keepLocalCustomGreeting =
             remote.greetingCustomSaved !== true &&
             !isDefaultCustomGreeting(localProfile);
-          const nextProfile: ProfileSnapshot = {
+          const savedProfile: ProfileSnapshot = {
             displayName: remote.profile.displayName ?? "",
             nickname: remote.profile.nickname ?? "",
             avatarDataUrl: remote.profile.avatarDataUrl ?? null,
@@ -466,13 +650,22 @@ export function usePersonalizationSync(enabled: boolean): void {
               ? customGreeting(localProfile)
               : remoteCustomGreeting),
           };
-          const nextTheme = remote.appearance.theme;
+          const nextProfile = keepUnsent(
+            "profile",
+            savedProfile,
+            localProfile,
+            unsent,
+          );
+          const nextTheme = unsent.has("appearance.theme")
+            ? latestThemeRef.current
+            : remote.appearance.theme;
           const localPalette = latestPaletteRef.current;
           const remotePalette = isPalette(remote.appearance.palette)
             ? remote.appearance.palette
             : localPalette;
           const keepLocalPalette =
-            remote.paletteSaved === false && localPalette !== "standard";
+            unsent.has("appearance.palette") ||
+            (remote.paletteSaved === false && localPalette !== "standard");
           const nextPalette = keepLocalPalette ? localPalette : remotePalette;
           const storedRemoteCustomization = sanitizeCustomization(
             remote.appearance.customization,
@@ -489,9 +682,8 @@ export function usePersonalizationSync(enabled: boolean): void {
           const localCustomization =
             useAppearanceCustomStore.getState().customization;
           const keepLocalCustomization =
-            editedDuringLoad ||
-            (remote.customizationSaved === false &&
-              !isDefaultCustomization(localCustomization));
+            remote.customizationSaved === false &&
+            !isDefaultCustomization(localCustomization);
           const keepLocalChatWidth =
             remote.chatWidthSaved === false ||
             remote.appearance.customization?.chatWidth === undefined;
@@ -500,22 +692,29 @@ export function usePersonalizationSync(enabled: boolean): void {
             remote.appearance.customization?.sentAttachments === undefined;
           const nextCustomization = keepLocalCustomization
             ? localCustomization
-            : {
-                ...remoteCustomization,
-                ...(keepLocalChatWidth && {
-                  chatWidth: localCustomization.chatWidth,
-                }),
-                ...(keepLocalSentAttachments && {
-                  sentAttachments: localCustomization.sentAttachments,
-                }),
-              };
+            : keepUnsent(
+                "customization",
+                {
+                  ...remoteCustomization,
+                  ...(keepLocalChatWidth && {
+                    chatWidth: localCustomization.chatWidth,
+                  }),
+                  ...(keepLocalSentAttachments && {
+                    sentAttachments: localCustomization.sentAttachments,
+                  }),
+                },
+                localCustomization,
+                unsent,
+              );
           const remoteLanguage = remoteLanguagePreference(
             remote.version,
             remote.appearance.language,
           );
-          const nextLanguage = isLocalePreference(remoteLanguage)
-            ? remoteLanguage
-            : latestLanguageRef.current;
+          const keepLocalLanguage = unsent.has("appearance.language");
+          const nextLanguage =
+            !keepLocalLanguage && isLocalePreference(remoteLanguage)
+              ? remoteLanguage
+              : getLocalePreference();
           useUserProfileStore.setState(nextProfile);
           if (nextTheme !== latestThemeRef.current) setTheme(nextTheme);
           // Adopt this account's restore target, never a previous account's.
@@ -537,13 +736,17 @@ export function usePersonalizationSync(enabled: boolean): void {
           if (
             !keepLocalCustomization &&
             JSON.stringify(nextCustomization) !==
-              JSON.stringify(latestCustomizationRef.current)
+              JSON.stringify(localCustomization)
           ) {
             useAppearanceCustomStore.getState().replaceAll(nextCustomization);
             savedRevisionRef.current =
               useAppearanceCustomStore.getState().replacedRevision;
           }
-          if (nextLanguage !== latestLanguageRef.current) {
+          latestThemeRef.current = nextTheme;
+          latestPaletteRef.current = nextPalette;
+          seenRef.current = liveSettings(nextTheme, nextPalette);
+          if (nextLanguage !== getLocalePreference()) {
+            adoptingLocaleRef.current = true;
             const localeResult = await setLocale(nextLanguage, {
               signal: localeHydrationController.signal,
               // A failing catalog must not block sync, and adopting keeps the push honest.
@@ -552,13 +755,15 @@ export function usePersonalizationSync(enabled: boolean): void {
               timeoutMs: LOCALE_INITIALIZATION_TIMEOUT_MS,
             });
             if (cancelled) return;
+            adoptingLocaleRef.current = false;
+            seenRef.current.appearance.language = getLocalePreference();
             // "superseded" records no baseline, but hydration must still finish.
             if (localeResult === "cancelled") return;
             if (localeResult === "superseded") {
               if (authGenerationRef.current === generation) {
                 lastSavedRef.current = "";
-                setHydratedGeneration(generation);
-                markPersonalizationHydrated(true);
+                rememberUnsent(["appearance.language"]);
+                finishHydration();
               }
               return;
             }
@@ -566,14 +771,18 @@ export function usePersonalizationSync(enabled: boolean): void {
           // Baseline holds the server's values, so the push re-uploads preserved local ones.
           const remoteBaseline = payload(
             {
-              ...nextProfile,
+              ...savedProfile,
               ...remoteCustomGreeting,
               showGreetingSloth: remoteGreeting,
             },
-            nextTheme,
+            remote.appearance.theme,
             remotePalette,
             storedRemoteCustomization,
-            nextLanguage,
+            !keepLocalLanguage
+              ? nextLanguage
+              : isLocalePreference(remoteLanguage)
+                ? remoteLanguage
+                : null,
           );
           remoteBaseline.appearance.restorePalette =
             remote.appearance.restorePalette ?? null;
@@ -598,7 +807,8 @@ export function usePersonalizationSync(enabled: boolean): void {
           }
           const nextTheme = latestThemeRef.current;
           const nextPalette = latestPaletteRef.current;
-          const nextCustomization = latestCustomizationRef.current;
+          const nextCustomization =
+            useAppearanceCustomStore.getState().customization;
           const nextLanguage = getLocalePreference();
           const nextPayload = payload(
             nextProfile,
@@ -618,8 +828,12 @@ export function usePersonalizationSync(enabled: boolean): void {
             )
           ) {
             try {
+              const edits = editsRef.current;
               await savePersonalization(nextPayload);
               lastSavedRef.current = nextSerialized;
+              if (editsRef.current === edits && !switchedAccount()) {
+                forgetUnsent();
+              }
             } catch {
               lastSavedRef.current = "";
             }
@@ -629,8 +843,7 @@ export function usePersonalizationSync(enabled: boolean): void {
           }
         }
         if (!cancelled && authGenerationRef.current === generation) {
-          setHydratedGeneration(generation);
-          markPersonalizationHydrated(true);
+          finishHydration();
         }
       } catch {
         if (!cancelled && authGenerationRef.current === generation) {
@@ -641,47 +854,32 @@ export function usePersonalizationSync(enabled: boolean): void {
     return () => {
       cancelled = true;
       localeHydrationController.abort();
+      window.clearTimeout(retryTimerRef.current);
     };
-  }, [enabled]);
+  }, [enabled, forgetUnsent, noteEdits, rememberUnsent, switchedAccount]);
 
   useEffect(() => {
-    if (!enabled || hydratedGeneration !== authGenerationRef.current) return;
-    const replacedRevision =
-      useAppearanceCustomStore.getState().replacedRevision;
-    const id = window.setTimeout(() => {
-      const current = payload(
-        {
-          displayName,
-          nickname,
-          avatarDataUrl,
-          avatarShape,
-          showGreetingSloth,
-          greetingStyle,
-          greetingIcon,
-          greetingIconDataUrl,
-          greetingText,
-          greetingImageDataUrl,
-        },
-        theme,
-        palette,
-        customization,
-        language,
-      );
-      const currentSerialized = serialized(current);
-      if (
-        currentSerialized === lastSavedRef.current &&
-        replacedRevision === savedRevisionRef.current
-      ) {
-        return;
-      }
-      queuedSaveRef.current = {
-        data: current,
-        generation: authGenerationRef.current,
-        serialized: currentSerialized,
-        replacedRevision,
-      };
-      drainSaveQueue();
-    }, PUSH_DEBOUNCE_MS);
+    if (!enabled) return;
+    const sendBeforeClosing = () => {
+      noteEdits();
+      if (unsentRef.current.size > 0) pushNow(true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") sendBeforeClosing();
+    };
+    window.addEventListener("pagehide", sendBeforeClosing);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", sendBeforeClosing);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [enabled, noteEdits, pushNow]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    noteEdits();
+    if (hydratedGeneration !== authGenerationRef.current) return;
+    const id = window.setTimeout(() => pushNow(), PUSH_DEBOUNCE_MS);
     return () => window.clearTimeout(id);
   }, [
     enabled,
@@ -701,6 +899,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     restorePalette,
     customization,
     language,
-    drainSaveQueue,
+    noteEdits,
+    pushNow,
   ]);
 }

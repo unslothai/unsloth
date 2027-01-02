@@ -2530,6 +2530,10 @@ def _hide_sidecars(
             as_name = _renamed(name)
             if not _hidden(name) and not os.path.exists(os.path.join(target, as_name)):
                 os.link(os.path.join(here, name), os.path.join(target, as_name))
+    for more in prof.get("more_files", ()):  # of another model of the same runs
+        target = os.path.join(dst, os.path.basename(more))
+        if not os.path.exists(target):
+            os.link(os.path.join(models_dir, more), target)
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
     if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse
@@ -2652,7 +2656,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     psutil.virtual_memory = lambda: vm(
         ram, avail, 100.0 * (1 - avail / ram), ram - avail, avail, 0, 0, 0, 0, 0, 0
     )
-    psutil.cpu_count = lambda logical = True: cpus if logical else phys
+    # "phys" counts the fast cores; "cores" all of them, where some are slower.
+    cores_all = PROFILES[cell["profile"]].get("cores", phys)
+    psutil.cpu_count = lambda logical = True: cpus if logical else cores_all
     os.cpu_count = lambda: cpus
     if hasattr(os, "sched_getaffinity"):
         os.sched_getaffinity = lambda *_: set(range(cpus))
@@ -2707,13 +2713,16 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             NV._query_cuda_device_info = lambda *x, **k: _r1 + [
                 ("00000000:02:00.0", False, int(_h2[1]) * MIB, _h2[0])
             ]
-            NV.get_cuda_free_mib = lambda *x, **k: [free, int(_h2[2])]
+            _cuda_free2 = PROFILES[cell["profile"]].get("cuda_free2_mib", int(_h2[2]))
+            NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free, _cuda_free2]
             NV.get_cuda_card_speeds = lambda *x, **k: {
                 i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
             }
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
-            B._active_gpu_visibility_mask = staticmethod(lambda: None)
-            B._visible_devices_mask = staticmethod(lambda *_: None)
+            # A profile with its own mask keeps Studio's readers: a mask they cannot read hides every card.
+            if "CUDA_VISIBLE_DEVICES" not in PROFILES[cell["profile"]].get("env", {}):
+                B._active_gpu_visibility_mask = staticmethod(lambda: None)
+                B._visible_devices_mask = staticmethod(lambda *_: None)
     else:
         NV._query_cuda_device_info = lambda *x, **k: []
         NV.get_cuda_free_mib = lambda *x, **k: []

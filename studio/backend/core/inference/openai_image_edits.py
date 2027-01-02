@@ -53,9 +53,7 @@ class Edit:
 
     def refusal(self, pick: Any) -> Optional[str]:
         """Why this model cannot do it, before it is loaded. None also for a family known only then."""
-        from core.inference.diffusion import _family_workflows
         from core.inference.diffusion_conditioning import conditioning_capabilities
-        from core.inference.diffusion_engine_router import native_binary_installed
         from core.inference.media_locality import (
             detected_image_family,
             normalized_pick,
@@ -68,20 +66,16 @@ class Edit:
         if fam is None:
             return None
         try:
-            native = predicted_engine(found, fam) == ENGINE_SD_CPP
+            engine = predicted_engine(found, fam)
         except ValueError as exc:
             # No engine here can load it; the text says what to load instead.
             return str(exc)
-        offers = [_native_workflows(fam) if native else _family_workflows(fam)]
-        if native and not native_binary_installed():
-            # The load falls back to PyTorch when the binary cannot be installed.
-            offers.append(_family_workflows(fam))
         why = None
-        for workflows in offers:
+        for workflows in engine_workflows(engine, fam):
             about = {
                 "workflows": workflows,
                 "conditioning": conditioning_capabilities(fam, workflows),
-                "engine": ENGINE_SD_CPP if native else None,
+                "engine": engine if engine == ENGINE_SD_CPP else None,
             }
             try:
                 generate_kwargs(self, about, pick.model_id)
@@ -89,6 +83,26 @@ class Edit:
             except EditRequestError as exc:
                 why = why or str(exc)
         return why
+
+
+def engine_workflows(engine: str, fam: Any) -> list[list[str]]:
+    from core.inference import diffusion_engine_router as router
+    from core.inference.diffusion import _family_workflows
+    from core.inference.torch_free import torch_absent
+
+    if engine != router.ENGINE_SD_CPP:
+        return [_family_workflows(fam)]
+    offers = [_native_workflows(fam)]
+    if not (
+        router.host_runs_gguf_native_only() or torch_absent() or router.native_binary_installed()
+    ):
+        # The load can fall back to PyTorch when the binary is not installed.
+        offers.append(_family_workflows(fam))
+    return offers
+
+
+def can_edit(engine: str, fam: Any) -> bool:
+    return any(edit_workflow(workflows) for workflows in engine_workflows(engine, fam))
 
 
 def _native_workflows(fam: Any) -> list[str]:

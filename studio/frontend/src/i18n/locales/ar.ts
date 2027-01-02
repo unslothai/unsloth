@@ -1326,6 +1326,7 @@ export const ar = {
     cancel: "إلغاء",
     close: "إغلاق",
     delete: "حذف",
+    remove: "إزالة",
     discard: "تجاهل",
     done: "تم",
     error: "خطأ",
@@ -5702,13 +5703,13 @@ export const ar = {
       streaming: {
         label: "تفعيل البث",
         description:
-          "بث مجموعات البيانات النصية من Hugging Face بدلًا من تنزيلها.",
+          "قراءة مجموعات البيانات النصية من Hugging Face أو الملفات المحلية أثناء التدريب، بدلًا من تنزيل كل البيانات أو تجهيزها أولًا.",
         unavailable: "البث غير متاح. لتفعيله:",
         completionsUnavailable:
           "غير متاح أثناء تفعيل بث مجموعة البيانات.",
         blockers: {
           source:
-            "استخدم مجموعة بيانات من Hugging Face (وليس تحميلًا محليًا أو مصدر S3).",
+            "استخدم مجموعة بيانات من Hugging Face أو محلية (وليس مصدر S3).",
           maxSteps:
             "اضبط الحد الأقصى للخطوات على قيمة أكبر من 0 — لا تملك مجموعات البيانات المتدفقة طولًا معروفًا.",
           trainOnCompletions: 'أوقف خيار "إكمالات المساعد فقط".',
@@ -5751,6 +5752,17 @@ export const ar = {
       endPlaceholder: "النهاية",
       clear: "مسح",
       dropFileOrClick: "أفلت ملفًا واحدًا هنا أو انقر لرفعه",
+      addLocalLabel: "استخدام ملف أو مجلد محلي",
+      dropOrChoose: "أفلِت ملفًا أو مجلدًا أو اختره",
+      inPlaceDetails:
+        "يُستخدم من مكانه دون نسخ ومهما كان حجمه. ملفات PDF وDOCX وTXT ليست مجموعات بيانات جاهزة للتدريب، لذا حوّلها أولًا في Learning Recipes.",
+      chooseFolder: "اختيار مجلد",
+      chooseTitle: "اختيار مجموعة بيانات",
+      chooseConfirm: "اختيار",
+      chooseEvalFile: "اختيار ملف التقييم",
+      chooseLargeFile: "اختر {file} هنا لاستخدامه دون نسخ.",
+      datasetAdded: "تمت إضافة مجموعة البيانات",
+      usedInPlace: "يُستخدم {file} من مكانه. لم يُنسخ أي شيء.",
       uploadDetails: "تفاصيل الرفع",
       uploadDetailsTooltip:
         "حتى {limit} لكل ملف. ملفات PDF وDOCX وTXT ليست مجموعات بيانات جاهزة للتدريب، لذا حوّلها أولًا في وصفات التعلّم.",

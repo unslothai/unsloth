@@ -443,17 +443,17 @@ export function retainedContextPin({
   return isMlx && (requestedContextLength ?? 0) > 0 ? requestedContextLength : null;
 }
 
-/** Unpinned windows are not recorded, except llama.cpp's, which depends on the machine. */
+/** An Auto window is not recorded: it fits one model and the memory free that day. A fixed layer count keeps it. */
 export function capturedContextLength({
-  isGguf,
+  fixedLayers,
   controlPin,
   loadedContextLength,
 }: {
-  isGguf: boolean;
+  fixedLayers: boolean;
   controlPin: number | null | undefined;
   loadedContextLength: number | null | undefined;
 }): number | null {
-  return controlPin ?? (isGguf ? (loadedContextLength ?? null) : null);
+  return controlPin ?? (fixedLayers ? (loadedContextLength ?? null) : null);
 }
 
 /** The reported window, not the request, which may be a sentinel. */

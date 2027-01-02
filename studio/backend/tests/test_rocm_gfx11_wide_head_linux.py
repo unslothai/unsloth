@@ -142,13 +142,9 @@ def test_fp32_vae_attention_never_reaches_the_stock_kernel(linux_rocm, monkeypat
     assert explicit == [1]
 
 
-class _UNet2DConditionModel:
-    pass
-
-
 @pytest.mark.parametrize(
     "arch, takes, allowed",
-    [("gfx1151", True, False), ("gfx1151", False, True), ("gfx1201", True, True)],
+    [("gfx1100", True, False), ("gfx1100", False, True), ("gfx1201", True, True)],
 )
 def test_vae_decode_compiles_unless_its_head_would_be_wrong(
     linux_rocm, monkeypatch, arch, takes, allowed
@@ -158,9 +154,9 @@ def test_vae_decode_compiles_unless_its_head_would_be_wrong(
     linux_rocm([arch], takes = takes)
     monkeypatch.setattr(S, "_fused_vae_planned", lambda pipe: False)
     monkeypatch.setattr(S, "_rocm_fused_vae_planned", lambda pipe: False)
-    monkeypatch.setattr(S, "_UNET_WHOLE_COMPILE", frozenset({"_UNet2DConditionModel"}))
+    monkeypatch.setenv(S.COMPILE_VAE_ENV, "1")
     # A VAE that cannot be inspected counts as wide.
-    pipe = types.SimpleNamespace(unet = _UNet2DConditionModel(), vae = object())
+    pipe = types.SimpleNamespace(transformer = object(), vae = object())
     assert S._vae_decode_compile_allowed(pipe, "default") is allowed
 
 

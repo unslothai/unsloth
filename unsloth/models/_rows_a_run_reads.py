@@ -23,10 +23,11 @@ import weakref
 import numpy as np
 import torch
 from datasets import Dataset
+from tokenizers.pre_tokenizers import ByteLevel
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
-_VERSION = 2
+_VERSION = 4
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
 # The next run of the script loses about 2 s: every row was on the disk. So the first one has to gain more.
@@ -43,6 +44,8 @@ _NORMALIZERS = (
     _SPACES,
     f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
 )
+_SPACES_IN_BYTES = "\u0120\u010a\u0109\u010d"  # as a byte level vocabulary writes them
+_SPACES_IN_TOKENS = {*_SPACES_IN_BYTES, *"\u2581 \n\t\r"}
 _ROWS_IN_MEMORY = 500  # preparing more takes longer than finding them in the datasets cache
 _BYTES_TO_COUNT = 40_000_000  # about 5 s on two cores, once
 _DATA_METHODS = (
@@ -481,6 +484,7 @@ class _SureAnswers:
         own = _own_tokenizer(preparation.tokenizer)
         self.tokenizer = getattr(own, "tokenizer", own)
         self.masker, self.answer = preparation.masker, preparation.answer
+        self.question = preparation.asked[0]
         self.short, self.room = preparation.short, preparation.room
         self.cut = preparation._limit()
         self.limit = self.cut - _TOKENS_TO_SPARE - self.tokenizer.num_special_tokens_to_add()
@@ -490,6 +494,7 @@ class _SureAnswers:
         added = [] if backend.encode_special_tokens else backend.get_added_tokens_decoder().values()
         self.added = {token.content: token for token in added}
         self.added_sizes, self.ends = sorted({*map(len, self.added)}, reverse = True), {}
+        self.joins = {}
         self.reads = (preparation.asked, self.limit, self.field)
 
     def _token_at_the_end(self, word):
@@ -510,6 +515,40 @@ class _SureAnswers:
             splits &= not any(r.startswith(text) or text.startswith(r) for r in rests)
         self.ends[text] = splits
         return text if splits else None
+
+    def _joins_the_word(self, space):
+        """If a token can hold the end of the marker and two letters of the answer: "YES" then hides the marker, "Y" not.
+        2 if such a token can reach past the first word, else 1 or 0."""
+        if not space and self._token_at_the_end(self.answer):
+            return 0
+        if space not in self.joins:
+            marker = self.answer + space
+            in_bytes = ByteLevel(add_prefix_space = False, use_regex = False).pre_tokenize_str(marker)
+            # A vocabulary writes spaces in one of these three ways.
+            spellings = {
+                marker,
+                marker.replace(" ", "\u2581"),
+                "".join(part for part, _ in in_bytes),
+            }
+            ends = tuple({spelling[i:] for spelling in spellings for i in range(len(spelling))})
+
+            def joins(token):
+                words = [token[len(end) :] for end in ends if token.startswith(end)]
+                if words:
+                    words = [
+                        w
+                        for w in words
+                        if len(w) > 1 and w[0].isalnum() and w[0] not in _SPACES_IN_BYTES
+                    ]
+                else:
+                    words = [token.split(s, 1)[1] for s in spellings if s in token]
+                return max((1 if _SPACES_IN_TOKENS.isdisjoint(w) else 2 for w in words), default = 0)
+
+            # A quick look first: most tokens have none of them.
+            lasts = {spelling[-1] for spelling in spellings}
+            tokens = (token for token in self.tokenizer.get_vocab() if not lasts.isdisjoint(token))
+            self.joins[space] = max(map(joins, tokens), default = 0) if self.known else 1
+        return self.joins[space]
 
     def _most_tokens(self, text):
         """No text has more tokens than bytes, once it is normalized."""
@@ -553,7 +592,10 @@ class _SureAnswers:
             before = before[max(word.rfind(" "), word.rfind("\n")) + 1 :]
         answer = after.lstrip()
         if self.short and answer[:1].isalnum():
-            after = after[: len(after) - len(answer) + 1]
+            space = after[: len(after) - len(answer)]
+            joins = self._joins_the_word(space)
+            if joins < 2:
+                after = space + answer[: len(answer.split(None, 1)[0]) if joins else 1]
         return before + self.answer + after
 
     def __call__(self, batch):
@@ -566,7 +608,21 @@ class _SureAnswers:
             start = text.find(self.answer)
             if start < 0:
                 continue
-            head = text[: start + len(self.answer)]
+            end = start + len(self.answer)
+            head, seen = text[:end], end + self.room
+            # After an empty first answer, a later one must not speak for the row: it may be cut off, or empty too.
+            markers = self.answer, end, seen + len(self.answer)
+            stop = text.find(*markers)
+            if stop >= 0 and self._most_tokens(text[:seen]) <= self.limit:
+                stop = text.rfind(*markers)
+                after = text[stop + len(self.answer) : seen].strip()
+                if seen >= len(text) or not self.question.startswith(after):
+                    stop = -1
+            if stop >= 0:
+                text = text[:stop]
+                # Without the text after them, spaces can become other tokens that hide the marker before.
+                if text.rstrip().endswith((self.question, self.answer)):
+                    text = head
             parts[i] = self._around_the_answer(text, start)
             if self._most_tokens(head) > self.limit:
                 long[i] = head

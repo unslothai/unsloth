@@ -29,6 +29,8 @@ import {
 } from "@/features/loaded-models";
 
 import { useHfTokenStore } from "@/features/hub";
+// eslint-disable-next-line no-restricted-imports
+import { UNSENT_PERSONALIZATION_KEY } from "@/features/profile/unsent-personalization";
 import {
   emitTrainingRunsChanged,
   TRAINING_UI_PREFERENCE_KEYS,
@@ -208,6 +210,7 @@ const PREFS_KEYS: string[] = [
   ...TRAINING_UI_PREFERENCE_KEYS,
   TEMPERATURE_UNIT_STORAGE_KEY,
   "unsloth_user_profile",
+  UNSENT_PERSONALIZATION_KEY,
   "unsloth_profile_activity_chart",
   "tour:studio:v1",
   ...NOTIFICATION_PREF_KEYS,
@@ -474,7 +477,8 @@ export function GeneralTab() {
       return;
     }
     const min = uploadLimit.settings?.minUploadSizeMb ?? 1;
-    const max = uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192;
+    const max =
+      uploadLimit.settings?.maxAllowedUploadSizeMb ?? Number.MAX_SAFE_INTEGER;
     if (parsed < min || parsed > max) {
       uploadLimit.setError(`Enter a value from ${min} to ${max} MB.`);
       return;
@@ -826,7 +830,7 @@ export function GeneralTab() {
                   <Input
                     type="number"
                     min={uploadLimit.settings?.minUploadSizeMb ?? 1}
-                    max={uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192}
+                    max={uploadLimit.settings?.maxAllowedUploadSizeMb}
                     step={1}
                     value={draftUploadLimit}
                     aria-label={t("settings.general.uploads.maxUploadSize")}

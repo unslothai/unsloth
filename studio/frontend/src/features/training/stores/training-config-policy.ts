@@ -43,7 +43,7 @@ export function datasetSelectionStreamingPatch(
 export function datasetSourceInvariantPatch(
   state: Pick<TrainingConfigState, "datasetSource" | "datasetStreaming">,
 ): Partial<Pick<TrainingConfigState, "datasetStreaming">> {
-  return state.datasetSource !== "huggingface" && state.datasetStreaming
+  return state.datasetSource === "s3" && state.datasetStreaming
     ? { datasetStreaming: false }
     : {};
 }
@@ -130,11 +130,18 @@ export const initialTrainingConfigState: TrainingConfigState = {
 export function hasSeparateStreamingEvalSplit(
   state: Pick<
     TrainingConfigState,
-    "evalSteps" | "datasetSplit" | "datasetEvalSplit"
+    | "evalSteps"
+    | "datasetSource"
+    | "datasetSplit"
+    | "datasetEvalSplit"
+    | "uploadedEvalFile"
   >,
 ): boolean {
   if (state.evalSteps <= 0) {
     return true;
+  }
+  if (state.datasetSource === "upload") {
+    return !!state.uploadedEvalFile;
   }
   const trainSplit = state.datasetSplit || "train";
   return !!state.datasetEvalSplit && state.datasetEvalSplit !== trainSplit;
