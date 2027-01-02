@@ -692,6 +692,97 @@ def _start_clock(repo_type: RepoType, repo_id: str, files: list) -> None:
     _fetching = (sum(int(f.size or 0) for f in files) - have, time.monotonic())
 
 
+def _at_lowest_priority(work, *args) -> None:
+    """In a thread of its own, as the download after it runs at the normal priority again."""
+    from core.inference.page_read_ahead import _lowest_priority
+
+    def run() -> None:
+        _lowest_priority()
+        work(*args)
+
+    thread = threading.Thread(target = run, daemon = True)
+    thread.start()
+    thread.join()
+
+
+def _copy_cached_tables(
+    repo_id: str, commit_hash, expected_files: list, hf_token: str | None
+) -> None:
+    """A quant's table shard and the repo's standalone Engram table differ in a few header bytes: copy, don't fetch."""
+    try:
+        from core.inference.engram_tables import cached_table_files
+        from hub.utils.download_manifest import expected_path_is_safe, normalized_commit_hash
+        from hub.utils.gguf_header_delta import (
+            delta_enabled,
+            hub_range_fetcher,
+            rebuild_from_older_snapshot,
+        )
+        from hub.utils.snapshot_reuse import _needs_reuse, repo_cache_dir
+        from utils.download_capacity import download_free_bytes
+
+        commit = normalized_commit_hash(commit_hash)
+        if not commit or not delta_enabled():
+            return
+        repo_dir = repo_cache_dir("model", repo_id)
+        tables: dict[int, list[Path]] = {}
+        for table in cached_table_files(repo_dir):
+            tables.setdefault(table.stat().st_size, []).append(table)
+        if not tables:
+            return
+        absent = [
+            item
+            for item in expected_files
+            if _needs_reuse(
+                repo_dir, repo_dir / "snapshots" / commit / item.path, item.sha256 or "-"
+            )
+        ]
+        # A copy takes the room of a download: leave none behind for a download that is refused next.
+        if sum(int(item.size or 0) for item in absent) > download_free_bytes(repo_dir.parent):
+            return
+        speed = _last_speed()
+        for item in absent:
+            size = int(getattr(item, "size", 0) or 0)
+            path = getattr(item, "path", None)
+            if size not in tables or not expected_path_is_safe(path):
+                continue
+            slower = threading.Event()
+            began, written = time.monotonic(), 0
+
+            def on_write(
+                n: int,
+                slower = slower,
+                began = began,
+            ) -> None:
+                nonlocal written
+                written += n
+                if _heartbeat is not None:
+                    _heartbeat.add(n)
+                took = time.monotonic() - began
+                if speed and took > 3 and written < took * speed:
+                    slower.set()  # the line is faster than this disk
+
+            result = rebuild_from_older_snapshot(
+                repo_dir,
+                commit,
+                path,
+                size,
+                getattr(item, "sha256", None) or "",
+                hub_range_fetcher(repo_id, path, hf_token, revision = commit),
+                protected_blob_hashes = _protected_blob_hashes(),
+                cancel_event = slower,
+                tables = tables[size],
+                on_write = on_write,
+            )
+            if result.placed:
+                print(
+                    f"Made {path} from the Engram table on this PC: fetched "
+                    f"{result.fetched_bytes / 1e3:.0f} KB instead of {size / 1e9:.2f} GB.",
+                    file = sys.stderr,
+                )
+    except Exception as exc:  # noqa: BLE001 - an optimisation only: snapshot_download fetches what is left
+        print(f"Engram table reuse skipped for {repo_id}: {exc}", file = sys.stderr)
+
+
 def _share_files_of_other_models(
     repo_id: str, commit: str, expected_files: list, hf_token: str | None
 ) -> None:
@@ -765,6 +856,7 @@ def _reuse_unchanged_files(
     _rebuild_header_only_ggufs(repo_type, repo_id, commit_hash, expected_files, hf_token)
     if repo_type == "model":
         _share_files_of_other_models(repo_id, commit_hash, expected_files, hf_token)
+        _at_lowest_priority(_copy_cached_tables, repo_id, commit_hash, expected_files, hf_token)
     # Already-placed files have no blob for the preflight to discount, so drop them here.
     present = paths_in_snapshot(
         repo_type, repo_id, commit_hash, [getattr(f, "path", None) for f in expected_files]
