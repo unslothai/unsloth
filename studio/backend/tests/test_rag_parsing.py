@@ -1437,6 +1437,86 @@ def _sup(text):
     return f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
 
 
+def test_docx_preserves_cancelled_events_in_chat_and_index(tmp_path):
+    document, _, parsers = _shared_setup_1()
+    event = document.add_paragraph("10:00 ")
+    event.add_run("Opening ").font.strike = True
+    event.add_run("talk").font.strike = True
+    event.add_run(" Workshop").font.strike = False
+    document.add_table(rows = 1, cols = 1).cell(0, 0).paragraphs[0].add_run(
+        "Panel"
+    ).font.double_strike = True
+    path = tmp_path / "agenda.docx"
+    document.save(str(path))
+    for reader in (parsers.parse_for_chat, parsers.parse):
+        text = "\n".join(page.text for page in reader(str(path)))
+        assert "10:00 ~~Opening talk~~ Workshop" in text
+        assert "~~Panel~~" in text
+
+
+def test_docx_reads_strikes_that_come_from_a_style(tmp_path):
+    document, _, parsers = _shared_setup_1()
+    from docx.enum.style import WD_STYLE_TYPE as TYPE
+
+    document.styles.add_style("Cancelled", TYPE.CHARACTER).font.strike = True
+    document.styles.add_style("Dropped", TYPE.CHARACTER).base_style = document.styles["Cancelled"]
+    document.styles.add_style("Old", TYPE.PARAGRAPH).font.strike = True
+    document.styles.add_style("Current", TYPE.PARAGRAPH).base_style = document.styles["Old"]
+    document.styles["Current"].font.strike = False
+    line = document.add_paragraph("9:00 ")
+    line.add_run("Yoga").style = "Cancelled"
+    line.add_run(" and ")
+    line.add_run("Choir").style = "Dropped"
+    kept = line.add_run(" Tea")
+    kept.style = "Cancelled"
+    kept.font.strike = False
+    document.add_paragraph("Last year", style = "Old").add_run(" kept").style = "Cancelled"
+    document.add_paragraph("This year", style = "Current")
+    path = tmp_path / "styles.docx"
+    document.save(str(path))
+    text = "\n".join(page.text for page in parsers.parse(str(path)))
+    assert text == "9:00 ~~Yoga~~ and ~~Choir~~ Tea\n~~Last year~~ kept\nThis year"
+
+
+def test_docx_character_style_decides_a_double_strike(tmp_path):
+    document, _, parsers = _shared_setup_1()
+    from docx.enum.style import WD_STYLE_TYPE as TYPE
+
+    document.styles.add_style("Old", TYPE.PARAGRAPH).font.double_strike = True
+    document.styles.add_style("Current", TYPE.CHARACTER).font.double_strike = False
+    document.styles.add_style("Dropped", TYPE.CHARACTER).font.double_strike = True
+    line = document.add_paragraph("Yoga", style = "Old")
+    line.add_run(" Choir").style = "Dropped"
+    line.add_run(" Tea").style = "Current"
+    path = tmp_path / "styles.docx"
+    document.save(str(path))
+    assert parsers.parse(str(path))[0].text == "~~Yoga Choir~~ Tea"
+
+
+def test_docx_strike_respects_hidden_runs_and_line_breaks(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        "<w:p>"
+        + _r("Choose ")
+        + "<w:r><w:rPr><w:strike/></w:rPr><w:t>bus</w:t><w:br/><w:t>tram </w:t></w:r>"
+        + "<w:r><w:rPr><w:strike/><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>"
+        + '<w:r><w:rPr><w:dstrike w:val="off"/></w:rPr><w:t>rail</w:t></w:r>'
+        + _r(" over 2 km")
+        + _sup("2")
+        + "</w:p>",
+    )
+    assert text == "Choose ~~bus~~\n~~tram~~ rail over 2 km^2"
+
+
+def test_docx_striking_only_the_exponent_preserves_the_base(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        f'<w:p>{_r("Area in km")}<w:r><w:rPr><w:strike/><w:vertAlign w:val="superscript"/></w:rPr>'
+        '<w:t>2</w:t></w:r></w:p>',
+    )
+    assert text == "Area in km~~^2~~"
+
+
 def test_docx_keeps_superscript_exponents(tmp_path):
     text = _docx_from_xml(
         tmp_path,

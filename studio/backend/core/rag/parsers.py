@@ -2339,6 +2339,46 @@ def _docx_write_checkboxes(body) -> None:
             props.remove(prompt)
 
 
+def _docx_write_style_strikes(document) -> None:
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import OxmlElement
+
+    styles = _docx_related(document, RT.STYLES)
+    if styles is None:
+        return
+    by_id = {style.get(_W + "styleId"): style for style in styles.iterchildren(_W + "style")}
+
+    def strikes(
+        style_id,
+        name,
+        depth = 0,
+    ) -> bool | None:
+        style = by_id.get(style_id)
+        if style is None or depth > 20:
+            return None
+        flag = style.find(f"{_W}rPr/{_W}{name}")
+        if flag is not None:
+            return _docx_on(flag)
+        base = style.find(_W + "basedOn")
+        return None if base is None else strikes(base.get(_W + "val"), name, depth + 1)
+
+    for name in ("strike", "dstrike"):
+        set_by = {style_id: strikes(style_id, name) for style_id in by_id}
+        for run in list(document.element.body.iter(_W + "r")) if any(set_by.values()) else ():
+            if run.find(f"{_W}rPr/{_W}{name}") is not None:
+                continue
+            p = next(run.iterancestors(_W + "p"), None)
+            used = (
+                run.find(f"{_W}rPr/{_W}rStyle"),
+                None if p is None else p.find(f"{_W}pPr/{_W}pStyle"),
+            )
+            values = [set_by.get(style.get(_W + "val")) for style in used if style is not None]
+            values = [value for value in values if value is not None]
+            # Word shows text plain when both its styles cross it out, but not for a double line.
+            if sum(values if name == "strike" else values[:1]) == 1:
+                run.get_or_add_rPr().append(OxmlElement(f"w:{name}"))
+
+
 def _docx_join_deleted_marks(body) -> None:
     run_on: dict = {}
     for p in list(body.iter(_W + "p")):
@@ -2541,7 +2581,13 @@ def _docx_paragraph_text(paragraph) -> str:
     else:
         nodes = _docx_outside(p, wanted, _DOCX_SKIP_RUNS_OR_MATH)
     superscripts = _docx_superscripts(p)
-    if not superscripts:
+    # Word splits a crossed-out phrase into runs even for a change of font.
+    struck = {
+        flag.getparent().getparent()
+        for flag in p.iter(_W + "strike", _W + "dstrike")
+        if flag.getparent().tag == _W + "rPr" and _docx_on(flag)
+    }
+    if not superscripts and not struck:
         return "".join(
             _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
             for node in nodes
@@ -2551,6 +2597,8 @@ def _docx_paragraph_text(paragraph) -> str:
     superscripts = set(superscripts)
     parts: list[str] = []
     raised = None
+    changes: list[int] = []
+    striking = False
 
     def raise_from(start: int) -> None:
         # A group opening with Word whitespace (content, not layout) is no exponent.
@@ -2562,15 +2610,37 @@ def _docx_paragraph_text(paragraph) -> str:
         if not text:
             continue
         superscript = node in superscripts
-        if raised is not None and not superscript:
+        strike = node in struck
+        if raised is not None and (not superscript or strike != striking):
             raise_from(raised)
             raised = None
-        elif raised is None and superscript:
+        if strike != striking:
+            changes.append(len(parts))
+            striking = strike
+        if raised is None and superscript:
             raised = len(parts)
         parts.append(text)
     if raised is not None:
         raise_from(raised)
-    return "".join(parts)
+    # Add marks last so exponent detection can still see the unmarked base.
+    if not changes:
+        return "".join(parts)
+    output = []
+    start = 0
+    for i, end in enumerate([*changes, len(parts)]):
+        span = "".join(parts[start:end])
+        if i % 2:
+            span = "\n".join(_docx_strike_line(line) for line in span.split("\n"))
+        output.append(span)
+        start = end
+    return "".join(output)
+
+
+def _docx_strike_line(line: str) -> str:
+    words = line.strip()
+    if not words:
+        return line
+    return line.replace(words, f"~~{words}~~", 1)
 
 
 def _docx_int(value) -> int:
@@ -2976,6 +3046,7 @@ def _docx(path: str, written_prompts: bool = False) -> list[Page]:
         _docx_keep_written_prompts(document.element.body)
     _docx_write_checkboxes(document.element.body)
     _docx_unwrap_table_controls(document.element.body)
+    _docx_write_style_strikes(document)
     _docx_join_deleted_marks(document.element.body)
     try:
         _docx_number_lists(document)
