@@ -215,7 +215,7 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.name),
-    ["OpenCode", "llama.cpp", "vLLM", "SGLang", "Ollama", "Amazon Bedrock"],
+    ["OpenCode", "llama.cpp", "vLLM", "SGLang", "Rapid-MLX", "Ollama", "Amazon Bedrock"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
@@ -227,7 +227,7 @@ test("your own servers follow Z.ai", () => {
   const registry = [...REGISTRY, entry("zai", "Z.ai"), entry("xai", "xAI")];
   assert.deepEqual(
     buildConnectionGallery(registry)[1].items.map((item) => item.providerType),
-    ["opencode", "zai", "llama_cpp", "vllm", "sglang", "ollama", "xai", "bedrock"],
+    ["opencode", "zai", "llama_cpp", "vllm", "sglang", "rapid_mlx", "ollama", "xai", "bedrock"],
   );
 });
 
@@ -406,6 +406,12 @@ test("cloud presets keep their identity across a save and a sync", async () => {
   assert.equal(
     sync.resolveUiProviderTypeFromConfig("custom", "SGLang", "http://localhost:30000/v1", [], undefined),
     "sglang",
+  );
+  // Rapid-MLX uses the same plain custom transport and reads back by its name.
+  assert.equal(providers.toExternalBackendProviderType("rapid_mlx"), "custom");
+  assert.equal(
+    sync.resolveUiProviderTypeFromConfig("custom", "Rapid-MLX", "http://localhost:8000/v1", [], undefined),
+    "rapid_mlx",
   );
   for (const type of ["azure", "bedrock", "vertex"]) {
     assert.equal(providers.isCustomProviderType(type), true);

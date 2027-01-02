@@ -272,6 +272,7 @@ const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "ollama",
   "custom",
   "sglang",
+  "rapid_mlx",
   REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
