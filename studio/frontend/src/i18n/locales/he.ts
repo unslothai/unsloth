@@ -4994,6 +4994,10 @@ export const he = {
       fineTuneExport: "השתמש בצ'אטים כנתוני אימון",
       fineTuneExportDescription:
         "צור מערך נתוני כוונון עדין בפורמט JSONL מתוך הצ'אטים שלך. טען אותו באימון, שפר במתכונים או ייצא אותו.",
+      fineTuneIncludes:
+        "כולל חשיבה, קריאות לכלים ותוצאותיהן, אך לא את רשימת הכלים הזמינים.",
+      fineTuneLimits:
+        "מודלים רבים שומרים חשיבה רק בתשובה האחרונה של צ'אט. תוצאות כלים ארוכות עלולות לחרוג מאורך ההקשר, והשאר נחתך. 'הצג טוקנים' באימון מראה על מה מתאמנים.",
       fineTuneExportAction: "ייצא ל-JSONL",
       fineTuneRunAction: "הרץ",
       fineTuneExportingAction: "מייצא...",

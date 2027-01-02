@@ -14,6 +14,7 @@ import {
   startsNewCodexToolRound,
 } from "../src/features/chat/codex-reasoning.ts";
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
+import { trainingToolPart } from "../src/features/chat/utils/training-tool-part.ts";
 import { toolCallReplayArguments } from "../src/features/chat/tool-call-arguments.ts";
 import type { ThreadRecord } from "../src/features/chat/types.ts";
 import {
@@ -220,6 +221,7 @@ function loadExporters(
     withoutProjectPassages,
     filesOutsideProject: async () => new Set(["kb"]),
     toolCallReplayArguments,
+    trainingToolPart,
     codexLocalToolRoundId,
     startsNewCodexToolRound,
     contentBlocksToMarkdownBlocks,
@@ -529,6 +531,47 @@ test("a reply that stops after a tool result keeps what it said", async () => {
     { role: "user", content: "Where is my refund?" },
     { role: "assistant", content: "Checking." },
   ]);
+});
+
+test("a hosted tool call is exported without its replay data and picture bytes", async () => {
+  const google = { native_part: { inlineData: { data: "AAAA" } } };
+  const args = { query: "cats", _server_tool: true, google };
+  const content = [
+    { type: "tool-call", toolCallId: "c1", toolName: "web_search", args, argsText: JSON.stringify(args), result: "Cats" },
+    { type: "tool-call", toolCallId: "c2", toolName: "image_generation", args: { google: "kept" }, result: { image_b64: "AAAA", size: "1x1" } },
+    { type: "image", image: "data:image/png;base64,AAAA" },
+    { type: "text", text: "Here." },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  const [, calls, first, second, reply] = JSON.parse(line).messages;
+  assert.deepEqual(
+    calls.tool_calls.map((c: { function: { arguments: string } }) => c.function.arguments),
+    ['{"query":"cats"}', '{"google":"kept"}'],
+  );
+  assert.deepEqual([first.content, second.content, reply.content], ["Cats", '{"size":"1x1"}', "Here."]);
+});
+
+test("a reply without reasoning or tools is exported as before", async () => {
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      const content = [{ type: "text", text: "One" }, { type: "text", text: " " }, { type: "text", text: "two" }];
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.equal(
+    line,
+    '{"messages":[{"role":"user","content":"Where is my refund?"},{"role":"assistant","content":"One\\n\\n \\n\\ntwo"}]}',
+  );
 });
 
 test("every chat export format starts with the chat's system prompt", async () => {

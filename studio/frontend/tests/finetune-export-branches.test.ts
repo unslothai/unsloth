@@ -12,6 +12,7 @@ import {
   codexLocalToolRoundId,
   startsNewCodexToolRound,
 } from "../src/features/chat/codex-reasoning.ts";
+import { trainingToolPart } from "../src/features/chat/utils/training-tool-part.ts";
 import { toolCallReplayArguments } from "../src/features/chat/tool-call-arguments.ts";
 import * as liveThreadHead from "../src/features/chat/utils/live-thread-head.ts";
 import {
@@ -103,6 +104,7 @@ function loadBuilder(
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
     toolCallReplayArguments,
+    trainingToolPart,
     codexLocalToolRoundId,
     startsNewCodexToolRound,
   } as Record<string, unknown>;

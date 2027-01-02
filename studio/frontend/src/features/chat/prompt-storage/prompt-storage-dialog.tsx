@@ -126,6 +126,7 @@ import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import { liveThreadBranch } from "../utils/live-thread-head";
 import { unwrapPastedTextContent } from "../utils/pasted-text.ts";
+import { trainingToolPart } from "../utils/training-tool-part";
 import {
   CONVERSATION_MARKDOWN_MIME_TYPE,
   buildConversationMarkdown,
@@ -536,7 +537,7 @@ function messageToOpenAI(
           reasoning.push(t);
         }
       } else if (p.type === "image" && typeof p.image === "string" && p.image) {
-        pushText("[image attachment]");
+        if (!reasoningField) pushText("[image attachment]");
       } else if (p.type === "tool-call") {
         const callRoundId = codexLocalToolRoundId(p.provenance);
         // A completed local call with no round (a forced recall) is its own exchange, as in the chat adapter.
@@ -1265,7 +1266,7 @@ export async function bulkExportConversationsByScope(
   }
 }
 
-// One JSONL line per conversation, string-only content in system/user/assistant turns: the training tab detects this as ChatML natively and it works with train-on-completions masking. Reasoning, tool calls and images are dropped for clean SFT targets.
+// One JSONL line per conversation, string-only content: the training tab detects this as ChatML natively and it works with train-on-completions masking. Images are dropped.
 
 export type FineTuneMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -1329,21 +1330,19 @@ function mergeSameRoleTurns(turns: FineTuneMessage[]): FineTuneMessage[] {
   return merged;
 }
 
+const AGENT_STEPS = new Set(["reasoning", "thinking", "tool-call"]);
+
+const hasAgentSteps = (content: unknown): content is { type: string }[] =>
+  Array.isArray(content) && content.some((b) => AGENT_STEPS.has(b?.type));
+
 /** An assistant message as its reply, reasoning, tool calls and their results. */
 function assistantAgentTurns(msg: {
   role: unknown;
-  content: unknown;
+  content: { type: string }[];
   attachments?: unknown;
 }): FineTuneMessage[] {
-  // Some stored replies are a plain string. Images have no place in text training data.
-  const blocks =
-    typeof msg.content === "string"
-      ? [{ type: "text", text: msg.content }]
-      : Array.isArray(msg.content)
-        ? msg.content.filter((b) => (b as { type?: unknown } | null)?.type !== "image")
-        : [];
   const messages = messageToOpenAI(
-    { ...msg, content: blocks },
+    { ...msg, content: msg.content.filter(Boolean).map(trainingToolPart) },
     { reasoningField: true },
   );
   return messages.flatMap((m, index): FineTuneMessage[] => {
@@ -1367,7 +1366,9 @@ function assistantAgentTurns(msg: {
       {
         role: "assistant",
         content,
-        ...(m.reasoning_content ? { reasoning_content: m.reasoning_content } : {}),
+        ...(m.reasoning_content
+          ? { reasoning_content: withoutSourceMarks(m.reasoning_content) }
+          : {}),
         ...(calls.length > 0 ? { tool_calls: calls } : {}),
       },
     ];
@@ -1400,8 +1401,8 @@ function messagesToFineTuneTurns(
       mediaOnlyExchanges += 1;
     }
     if (dropExchange && role !== "system") continue;
-    if (keepAgentSteps && role === "assistant") {
-      raw.push(...assistantAgentTurns(msg));
+    if (keepAgentSteps && role === "assistant" && hasAgentSteps(msg.content)) {
+      raw.push(...assistantAgentTurns({ ...msg, content: msg.content }));
       continue;
     }
     if (!content) continue;
