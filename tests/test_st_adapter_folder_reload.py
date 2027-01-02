@@ -397,6 +397,7 @@ def test_a_continued_pissa_adapter_reloads(base_dir, tmp_path, refused):
     model.save_pretrained(folder)
     torch.testing.assert_close(_encode(_load(folder)), want, atol = 1e-4, rtol = 1e-4)
     assert sum(hasattr(m, "_unsloth_initial_lora") for m in model.modules()) == 2
+    assert sum(hasattr(m, "_unsloth_initial_scaling") for m in model.modules()) == 2
 
 
 def test_get_peft_model_compares_the_alpha_pattern(base_dir):

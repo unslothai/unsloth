@@ -111,6 +111,9 @@ def test_reference_keeps_the_initial_scale(init, disable_path):
     assert layers and _gap(scaled, initial) > 1e-1
     for _ in range(2):
         assert _gap(_logits(model, disabled = True), initial) < 1e-3
+    with pytest.raises(RuntimeError):
+        with model.disable_adapter():
+            raise RuntimeError("abort")
     assert all(layer.scaling["default"] == 6.0 for layer in layers)
     assert _gap(_logits(model), scaled) == 0.0
 
