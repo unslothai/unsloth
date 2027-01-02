@@ -10061,6 +10061,41 @@ def _windows_prompt_floor(
     return floor, floor + room
 
 
+_MOE_PROMPT_FLOOR_ENV = "UNSLOTH_MOE_PROMPT_FLOOR"
+# The masks of two prompt pieces grow with the chat, 32 to 48 MiB per 4096 tokens. llama.cpp let them take all but 128 MiB.
+_MOE_PROMPT_FLOOR_MIB = 304
+
+
+def _moe_prompt_floor(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    extra_args: Optional[Iterable[str]],
+) -> Optional[int]:
+    """MiB that prompt groups leave free on an NVIDIA card under Linux: Gemma 4 26B and Qwen3.5 35B."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    if (
+        sys.platform == "win32"
+        or _is_wsl()
+        or not (
+            arch in _GEMMA4_ARCHS
+            or arch == _QWEN35_MOE_ARCH
+            and model.startswith("qwen3.5-35b-a3b-")
+        )
+        or _moe_switch(_MOE_PROMPT_FLOOR_ENV) == "off"
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+        or _LM_POOL_ENV in env
+        or any(name in os.environ for name in (_LM_GROW_FLOOR_ENV, _LM_LEND_RETRY_ENV))
+        or _LM_GROW_FLOOR_ENV in env
+        or str(env.get("LLAMA_MOE_LAYER_MAJOR") or "") == "0"
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or not _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
+    ):
+        return None
+    return _MOE_PROMPT_FLOOR_MIB
+
+
 def _windows_cuda_others_mib(device_free_mib: int) -> Optional[int]:
     """Memory of other programs that a new CUDA process under WDDM counts as free."""
     try:
@@ -78955,6 +78990,25 @@ class LlamaCppBackend:
                                     _floor_mib - _LM_GROW_FLOOR_MIB,
                                     _WINDOWS_PROMPT_FLOOR_ENV,
                                 )
+                            _moe_floor = (
+                                None
+                                if self._as_auto_fit_target is not None
+                                or len(_child_gpu_physical_ids or _detected_gpus or ()) != 1
+                                or self._mtp_draft_gpu_backend(_spawn_argv[0]) != "cuda"
+                                else _moe_prompt_floor(
+                                    _spawn_argv,
+                                    _attempt_env,
+                                    getattr(self, "_architecture", None),
+                                    extra_args,
+                                )
+                            )
+                            if _moe_floor:
+                                # A floor set by hand turns llama.cpp's second try with freed memory off.
+                                _attempt_env = {
+                                    **_attempt_env,
+                                    _LM_GROW_FLOOR_ENV: str(_moe_floor),
+                                    _LM_LEND_RETRY_ENV: "1",
+                                }
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
