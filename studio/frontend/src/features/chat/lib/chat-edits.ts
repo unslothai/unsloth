@@ -453,7 +453,6 @@ const sameFile = (a: EditedFile, b: EditedFile): boolean =>
   a.edits.length === b.edits.length &&
   a.edits.every((edit, at) => edit === b.edits[at]);
 
-/** The comparison comes back after every tool call, mostly unchanged: equal files stay the same objects. */
 export function keepSameEdits(last: EditedFile[], next: EditedFile[]): EditedFile[] {
   const place = (file: EditedFile) => `${file.madeIn ?? ""}\u0000${file.path}`;
   const known = new Map(last.map((file) => [place(file), file]));

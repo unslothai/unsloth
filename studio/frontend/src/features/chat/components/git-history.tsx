@@ -212,7 +212,7 @@ const CommitRow = memo(function CommitRow({
   graph: GraphRow | undefined;
   lanes: number;
   github: string | null;
-  /** Only draws the row again once its date reads differently. */
+  /** Unused here: memo redraws the row when this changes, i.e. when its date may read differently. */
   age: number;
   onPick: (commit: GitCommit) => void;
   onUndo?: (commit: GitCommit) => void;

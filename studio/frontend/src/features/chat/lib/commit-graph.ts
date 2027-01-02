@@ -61,7 +61,6 @@ export function commitGraph(
   return { rows, lanes };
 }
 
-/** Minutes, in steps: as long as this stays the same, a commit's date reads the same. */
 export function ageStep(at: number, now = Date.now()): number {
   const minutes = Math.max(0, Math.floor((now - at) / 60_000));
   const unit = minutes < 60 ? 1 : minutes < 24 * 60 ? 60 : 24 * 60;
