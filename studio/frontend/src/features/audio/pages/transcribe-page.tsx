@@ -51,6 +51,7 @@ import { Box, type BoxFrame } from "../simple/box";
 import { PanelGroup } from "@/features/create";
 import { InSettings } from "../components/settings-slot";
 import { VERBS } from "../simple/tools";
+import { bringIntoView } from "../simple/clip-details";
 import { SOFT } from "../simple/look";
 import { AddHere, Adding, Chosen, PickSound } from "../simple/source-box";
 import { AddButton, RecordButton } from "../simple/row-buttons";
@@ -334,6 +335,11 @@ export function TranscribePage({
       latest={transcriptRecord}
       canSelect={confirmTranscriptReplacement}
       onSelect={transcription.selectRecord}
+      onFocusCurrent={() => {
+        const card = document.getElementById("transcribe-result");
+        card?.focus({ preventScroll: true });
+        bringIntoView(card);
+      }}
       sendHandlersFor={sendHandlersFor}
       onDelete={(ids) => {
         if (
