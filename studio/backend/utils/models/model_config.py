@@ -3208,7 +3208,7 @@ def _gguf_variant_key(filename: str) -> str:
     quant = _quant_token_with_bpw(path)
     if quant is None:
         return _gguf_variant_family(path)
-    if path.rsplit("/", 1)[-1].lower().startswith(("minimax_h3_fl2va", "minimax_h3_ref2va")):
+    if _gguf_names.h3_partition(path) is not None:
         return _gguf_variant_family(path)
     for segment in path.rpartition("/")[0].split("/"):
         # A directory naming a non-quant is a different checkpoint and qualifies.

@@ -6694,9 +6694,7 @@ def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
         cls = getattr(fam, "transformer_class", None)
         if not dispatch.enabled() or mode() == "off":
             return None
-        if cls not in dispatch.ROCM_AUTO_DITS.get(
-            (_device_gfx_arch(torch, index), sys.platform), ()
-        ):
+        if cls not in dispatch.rocm_arch_auto_dits(_device_gfx_arch(torch, index)):
             return None
         return dispatch.FIRST_START_ATTENTION.get(cls)
     except Exception:  # noqa: BLE001
@@ -19217,6 +19215,16 @@ class DiffusionBackend:
             if scan is None or scan.problems:
                 return None
             name = getattr(fam, "name", None)
+            if is_anima_family(fam):
+                # its loader widens every quantized layer
+                return comfy_resident_mib(
+                    single_file_path,
+                    scan,
+                    keep_int8 = False,
+                    keep_fp8 = False,
+                    target = target,
+                    **_comfy_keep_fp32_pricing(fam, target),
+                )
             from .diffusion_grouped_int8 import grouped_packed_wanted
 
             int8_backend = comfy_int8_backend(target, name, base, offload = offload, lora = lora)

@@ -623,7 +623,7 @@ import {
 } from "./lib/memory-refusal";
 import { type WaitingForm, submittedForm, withModelDefaults } from "./lib/submitted-form";
 import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
-import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
+import { type HeldRecipe, loraPresetRecipe, pickRecipe, recipeForLoras } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { controlnetFitNote } from "./lib/controlnet-note";
 import { controlnetFromRecipe } from "./lib/controlnet-record";
@@ -1896,6 +1896,7 @@ type PickRevert = {
   releaseRecipeClaim?: () => void;
   appliedSteps?: number;
   appliedGuidance?: number;
+  held?: HeldRecipe | null;
   canvas?: {
     width: number;
     height: number;
@@ -2067,6 +2068,21 @@ export function ImagesPage({
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
   const quantRevert = useRef<PickRevert | null>(null);
+  const [loras, setLoras] = useState<LoraSpecInput[]>([]);
+  const lorasRef = useRef(loras);
+  const sortedLorasRef = useRef<DiffusionLoraInfo[]>([]);
+  const heldLoraRecipe = useRef<HeldRecipe | null>(null);
+  const followLoras = useCallback(() => {
+    const held = heldLoraRecipe.current;
+    if (!held) return;
+    const shown = recipeForLoras(held, lorasRef.current, sortedLorasRef.current);
+    heldLoraRecipe.current = { ...held, shown };
+    setSteps((cur) => (cur === held.shown.steps ? shown.steps : cur));
+    setGuidance((cur) => (cur === held.shown.guidance ? shown.guidance : cur));
+    const pick = quantRevert.current;
+    if (pick?.appliedSteps === held.shown.steps) pick.appliedSteps = shown.steps;
+    if (pick?.appliedGuidance === held.shown.guidance) pick.appliedGuidance = shown.guidance;
+  }, []);
   const [sizeChange, setSizeChange] = useState<SizeChange | null>(null);
   const [fittedLimits, setFittedLimits] = useState<string | null>(null);
   const formSize = useRef({ width, height, aspect, portrait, change: sizeChange });
@@ -2116,6 +2132,8 @@ export function ImagesPage({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      heldLoraRecipe.current = r.held ?? null;
+      followLoras();
       if (r.canvas) {
         pageSize.current = r.canvas.page;
         sizeChosen.current = r.canvas.chosen;
@@ -2130,7 +2148,7 @@ export function ImagesPage({
     dismissModelSettings("image");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
-  }, [returnToCloud]);
+  }, [followLoras, returnToCloud]);
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
@@ -2204,7 +2222,6 @@ export function ImagesPage({
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
   const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
-  const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
   // undefined while no LoRA catalog is current (loading, failed, no model).
   const [loraCatalogFamily, setLoraCatalogFamily] = useState<string | null | undefined>(undefined);
@@ -2214,21 +2231,22 @@ export function ImagesPage({
   );
   // Trimmed like the request payload, whose duplicate-id check this mirrors.
   const takenLoraIds = useMemo(() => new Set(loras.map((l) => l.id.trim())), [loras]);
-  const lorasRef = useRef(loras);
-  const sortedLorasRef = useRef(sortedLoras);
   useEffect(() => {
     lorasRef.current = loras;
     // A model without LoRAs empties the list; a selected LoRA still needs its steps on the way back.
     if (sortedLoras.length > 0) sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
+  useEffect(() => followLoras(), [followLoras, loras]);
   const typedLoraId = useRef("");
   const applyLoraRecipe = (spec: { id: string }) => {
     const recipe = loraPresetRecipe([spec], sortedLoras);
     if (!recipe) return;
+    const held = heldLoraRecipe.current;
+    const now = { steps, guidance };
+    heldLoraRecipe.current = { shown: recipe, model: held ? withModelDefaults(now, held.shown, held.model) : now };
     setSteps(recipe.steps);
     setGuidance(recipe.guidance);
   };
-  const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
   // Stays mounted once visited, so the training form survives.
@@ -2743,6 +2761,7 @@ export function ImagesPage({
   }, [active, busy, pickExternal, pickGone]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams, named?: boolean) => {
     restoredRecipe.current = null;
+    heldLoraRecipe.current = null;
     setNegativeChoice(negativeFromStored(params));
     if (params.negativePrompt) setNegativeOpen(true);
     const chosen = named ?? handSize.current === `${params.width}x${params.height}`;
@@ -2788,8 +2807,13 @@ export function ImagesPage({
   );
   // Reopening in Create keeps the size from before Reference raised it.
   const keptParams = useMemo(
-    () => ({ ...imagePresetParams, width: ownSize.width, height: ownSize.height }),
-    [imagePresetParams, ownSize.width, ownSize.height],
+    () => {
+      const kept = { ...imagePresetParams, width: ownSize.width, height: ownSize.height };
+      const held = heldLoraRecipe.current;
+      return held && loras.length > 0 ? withModelDefaults(kept, held.shown, held.model) : kept;
+    },
+    // A pick changes the held recipe, not always the fields.
+    [imagePresetParams, loras, ownSize.width, ownSize.height, pendingModelDefaults],
   );
   const imagePresets = useMediaGenerationPresets({
     deferRecipeSave,
@@ -2827,6 +2851,7 @@ export function ImagesPage({
       const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimImageRecipe();
+        revert.held = heldLoraRecipe.current;
         revert.commitRecipeClaim = claim.commit;
         revert.releaseRecipeClaim = claim.release;
       }
@@ -2856,9 +2881,8 @@ export function ImagesPage({
       if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
         pageSize.current = { ...formSize.current, fromLoad: true };
       }
-      const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
-      heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
+      heldLoraRecipe.current = { shown: applied, model: recommended };
       setSteps(applied.steps);
       setGuidance(applied.guidance);
       // Only settings saved for this model replace a size chosen by hand.
@@ -3501,6 +3525,7 @@ export function ImagesPage({
       setSupported(localTabs);
     }
     restoredRecipe.current = null;
+    heldLoraRecipe.current = null;
     // Newer than a pick still loading, whose defaults and rollback must not land on it.
     if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     const viaConnection = isCloudRun(image);
@@ -4155,17 +4180,17 @@ export function ImagesPage({
         pickDefaults.current = null;
         if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
         const held = heldLoraRecipe.current;
-        heldLoraRecipe.current = null;
         const lastFamily = prevLoraFamilyRef.current;
         const keepsLoras =
-          loaded.supports_lora && lorasRef.current.length > 0 && (lastFamily == null || lastFamily === loaded.family);
-        const shown = held?.preset ?? picked;
-        const own = held && keepsLoras ? null : (loadedRecipe ?? held?.model);
-        if (own && !pickRecipeSuperseded.current?.()) {
-          setSteps((cur) => (cur === shown.steps ? own.steps : cur));
-          setGuidance((cur) => (cur === shown.guidance ? own.guidance : cur));
+          loaded.supports_lora && (lastFamily == null || lastFamily === loaded.family);
+        if (held && !pickRecipeSuperseded.current?.()) {
+          const model = loadedRecipe ? withModelDefaults(held.model, picked, loadedRecipe) : held.model;
+          const own = recipeForLoras({ shown: held.shown, model }, keepsLoras ? lorasRef.current : [], sortedLorasRef.current);
+          heldLoraRecipe.current = { shown: own, model, off: !loaded.supports_lora };
+          setSteps((cur) => (cur === held.shown.steps ? own.steps : cur));
+          setGuidance((cur) => (cur === held.shown.guidance ? own.guidance : cur));
           const waiting = pendingRecalledGeneration.current?.form;
-          if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, shown, own);
+          if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, held.shown, own);
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -4494,6 +4519,7 @@ export function ImagesPage({
         return;
       }
     }
+    heldLoraRecipe.current = null;
     setPendingModelDefaults(null);
     if (sizeChosen.current && !ownStartSize) {
       setSteps(localDefaultRecipe.steps);
