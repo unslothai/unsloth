@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A connection that drops after the finished answer is not an error; one that drops before it is (#29587)."""
+"""Regression tests for #29587."""
 
 import asyncio
 import json
@@ -109,7 +109,6 @@ def _open(monkeypatch, case, body):
     def handler(request):
         if request.method != "POST":
             return httpx.Response(404)
-        # A follow-up request after the one under test gets a whole answer.
         stream = replies.pop(0) if replies else _Body(_CHAT)
         return httpx.Response(200, stream = stream, headers = {"content-type": "text/event-stream"})
 
@@ -157,7 +156,7 @@ def test_a_drop_after_the_answer_is_not_reported(monkeypatch, case, error):
 @pytest.mark.parametrize("case", _CASES)
 def test_a_drop_during_the_answer_is_reported(monkeypatch, case, close_error):
     chunks = _CASES[case][-1]
-    # Gemini has no end frame, so its whole reply followed by a drop is still a drop.
+    # Gemini sends no [DONE], so a drop after its whole reply is still a drop.
     chunks = chunks if case == "gemini" else chunks[:-1]
     body = _Body(chunks, read_error = httpx.ReadError("reset"), close_error = close_error)
     errors = _errors(_run(monkeypatch, case, body))
