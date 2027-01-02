@@ -184,6 +184,32 @@ def test_memory_crashes_end_up_dropping_a_drafter_from_the_extra_args(
     assert b._gpu_oom_recovery is None
 
 
+@pytest.mark.parametrize("mode", ["auto", "mtp"])
+def test_the_last_memory_crash_drops_the_drafter_but_remembers_it_was_asked_for(monkeypatch, mode):
+    for name in ("UNSLOTH_GPU_OOM_FALLBACK", "UNSLOTH_GPU_OOM_MAX_RESPAWNS"):
+        monkeypatch.delenv(name, raising = False)
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._gpu_oom_process = proc
+    b._gpu_oom_respawns = 3
+    b._last_load_intent = replace(b._last_load_intent, speculative_type = mode)
+    b._mtp_draft_path = "sidecar.gguf"
+
+    def load(intent):
+        b._last_load_intent = intent
+        b._requested_spec_mode = intent.speculative_type
+        b._mtp_draft_path = None
+        return True
+
+    monkeypatch.setattr(b, "load_model", load)
+    assert not b._maybe_recover_from_mtp_crash()
+    assert b._respawn_if_dead()
+    assert b._last_load_intent.speculative_type == "off"
+    assert b._requested_spec_mode == mode
+    assert b._mtp_draft_suppressed_path == "sidecar.gguf"
+    assert b._spec_fallback_reason == "runtime_error"
+
+
 @pytest.mark.parametrize("starts", [True, False])
 def test_a_memory_crash_gives_up_the_drafter_or_context_not_both(monkeypatch, starts):
     proc = _Proc(-6)
