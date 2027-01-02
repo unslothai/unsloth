@@ -225,12 +225,18 @@ def needs_answer_unless(
         load.cancel = cancel or load.cancel
 
 
+def asks_again() -> bool:
+    """Not a plan, and not a load that stays off the Hub."""
+    load = _load.get()
+    return load is not None and load.asks_again
+
+
 def still_unanswered(repo_id: str) -> bool:
     """An earlier question had no answer: whether to ask it again. A plan only notes it."""
     load = _load.get()
     if load is not None and not load.asks_again and load.missed(True, None):
         load.silent = repo_id
-    return load is not None and load.asks_again
+    return asks_again()
 
 
 def silence() -> Optional[HubSilentError]:
@@ -270,8 +276,7 @@ def ask_patiently(
 
 def fetch_patiently(fetch: Callable[[], Any], repo_id: str, cancel: threading.Event) -> Any:
     """A file that every way of loading needs."""
-    load = _load.get()
-    if load is None or not load.asks_again:
+    if not asks_again():
         return fetch()
     try:
         return until_answered(fetch, cancel, download_unanswered)

@@ -187,6 +187,7 @@ def test_a_hosted_denoiser_that_fails(hub, loaded, full_weights_here, failures):
         calls.append(1)
         return errors[len(calls) - 1]
 
+    @hub_reachability.no_answer_is_no_file()
     def run():
         files_not_here.fetch_denoiser_or_stop(
             fetch, lambda: loaded, (BASE,), ("transformer",), MIRROR, threading.Event()
@@ -240,6 +241,7 @@ def test_images_stop_when_the_hosted_denoiser_cannot_be_fetched(hub, monkeypatch
         (("unsloth/Model-FP8", "Model-INT8.safetensors", 5), ())
     )
 
+    @hub_reachability.no_answer_is_no_file()
     def run():
         backend._prefetch_files(
             "org/Model",

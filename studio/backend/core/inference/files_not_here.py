@@ -163,7 +163,7 @@ def fetch_denoiser_or_stop(
         if failure is not None:
             raise failure
 
-    if hub_reachability.download_unanswered(failed):
+    if hub_reachability.asks_again() and hub_reachability.download_unanswered(failed):
         try:
             return hub_reachability.until_answered(
                 again, cancel, hub_reachability.download_unanswered
