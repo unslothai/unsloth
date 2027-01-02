@@ -26,8 +26,10 @@ try:
 
     # Before 2.11 Inductor miscompiles the traced backward of these Functions: run opaque.
     _TRACE = Version(torch.__version__) >= Version("2.11.0") and hasattr(torch.library, "triton_op")
+    # torch 2.7: several traced bitsandbytes layers in a block fail Dynamo's duplicate tensor guard.
+    _TRACE_BNB = Version(torch.__version__) >= Version("2.8.0")
 except Exception:
-    _TRACE = False
+    _TRACE = _TRACE_BNB = False
 
 
 def _bf16_traceable():
@@ -378,8 +380,8 @@ def _nf4_forward(self, x: torch.Tensor):
         if picks is not None and picks.get(x.numel()) is True:
             return _FALLBACK["forward"](self, x)
     if not _TRACE and torch.compiler.is_compiling():
-        # Before torch 2.11: keep traceable bitsandbytes (>= 0.46), else one opaque call.
-        if _BNB_OPS:
+        # torch 2.8 to 2.10: keep traceable bitsandbytes (>= 0.46), else one opaque call.
+        if _BNB_OPS and _TRACE_BNB:
             return _FALLBACK["forward"](self, x)
         return _forward_opaque(self, x)
     return _forward(self, x)

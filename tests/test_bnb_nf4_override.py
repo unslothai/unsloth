@@ -412,6 +412,8 @@ def test_untraced_torch_defers_to_bitsandbytes_when_compiled(dtype, monkeypatch)
     if dtype is torch.bfloat16 and torch.cuda.get_device_capability()[0] < 8:
         # Inductor skips bf16 frames on sm75, so nothing is compiled there.
         pytest.skip("Inductor skips bf16 frames below sm80, so nothing is compiled")
+    if not O._TRACE_BNB:
+        pytest.skip("torch 2.7 runs one opaque call per layer instead")
     monkeypatch.setattr(O, "_TRACE", False)
     lin = _layer(512, 256, dtype)
     x = torch.randn(2, 33, 256, device = "cuda", dtype = dtype)
@@ -420,6 +422,32 @@ def test_untraced_torch_defers_to_bitsandbytes_when_compiled(dtype, monkeypatch)
     with torch.no_grad():
         y, n = _breaks(torch.compile(lambda t: lin(t)), x)
     assert n == 0 and calls and _bits(y, ref)
+
+
+@needs_override
+def test_block_of_nf4_layers_compiles(monkeypatch):
+    # torch 2.7: traced bitsandbytes layers in one block failed Dynamo's duplicate tensor guard.
+    from unsloth.models import _block_compile as BC
+
+    class TinyDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = _layer(512, 256, torch.float16)
+            self.down = _layer(256, 512, torch.float16, seed = 1)
+
+        def forward(self, hidden_states):
+            return hidden_states + self.down(torch.nn.functional.silu(self.up(hidden_states)))
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([TinyDecoderLayer()])
+    monkeypatch.setattr(O, "_TRACE", False)
+    x = torch.randn(2, 33, 256, device = "cuda", dtype = torch.float16)
+    ref = model.layers[0](x)
+    BC.patch_block_compile(model)
+    y = model.layers[0](x.clone().requires_grad_(True))
+    y.float().sum().backward()
+    assert model.layers[0].__dict__["_unsloth_block_mode"] == BC._FULL
+    assert (y.float() - ref.float()).abs().max() <= 4e-3 * ref.float().abs().max()
 
 
 @needs_override
