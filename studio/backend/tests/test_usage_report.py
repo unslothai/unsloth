@@ -560,9 +560,7 @@ CATALOG = catalog_prices(
                 "claude-opus-5-5": {
                     "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}
                 },
-                "claude-haiku-5-5": {
-                    "cost": {"input": 0.1, "output": 0.5, "tiers": [_TIER]}
-                },
+                "claude-haiku-5-5": {"cost": {"input": 0.1, "output": 0.5, "tiers": [_TIER]}},
             }
         },
         "openrouter": {
