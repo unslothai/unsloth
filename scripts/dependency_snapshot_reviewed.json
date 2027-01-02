@@ -119,6 +119,16 @@
     },
     {
       "file": "install.ps1",
+      "code": "@_pinnedZooArgs",
+      "reason": "With --version only: the unsloth-zoo release that the requested unsloth asks for."
+    },
+    {
+      "file": "install.sh",
+      "code": "unsloth==$_PIN_VERSION",
+      "reason": "The unsloth release the user asks for with --version."
+    },
+    {
+      "file": "install.ps1",
       "code": "$_keptTorch",
       "reason": "Reinstalls the torch release the user already has."
     },
