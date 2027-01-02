@@ -5,6 +5,7 @@ import { addDraftFiles, adoptDraftFiles, draftFiles, savedFilesAreOurs, forgetDr
 
 // account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
+export { DRAFT_KEY as SHARED_DRAFT_KEY };
 const PASTE_DRAFT_KEY = "chat-draft-pastes:latest";
 const LEGACY_DRAFT_PREFIX = "chat-draft:";
 const LEGACY_PASTE_DRAFT_PREFIX = "chat-draft-pastes:";
@@ -85,6 +86,27 @@ function parsePastes(raw: string | null): string[] {
   } catch {
     return [];
   }
+}
+
+// A thread runtime keeps its attachments across composer remounts. The same
+// File can also be attached again, or restored in several threads at once.
+const sharedAttachments = new WeakMap<File, Set<string>>();
+const refusedShared = new WeakSet<File>();
+
+export function rememberSharedAttachment(file: File, id: string): void {
+  const ids = sharedAttachments.get(file) ?? new Set<string>();
+  ids.add(id);
+  sharedAttachments.set(file, ids);
+  refusedShared.delete(file);
+}
+
+// A chat that refused the file cannot have sent it.
+export function refuseSharedFile(file: File): void {
+  refusedShared.add(file);
+}
+
+export function wasSharedAttachment(file: File, id: string): boolean {
+  return !refusedShared.has(file) && (sharedAttachments.get(file)?.has(id) ?? false);
 }
 
 let latestPastes: string[] | null = null;
