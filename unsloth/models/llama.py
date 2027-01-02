@@ -137,6 +137,7 @@ from ..utils.packing import (
     build_sdpa_packed_attention_mask,
     get_packed_info_from_kwargs,
     longest_known_row,
+    rows_cut_message,
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
@@ -1764,10 +1765,7 @@ def LlamaModel_fast_forward(
     if hasattr(self, "max_seq_length") and not allow_overlength:
         if seq_length > self.max_seq_length:
             shape = input_ids.shape if input_ids is not None else inputs_embeds.shape
-            logger.warning_once(
-                f"Unsloth: Input IDs of shape {shape} with length {seq_length} > the model's max sequence length of {self.max_seq_length}.\n"
-                "We shall truncate it ourselves. It's imperative if you correct this issue first."
-            )
+            logger.warning_once(rows_cut_message(shape, seq_length, self.max_seq_length))
             seq_length = seq_length_with_past = self.max_seq_length
             window = getattr(causal_mask, "_window_size", None)
             if window is not None:

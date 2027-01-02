@@ -14,7 +14,8 @@ from peft import PeftModelForCausalLM
 from unsloth.models import gemma as gemma_module
 from unsloth.models import llama as llama_module
 from unsloth.models import mistral as mistral_module
-from unsloth.utils.packing import allow_overlength
+from unsloth.models._utils import patch_gradient_accumulation_fix
+from unsloth.utils.packing import allow_overlength, cut_batch_to_rows
 
 LIMIT, VOCAB = 8, 64
 LONG, SHORT = LIMIT + 5, LIMIT - 3
@@ -22,6 +23,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 FAMILIES = {
     "llama": ("Llama", {}),
     "qwen3": ("Qwen3", {}),
+    "gemma": ("Gemma", {}),
     "gemma2": ("Gemma2", dict(sliding_window = 4)),
     "mistral": ("Mistral", dict(sliding_window = None)),
     "mistral_window": ("Mistral", dict(sliding_window = 4)),
@@ -33,13 +35,15 @@ def model(request, monkeypatch):
     name, extra = FAMILIES[request.param]
     key = name.lower()
     hf = importlib.import_module(f"transformers.models.{key}.modeling_{key}")
+    module = importlib.import_module(f"unsloth.models.{key}")
+    # A FastModel load elsewhere in this process leaves its compiled classes in `hf`.
+    llama_module._restore_uncompiled_transformers_classes(getattr(module, f"Fast{name}Model"))
     # Registers the undo of pre_patch.
     for part in ("Attention", "DecoderLayer", "Model", "ForCausalLM"):
         cls = getattr(hf, name + part)
         monkeypatch.setattr(cls, "forward", cls.forward)
     monkeypatch.setattr(hf, f"{name}RotaryEmbedding", getattr(hf, f"{name}RotaryEmbedding"))
     monkeypatch.setattr(PeftModelForCausalLM, "forward", PeftModelForCausalLM.forward)
-    module = importlib.import_module(f"unsloth.models.{key}")
     if DEVICE == "cpu":
         for patched in (llama_module, gemma_module):
             monkeypatch.setattr(patched, "get_current_device", lambda: "cpu")
@@ -164,3 +168,92 @@ def test_rows_that_are_not_cut(model, case):
     scope = allow_overlength(model) if case == "allow_overlength" else contextlib.nullcontext()
     with scope:
         _assert_same(model.train(), batch, batch, roomy.train())
+
+
+def _accumulated_step(model, tmp_path, cut, smoothing):
+    class Trainer(transformers.Trainer):
+        def _get_train_sampler(self, *args, **kwargs):
+            return torch.utils.data.SequentialSampler(self.train_dataset)
+
+    patch_gradient_accumulation_fix(Trainer)
+    args = transformers.TrainingArguments(
+        output_dir = str(tmp_path),
+        per_device_train_batch_size = 2,
+        gradient_accumulation_steps = 3,
+        max_steps = 1,
+        logging_steps = 1,
+        learning_rate = 1.0,
+        lr_scheduler_type = "constant",
+        optim = "sgd",
+        max_grad_norm = 0.0,
+        label_smoothing_factor = smoothing,
+        use_cpu = DEVICE == "cpu",
+        report_to = [],
+        save_strategy = "no",
+    )
+    model = copy.deepcopy(model)
+    lengths = (20 * LONG, SHORT, SHORT, SHORT, SHORT, LIMIT)
+    rows = [{"input_ids": _batch((n,), cut = cut)["input_ids"][0].cpu()} for n in lengths]
+
+    def collate(rows):
+        ids = [row["input_ids"] for row in rows]
+        pad = torch.nn.utils.rnn.pad_sequence
+        return dict(
+            input_ids = pad(ids, batch_first = True),
+            attention_mask = pad([torch.ones_like(x) for x in ids], batch_first = True),
+            labels = pad(ids, batch_first = True, padding_value = -100),
+        )
+
+    trainer = Trainer(model = model, args = args, train_dataset = rows, data_collator = collate)
+    trainer.train()
+    return trainer.state.log_history[0]["loss"], list(model.parameters())
+
+
+@pytest.mark.parametrize("smoothing", [0.0, 0.1])
+def test_accumulated_step_counts_only_kept_labels(model, tmp_path, smoothing):
+    loss, weights = _accumulated_step(model, tmp_path, None, smoothing)
+    expected, expected_weights = _accumulated_step(model, tmp_path, LIMIT, smoothing)
+    assert loss == pytest.approx(expected, abs = 2e-4)
+    torch.testing.assert_close(weights, expected_weights, atol = 1e-5, rtol = 1e-4)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "padded",
+        "fits",
+        "no_mask",
+        "packed",
+        "pipeline",
+        "scoring",
+        "overlength",
+        "rounded",
+        "stock",
+    ],
+)
+def test_only_rows_the_forward_cuts_are_cut_early(model, case, monkeypatch):
+    class Trainer:
+        def compute_loss(self):
+            pass
+
+    trainer = Trainer()
+    trainer.model = model
+    batch = _batch((SHORT, LIMIT if case == "fits" else LONG))
+    width = batch["input_ids"].shape[1]
+    if case == "no_mask":
+        del batch["attention_mask"]
+    elif case == "packed":
+        batch["packed_seq_lengths"] = torch.tensor([SHORT, LONG])
+    elif case == "pipeline":
+        trainer._unsloth_pipeline_parallel = object()
+    elif case == "scoring":
+        Trainer.compute_loss._unsloth_rl_scoring_overlength = True
+    elif case == "rounded":
+        model.model._unsloth_rows_rounded_to = LONG
+    elif case == "stock":
+        monkeypatch.setattr(type(model.model), "forward", lambda self: None)
+    scope = allow_overlength(model) if case == "overlength" else contextlib.nullcontext()
+    with scope:
+        out = cut_batch_to_rows(dict(batch), trainer)
+    expected = LIMIT if case == "padded" else width
+    assert {out[k].shape[1] for k in ("input_ids", "labels")} == {expected}
