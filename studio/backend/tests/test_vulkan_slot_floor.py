@@ -3,6 +3,7 @@
 
 """A short all-GPU fit must compete with a complete launch, not an estimate."""
 
+import os
 import sys
 import threading
 from dataclasses import replace
@@ -32,7 +33,8 @@ def _own(ctx = 14848, slots = 4):
 
 @pytest.fixture(autouse = True)
 def _switch(monkeypatch):
-    monkeypatch.delenv(SWITCH, raising = False)
+    for name in [SWITCH, *filter(lc._plans_a_launch, os.environ)]:
+        monkeypatch.delenv(name, raising = False)
     lc._vulkan_slot_floor_enabled.cache_clear()
     yield
     lc._vulkan_slot_floor_enabled.cache_clear()
@@ -175,12 +177,20 @@ def test_the_drafter_goes_before_the_chats(plain, one, want, probes, monkeypatch
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_only_the_timed_inkling_file(tmp_path):
+    card = {"free_mib": 15872, "total_mib": 16368}
     arms = {
-        "slotq3": {"free_mib": 15872, "total_mib": 16368},
+        "slotq3": card,
+        "slotq3text": {**card, "disable_vision": True},
         "slotq4": {"free_mib": 20480, "total_mib": 24560},
+        # Any part of the launch set by hand keeps the launch of before.
+        "slotq3dio": {**card, "load_mode": "dio"},
+        "slotq3ram": {**card, "cache_ram": 2048},
+        "slotq3ramvar": {**card, "env": {"LLAMA_ARG_CACHE_RAM": "2048"}},
+        "slotq3batch": {**card, "n_batch": 1024},
     }
-    ids = [f"vulkan-linux|inkling2_mini_{arm[4:]}kxl|v24|g4|r64|{arm}" for arm in arms]
+    ids = [f"vulkan-linux|inkling2_mini_{arm[4:6]}kxl|v24|g4|r64|{arm}" for arm in arms]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
     got = [[H.flag(plans[k][0]["argv"], f) for f in ("-c", "--parallel")] for k in ids]
-    assert got == [["32768", "1"], ["20224", "4"]]
+    assert got[:3] == [["32768", "1"], ["32768", "1"], ["20224", "4"]]
+    assert {slots for _, slots in got[3:]} == {"4"}

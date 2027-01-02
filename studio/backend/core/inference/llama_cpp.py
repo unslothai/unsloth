@@ -8936,10 +8936,8 @@ def _plan_again_as_auto(load: Callable):
             auto
             and _vulkan_slot_floor_enabled()
             and not intent.cpu_fallback
-            and not intent.tensor_parallel
             and not intent.extra_args
-            and not _kv_step_user_owned(intent.cache_type_kv, intent.extra_args)
-            and not _batch_set_by_user(intent)
+            and not launch_set_by_hand(intent, os.environ)
         )
         if not (compare_settings or draft_floor or slot_floor) or self._cpu_fallback_reason:
             return load(self, intent, load_cancel_event = load_cancel_event)
