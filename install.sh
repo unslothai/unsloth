@@ -1256,11 +1256,10 @@ _prune_stale_studio_venv_rollbacks() {
 # The PID of a running server of this folder. A record of a process that has ended, or whose number
 # another process has now, does not count.
 _running_studio_server() {
-    for _rs_record in "$STUDIO_HOME"/studio-*.pid; do
+    for _rs_record in "$STUDIO_HOME"/studio-*.pid "$STUDIO_HOME"/studio-starting-*.marker; do
         [ -f "$_rs_record" ] || continue
         _rs_pid=$(sed -n 1p "$_rs_record" 2>/dev/null | tr -d '[:space:]')
         case "$_rs_pid" in ''|*[!0-9]*) continue ;; esac
-        kill -0 "$_rs_pid" 2>/dev/null || continue
         _rs_identity=$(sed -n 4p "$_rs_record" 2>/dev/null | tr -d '[:space:]')
         case "$_rs_identity" in
             linux:*)
@@ -1269,11 +1268,13 @@ _running_studio_server() {
                 [ "$_rs_identity" = "linux:$_rs_boot:$_rs_ticks" ] || continue
                 ;;
             *)
-                # macOS records the start in seconds.
+                # macOS, and releases before the identity line, record the start in seconds.
                 _rs_recorded=$(sed -n 2p "$_rs_record" 2>/dev/null | cut -d. -f1)
                 case "$_rs_recorded" in ''|*[!0-9]*) continue ;; esac
-                _rs_start=$(LC_ALL=C ps -o lstart= -p "$_rs_pid" 2>/dev/null)
-                _rs_actual=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$_rs_start" +%s 2>/dev/null) || continue
+                _rs_start=$(LC_ALL=C ps -o lstart= -p "$_rs_pid" 2>/dev/null) || continue
+                [ -n "$_rs_start" ] || continue
+                _rs_actual=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$_rs_start" +%s 2>/dev/null) \
+                    || _rs_actual=$(LC_ALL=C date -d "$_rs_start" +%s 2>/dev/null) || continue
                 _rs_apart=$((_rs_actual - _rs_recorded))
                 [ "$_rs_apart" -ge -2 ] && [ "$_rs_apart" -le 2 ] || continue
                 ;;

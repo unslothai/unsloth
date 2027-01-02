@@ -4418,6 +4418,7 @@ def setup(
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
         _studio_runtime_gate.ensure_managed_environment_is_idle(STUDIO_HOME)
+        _refuse_update_while_studio_runs()
         # Duplicate-metadata repair can reinstall unsloth even under SKIP_STUDIO_BASE, so free the Windows launcher.
         with _WindowsLauncherUpdateTransaction() as launcher_update:
             _run_setup_script(verbose = verbose)
