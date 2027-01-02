@@ -91,6 +91,82 @@ def test_inpaint_keeps_the_latents_outside_the_mask(variant, request):
     assert changed == [(1, 2)]
 
 
+class _Words(torch.nn.Identity):
+    device = torch.device("cpu")
+    dtype = torch.float32
+
+
+@pytest.fixture(scope = "module", params = ["distilled", "base"])
+def wordless(request):
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler
+    from diffusers import Flux3Transformer2DModel
+
+    distilled = request.param == "distilled"
+    torch.manual_seed(0)
+    transformer = Flux3Transformer2DModel(
+        in_channels = 128,
+        cond_in_channels = 128,
+        num_layers = 1,
+        num_single_layers = 1,
+        attention_head_dim = 32,
+        num_attention_heads = 2,
+        joint_attention_dim = 64,
+        timestep_channels = 16,
+        axes_dims_rope = (8, 8, 8, 8),
+        flow_map = distilled,
+    ).eval()
+    vae = AutoencoderKLFlux2(
+        block_out_channels = (32, 32, 32, 32),
+        layers_per_block = 1,
+        norm_num_groups = 8,
+        latent_channels = 32,
+    ).eval()
+    pipe = f3.flux3_pipeline_class()(
+        transformer = transformer,
+        vae = vae,
+        text_encoder = _Words(),
+        tokenizer = _Words(),
+        scheduler = FlowMatchEulerDiscreteScheduler(),
+        blocks_class_name = f3.FLUX3_DISTILLED_BLOCKS if distilled else f3.FLUX3_BASE_BLOCKS,
+    )
+    pipe.set_progress_bar_config(disable = True)
+    pipe.encode_prompt = lambda **_kwargs: torch.ones(1, 80, 64)
+    return pipe
+
+
+@pytest.mark.parametrize("size", [(32, 32), (256, 48), (48, 320), (W, H)])
+@pytest.mark.parametrize("tool", ["transform", "inpaint", "upscale", "extend"])
+def test_a_picture_with_a_side_under_64_pixels_is_redrawn(wordless, tool, size):
+    picture, mask = _reference(7, size), Image.new("L", size, 0)
+    mask.paste(255, (0, 0, 16, 16))
+    fields = {
+        "transform": {},
+        "inpaint": {"mask_image": mask},
+        "upscale": {"upscaling": True},
+        "extend": {"extending": True, "mask_image": mask},
+    }[tool]
+    out = wordless(
+        prompt = "a cup",
+        image = picture,
+        width = size[0],
+        height = size[1],
+        strength = 0.5,
+        num_inference_steps = STEPS,
+        generator = torch.Generator().manual_seed(5),
+        **fields,
+        **({} if wordless.is_distilled else {"guidance_scale": 3.0}),
+    )
+    assert out.images[0].size == size
+
+
+@pytest.mark.parametrize("size", [(64, 64), (W, H), (512, 80), (2048, 2048)])
+def test_the_picture_is_read_as_the_models_own_processor_reads_it(wordless, size):
+    picture = _reference(8, size)
+    own, _ = wordless.modular_pipeline().image_processor.preprocess(picture, resize_mode = "fill")
+    exact = redraw_mod._image_processor().preprocess(picture, height = size[1], width = size[0])
+    assert torch.equal(own, exact)
+
+
 def test_rows_and_single_images_agree(distilled):
     picture, mask = _reference(5, (W, H)), _mask(16, 16, 60, 40)
     both, _, _ = _draw(distilled, (1, 2), picture, strength = 0.8, mask_image = mask)

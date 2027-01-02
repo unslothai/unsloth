@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import struct
 import types
@@ -18,10 +17,13 @@ from core.inference import (  # noqa: E402
     diffusion,
     diffusion_component_sizes as sizes,
     diffusion_families,
+    diffusion_fp16_guard,
+    diffusion_fp16_variant,
     diffusion_memory,
     diffusion_small_host,
     diffusion_transformer_quant as tq,
     host_pinning,
+    mac_native_route,  # Here: a first import inside another test would keep that test's fake card.
     media_offers,
     video_minimax_h3,
 )
@@ -35,10 +37,6 @@ ZIMAGE, KLEIN4 = "Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.2-klein-4B"
 KLEIN9, FLUX1 = "black-forest-labs/FLUX.2-klein-9B", "black-forest-labs/FLUX.1-dev"
 QWEN21, MOSS = "Qwen/Qwen-Image-2.1", "OpenMOSS-Team/MOSS-Image-SFT"
 FLUX3 = "black-forest-labs/flux-3-image-klein"
-# Not importorskip: the planner reads the source of the models only while diffusers is not imported.
-needs_diffusers = pytest.mark.skipif(
-    importlib.util.find_spec("diffusers") is None, reason = "needs diffusers"
-)
 
 
 @pytest.fixture
@@ -48,6 +46,8 @@ def pc(monkeypatch):
     monkeypatch.delenv("UNSLOTH_STUDIO_ROCM_BF16", raising = False)
     monkeypatch.setattr(diffusion_families, "family_selectable", lambda _fam: True)
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
+    # Read from the installed diffusers; without it these models need twice the RAM.
+    monkeypatch.setattr(diffusion_fp16_guard, "_recipe_supported", lambda _fam, _recipe: True)
 
     def build(
         ram_gib: int,
@@ -113,18 +113,19 @@ def no_hub(monkeypatch):
 @pytest.mark.parametrize(
     "ram_gib, gguf_first, full_first",
     [
-        pytest.param(
-            16, (ZIMAGE, KLEIN4, QWEN21, MOSS), (KLEIN9, FLUX1, FLUX3), marks = needs_diffusers
-        ),
-        pytest.param(
-            32, (KLEIN9, FLUX1, MOSS), (ZIMAGE, KLEIN4, QWEN21, FLUX3), marks = needs_diffusers
-        ),
+        (16, (ZIMAGE, KLEIN4, QWEN21, MOSS), (KLEIN9, FLUX1, FLUX3)),
+        (32, (KLEIN9, FLUX1, MOSS), (ZIMAGE, KLEIN4, QWEN21, FLUX3)),
         (128, (), (ZIMAGE, KLEIN4, QWEN21, MOSS, KLEIN9, FLUX1, FLUX3)),
     ],
 )
 def test_the_gguf_leads_where_only_it_loads(
     pc, no_hub, monkeypatch, arch, card_gib, ram_gib, gguf_first, full_first
 ):
+    if card_gib > 8 and ram_gib == 16:
+        # The engine without PyTorch draws these where the card holds the denoiser, and the text encoder after it.
+        gguf_first, full_first = (*gguf_first, KLEIN9), (FLUX1, FLUX3)
+        if card_gib > 12:
+            gguf_first, full_first = (*gguf_first, FLUX1), (FLUX3,)
     target = pc(ram_gib, arch, card_gib)
     assert (target.backend, target.dtype) == ("rocm", torch.float16)
     offers = _offers(target)
@@ -159,6 +160,163 @@ def test_a_video_model_that_ram_refuses_is_marked(pc, monkeypatch, nvidia, ram_g
     marked = {model for row in rows if row["refused"] for model in row["models"]}
     assert ("nvidia/cosmos3-edge" in marked) is refused
     assert not [model for model in marked if "gguf" in model or "wan2.2-ti2v" in model]
+
+
+QWEN = "Qwen/Qwen-Image-2512"
+FLUX1_GGUF = "unsloth/FLUX.1-dev-GGUF"
+KLEIN9_GGUF = ("unsloth/FLUX.2-klein-9B-GGUF", "flux-2-klein-9b-Q4_K_M.gguf", KLEIN9)
+QWEN_GGUF = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", QWEN)
+FLUX1_PICK = (FLUX1_GGUF, "flux1-dev-Q4_K_M.gguf", FLUX1)
+Q4_MIB = {KLEIN9: 5411, QWEN: 12683, FLUX1: 7103}
+
+
+@pytest.fixture
+def engine_of(monkeypatch):
+    from core.inference import diffusion_engine_router as router
+
+    for env in ("DIFFUSION_ENGINE", "DIFFUSION_SD_CPP", "DIFFUSION_APU_NATIVE_WHEN_SHORT"):
+        monkeypatch.delenv(f"UNSLOTH_{env}", raising = False)
+    monkeypatch.setattr(router, "native_binary_installed", lambda **_k: True)
+    monkeypatch.setattr(router, "off_torch_sd_cpp_device", lambda *_a: None)
+
+    def pick(
+        gguf,
+        *,
+        size_mib = None,
+        engine = None,
+        **settings,
+    ):
+        repo, file, base = gguf
+        size = (size_mib or Q4_MIB[base]) << 20
+        monkeypatch.setattr(mac_native_route, "_gguf_bytes", lambda *_a: size)
+        fam = diffusion_families.detect_family(base)
+        asked = {"model_kind": "gguf", "with_loras": bool(settings.get("with_loras"))}
+        outgrows = mac_native_route.gguf_outgrows_torch(
+            fam, repo, file, base_repo = base, **{**asked, **settings}
+        )
+        return router.predict_engine(
+            fam, gguf_filename = file, engine = engine, outgrows_torch = outgrows, **asked
+        )
+
+    return pick
+
+
+@pytest.mark.parametrize(
+    "gguf, ram_gib, card_gib, engine, first",
+    [
+        (KLEIN9_GGUF, 16, 12, "sd_cpp", GGUF),
+        (KLEIN9_GGUF, 16, 8, "diffusers", FULL),
+        (KLEIN9_GGUF, 12, 12, "diffusers", FULL),
+        (FLUX1_PICK, 12, 16, "diffusers", FULL),
+        (FLUX1_PICK, 16, 16, "sd_cpp", GGUF),
+        (FLUX1_PICK, 16, 12, "diffusers", FULL),
+        (KLEIN9_GGUF, 32, 12, "diffusers", GGUF),
+        (QWEN_GGUF, 32, 16, "diffusers", FULL),
+        (QWEN_GGUF, 48, 16, "diffusers", GGUF),
+    ],
+)
+def test_a_gguf_that_pytorch_refuses_goes_to_the_other_engine(
+    pc, engine_of, monkeypatch, gguf, ram_gib, card_gib, engine, first
+):
+    target = pc(ram_gib, "gfx1030", card_gib)
+    for free in (512, ram_gib * 1024 - 512):
+        monkeypatch.setattr(
+            diffusion_memory, "_allocatable_host_memory_mib", lambda *_a, _free = free: _free
+        )
+        assert engine_of(gguf) == engine
+    assert _offers(target)[gguf[2].lower()][0] == first
+
+
+def test_what_the_other_engine_cannot_do_stays_with_pytorch(pc, engine_of, monkeypatch):
+    from core.inference import diffusion_engine_router as router
+
+    target = pc(16, "gfx1031", 12)
+    assert engine_of(KLEIN9_GGUF) == "sd_cpp"
+    assert engine_of(KLEIN9_GGUF, engine = "diffusers") == "diffusers"
+    assert engine_of(KLEIN9_GGUF, load_blocker = "a precision of PyTorch") == "diffusers"
+    assert engine_of(KLEIN9_GGUF, size_mib = 9_500) == "diffusers"
+    for installed in (True, False):
+        monkeypatch.setattr(router, "native_binary_installed", lambda _i = installed, **_k: _i)
+        assert not {"reference", "inpaint"} & set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
+        assert {"img2img", "inpaint", "outpaint"} < set(diffusion.possible_workflows(FLUX1_GGUF))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", "0")
+    assert engine_of(KLEIN9_GGUF) == "diffusers"
+    assert _offers(target)[KLEIN9.lower()] == [FULL, GGUF]
+    assert {"reference", "inpaint"} < set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
+
+
+@pytest.mark.parametrize("arch, integrated", [("gfx1101", False), ("gfx1201", False)])
+def test_radeons_with_bf16_keep_pytorch(pc, engine_of, arch, integrated):
+    pc(16, arch, 16, integrated)
+    assert engine_of(KLEIN9_GGUF) == "diffusers"
+
+
+@pytest.mark.parametrize(
+    "cards, picked, engine",
+    [
+        ([("gfx1030", 16, False), ("gfx1032", 8, False)], 1, "diffusers"),
+        ([("gfx1032", 8, False), ("gfx1030", 16, False)], 1, "sd_cpp"),
+        ([("gfx1201", 16, False), ("gfx1030", 16, False)], 1, "sd_cpp"),
+        ([("gfx1030", 16, False), ("gfx1201", 16, False)], 1, "diffusers"),
+    ],
+)
+def test_the_picked_card_decides(pc, engine_of, monkeypatch, cards, picked, engine):
+    from contextlib import contextmanager
+
+    from core.inference import rocm_bf16
+
+    pc(16)
+    current = [0]
+
+    def index(device = None):
+        if device is None or isinstance(device, int):
+            return current[0] if device is None else device
+        return torch.device(device).index
+
+    def properties(device = None):
+        arch, gib, integrated = cards[index(device)]
+        return types.SimpleNamespace(
+            name = "AMD Radeon", total_memory = gib << 30, gcnArchName = arch, is_integrated = integrated
+        )
+
+    @contextmanager
+    def on(device):
+        before, current[0] = current[0], index(device)
+        try:
+            yield
+        finally:
+            current[0] = before
+
+    monkeypatch.setattr(torch.cuda, "device", on)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (cards[index(device)][1] << 30,) * 2
+    )
+    monkeypatch.setattr(
+        rocm_bf16,
+        "rocm_bf16_supported",
+        lambda _torch, device = None: cards[index(device)][0] >= "gfx11",
+    )
+    assert engine_of(KLEIN9_GGUF, gpu_ordinal = picked) == engine
+
+
+def test_a_failed_engine_start_asks_the_picked_card(monkeypatch):
+    from core.inference import diffusion_engine_router as router
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: device == 1)
+    assert router._torch_may_still_draw("rocm", None)
+    assert not router._torch_may_still_draw("rocm", 1)
+
+
+def test_the_tools_are_read_without_pytorch(monkeypatch):
+    import sys
+
+    without = types.SimpleNamespace(backend = "cpu", dtype = None, device = "cpu")
+    monkeypatch.setattr(diffusion, "resolve_diffusion_device_target", lambda **_k: without)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert "txt2img" in diffusion.possible_workflows(KLEIN9_GGUF[0])
 
 
 def _write(path, tensors: dict) -> None:
@@ -228,7 +386,6 @@ def _load(repo, monkeypatch):
     raise AssertionError("the load ended without an answer")
 
 
-@needs_diffusers
 @pytest.mark.parametrize("ram_gib, refused", [(16, True), (24, True), (32, False)])
 def test_the_answer_before_the_download_is_the_answer_of_the_load(
     pc, zimage_repo, monkeypatch, ram_gib, refused
@@ -243,7 +400,6 @@ def test_the_answer_before_the_download_is_the_answer_of_the_load(
         assert before.startswith("Not enough system RAM to load this model")
 
 
-@needs_diffusers
 def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
     pc(12)
     assert "Not enough system RAM" in _before("unsloth/Z-Image-Turbo-GGUF", "gguf")
@@ -252,10 +408,13 @@ def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
 
 
 @pytest.mark.parametrize(
-    "ram_gib, named", [pytest.param(16, True, marks = needs_diffusers), (8, False)]
+    "ram_gib, switch, named", [(16, "0", True), (12, "1", True), (12, "0", False)]
 )
-def test_the_refusal_names_a_gguf_that_loads_here(pc, zimage_repo, ram_gib, named):
-    pc(ram_gib)
+def test_the_refusal_names_a_gguf_that_loads_here(
+    pc, zimage_repo, monkeypatch, ram_gib, switch, named
+):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", switch)
+    pc(ram_gib, "gfx1031", 12)
     for repo, file in ((FLUX1, None), ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf")):
         _write(zimage_repo / "text_encoder_2/model.safetensors", {"d": ("BF16", 9083)})
         answer = DiffusionBackend()._rocm_ram_refusal(
@@ -283,7 +442,6 @@ def test_the_download_plan_says_it(pc, zimage_repo, monkeypatch):
     assert not plan(ZIMAGE, model_kind = "pipeline", memory_verdict = False)["incompatible_reason"]
 
 
-@needs_diffusers
 def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo, monkeypatch):
     pc(16)
     monkeypatch.setattr(diffusion, "resolve_snapshot_dir", lambda *_a: str(zimage_repo))
@@ -294,10 +452,10 @@ def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo
     assert _before() is not None
 
 
-@needs_diffusers
 def test_a_folder_with_fp16_files_is_not_refused(pc, zimage_repo, monkeypatch):
     """The load reads the .fp16 files as stored and converts nothing."""
     pc(16)
+    monkeypatch.setattr(diffusion_fp16_variant, "_class_pins_fp32", lambda *_a: False)
     assert _before(str(zimage_repo)) is not None
     vae, denoiser = (
         zimage_repo / f"{part}/diffusion_pytorch_model.fp16.safetensors"

@@ -101,7 +101,6 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
         {"cmd": [*_cmd("736", fit = "off"), *ub]},
         {"env": {}},
         {"env": {**LEND, "LLAMA_ARG_SPEC_DRAFT_N_UBATCH": "512"}},
-        {"arch": "qwen4exp"},
         {"free_mib": (15750,)},
         {"free_mib": (32000,)},
         {"free_mib": (24100, 24100)},
@@ -322,6 +321,7 @@ CARD16_ROOMS = {
     "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf": 1152,
     "Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf": 896,
     "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": 768,
+    "Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf": 768,
 }
 
 
@@ -372,6 +372,175 @@ def test_the_16gb_radeon_room_follows_the_measured_reserve_switch(monkeypatch):
     assert L._rocm_card16_fit_target_argv(_card16(), {}, 0, (16100,)) is None
 
 
+def _spill(
+    cmd,
+    arch = "nemochonk",
+    experts = 64,
+    total = (32624,),
+    free = (32480,),
+    hidden = 0,
+    env = None,
+):
+    if not L._rocm_spills_moe(cmd, env or {}, arch, experts, total, free):
+        return None
+    return L._rocm_spill_fit_target_argv(cmd, env or {}, arch, hidden, total[0])
+
+
+@pytest.mark.parametrize(
+    "platform, hidden, more", [("linux", 0, 0), ("linux", 300, 300), ("win32", 0, 416)]
+)
+@pytest.mark.parametrize("arch", ["nemochonk", "qwen4exp"])  # Flash-Next is qwen4exp too
+@pytest.mark.parametrize(
+    "total, have, want", [(20464, 613, 1093), (24560, 736, 1216), (32624, 978, 1458)]
+)
+def test_a_whole_radeon_keeps_qwen4s_reserve_for_every_spilled_moe(
+    monkeypatch, platform, hidden, more, total, have, want, arch
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    kw = dict(arch = arch, total = (total,), free = (total - 144,), hidden = hidden)
+    got = _spill(_card16(str(have)), **kw)
+    assert got == _card16(str(want + more))
+    assert _spill(got, **kw) is None
+
+
+@pytest.mark.parametrize(
+    "total, have, want", [(16304, 512, 2048), (24560, 736, 2272), (32624, 978, 2514)]
+)
+@pytest.mark.parametrize(
+    "rows, env, more",
+    [
+        (None, None, 0),
+        ("512", None, 0),
+        ("1024", None, 0),
+        ("1536", None, 0),
+        ("2048", None, 512),
+        (None, {"LLAMA_ARG_UBATCH": "2048"}, 512),
+    ],
+)
+def test_deepseek_on_a_radeon_keeps_room_for_its_prompts(
+    monkeypatch, total, have, want, rows, env, more
+):
+    monkeypatch.setattr(sys, "platform", "linux")
+    kw = dict(arch = "deepseek41", total = (total,), free = (total - 144,), env = env)
+    ub = ["--ubatch-size", rows] if rows else []
+    assert _spill([*_card16(str(have)), *ub], **kw) == [*_card16(str(want + more)), *ub]
+    assert _spill(_card16(str(have)), **{**kw, "free": (13 * 1024,)}) is None
+
+
+def test_a_48gb_radeon_gets_the_reserve_on_llama_cpps_own(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    cmd = [x for x in _card16() if x not in ("--fit-target", "512")]
+    assert _spill(cmd, total = (49136,), free = (48900,)) == [*cmd, "--fit-target", "1504"]
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"arch": "gemma4"},
+        {"arch": "inkling2"},
+        {"experts": 0},
+        {"experts": None},
+        {"free": (17408,)},
+        {"free": (32480, 32480), "total": (32624, 32624)},
+        {"free": None},
+        {"cmd": _card16("2048")},
+        {"cmd": _card16("978", fit = "off")},
+    ],
+)
+def test_launches_outside_the_spill_reserve(kw):
+    assert _spill(**{"cmd": _card16("978"), **kw}) is None
+
+
+@pytest.mark.parametrize("platform, hidden", [("linux", 0), ("win32", 416)])
+@pytest.mark.parametrize(
+    "extra, room, batch",
+    [
+        (("--moe-cache-mib", "auto"), 1280, "256"),
+        (("--moe-cache-mib", "auto", "--spec-draft-n-ubatch", "512"), 1280, "512"),
+        ((), 576, None),
+    ],
+)
+def test_nemochonk_beside_an_expert_cache(monkeypatch, platform, hidden, extra, room, batch):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(L, "_windows_radeon_room", lambda *_a: None)
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture, b._n_experts, b._commit_cut_fit_mib = "nemochonk", 64, 0
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (24400,), (24560,)
+    b._mtp_draft_gpu_backend = lambda binary: "rocm"
+    b._rocm_plans_as_apu = lambda binary: False
+    model = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    cmd = [*_card16("736", model = model), "--spec-type", "draft-mtp", *extra]
+    out = b._cache_fit_target_spawn_argv(cmd, {}, (0,), ())
+    assert out[out.index("--fit-target") + 1] == str(1216 + hidden)
+    assert b._rocm_prompt_room_env({}) == {L._LM_POOL_ENV: str(room + hidden)}
+    assert L.last_flag_text(out, ("--spec-draft-n-ubatch",)) == batch
+    assert out.count("--spec-draft-n-ubatch") == (batch is not None)
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (20320,), (20464,)
+    small = ["613" if x == "736" else x for x in cmd]
+    out = b._cache_fit_target_spawn_argv(small, {}, (0,), ())
+    want = 1216 if room == 1280 else 1093  # the copies of a cached launch left 197 MiB with 1093
+    assert out[out.index("--fit-target") + 1] == str(want + hidden)
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (32480,), (32624,)
+    out = b._cache_fit_target_spawn_argv(cmd, {}, (0,), ())
+    assert out == [
+        *cmd[: cmd.index("--fit-target") + 1],
+        str(1458 + hidden),
+        *cmd[cmd.index("--fit-target") + 2 :],
+    ]
+    assert b._rocm_prompt_room_env({}) == {L._LM_POOL_ENV: str(576 + hidden)}
+
+
+def test_the_spill_reserve_follows_the_measured_reserve_switch(monkeypatch):
+    monkeypatch.setenv(L._MEASURED_RESERVE_SWITCH, "0")
+    assert _spill(_card16("978")) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_whole_radeon_launches_keep_room_for_long_prompts(tmp_path):
+    room, switch = L._LM_POOL_ENV, L._MEASURED_RESERVE_SWITCH
+    arms = {
+        "spnew": {},
+        "spoff": {"env": {switch: "0"}},
+        "sptyped": {"env": {room: "200"}},
+        "sptarget": {"extra_args": ("--fit-target", "700")},
+    }
+    arms = {name: {"free_mib": 24400, "total_mib": 24560, **arm} for name, arm in arms.items()}
+    cell = "{}|{}|v24|g4|r64|{}".format
+    models = ("nemochonk_95b_a7b_q4kxl", "qwen38_flash_next_q4kxl")
+    groups = {"rocm-linux": 0, "rocm-win": 416}
+    ids = [cell(g, m, arm) for g in groups for m in models for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for group, hidden in groups.items():
+        for model in models:
+            new, off, typed, target = (plans[cell(group, model, arm)][0] for arm in arms)
+            assert new["env_added"].get(room) == str(576 + hidden), (group, model)
+            assert H.flag(new["argv"], "--fit-target") == str(1216 + hidden)
+            assert room not in off["env_added"] and room not in target["env_added"], (group, model)
+            assert typed["env_added"].get(room, "200") == "200", (group, model)
+            same = {**new["env_added"], switch: "0"}
+            assert same.pop(room) and same == off["env_added"], (group, model)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_windows_16gb_radeon_launches_count_the_hidden_memory(tmp_path):
+    room, arms = L._LM_POOL_ENV, ("w16new", "w16off")
+    card = {"free_mib": 16100, "total_mib": 16304}
+    off = {"env": {L._MEASURED_RESERVE_SWITCH: "0"}}
+    profiles = {**H.PROFILES, "w16new": card, "w16off": {**card, **off}}
+    models = {"qwen4_35b_a3b_q8kxl": 1568, "qwen35_35b_a3b_q4kxl": 1184}
+    cell = "{}|{}|v16|g4|r64|{}".format
+    ids = [cell(g, m, arm) for g in ("rocm-win", "rocm-linux") for m in models for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    for model, want in models.items():
+        new, old = (plans[cell("rocm-win", model, arm)][0] for arm in arms)
+        assert H.flag(new["argv"], "--fit-target") == str(want), model
+        assert new["env_added"].get(room) == "800" and room not in old["env_added"], model
+    new, old = (plans[cell("rocm-linux", "qwen4_35b_a3b_q8kxl", arm)][1] for arm in arms)
+    assert new == old
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_typed_target_on_a_16gb_radeon_starts_as_before(tmp_path):
     typed = {"extra_args": ("--fit-target", "512")}
@@ -392,6 +561,7 @@ def test_16gb_radeon_launches_change_only_their_target(tmp_path):
         "nemochonk_95b_a7b_q4kxl": 1152,
         "qwen38_flash_next_q4kxl": 896,
         "qwen36_35b_a3b_q4kxl": 768,
+        "qwen35_35b_a3b_q4kxl": 768,
     }
     groups = {"rocm-linux": 0, "rocm-win": 416}
     ids = [cell(g, m, arm) for g in groups for m in models for arm in arms]
@@ -820,7 +990,7 @@ def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path)
     def card(free, *extra, **env):
         return dict(pin_oi_lib = True, free_mib = free, total_mib = 12178, extra_args = extra, env = env)
 
-    on, off = ("896", "all", "288"), ("896", None, None)
+    on, off = ("896", "all", "288"), ("896", None, "304")
     want = {
         "ub1536": (card(11278), on),
         "ub1120": (card(10778), on),

@@ -10,7 +10,10 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
-from core.inference.diffusion_device import resolve_diffusion_device_target
+from core.inference.diffusion_device import (
+    diffusion_device_scope,
+    resolve_diffusion_device_target,
+)
 from core.inference.diffusion_families import (
     _MIRROR_UPSTREAM,
     DiffusionFamily,
@@ -19,6 +22,7 @@ from core.inference.diffusion_families import (
     named_variant_base,
     resolve_base_repo,
     sd_cpp_text_encoder_quant,
+    sd_cpp_text_encoders_for,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,7 +62,7 @@ _ENGINE_ENCODER_MIB = {
     "minimax-h3-image": (17374,),
     "moss-image": (9086,),
     "qwen-image": (4466,),
-    "qwen-image-2.1": (6015,),
+    "qwen-image-2.1": (6015, 9411, 16733),
     "qwen-image-edit": (5757,),
     "qwen-image-layered": (4466,),
     "z-image": (2382, 7678),
@@ -144,11 +148,29 @@ def _outgrows(
     return ram is None or not apu_pool_offload_fits(plan, fam.name, ram_mib = ram)
 
 
-def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
+def _windows_encoder_mib(
+    fam: DiffusionFamily,
+    base: str,
+    gguf_filename: Optional[str] = None,
+    *,
+    local_only: bool = False,
+) -> Optional[int]:
     name = "flux.2-klein-9b" if fam.name == "flux.2-klein" and "9b" in base.lower() else fam.name
     sizes = _ENGINE_ENCODER_MIB.get(name)
     if sizes is None:
         return None
+    if fam.name == "qwen-image-2.1":
+        repo, llm, kind = next(
+            entry
+            for entry in sd_cpp_text_encoders_for(fam, gguf_filename = gguf_filename)
+            if entry[2] == "llm"
+        )
+        from utils.utils import hf_env_offline
+
+        if local_only or hf_env_offline():
+            from core.inference.sd_cpp_backend import _cached_text_encoder_alternative
+            llm = _cached_text_encoder_alternative(repo, llm, kind) or llm
+        return next(size for mark, size in zip(("Q4_K", "Q8_0", "BF16"), sizes) if mark in llm)
     tag = sd_cpp_text_encoder_quant()
     if tag in ("Q4_K_M", "BF16"):
         return sizes[0 if tag == "Q4_K_M" else -1]
@@ -161,6 +183,8 @@ def _native_holds(
     gguf_bytes: int,
     target: Any,
     best: Any = None,
+    gguf_filename: Optional[str] = None,
+    local_only: bool = False,
 ) -> bool:
     from core.inference import diffusion_memory as dm
 
@@ -169,7 +193,9 @@ def _native_holds(
             return False
         need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
         if sys.platform == "win32":
-            encoder = _windows_encoder_mib(fam, base)
+            encoder = _windows_encoder_mib(
+                fam, base, gguf_filename = gguf_filename, local_only = local_only
+            )
             room = best[1] + dm.apu_dedicated_mib() - dm.SHARED_GPU_KEEP_FREE_MIB
             if encoder is None or need + encoder > room:
                 return False
@@ -198,13 +224,16 @@ def memory_is_picked(request: Any) -> bool:
 
 
 def windows_engine_allowed() -> bool:
+    return _engine_allowed(WINDOWS_NATIVE_WHEN_SHORT_ENV)
+
+
+def radeon_engine_allowed() -> bool:
+    return _engine_allowed(APU_NATIVE_WHEN_SHORT_ENV)
+
+
+def _engine_allowed(switch: str) -> bool:
     from core.inference import diffusion_engine_router as router
-    if os.environ.get(WINDOWS_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    ):
+    if os.environ.get(switch, "").strip().lower() in ("0", "false", "no", "off"):
         return False
     return _native_engine_allowed() and (
         router._install_allowed() or router.native_binary_installed()
@@ -234,11 +263,13 @@ def gguf_outgrows_torch(
     load_blocker: Optional[str] = None,
     allow_oversized: bool = False,
     allow_network: bool = True,
+    local_only: bool = False,
     gpu_ordinal: Optional[int] = None,
     memory_picked: bool = False,
 ) -> bool:
     """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
     from core.inference.diffusion_memory import _unified_oversize_env, apu_memory_at_best
+    from core.inference.diffusion_rocm_host_ram import converts_in_ram, engine_draws
 
     if fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
         return False
@@ -276,12 +307,25 @@ def gguf_outgrows_torch(
             base = klein_base_for_pick(
                 fam, base, repo_id, gguf_filename, hf_token, allow_network = allow_network
             )
+        if target.backend == "rocm":
+            with diffusion_device_scope(gpu_ordinal):
+                card = resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                if converts_in_ram(card):
+                    return bool(size) and engine_draws(fam, base, card, size // 1024**2)
         best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
         if target.backend != "mps" and best is None:
             return False
         return (
             bool(size)
-            and _native_holds(fam, base, size, target, best)
+            and _native_holds(
+                fam,
+                base,
+                size,
+                target,
+                best,
+                gguf_filename = gguf_filename,
+                local_only = local_only,
+            )
             and _outgrows(fam, base, size, target, best)
         )
     except Exception as exc:  # noqa: BLE001 -- unread: PyTorch stays the engine

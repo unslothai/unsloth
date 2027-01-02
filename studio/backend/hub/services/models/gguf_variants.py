@@ -6,6 +6,7 @@ from __future__ import annotations
 from hub.services.models import account_access
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -30,6 +31,7 @@ from loggers import get_logger
 
 from core.inference.engram_tables import (
     cached_engram_tables,
+    cached_table_files,
     cached_table_path,
     engram_table_precision,
     engram_tables,
@@ -46,8 +48,10 @@ from hub.schemas.inventory import (
 from hub.utils import download_manifest
 from hub.utils import download_registry
 from hub.utils import inventory_scan as hf_cache_scan
+from hub.utils.gguf_header_delta import delta_enabled
 from hub.utils.hf_errors import hf_error_status, modelscope_missing
 from hub.utils.shared_files import shared_expected_files
+from hub.utils.snapshot_reuse import repo_cache_dir as snapshot_repo_dir
 from hub.utils.hf_tokens import cached_read_refused as hub_cached_read_refused
 from hub.utils.hf_tokens import call_with_anonymous_retry
 from hub.utils.hf_cache_state import (
@@ -65,6 +69,7 @@ from hub.utils.gguf import (
     hub_model_info_from_token,
     iter_hf_cache_snapshots,
     is_big_endian_gguf_path,
+    is_ideogram4_unconditional_gguf,
     list_empty_gguf_variant_dirs,
     list_gguf_variants,
     list_local_gguf_variants,
@@ -82,6 +87,7 @@ from hub.utils.paths import (
 # Use the loader's path normalizer: the hub's disagrees on WSL about what the load opens.
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.paths import is_unfinished_hf_local_dir
+from utils.gguf_names import h3_partition
 from utils.hidden_models import is_audio_cpp_repo_id
 from utils.utils import hf_env_offline
 from utils.scan_memo import in_scan_memo
@@ -265,6 +271,18 @@ def _all_shards_cached(repo_id: str, filename: Optional[str], pinned_to: Optiona
         all(snapshot.joinpath(*name.split("/")).is_file() for name in names)
         for snapshot in snapshots
     )
+
+
+def _tables_to_copy(repo_id: str, hub_cache: Optional[Path]) -> set[tuple[int, str]]:
+    """Size and precision of the Engram tables from which a download into this cache makes a quant's own."""
+    from utils.hf_cache_settings import get_hf_cache_paths
+
+    tables = set()
+    root = hub_cache or get_hf_cache_paths().hub_cache
+    for path, precision in cached_table_files(snapshot_repo_dir("model", repo_id, root)).items():
+        with contextlib.suppress(OSError):
+            tables.add((path.stat().st_size, precision))
+    return tables
 
 
 def _with_remembered_engram(
@@ -560,6 +578,9 @@ def _variant_dependency_key(repo_id: str, filename: str) -> Optional[str]:
         fam = detect_family_for_pick(repo_id, filename)
         if fam is None:
             return None
+        if fam.name == "ideogram-4":
+            pick = hashlib.sha256(filename.lower().encode("utf-8")).hexdigest()[:16]
+            return f"{fam.name}:{pick}"
         inner_dim = None
         if fam.name == "flux.2-klein":
             from core.inference.diffusion_compat import flux2_inner_dim_for_pick
@@ -2290,7 +2311,7 @@ async def get_gguf_variants_answer(
 async def _listed_variants_answer(repo_id: str, *request) -> VariantsAnswer:
     answer = await _scanned_variants_answer(repo_id, *request)
     rows = answer.response.variants
-    if any("minimax_h3_" in str(v.filename).lower() for v in rows):
+    if any(h3_partition(v.filename) for v in rows):
         await listing_thread(True, _mark_task_defaults, repo_id, rows)
     return answer
 
@@ -2897,6 +2918,7 @@ async def _scanned_variants_answer(
                         _is_mmproj_filename(f.name)
                         or _is_mtp_drafter_path(rel)
                         or _is_imatrix_filename(f.name)
+                        or is_ideogram4_unconditional_gguf(repo_id, rel, local_path = f)
                     ):
                         continue
                     q = gguf_variant_key(rel)
@@ -3361,6 +3383,27 @@ async def _scanned_variants_answer(
             )
         )
 
+        tables_here = (
+            set()
+            if prefer_local_cache
+            or offline
+            or not cache_reads_authorized
+            or not delta_enabled()
+            or not any(r and r.engram_shard for r in requirements_by_quant.values())
+            else _tables_to_copy(repo_id, hub_cache)
+        )
+
+        def _table_bytes_here(requirement: Optional[_GgufVariantRequirement]) -> int:
+            """The quant's own table is on this PC under another name: a download copies it."""
+            shard = requirement.engram_shard if requirement is not None else None
+            size = int(shard.size or 0) if shard is not None else 0
+            if not size or shard.path in shared_files:
+                return 0
+            # F16 and BF16 tables have the same size.
+            return (
+                size if (size, (requirement.engram_precision or "").upper()) in tables_here else 0
+            )
+
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
             key = v.quant.lower()
@@ -3391,6 +3434,8 @@ async def _scanned_variants_answer(
                 if shared_files and requirement is not None and not downloaded
                 else 0
             )
+            if not downloaded:
+                linked += _table_bytes_here(requirement)
             return GgufVariantDetail(
                 filename = v.filename,
                 quant = v.quant,

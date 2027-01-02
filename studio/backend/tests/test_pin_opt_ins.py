@@ -79,6 +79,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     *("LLAMA_PROMPT_ONE_PASS_MIN",) * 6,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -272,6 +273,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # 24 GB
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
+    "LLAMA_SERVER_RAM_GUARD_MAC",
     "LLAMA_SERVER_PROMPT_SHARE",
     *("LLAMA_SERVER_WRITE_SHARE",) * 3,
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -341,6 +343,18 @@ ALL = (
     "GGML_METAL_MM_ID_MAP_CHUNKS",
     # NemoChonk on an Apple M5
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+    "GGML_METAL_FA_SPARSE_TENSOR_RUNS",
+    "LLAMA_QSA_BIT_MASK",
+    "GGML_METAL_MMA_ROWS_MORE",
+    "GGML_METAL_FUSION_WIDE",
+    "GGML_METAL_TOP_K_BLOCKS",
+    "LLAMA_MTP_CHAIN",
+    "GGML_METAL_MM_ID_NAX",
+    "GGML_METAL_MM_ID_NAX",
+    "GGML_METAL_HC_BRANCH",
+    "GGML_METAL_QSA_SCORES",
+    "GGML_METAL_SITU",
+    "GGML_METAL_MM_F16_ACT",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -8638,3 +8652,187 @@ def test_metal_prompt_kernels_of_a_mac_launch_leave_out_flash_next(
     for switch in METAL_SWITCHES:
         monkeypatch.setenv(switch, "off")
     assert value() is None
+
+
+RUNS = "GGML_METAL_FA_SPARSE_TENSOR_RUNS"
+F16_INPUTS = "GGML_METAL_MM_F16_ACT"
+METAL_WRITING = {
+    "GGML_METAL_FUSION_WIDE": "UNSLOTH_METAL_STEP_KERNELS",
+    "GGML_METAL_TOP_K_BLOCKS": "UNSLOTH_METAL_TOP_K_BLOCKS",
+    "LLAMA_MTP_CHAIN": "UNSLOTH_MTP_CHAIN",
+}
+METAL_NEXT = {
+    RUNS: "UNSLOTH_METAL_ATTENTION_RUNS",
+    "LLAMA_QSA_BIT_MASK": "UNSLOTH_QSA_BIT_MASK",
+    "GGML_METAL_MMA_ROWS_MORE": "UNSLOTH_METAL_SHORT_STEPS",
+    **METAL_WRITING,
+}
+METAL_PAIRS = {
+    "LLAMA_QSA_BIT_MASK": "LLAMA_QSA_PROMPT_RANGE",
+    "GGML_METAL_FUSION_WIDE": "GGML_METAL_GDN_REPLAY",
+    "GGML_METAL_TOP_K_BLOCKS": "GGML_METAL_FILL_FLAT",
+}
+METAL_NEXT_LIBS = {
+    "libggml-metal.0.dylib": (*METAL, *(n for n in METAL_NEXT if "METAL" in n), F16_INPUTS),
+    "libllama.0.dylib": ("LLAMA_QSA_BIT_MASK", "LLAMA_QSA_PROMPT_RANGE"),
+    "libllama-common.0.dylib": ("LLAMA_MTP_CHAIN",),
+}
+
+
+def _metal_next(*without):
+    names = [name for name in (*METAL, *METAL_NEXT) if name not in without]
+    pairs = [METAL_PAIRS[name] for name in names if name in METAL_PAIRS]
+    return sorted(names), dict.fromkeys((*names, *pairs), "1")
+
+
+def _mac_run(
+    server,
+    args = MTP,
+    **kw,
+):
+    kw = {"arch": "qwen4exp", "backend": "metal", "n_gpus": None, **kw}
+    done, env = _run(server, args, **kw)
+    return sorted(done), env
+
+
+def test_the_next_metal_kernels_of_qwen4_on_an_m5(tmp_path, monkeypatch):
+    _mac(monkeypatch)
+    server = _build(tmp_path, METAL_NEXT_LIBS)
+    assert _mac_run(server) == _metal_next()
+    # The writing kernels were measured with the MTP drafter.
+    assert _mac_run(server, []) == _metal_next(*METAL_WRITING)
+    for name, switch in METAL_NEXT.items():
+        with monkeypatch.context() as m:
+            m.setenv(switch, "off")
+            gone = (RUNS, "LLAMA_QSA_BIT_MASK") if name == RUNS else (name,)
+            assert _mac_run(server) == _metal_next(*gone), switch
+        done, env = _mac_run(server, env = {name: "0"})
+        assert name not in done and env[name] == "0", name
+        assert ("LLAMA_QSA_BIT_MASK" in done) == (name not in (RUNS, "LLAMA_QSA_BIT_MASK"))
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_METAL_SPARSE_ATTENTION", "off")
+        assert _mac_run(server) == _metal_next(SPARSE, RUNS, "LLAMA_QSA_BIT_MASK")
+    for arch in ("gemma4", "inkling2", "nemochonk", "qwen35moe"):
+        assert _mac_run(server, arch = arch) == ([], {}), arch
+    for chip, macos in (("Apple M4 Max", "27.0"), ("Apple M5 Max", "26.1")):
+        _mac(monkeypatch, chip, macos)
+        assert _mac_run(server) == ([], {})
+        assert _mac_run(server, [], arch = "qwen35") == ([], {})
+
+
+def test_the_bit_mask_waits_for_the_metal_kernel_that_reads_it(tmp_path, monkeypatch):
+    """libllama had the mask for ROCm before Metal could read it."""
+    _mac(monkeypatch)
+    libs = {**METAL_NEXT_LIBS, "libggml-metal.0.dylib": tuple(METAL)}
+    names = sorted([*METAL, "LLAMA_MTP_CHAIN"])
+    assert _mac_run(_build(tmp_path, libs)) == (names, dict.fromkeys(names, "1"))
+
+
+@pytest.mark.parametrize(
+    "args, on",
+    [
+        ([], True),
+        (["--ubatch-size", "512"], True),
+        (["-b", "2048", "-ub", "2048"], False),
+    ],
+)
+def test_metal_f16_inputs_are_for_dense_qwen35_at_512_tokens(tmp_path, monkeypatch, args, on):
+    _mac(monkeypatch)
+    server = _build(tmp_path, METAL_NEXT_LIBS)
+    want = ([F16_INPUTS], {F16_INPUTS: "1"}) if on else ([], {})
+    assert _mac_run(server, [*MTP, *args], arch = "qwen35") == want
+    monkeypatch.setenv("UNSLOTH_METAL_F16_INPUTS", "off")
+    assert _mac_run(server, [*MTP, *args], arch = "qwen35") == ([], {})
+
+
+def test_the_next_metal_kernels_leave_out_flash_next(tmp_path, monkeypatch):
+    _mac(monkeypatch)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._detected_gpu_count = 0
+    server = _build(tmp_path, METAL_NEXT_LIBS)
+    names = _metal_next()[1]
+    for model, on in (
+        ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", True),
+        ("Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", False),
+    ):
+        got = backend._pin_opt_in_spawn_env([server, "-m", model, *MTP], {}, None) or {}
+        assert {n for n in names if got.get(n) == "1"} == (set(names) if on else set()), model
+
+
+METAL_LATER = {
+    "GGML_METAL_MM_ID_NAX": "UNSLOTH_METAL_EXPERT_UNITS",
+    "GGML_METAL_HC_BRANCH": "UNSLOTH_METAL_HYPER_CONNECTIONS",
+    "GGML_METAL_QSA_SCORES": "UNSLOTH_METAL_CELL_SEARCH",
+}
+METAL_ROWS = ("GGML_METAL_MV_FEW_ROWS", "GGML_METAL_SITU", "GGML_METAL_OUT_PROD")
+METAL_LATER_LIBS = {
+    **METAL_NEXT_LIBS,
+    "libggml-metal.0.dylib": (
+        *METAL_NEXT_LIBS["libggml-metal.0.dylib"],
+        *METAL_LATER,
+        *METAL_ROWS,
+        "GGML_METAL_MM_ID_NAX_FP4",
+        "GGML_METAL_MV_LANES",
+    ),
+}
+
+
+def test_the_later_metal_kernels_of_qwen4_on_an_m5(tmp_path, monkeypatch):
+    _mac(monkeypatch)
+    server = _build(tmp_path, METAL_LATER_LIBS)
+    names, env = _metal_next()
+    assert _mac_run(server) == (
+        sorted([*names, *METAL_LATER]),
+        {**env, **dict.fromkeys(METAL_LATER, "1")},
+    )
+    for name, switch in METAL_LATER.items():
+        with monkeypatch.context() as m:
+            m.setenv(switch, "off")
+            assert _mac_run(server)[0] == sorted({*names, *METAL_LATER} - {name}), switch
+    # The release before reads the expert switch, but is slower with it on short prompts.
+    libs = dict(METAL_NEXT_LIBS)
+    libs["libggml-metal.0.dylib"] += ("GGML_METAL_MM_ID_NAX",)
+    (tmp_path / "before").mkdir()
+    assert _mac_run(_build(tmp_path / "before", libs)) == _metal_next()
+    _mac(monkeypatch, "Apple M4 Max", "27.0")
+    assert _mac_run(server) == ([], {})
+
+
+@pytest.mark.parametrize("args", [MTP, []])
+def test_the_metal_kernels_of_inkling_mini(tmp_path, monkeypatch, args):
+    """GGML_METAL_MV_LANES and GGML_METAL_MV_FEW_ROWS stay off: Inkling's replies moved further with them than allowed."""
+    _mac(monkeypatch)
+    server = _build(tmp_path, METAL_LATER_LIBS)
+    experts = ("GGML_METAL_MM_ID_NAX", "GGML_METAL_MM_ID_NAX_FP4", "GGML_METAL_MM_ID_MAP_CHUNKS")
+    joined = ("GGML_METAL_SITU", "GGML_METAL_OUT_PROD")
+    want = (["GGML_METAL_MM_ID_NAX", "GGML_METAL_SITU"], dict.fromkeys((*experts, *joined), "1"))
+    assert _mac_run(server, args, arch = "inkling2_loop") == want
+    for arch in ("inkling2", "nemochonk"):
+        assert _mac_run(server, args, arch = arch) == ([], {}), arch
+    (tmp_path / "before").mkdir()
+    before = _build(tmp_path / "before", METAL_NEXT_LIBS)
+    assert _mac_run(before, args, arch = "inkling2_loop") == ([], {})
+    monkeypatch.setenv("UNSLOTH_METAL_EXPERT_UNITS", "off")
+    want = (["GGML_METAL_SITU"], dict.fromkeys(joined, "1"))
+    assert _mac_run(server, args, arch = "inkling2_loop") == want
+    monkeypatch.setenv("UNSLOTH_METAL_JOINED_KERNELS", "off")
+    assert _mac_run(server, args, arch = "inkling2_loop") == ([], {})
+
+
+@pytest.mark.parametrize("arch", ["gemma4", "qwen4exp", "nemochonk", "qwen35"])
+def test_saved_chats_give_way_on_every_mac(tmp_path, monkeypatch, arch):
+    guard = "LLAMA_SERVER_RAM_GUARD_MAC"
+    server = _build(tmp_path, {"libllama-server-impl.dylib": (guard,)})
+    _mac(monkeypatch, "Apple M1", "14.0")
+    on = ([guard], {guard: "1"})
+    assert _run(server, [], arch = arch, backend = "metal", n_gpus = None) == on
+    kept = _run(server, [], {guard: "0"}, arch = arch, backend = "metal", n_gpus = None)
+    assert kept == ([], {guard: "0"})
+    assert _run(server, [], arch = arch, backend = "cpu", n_gpus = None) == ([], {})
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY", "off")
+        assert _run(server, [], arch = arch, backend = "metal", n_gpus = None) == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert _run(server, [], arch = arch, backend = "metal", n_gpus = None) == ([], {})

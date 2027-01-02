@@ -1353,13 +1353,35 @@ def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int
     return int(steps or default_steps), float(default_guidance if guidance is None else guidance)
 
 
+def _h3_gguf_header(repo_id: str, filename: Optional[str]) -> Any:
+    from .gguf_header_facts import pick_facts
+    path = _cached_checkpoint_file(repo_id, filename) if filename else None
+    return pick_facts(path, repo_id, filename)
+
+
+def _check_h3_gguf_pick(repo_id: str, filename: Optional[str]) -> None:
+    from .gguf_header_facts import reshaped_refusal
+    from .video_minimax_h3 import H3_GGUF_REPO, validate_h3_transformer_filename
+
+    header = _h3_gguf_header(repo_id, filename)
+    validate_h3_transformer_filename(filename or "", header)
+    refusal = reshaped_refusal(
+        filename, header, f"Pick a GGUF file of the same model from '{H3_GGUF_REPO}'."
+    )
+    if refusal:
+        raise ValueError(refusal)
+
+
 def _loads_as_h3_denoiser(repo_id: str, filename: Optional[str]) -> bool:
     from .video_minimax_h3_comfy import is_h3_comfy_file, is_h3_comfy_name
 
     if is_h3_comfy_name(filename):
         return True
     path = _cached_checkpoint_file(repo_id, filename) if filename else None
-    return path is not None and is_h3_comfy_file(str(path))
+    if path is None:
+        from .diffusion_hub_evidence import cached_video_family
+        return cached_video_family(repo_id, filename) == "minimax-h3"
+    return is_h3_comfy_file(str(path))
 
 
 def _h3_single_file_task(
@@ -2630,6 +2652,7 @@ def h3_gguf_host_fit(
     local_files_only: bool = False,
     sizes: Optional[dict[str, int]] = None,
     system_bytes: Optional[int] = None,
+    h3_task: Optional[str] = None,
 ) -> Any:
     """Runs before any eviction, install or fetch; whatever cannot be read lets the load go on."""
     try:
@@ -2756,7 +2779,7 @@ def h3_gguf_host_fit(
                 vae_bytes = vae,
                 host_ram_bytes = ram_bytes,
                 host_swap_bytes = swap,
-                references = "minimax_h3_ref2va" in gguf_filename.lower(),
+                references = h3_transformer_task(gguf_filename, h3_task) == H3_TASK_REFERENCES,
             )
             return fit if fit.refusal or fit.notice else None
 
@@ -3191,7 +3214,10 @@ def _cached_checkpoint_file(repo_id: str, filename: str) -> Optional[Path]:
 def _cached_hub_checkpoint_file(repo_id: str, filename: str) -> Optional[Path]:
     from huggingface_hub import try_to_load_from_cache
 
-    cached = try_to_load_from_cache(repo_id, filename)
+    try:
+        cached = try_to_load_from_cache(repo_id, filename)
+    except ValueError:  # a folder on this PC, not a repository id
+        return None
     if not isinstance(cached, str):
         from hub.utils.paths import hf_default_cache_dir, legacy_hf_cache_dir
         for root_fn in (legacy_hf_cache_dir, hf_default_cache_dir):
@@ -3874,6 +3900,13 @@ def _resolve_load_family_with_source(
         if fam is None or fam.name != name:
             fam = detect_video_family("", override = name)
         return fam, by_content
+    if fam is None and gguf_filename:
+        from .diffusion_hub_evidence import cached_gguf_header, cached_video_family
+
+        header = cached_gguf_header(repo_id, gguf_filename)
+        found = header.family if header else cached_video_family(repo_id, gguf_filename)
+        if found:
+            return detect_video_family("", override = found), True
     return fam, False
 
 
@@ -10773,11 +10806,11 @@ class VideoBackend:
                 raise ValueError(
                     f"Local pipeline path is not a diffusers directory (no valid {index}): {repo_id}"
                 )
-        from .video_minimax_h3 import is_h3_native, validate_h3_transformer_filename
+        from .video_minimax_h3 import is_h3_native
 
         if is_h3_native(fam, kind):
-            validate_h3_transformer_filename(gguf_filename or "")
-            picked = h3_transformer_task(gguf_filename or "")
+            _check_h3_gguf_pick(repo_id, gguf_filename)
+            picked = h3_transformer_task(gguf_filename or "", h3_task)
             if h3_task and h3_task != picked:
                 raise ValueError(
                     f"'{Path(gguf_filename or '').name}' is the {picked} partition, but the "
@@ -12122,6 +12155,7 @@ class VideoBackend:
         attention_backend: Optional[str] = None,
         int8_attention: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
+        h3_task: Optional[str] = None,
         # Named, not swallowed by **_, or an offline load would fetch the bundle and sd-cli.
         local_files_only: bool = False,
         allow_vulkan_card: bool = True,
@@ -12221,6 +12255,7 @@ class VideoBackend:
                 attention_backend = attention_backend,
                 int8_attention = int8_attention,
                 text_encoder_quant = text_encoder_quant,
+                h3_task = h3_task,
                 local_files_only = local_files_only,
                 allow_vulkan_card = False,
             )
@@ -12427,6 +12462,8 @@ class VideoBackend:
                     if local_files_only and VideoBackend._te_fetch_miss(exc, local_files_only = True):
                         raise h3_offline_miss_error(repo, wanted) from exc
                     raise h3_download_error(repo, wanted, exc) from exc
+            if not resolved:
+                _check_h3_gguf_pick(str(local.parent), local.name)
             resolved.append(local)
 
         engine = SdCppEngine(binary)
@@ -12688,7 +12725,7 @@ class VideoBackend:
                 else (fit_accelerator == "cuda" or (pageable_offload and may_map))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
-                references = "minimax_h3_ref2va" in str(resolved[0]).lower(),
+                references = h3_transformer_task(str(resolved[0]), h3_task) == H3_TASK_REFERENCES,
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
@@ -12859,7 +12896,7 @@ class VideoBackend:
                         dtype = Path(filename).stem.split("-")[-1],
                         kind = "gguf",
                         engine = "sd_cpp",
-                        h3_task = h3_transformer_task(filename),
+                        h3_task = h3_transformer_task(filename, h3_task),
                         gguf_filename = filename,
                         offload_policy = policy,
                         vae_tiling = False,
@@ -14509,6 +14546,7 @@ class VideoBackend:
                 fit = h3_gguf_host_fit(
                     repo_id,
                     gguf_filename,
+                    h3_task = h3_task,
                     memory_mode = load_kwargs.get("memory_mode"),
                     gpu_ordinal = load_kwargs.get("gpu_ordinal"),
                     local_files_only = True,
@@ -15385,11 +15423,10 @@ class VideoBackend:
         from .video_minimax_h3 import (
             h3_component_metadata_repo,
             h3_text_encoder_filename,
-            validate_h3_transformer_filename,
         )
         from core.inference.diffusion import DiffusionBackend
 
-        validate_h3_transformer_filename(gguf_filename)
+        _check_h3_gguf_pick(repo_id, gguf_filename)
         qwen_filename = h3_text_encoder_filename(gguf_filename)
         # Same builder as the load, so the plan cannot promise one repo's files and fetch from another.
         wanted = VideoBackend._h3_native_requests(repo_id, gguf_filename, qwen_filename)
@@ -16116,6 +16153,7 @@ class VideoBackend:
                 attention_backend = attention_backend,
                 int8_attention = int8_attention,
                 text_encoder_quant = text_encoder_quant,
+                h3_task = h3_task,
             )
             return self.status()
         if video_sd_cpp.runs_natively(fam, kind):
@@ -19576,7 +19614,7 @@ class VideoBackend:
             raise ValueError("MiniMax-H3 Diffusers loading requires the pipeline artifact.")
         comfy_scan = None
         if comfy_checkpoint:
-            from .video_minimax_h3_comfy import h3_comfy_fixed_task
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task, h3_comfy_task
 
             comfy_scan = refuse_comfy_quant(comfy_checkpoint)
             if comfy_scan is None:
@@ -19588,7 +19626,7 @@ class VideoBackend:
                     f"'{Path(comfy_checkpoint).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-            h3_task = file_task or h3_task or "fl2va"
+            h3_task = file_task or h3_task or h3_comfy_task(comfy_checkpoint)
         umem_target = target if target is not None else self._device_target()
         # Kept before the tri-state rewrite; an unset request must not read back as a pin.
         transformer_quant_requested = transformer_quant

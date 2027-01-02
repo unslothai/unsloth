@@ -345,13 +345,45 @@ def loose_diffusion_checkpoints(
     return offered
 
 
+def _video_loose_checkpoint_family(path: Path, info) -> Optional[str]:
+    from core.inference import diffusion_content
+    from core.inference.video_families import detect_video_family
+
+    if (
+        info.role != diffusion_content.ROLE_DIT
+        or not info.family
+        or info.page != diffusion_content.PAGE_VIDEO
+    ):
+        return None
+    family = info.family
+    named = detect_video_family(path.name)
+    if named is not None and named.name in diffusion_content.SAME_ARCH_VARIANTS.get(
+        family, frozenset()
+    ):
+        family = named.name
+    return family
+
+
+def _video_loose_checkpoint_refusal(path: Path, info) -> Optional[str]:
+    family = _video_loose_checkpoint_family(path, info)
+    if not family:
+        return None
+    from core.inference.video_families import unsupported_video_checkpoint_reason
+
+    return unsupported_video_checkpoint_reason(
+        path.name, wan21_checkpoint = path.name if family.startswith("wan2.1") else None
+    )
+
+
 def is_unsupported_checkpoint(path: Path) -> bool:
     from core.inference import diffusion_content
 
     info = diffusion_content.inspect_checkpoint(str(path))
     if diffusion_content.is_unnamed_online_only(str(path), info):
         return not _offer_loose_checkpoint(path)
-    return info.role == diffusion_content.ROLE_DIT and not info.family
+    if info.role == diffusion_content.ROLE_DIT and not info.family:
+        return True
+    return bool(_video_loose_checkpoint_refusal(path, info))
 
 
 def _single_file_loadable(
@@ -364,6 +396,10 @@ def _single_file_loadable(
     if image_fam is not None:
         if image_fam.pipeline_only or not getattr(image_fam, "single_file_loadable", True):
             return False
+        if image_fam.name == "ideogram-4":
+            from core.inference.diffusion_ideogram4 import is_unconditional_file
+            if is_unconditional_file(filename):
+                return False
         if str(filename or "").lower().endswith(".gguf") and not getattr(
             image_fam, "gguf_loadable", True
         ):
@@ -394,19 +430,8 @@ def _offer_loose_checkpoint(path: Path) -> bool:
         if not info.family:
             return False
         if info.page == diffusion_content.PAGE_VIDEO:
-            from core.inference.video_families import unsupported_video_checkpoint_reason
-
-            family = info.family
-            # Same keys, different model: the name picks the variant, as headers can misread it.
-            named = detect_video_family(path.name)
-            if named is not None and named.name in diffusion_content.SAME_ARCH_VARIANTS.get(
-                family, frozenset()
-            ):
-                family = named.name
-            # A name the loader refuses is not offered, whatever the header says.
-            if unsupported_video_checkpoint_reason(
-                path.name, wan21_checkpoint = path.name if family.startswith("wan2.1") else None
-            ):
+            family = _video_loose_checkpoint_family(path, info)
+            if _video_loose_checkpoint_refusal(path, info):
                 return False
             return _single_file_loadable(
                 None, detect_video_family("", override = family), path.name, path
