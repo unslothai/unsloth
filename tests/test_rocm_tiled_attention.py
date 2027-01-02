@@ -360,10 +360,60 @@ def test_the_traced_backward_declares_the_layout_it_returns(monkeypatch, dense):
             assert x.shape == view.shape and x.is_contiguous() is dense
 
 
+def _self_check_in_checkpoint(monkeypatch, device, dtype, head_dim):
+    from torch.utils.checkpoint import checkpoint
+
+    monkeypatch.setattr(ra, "_CHECKED", {})
+    calls = []
+    w = (torch.randn(8, 8, device = device) * 0.1).requires_grad_()
+
+    def layer(x):
+        calls.append(1)
+        h = (x @ w).sigmoid()
+        ra._self_check(device, dtype, head_dim)
+        return (h @ w).sigmoid()
+
+    checkpoint(layer, torch.randn(4, 8, device = device), use_reentrant = False).sum().backward()
+    return ra._CHECKED[(device.index, dtype, head_dim)], len(calls), w.grad is not None
+
+
+def test_self_check_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
+    # The first call is inside a layer's checkpoint, and the recompute does not run the check again.
+    from unsloth.kernels import large_head_attention as lh
+
+    def kernel(
+        q,
+        k,
+        v,
+        lo,
+        hi,
+        scale = None,
+    ):
+        rows = torch.arange(q.shape[2])
+        keep = (rows[None] >= lo[0][:, None]) & (rows[None] <= hi[0][:, None])
+        groups = q.shape[1] // k.shape[1]
+        return torch.nn.functional.scaled_dot_product_attention(
+            q, k.repeat_interleave(groups, 1), v.repeat_interleave(groups, 1), attn_mask = keep
+        ).transpose(1, 2)
+
+    monkeypatch.setattr(lh, "large_head_attention", kernel)
+    got = _self_check_in_checkpoint(monkeypatch, torch.device("cpu"), torch.float32, 64)
+    assert got == (True, 2, True)
+
+
 gpu = pytest.mark.skipif(
     not (torch.cuda.is_available() and torch.version.hip and ra._arch_ok(0)),
     reason = "needs a Radeon card this kernel is on for",
 )
+
+
+@gpu
+@pytest.mark.parametrize("head_dim", [64, 128, 256, 512])
+def test_real_self_check_stays_out_of_a_non_reentrant_checkpoint(monkeypatch, head_dim):
+    if head_dim not in ra._PACKED_HEAD_DIMS.get(ra._arch(0), ra._HEAD_DIMS):
+        pytest.skip("this card keeps torch's attention at this head size")
+    got = _self_check_in_checkpoint(monkeypatch, torch.device("cuda", 0), torch.bfloat16, head_dim)
+    assert got == (True, 2, True)
 
 
 @gpu

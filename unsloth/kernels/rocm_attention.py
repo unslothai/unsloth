@@ -164,9 +164,11 @@ def _self_check(device, dtype, head_dim):
             weights = F.softmax(scores.masked_fill(~keep, float("-inf")), dim = -1)
             ref = (weights @ vf.repeat_interleave(2, 1)).transpose(1, 2)
             ref_grads = torch.autograd.grad(ref, (qf, kf, vf), g.float())
+        # Detached: autograd ops on `out` / `ref` here would also be saved into an enclosing checkpoint.
+        out, ref = out.detach(), ref.detach()
         passed = all(
             bool(torch.isfinite(a).all())
-            and bool((a.detach().float() - b.detach()).abs().max() <= 0.02 * b.abs().max() + 1e-3)
+            and bool((a.float() - b).abs().max() <= 0.02 * b.abs().max() + 1e-3)
             for a, b in zip((out, *grads), (ref, *ref_grads))
         )
         if not passed:
