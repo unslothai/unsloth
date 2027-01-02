@@ -84,8 +84,8 @@ def test_the_race_families_share_one_arch_list():
             else diffusion_families._REDUCTION_RACE_ARCHS
         )
         if name == "z-image":
-            # int8 W8A8 build raced on gfx1151/gfx1200 across fresh processes.
-            expected = tuple(expected) + ("gfx1151", "gfx1200")
+            # int8 W8A8 build raced on gfx1151/gfx1200/gfx1201 across fresh processes.
+            expected = tuple(expected) + ("gfx1151", "gfx1200", "gfx1201")
         elif name in ("flux.1", "qwen-image"):
             expected = tuple(expected) + ("gfx1151",)
         assert tuple(_family(name).filter_reduction_configs_archs) == tuple(expected)
