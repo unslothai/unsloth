@@ -64,6 +64,7 @@ function remoteSync(
   const boundary = source.lastIndexOf("    sync();");
   return new Function(
     "activeThreadId",
+    "useChatRuntimeStore",
     "awaitThreadScopedSettingsWrite",
     "getThreadSettingsEditVersion",
     "THREAD_SETTINGS_REVISION_KEY",
@@ -73,6 +74,7 @@ function remoteSync(
     "return " +
       stripTypeScriptTypes(`(function() {
       const paired = true;
+      let appliedSettings;
       const cancelled = false;
       const THREAD_READ_TIMEOUT_MS = 8000;
       const forgetThreadReads = () => {};
@@ -82,6 +84,7 @@ function remoteSync(
     })()`),
   )(
     THREAD,
+    tab.mod.useChatRuntimeStore,
     tab.mod.awaitThreadScopedSettingsWrite,
     tab.mod.getThreadSettingsEditVersion,
     tab.mod.THREAD_SETTINGS_REVISION_KEY,
@@ -264,6 +267,7 @@ function mountUnpaired(
     start,
   );
   const source = provider.slice(start, end);
+  const remoteSettingsListeners = new Set<(id: string) => void>();
   const listeners = new Map<string, (event: { key: string }) => void>();
   const window = {
     addEventListener: (key: string, value: (event: { key: string }) => void) =>
@@ -277,7 +281,7 @@ function mountUnpaired(
     const { activeThreadId, owned, useChatRuntimeStore, beginThreadScopedPairing, awaitThreadScopedSettingsWrite,
       releaseHeldThreadScopedEdits, commitHeldThreadScopedEditsToTheirThread,
       getThreadSettingsEditVersion, THREAD_SETTINGS_REVISION_KEY, getStoredChatThreadReadResult, sanitizeThreadScopedSettings,
-      window } = deps;
+      window, remoteSettingsListeners } = deps;
     const [pendingNewThreadId, enabled, settingsHydrated] = [null, owned, true];
     const [THREAD_READ_TIMEOUT_MS, THREAD_READ_RETRIES] = [8000, 2];
     const awaitStoredChatThreadWrites = async () => {};
@@ -295,13 +299,91 @@ function mountUnpaired(
     getStoredChatThreadReadResult: read,
     sanitizeThreadScopedSettings,
     window,
+    remoteSettingsListeners,
   });
+  const watchStart = provider.indexOf("    const unwatchRemote = watchRemoteHistory(");
+  const watcher = provider.slice(watchStart, provider.indexOf("    return () => {", watchStart));
+  const recovered = Promise.resolve(false);
+  const makeWatcher = new Function(
+    "remoteSettingsListeners",
+    "recoverCurrentThread",
+    "pairId",
+    "detached",
+    stripTypeScriptTypes(`
+      const watchRemoteHistory = watcher => watcher;
+      const modelType = "base", backgroundedRef = { current: false };
+      ${watcher}
+    `) + "return unwatchRemote.onThreadChanged;",
+  );
   return {
+    remote(id = THREAD, pairId?: string, detached = false) {
+      const changed = makeWatcher(remoteSettingsListeners, () => recovered, pairId, detached);
+      assert.equal(changed(id), recovered);
+    },
     dispatch: () =>
       listeners.get("storage")!({ key: tab.mod.THREAD_SETTINGS_REVISION_KEY }),
     cleanup,
   };
 }
+
+test("another device updates just the active chat without a storage event", async () => {
+  threadRows.reset();
+  threadRows.rows.set(THREAD, { systemPrompt: "before", temperature: 0.5 });
+  const tab = await start("remote-profile");
+  let reads = 0;
+  const { remote, cleanup } = mountUnpaired(tab, () => {
+    reads++;
+    return { thread: { settings: threadRows.rows.get(THREAD) }, cacheable: true };
+  });
+  await PAINT();
+  remote("elsewhere");
+  remote(THREAD, "compare");
+  remote(THREAD, undefined, true);
+  await PAINT();
+  assert.equal(reads, 1);
+  threadRows.rows.set(THREAD, { systemPrompt: "new", temperature: 0.2 });
+  remote();
+  await PAINT();
+  assert.equal(tab.state().params.systemPrompt, "new");
+  assert.equal(tab.state().params.temperature, 0.2);
+  const epoch = tab.state().queuedSettingsEpoch;
+  remote();
+  await PAINT();
+  assert.equal(tab.state().queuedSettingsEpoch, epoch, "messages alone keep the queue");
+  assert.equal(threadRows.writes.length, 0);
+  cleanup();
+});
+
+test("a remote read waits for a local PATCH and cannot follow a thread switch", async () => {
+  threadRows.reset();
+  threadRows.rows.set(THREAD, { systemPrompt: "before", temperature: 0.5 });
+  const tab = await start("remote-profile-switch");
+  const ack = deferred();
+  const response = deferred();
+  let reads = 0;
+  const { remote, cleanup } = mountUnpaired(tab, async () => {
+    const settings = threadRows.rows.get(THREAD);
+    if (++reads === 2) await response.promise;
+    return { thread: { settings }, cacheable: true };
+  });
+  await PAINT();
+  threadRows.afterWrite = () => ack.promise;
+  params(tab, { temperature: 0.3 });
+  remote();
+  await PAINT();
+  assert.equal(reads, 1);
+  ack.resolve();
+  await tab.mod.awaitThreadScopedSettingsWrite(THREAD);
+  await PAINT();
+  assert.equal(reads, 2);
+  assert.equal(threadRows.rows.get(THREAD)?.temperature, 0.3);
+  tab.state().setActiveThreadId("next");
+  tab.state().applyThreadScopedSettings("next", { systemPrompt: "another chat" });
+  response.resolve();
+  await PAINT();
+  assert.equal(tab.state().params.systemPrompt, "another chat");
+  cleanup();
+});
 
 test("a remote change during the first read cannot be lost to its stale result", async () => {
   threadRows.reset();

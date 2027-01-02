@@ -30,18 +30,19 @@ function harness(initial: RemoteHistoryRevision | null) {
 
 test("a write from another device re-reads the open thread once", async () => {
   const { sync, server, asked } = harness({ revision: 1, threads: { a: 1 } });
-  let recovered = 0;
+  const recovered: string[] = [];
   sync.watch({
     threadId: () => "a",
-    onThreadChanged: () => {
-      recovered += 1;
+    onThreadChanged: (id) => {
+      recovered.push(id);
+      return Promise.resolve(true);
     },
   });
 
   await sync.poll();
   assert.deepEqual(asked.at(-1), ["a"]);
   assert.equal(
-    recovered,
+    recovered.length,
     0,
     "the first read is the baseline: the thread was just loaded",
   );
@@ -49,7 +50,7 @@ test("a write from another device re-reads the open thread once", async () => {
   server.value = { revision: 2, threads: { a: 2 } };
   await sync.poll();
   await sync.poll();
-  assert.equal(recovered, 1);
+  assert.deepEqual(recovered, ["a"]);
 });
 
 test("history changes elsewhere refresh the sidebar but leave the open thread alone", async () => {
