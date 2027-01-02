@@ -697,6 +697,54 @@ test("pptx: a box with an equation keeps its words and the equation", async () =
   }
 });
 
+test("pptx: superscript exponents stay apart from their base", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const ns =
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+  const CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  const run = (text: string, baseline?: string) =>
+    `<a:r><a:rPr${baseline ? ` baseline="${baseline}"` : ""}/><a:t>${text}</a:t></a:r>`;
+  const p = (...runs: string[]) => `<a:p>${runs.join("")}</a:p>`;
+  const box = (...paragraphs: string[]) => `<p:sp><p:txBody>${paragraphs.join("")}</p:txBody></p:sp>`;
+  const cell = (...runs: string[]) => `<a:tc><a:txBody>${p(...runs)}</a:txBody></a:tc>`;
+  for (const [up, down] of [["30000", "-25000"], ["30%", "-25%"]] as const) {
+    const zip = zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation ${ns} xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+      "ppt/slides/slide1.xml": strToU8(
+        `<p:sld ${ns}><p:cSld><p:spTree>` +
+          box(
+            p(run("2.5 × 10"), run("6", up), run(" litres over 40 km"), run("2", up), run(".")),
+            p(run("Tolerance is 10"), run("-", up), run("3", up), run(" m of CO"), run("2", down)),
+            p(run("Due on the 1"), run("st", up), run(" as claime"), run("d"), run("1,2", up)),
+            p(run("Room 10"), run(" 6", up), run(" and Line 10", "0"), run("6", up), "<a:br/>", run("4", up), run("He")),
+          ) +
+          `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>${cell(run("Sun"))}${cell(run("1.99 × 10"), run("30", up), run(" kg"))}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>` +
+          `<p:graphicFrame><a:graphic><a:graphicData><c:chart xmlns:c="${CHART}" xmlns:r="${REL}" r:id="rId3"/></a:graphicData></a:graphic></p:graphicFrame>` +
+          `</p:spTree></p:cSld></p:sld>`,
+      ),
+      "ppt/slides/_rels/slide1.xml.rels": rels(
+        `<Relationship Id="rId2" Type="${REL}/notesSlide" Target="../notesSlides/notesSlide1.xml"/>` +
+          `<Relationship Id="rId3" Type="${REL}/chart" Target="../charts/chart1.xml"/>`,
+      ),
+      "ppt/charts/chart1.xml": strToU8(
+        `<c:chartSpace xmlns:c="${CHART}" ${ns}><c:chart><c:title><c:tx><c:rich>${p(run("Output"))}${p(run("10"), run("6", up), run(" t"))}</c:rich></c:tx></c:title>` +
+          `<c:plotArea><c:barChart><c:ser><c:val><c:numLit><c:pt idx="0"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>`,
+      ),
+      "ppt/notesSlides/notesSlide1.xml": strToU8(
+        `<p:notes ${ns}><p:cSld><p:spTree>${box(p(run("Say 10"), run("9", up)))}</p:spTree></p:cSld></p:notes>`,
+      ),
+    });
+    assert.equal(
+      await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX"),
+      "Slide 1\n2.5 × 10^6 litres over 40 km^2.\nTolerance is 10^-3 m of CO2\nDue on the 1st as claimed1,2\n" +
+        "Room 10 6 and Line 10^6\n4He\nSun\t1.99 × 10^30 kg\nOutput\n10^6 t\n\t\n1\t5\nNotes:\nSay 10^9",
+    );
+  }
+});
+
 test("pptx attachments keep hidden slides and the deck's slide numbers", async () => {
   const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";

@@ -747,6 +747,44 @@ def test_pptx_reads_equations_where_they_sit(tmp_path):
     assert _text(_strict(deck, tmp_path / "strict.pptx")) == expected
 
 
+@pytest.mark.parametrize("up, down", [("30000", "-25000"), ("30%", "-25%")])
+def test_pptx_keeps_superscript_exponents(tmp_path, up, down):
+    def run(text, baseline = None):
+        attr = f' baseline="{baseline}"' if baseline else ""
+        return f"<a:r><a:rPr{attr}/><a:t>{text}</a:t></a:r>"
+
+    p = lambda *runs: f"<a:p>{''.join(runs)}</a:p>"
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {P}><p:cSld><p:spTree><p:sp><p:txBody>"
+        + p(run("2.5 × 10"), run("6", up), run(" litres over 40 km"), run("2", up), run("."))
+        + p(run("Tolerance is 10"), run("-", up), run("3", up), run(" m of CO"), run("2", down))
+        + p(run("Due on the 1"), run("st", up), run(" as claime"), run("d"), run("1,2", up))
+        + p(
+            run("Room 10"),
+            run(" 6", up),
+            run(" and Line 10", "0"),
+            run("6", up),
+            "<a:br/>",
+            run("4", up),
+            run("He"),
+        )
+        + "</p:txBody></p:sp><p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>"
+        + f"<a:tc><a:txBody>{p(run('Sun'))}</a:txBody></a:tc>"
+        + f"<a:tc><a:txBody>{p(run('1.99 × 10'), run('30', up), run(' kg'))}</a:txBody></a:tc>"
+        + "</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>"
+    )
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {P}><p:cSld><p:spTree><p:sp><p:txBody>{p(run('Say 10'), run('9', up))}"
+        "</p:txBody></p:sp></p:spTree></p:cSld></p:notes>"
+    )
+    assert _text(_zip(tmp_path / "deck.pptx", members)) == (
+        "2.5 × 10^6 litres over 40 km^2.\nTolerance is 10^-3 m of CO2\nDue on the 1st as claimed1,2\n"
+        "Room 10 6 and Line 10^6\n4He\nSun | 1.99 × 10^30 kg\nNotes:\nSay 10^9"
+    )
+
+
 def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
     path = _odf(
         tmp_path / "image.odt",

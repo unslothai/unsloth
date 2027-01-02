@@ -6,6 +6,7 @@ import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflat
 import { savedSystemLanguages } from "../../i18n/system-languages.ts";
 
 import { listNumber } from "../../lib/list-number.ts";
+import { SUPERSCRIPT_BASE_CHARS, raiseSuperscript } from "../../features/chat/superscript.ts";
 import { pause } from "./file-text.ts";
 
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
@@ -1642,7 +1643,7 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   }
   if (cut) table.push(["…"]);
   const title = first(doc, "title");
-  const caption = title ? clip(all(title, "t").map((t) => t.textContent ?? "").join("")) : "";
+  const caption = title ? clip(all(title, "p").map(paragraphText).filter(Boolean).join("\n")) : "";
   return { caption: caption || undefined, table, headerRows };
 }
 
@@ -1658,18 +1659,39 @@ function alternateBranch(node: Element): Element | undefined {
   return children(node, "Fallback")[0] ?? choice;
 }
 
+// 30000, or 30% in a Strict file; a subscript is negative.
+const isRaised = (run: Element) => Number.parseFloat(children(run, "rPr")[0]?.getAttribute("baseline") ?? "") > 0;
+
 function paragraphText(p: Element): string {
-  return clip(Array.from(p.children)
-    .map((child) =>
-      child.localName === "br"
-        ? "\n"
-        : child.localName === "r" || child.localName === "fld"
-          ? all(child, "t").map((t) => t.textContent ?? "").join("")
-          : isEquation(child)
-            ? docxMathText(child, "")
-            : "",
-    )
-    .join(""));
+  const parts: string[] = [];
+  let before = "";
+  let raised = "";
+  const add = (part: string) => {
+    parts.push(part);
+    before = (before + part).slice(-SUPERSCRIPT_BASE_CHARS);
+  };
+  const endRaised = () => {
+    // A group opening with a space is no exponent.
+    if (raised) add(/^\s/.test(raised) ? raised : raiseSuperscript(before, raised));
+    raised = "";
+  };
+  for (const child of Array.from(p.children)) {
+    if (child.localName === "r" || child.localName === "fld") {
+      const text = all(child, "t").map((t) => t.textContent ?? "").join("");
+      if (!text) continue;
+      if (isRaised(child)) {
+        raised += text;
+        continue;
+      }
+      endRaised();
+      add(text);
+    } else if (child.localName === "br" || isEquation(child)) {
+      endRaised();
+      add(child.localName === "br" ? "\n" : docxMathText(child, ""));
+    }
+  }
+  endRaised();
+  return clip(parts.join(""));
 }
 
 function autoNumber(type: string, n: number): string {
