@@ -1811,6 +1811,7 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 
 def _holds_texts(dataset, column: str) -> bool:
+    """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
     topics, rows, seen = set(), 0, 0
     streams = not hasattr(dataset, "__len__")
     for batch in dataset.select_columns([column]).iter(100):
