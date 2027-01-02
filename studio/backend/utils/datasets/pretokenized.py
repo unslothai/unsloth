@@ -406,6 +406,10 @@ def prepare_pretokenized_dataset(
 _STREAMED_ROWS_TO_LOOK_AT = 100
 
 
+def _keeps_own_labels(rows) -> bool:
+    return hasattr(rows, "__len__") and {"input_ids", "labels"} <= set(_column_names(rows))
+
+
 class AnswerMask:
     """train_on_responses_only for tokenized rows. Raises before it changes the trainer when a split has no answer to train."""
 
@@ -418,7 +422,7 @@ class AnswerMask:
     def __call__(self, trainer, **kwargs):
         mask = self.train_on_responses_only(trainer, return_function = True, **kwargs)
         for name, rows in self.splits.items():
-            if rows is None or has_custom_labels(rows):
+            if rows is None or _keeps_own_labels(rows):
                 continue
             limit = None if hasattr(rows, "__len__") else _STREAMED_ROWS_TO_LOOK_AT
             looked_at = itertools.islice(rows, limit)
@@ -430,20 +434,32 @@ class AnswerMask:
                     "this model's format, or end before the answer."
                 )
         self.started = True
-        return self.train_on_responses_only(trainer, **kwargs)
+        if not _keeps_own_labels(self.splits["evaluation"]):
+            return self.train_on_responses_only(trainer, **kwargs)
+        # The zoo masks on top of an evaluation row's labels, but keeps those of rows set afterwards.
+        rows, trainer.eval_dataset = trainer.eval_dataset, None
+        try:
+            return self.train_on_responses_only(trainer, **kwargs)
+        finally:
+            trainer.eval_dataset = rows
 
     def _has_answer(self, row, mask, trainer) -> bool:
         text = row.get("text")
         if isinstance(text, str) and text:
-            ids = trainer.tokenizer.encode(text)
+            ids = getattr(trainer.tokenizer, "tokenizer", trainer.tokenizer).encode(text)
             given = ids
         elif row.get("input_ids") is not None:
-            ids, given = row["input_ids"], effective_labels(row)
+            # MLX does not apply a completion_mask unless it is told to.
+            ids, given = row["input_ids"], effective_labels(row, completion_only_loss = False)
         else:
             return True  # neither: left to the masking itself
-        ids = list(ids)[: self.max_seq_length]
+        whole = list(ids)
+        ids = whole[: self.max_seq_length]
         if len(ids) < 2:
             return False
-        labels = mask({"input_ids": [ids]})["labels"][0]
+        kept = [mask({"input_ids": [ids]})["labels"][0], given]
+        if len(whole) > len(ids):
+            # Only the end of a chat tells which answers lost their reasoning and do not train.
+            kept.append(mask({"input_ids": [whole]})["labels"][0])
         # The first token is never predicted.
-        return any(new != -100 and old != -100 for new, old in zip(labels[1:], given[1:]))
+        return any(-100 not in labels for labels in itertools.islice(zip(*kept), 1, None))

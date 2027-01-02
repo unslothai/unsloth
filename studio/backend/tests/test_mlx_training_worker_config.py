@@ -627,6 +627,7 @@ def _run_masking(
     events = []
     trainer = types.SimpleNamespace(processing_class = types.SimpleNamespace(), tokenizer = None)
     trainer.train_dataset = range(kept)
+    trainer.eval_dataset = overrides.get("eval_dataset")
     zoo = types.ModuleType("unsloth_zoo")
     zoo.__path__ = []
     datasets = types.ModuleType("unsloth_zoo.dataset_utils")
@@ -726,6 +727,7 @@ def _mask_after_reply(calls):
         if return_function:
             return label
         calls.append("masked")
+        trainer.eval_seen = trainer.eval_dataset
         return trainer
 
     return mask
@@ -745,7 +747,7 @@ def _mask_tokenized(
         detect = overrides.pop("detect", lambda _p: ("<|user|>", "<|assistant|>")),
         dataset = train,
         eval_dataset = evaluation,
-        mask = _mask_after_reply([] if calls is None else calls),
+        mask = overrides.pop("mask", _mask_after_reply([] if calls is None else calls)),
         **overrides,
     )
 
@@ -781,10 +783,57 @@ def test_tokenized_rows_without_an_answer_train_in_full(rows):
 
 
 @needs_masking_helper
-def test_a_completion_mask_that_hides_every_answer_counts():
-    rows = _tokenized(CHAT).add_column("completion_mask", [[1, 1, 1, 0, 0]])
-    events, applied = _mask_tokenized(rows)
+def test_only_the_mask_columns_that_mlx_applies_hide_an_answer():
+    for column, value, masked in (
+        ("assistant_masks", [1, 1, 1, 0, 0], False),
+        ("completion_mask", [1, 1, 1, 0, 0], True),
+        ("completion_mask", 1, True),
+    ):
+        events, applied = _mask_tokenized(_tokenized(CHAT).add_column(column, [value]), kept = 1)
+        assert applied is masked and len(_warnings(events)) == (not masked)
+
+
+@needs_masking_helper
+def test_evaluation_rows_with_labels_are_kept_from_the_masker():
+    from utils.datasets.pretokenized import AnswerMask
+
+    labelled = _tokenized(PLAIN).add_column("labels", [[1, 2, 3, 4]])
+    chats = _tokenized(CHAT)
+    for evaluation, seen in ((labelled, None), (chats, chats)):
+        trainer = types.SimpleNamespace(eval_dataset = evaluation)
+        AnswerMask(_mask_after_reply([]), _tokenized(CHAT), evaluation, 8)(trainer)
+        assert trainer.eval_seen is seen and trainer.eval_dataset is evaluation
+
+    # A stream cannot be kept from it, so its labels must leave something to train.
+    events, applied = _mask_tokenized(
+        _tokenized(CHAT), labelled.to_iterable_dataset(), dataset_streaming = True
+    )
+    assert applied is False and "evaluation dataset" in _warnings(events)[0]
+
+
+@needs_masking_helper
+def test_an_answer_that_only_the_whole_chat_leaves_out_does_not_count():
+    def mask(
+        trainer,
+        return_function = False,
+        **_markers,
+    ):
+        whole = lambda ids: len(ids) > 8  # noqa: E731
+        return lambda batch: {
+            "labels": [[-100] * len(i) if whole(i) else list(i) for i in batch["input_ids"]]
+        }
+
+    events, applied = _mask_tokenized(_tokenized(range(1, 12)), mask = mask)
     assert applied is False and len(_warnings(events)) == 1
+
+
+@needs_masking_helper
+def test_any_error_before_the_masking_leaves_tokenized_rows_in_full():
+    def mask(trainer, **_kwargs):
+        raise TypeError("broken before")
+
+    events, applied = _mask_tokenized(_tokenized(CHAT), mask = mask)
+    assert applied is False and "broken before" in _warnings(events)[0]
 
 
 @needs_masking_helper

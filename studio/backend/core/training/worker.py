@@ -4289,7 +4289,7 @@ def _run_mlx_training(
                 ),
                 dataset_template = dataset_template,
             )
-        except ValueError as e:
+        except Exception as e:
             # Token ids that cannot be masked train in full, as long as nothing was masked yet.
             if getattr(mask_rows, "started", True):
                 raise
