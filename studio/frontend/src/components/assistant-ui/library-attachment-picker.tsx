@@ -51,6 +51,11 @@ import {
   stopLibraryAudio,
   stopLibraryAudioUnlessShown,
 } from "@/features/library/audio-playback";
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  searchTerms,
+} from "@/lib/search-match";
 import { searchNames } from "@/features/library/shown-name";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import "./library-attachment-picker.css";
@@ -94,6 +99,12 @@ function attachmentLimit(item: LibraryItem): number {
 }
 
 const NO_FOLDERS: LibraryActions["folders"] = [];
+const MAX_RESULTS = 200;
+const itemHaystack = createHaystackCache<LibraryItem>((item) =>
+  item.fileName && item.fileName !== item.name
+    ? [...searchNames(item), item.fileName]
+    : searchNames(item),
+);
 
 export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -136,7 +147,11 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
     void getLibrary()
       .then((library) => {
         if (!cancelled && getAuthSessionEpoch() === origin.session)
-          setItems(library.items.filter((item) => !item.model));
+          setItems(
+            library.items
+              .filter((item) => !item.model)
+              .sort((a, b) => b.updatedAt - a.updatedAt),
+          );
       })
       .catch((cause: unknown) => {
         if (!cancelled)
@@ -167,17 +182,22 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   }, [aui, valid]);
 
   const results = useMemo(() => {
-    const search = query.trim().toLocaleLowerCase();
-    return items
-      .filter((item) =>
-        `${searchNames(item).join(" ")} ${item.fileName ?? ""}`
-          .toLocaleLowerCase()
-          .includes(search),
-      )
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 200);
+    const terms = searchTerms(query);
+    if (terms.length === 0) {
+      return items.slice(0, MAX_RESULTS);
+    }
+    const matched: LibraryItem[] = [];
+    for (const item of items) {
+      if (!haystackHasTerms(itemHaystack(item), terms)) {
+        continue;
+      }
+      matched.push(item);
+      if (matched.length === MAX_RESULTS) {
+        break;
+      }
+    }
+    return matched;
   }, [items, query]);
-
 
   const [before] = useState(() => getPlayback().track?.id);
   const startedHere = useCallback(() => getPlayback().track?.id !== before, [before]);
