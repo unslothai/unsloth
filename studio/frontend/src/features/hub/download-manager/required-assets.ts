@@ -94,10 +94,12 @@ export function checkpointFirst<T extends { checkpoint?: boolean }>(
 export interface ImageCheckpointFile {
   filename: string;
   bytes: number | null;
+  /** The page that runs the file; images when absent. */
+  page?: "images" | "video";
 }
 
 const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
-const UNOFFICIAL_FOLDER = /(?:^|\/)(?:non[-_ ]?|un)official\//i;
+const UNOFFICIAL_FOLDER = /(?:^|\/)(?:(?:non[-_ ]?|un)official|experimental)\//i;
 const nameWords = (name: string) => name.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
 
 /** Shared name words, minus one for an unofficial folder, so it never outranks an official file sharing as many. */

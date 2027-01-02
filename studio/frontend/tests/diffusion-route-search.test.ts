@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -112,4 +113,9 @@ test("Download and Run use the same selected SDXL checkpoint", () => {
       opts: { kind: "single_file", filename },
     });
   }
+});
+
+test("the Video page loads the checkpoint that was picked on the Hub page", () => {
+  const page = readFileSync(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
+  assert.match(page, /const routedFilename = routedImageFilename\(routed\);\s*const routedLabel = routedFilename \? null : routedGgufLabel\(routed\);/);
 });

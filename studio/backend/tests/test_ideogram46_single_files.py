@@ -4,6 +4,7 @@
 import json
 import struct
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -204,12 +205,17 @@ def test_a_hub_pick_reads_the_version_from_the_header(
 def test_the_search_result_and_a_requested_version_follow_the_header(
     monkeypatch, no_verdicts, version
 ):
-    info = dc.classify_tensors(_header_shapes(version))
-    monkeypatch.setattr(evidence, "_read_hub_header", lambda *a, **k: info)
+    tensors = {
+        k: types.SimpleNamespace(shape = v, dtype = "BF16") for k, v in _header_shapes(version).items()
+    }
+    meta = types.SimpleNamespace(tensors = tensors, metadata = None)
+    monkeypatch.setattr(evidence, "_hub_metadata", lambda *a, **k: meta)
     repo, name = "someone/Ideogram-4.6-files", "model.safetensors"
     evidence.prefetch_for_pick(repo, name, "ideogram-4.6", None)
     assert fams.detect_family_for_pick(repo, name, "ideogram-4.6").name == f"ideogram-{version}"
-    assert evidence.hub_checkpoint_loads_as_sdxl(repo, name, None) is (version == "4.6")
+    assert evidence.hub_checkpoint_page(repo, name, None) == (
+        "images" if version == "4.6" else None
+    )
 
 
 def test_without_a_header_the_file_name_outranks_the_repository(no_verdicts):

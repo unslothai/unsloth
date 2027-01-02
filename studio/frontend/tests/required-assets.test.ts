@@ -174,6 +174,7 @@ test("a packed repository first suggests the file whose name is closest to its o
     ["Z-Image-Turbo", split("z_image_turbo_bf16", "z_image_turbo_int8_convrot", "z_image_turbo_nvfp4"), 0],
     ["Z-Image", split("z_image_bf16", "z_image_int8_convrot"), 0],
     ["Anima", split("anima-aesthetic-v1.0", "anima-base-v1.0", "anima-turbo-v1.2b"), 0],
+    ["LTX2.3", ["diffusion_models/experimental/ltx-2.3-22b-distilled_mxfp8.safetensors", ...split("ltx-2.3-22b-dev_bf16")], 1],
     ["Other", [distill, ...split("first", "second")], 1],
   ] as const) {
     const files = filenames.map((filename) => ({ filename, bytes: 1 }));

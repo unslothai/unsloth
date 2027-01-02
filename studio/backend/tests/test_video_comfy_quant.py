@@ -1575,3 +1575,38 @@ def test_a_hub_that_sends_the_whole_file_or_trickles_does_not_hold_a_pick(monkey
         stop.set()
         server.shutdown()
         server.server_close()
+
+
+def test_the_hub_page_offers_a_video_file_that_the_loader_takes(hub_header, monkeypatch):
+    import json
+
+    import huggingface_hub
+
+    from hub.routes.inventory import get_checkpoint_page
+
+    def parse(self, repo_id, filename, **_kw):
+        raw = hub_header.files[(repo_id, filename)].read_bytes()
+        header = json.loads(raw[8 : 8 + int.from_bytes(raw[:8], "little")])
+        meta = header.pop("__metadata__", None)
+        tensors = {
+            k: types.SimpleNamespace(shape = v["shape"], dtype = v["dtype"]) for k, v in header.items()
+        }
+        return types.SimpleNamespace(tensors = tensors, metadata = meta)
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", parse)
+    page = lambda repo, name: get_checkpoint_page(repo, name, None, False, "u")
+    repo, wan = (
+        "someone/FastClips",
+        {"blocks.0.self_attn.q.weight": torch.zeros(4, 4), "head.head.weight": torch.zeros(4, 4)},
+    )
+    hub_header.add(repo, "fast_8step.safetensors", "int8_tensorwise")
+    hub_header.add(repo, "packed.safetensors", "nvfp4")
+    hub_header.add(repo, "wan.safetensors", None, wan)
+    assert page(repo, "fast_8step.safetensors") == "video"
+    # Another format or model whose name does not say what it is: the loader would refuse it.
+    assert page(repo, "packed.safetensors") is None and page(repo, "wan.safetensors") is None
+    # The refusals of the loader hold here too, by header and, without a read, by name.
+    ovi = {"video_model.patch_embedding.weight": torch.zeros(4, 4), "audio_model.w": torch.zeros(4)}
+    hub_header.add(repo, "pair.safetensors", None, ovi)
+    assert page(repo, "pair.safetensors") is None
+    assert page("someone/wan-packed", "TI2V/Ovi/Wan2_2-5B-Ovi_960x960.safetensors") is None

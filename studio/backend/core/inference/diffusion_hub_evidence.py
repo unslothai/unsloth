@@ -99,16 +99,51 @@ def _read_hub_header(
     hf_token: Any,
     revision: Optional[str] = None,
 ) -> Any:
+    return _classified(_hub_metadata(repo_id, filename, hf_token, revision))
+
+
+def _hub_metadata(
+    repo_id: str,
+    filename: str,
+    hf_token: Any,
+    revision: Optional[str] = None,
+) -> Any:
     from huggingface_hub import HfApi
 
-    from .diffusion_content import classify_tensors
-
     from hub.utils.hf_tokens import normalize_token
-
-    token = normalize_token(hf_token)
-    meta = HfApi().parse_safetensors_file_metadata(
-        repo_id, filename, token = token, revision = revision
+    return HfApi().parse_safetensors_file_metadata(
+        repo_id, filename, token = normalize_token(hf_token), revision = revision
     )
+
+
+def _quantization_is_refused(meta: Any) -> bool:
+    """Whether names and types alone show a quantization the loader refuses; the marks are tensor data, not read here."""
+    from .diffusion_comfy_quant import (
+        _SCALE_SUFFIXES,
+        FP8_FORMATS,
+        QUANT_METADATA_KEY,
+        foreign_quant_format,
+        legacy_marker_key,
+    )
+
+    keys = set(meta.tensors)
+    if foreign_quant_format(keys) is not None:
+        return True
+    if QUANT_METADATA_KEY in (meta.metadata or {}) or legacy_marker_key(keys) is not None:
+        return False
+    scaled = {
+        k[: -len(s)] for k in keys for s in _SCALE_SUFFIXES if s != ".weight" and k.endswith(s)
+    }
+    return any(
+        name + ".weight" in keys
+        and name + ".comfy_quant" not in keys
+        and meta.tensors[name + ".weight"].dtype not in FP8_FORMATS.values()
+        for name in scaled
+    )
+
+
+def _classified(meta: Any) -> Any:
+    from .diffusion_content import classify_tensors
     shapes = {name: list(info.shape) for name, info in meta.tensors.items()}
     return classify_tensors(shapes, meta.metadata)
 
@@ -199,19 +234,54 @@ def _remember(
         verdicts[_key(repo_id, filename)] = (time.monotonic(), family)
 
 
-def hub_checkpoint_loads_as_sdxl(
+def hub_checkpoint_page(
     repo_id: str,
     filename: str,
     hf_token: Any,
     revision: Optional[str] = None,
-) -> bool:
-    """The loader's own verdict also applies, so name-vetoed variants (inpaint, edit) are not offered."""
-    from .diffusion_content import PAGE_IMAGE, ROLE_DIT, SAME_ARCH_VARIANTS
+) -> Optional[str]:
+    """The page that loads this file, "images" or "video", or None. The loader's own checks decide, not the header alone."""
+    from .diffusion_content import PAGE_IMAGE, PAGE_VIDEO, ROLE_DIT
+    from .diffusion_families import detect_family_for_pick
+    from .video_families import unsupported_video_checkpoint_reason
+
+    # Names of a file or its folder such as Wan I2V or VACE answer without a read.
+    if unsupported_video_checkpoint_reason(
+        repo_id, *filename.split("/")
+    ) and not detect_family_for_pick(repo_id, filename, None):
+        return None
+    meta = _hub_metadata(repo_id, filename, hf_token, revision)
+    info = _classified(meta)
+    if _quantization_is_refused(meta):
+        return None
+    if info.role != ROLE_DIT or not info.family:
+        return None
+    if info.page == PAGE_IMAGE and _loads_as_image(repo_id, filename, info):
+        return "images"
+    if info.page == PAGE_VIDEO and _loads_as_video(repo_id, filename, info, hf_token):
+        return "video"
+    return None
+
+
+def _loads_as_video(repo_id: str, filename: str, info: Any, hf_token: Any) -> bool:
+    from .diffusion_content import SAME_ARCH_VARIANTS
+    from .video import get_video_backend
+
+    prefetch_video_pick(repo_id, filename, None, hf_token)
+    try:
+        fam = get_video_backend().validate_load_request(
+            repo_id, gguf_filename = filename, model_kind = "single_file", planning = True
+        )
+    except ValueError:
+        return False
+    return fam.name in SAME_ARCH_VARIANTS.get(info.family, frozenset({info.family}))
+
+
+def _loads_as_image(repo_id: str, filename: str, info: Any) -> bool:
+    """Name-vetoed variants (inpaint, edit) are not offered."""
+    from .diffusion_content import SAME_ARCH_VARIANTS
     from .diffusion_families import IDEOGRAM_VERSIONS, detect_family_for_pick
 
-    info = _read_hub_header(repo_id, filename, hf_token, revision)
-    if info.role != ROLE_DIT or not info.family or info.page != PAGE_IMAGE:
-        return False
     whole = _dit_family(info)
     if whole:
         _remember(repo_id, filename, whole)

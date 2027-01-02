@@ -8,12 +8,14 @@ import { pollSignal } from "./abort-signals.ts";
 import { IMAGE_CHECKPOINT_PATH_RE, type ModelSizeInfo } from "./dataset-size";
 import { hubTokenHeader } from "./hub-token-header";
 
-const headers = new WeakMap<ModelSizeInfo, Map<string, boolean>>();
+type Page = NonNullable<ImageCheckpointFile["page"]>;
+const headers = new WeakMap<ModelSizeInfo, Map<string, Page | null>>();
 const completeChecks = new WeakSet<ModelSizeInfo>();
 
 const PART_FOLDER_RE =
   /(?:^|\/)(?:text[-_ ]?encoders?|clip(?:_vision)?|vae(?:_approx)?s?|loras?|audio[-_ ]?encoders?|controlnets?|(?:latent_)?upscale_models|embeddings?|tokenizers?|model_patches|style_models)\//i;
 const MODEL_FOLDER_RE = /(?:^|\/)(?:diffusion_models|unet|checkpoints|transformer)\//i;
+const TEXT_TO_VIDEO_RE = /(?<![a-z])ti?2v(?![a-z])/i;
 const MIN_MODEL_BYTES = 1e9;
 const MAX_UNTAGGED_HEADERS = 40;
 const FIRST_UNTAGGED_HEADERS = 12;
@@ -24,8 +26,10 @@ export function headersToRead(info: ModelSizeInfo, untagged: boolean): ImageChec
     ({ filename, bytes }) => (bytes ?? MIN_MODEL_BYTES) >= MIN_MODEL_BYTES && !PART_FOLDER_RE.test(filename),
   );
   if (!untagged) return files;
-  const isModel = (file: ImageCheckpointFile) => MODEL_FOLDER_RE.test(file.filename);
-  return [...files.filter(isModel), ...files.filter((f) => !isModel(f))].slice(0, MAX_UNTAGGED_HEADERS);
+  // Few headers are read, so the likely ones come first: text to video by name, model folders, then the top folder.
+  const place = ({ filename }: ImageCheckpointFile) =>
+    (TEXT_TO_VIDEO_RE.test(filename) ? 0 : 100) + (MODEL_FOLDER_RE.test(filename) ? 0 : filename.split("/").length);
+  return files.sort((a, b) => place(a) - place(b)).slice(0, MAX_UNTAGGED_HEADERS);
 }
 
 export function confirmedCheckComplete(info: ModelSizeInfo): boolean {
@@ -38,11 +42,16 @@ export async function confirmedSdxlCheckpoints(
   token: string | undefined,
   parent: AbortSignal,
   untagged = false,
+  /** Only files for this page; without one, for the page of the first file that loads. */
+  wanted?: Page,
 ): Promise<ImageCheckpointFile[]> {
   const candidates = headersToRead(info, untagged);
-  const verdicts = headers.get(info) ?? new Map<string, boolean>();
+  const verdicts = headers.get(info) ?? new Map<string, Page | null>();
   headers.set(info, verdicts);
-  const isConfirmed = ({ filename }: ImageCheckpointFile) => verdicts.get(filename) === true;
+  const isConfirmed = ({ filename }: ImageCheckpointFile) => {
+    const page = verdicts.get(filename);
+    return page != null && (wanted === undefined || page === wanted);
+  };
   const { signal, dispose } = untagged
     ? pollSignal(parent, UNTAGGED_TIMEOUT_MS)
     : { signal: parent, dispose: () => {} };
@@ -62,13 +71,13 @@ export async function confirmedSdxlCheckpoints(
         const query = new URLSearchParams({ repo_id: repoId, filename });
         if (info.revision) query.set("revision", info.revision);
         try {
-          const res = await authFetch(`/api/hub/sdxl-checkpoint?${query}`, {
+          const res = await authFetch(`/api/hub/checkpoint-page?${query}`, {
             headers: hubTokenHeader(token),
             signal,
           });
           if (res.ok) {
             const verdict: unknown = await res.json();
-            if (typeof verdict === "boolean") {
+            if (verdict === null || verdict === "images" || verdict === "video") {
               verdicts.set(filename, verdict);
               return;
             }
@@ -83,7 +92,10 @@ export async function confirmedSdxlCheckpoints(
   } finally {
     dispose();
   }
-  return (info.imageCheckpointCandidates ?? []).filter(isConfirmed);
+  const confirmed = (info.imageCheckpointCandidates ?? [])
+    .filter(isConfirmed)
+    .map((file) => ({ ...file, page: verdicts.get(file.filename) ?? undefined }));
+  return confirmed.filter((file) => file.page === confirmed[0].page);
 }
 
 // Else offline Run falls back to a pipeline pick.
@@ -201,10 +213,13 @@ function subscribe(listener: () => void): () => void {
 export function useHeaderPage(
   repoId: string | null | undefined,
   revision?: string,
-): "images" | undefined {
+): Page | undefined {
   return useSyncExternalStore(
     subscribe,
-    () => (repoId && rememberedSdxlCheckpoints(repoId, revision)?.length ? "images" : undefined),
+    () => {
+      const first = repoId ? rememberedSdxlCheckpoints(repoId, revision)?.[0] : undefined;
+      return first && (first.page ?? "images");
+    },
     () => undefined,
   );
 }

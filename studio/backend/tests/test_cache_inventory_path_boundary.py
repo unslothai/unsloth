@@ -502,7 +502,7 @@ _ROUTES_WITHOUT_HOST_PATHS = {
     "get_gguf_variants": "filenames and quant labels, no directory",
     "get_checkpoint_update": "the repo id and a boolean",
     "get_shared_bytes": "two byte counts; repo_id must be a Hub id",
-    "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
+    "get_checkpoint_page": "a page name or null; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
     "register_download_folder": "status only",

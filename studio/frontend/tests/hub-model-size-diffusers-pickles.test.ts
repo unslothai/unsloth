@@ -146,10 +146,10 @@ test("the picker offers only confirmed checkpoints from a mixed SDXL repo", asyn
     assert.equal(params.get("repo_id"), "acme/mixed");
     const filename = params.get("filename")!;
     calls.push(filename);
-    return Response.json(filename === "model.safetensors");
+    return Response.json(filename === "model.safetensors" ? "images" : null);
   });
   const read = () => confirmedSdxlCheckpoints("acme/mixed", info, undefined, new AbortController().signal);
-  const expected = [info.imageCheckpointCandidates[2]];
+  const expected = [{ ...info.imageCheckpointCandidates[2], page: "images" }];
   assert.deepEqual(await read(), expected);
   assert.deepEqual(await read(), expected);
   assert.deepEqual(calls.sort(), [...names].sort());
@@ -195,19 +195,20 @@ test("an untagged repository reads the headers of its model files only, and no m
   const calls: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
     calls.push(new URL(String(input), "http://localhost").searchParams.get("filename")!);
-    return Response.json(calls.at(-1)!.includes("z_image"));
+    return Response.json(calls.at(-1)!.includes("z_image") ? "images" : null);
   });
   const found = await confirmedSdxlCheckpoints("acme/packed", info, undefined, new AbortController().signal, true);
   assert.deepEqual(calls, info.imageCheckpointCandidates.slice(0, 2).map((file) => file.filename));
-  assert.deepEqual(found, [info.imageCheckpointCandidates[0]]);
+  assert.deepEqual(found, [{ ...info.imageCheckpointCandidates[0], page: "images" }]);
 
   const many = listed([
     ...Array.from({ length: 60 }, (_, i): [string, number] => [`Other/part_${i}.safetensors`, 5e9]),
+    ["base.safetensors", 5e9],
     ["diffusion_models/last.safetensors", 5e9],
   ]);
   assert.equal(headersToRead(many, true).length, 40);
-  assert.equal(headersToRead(many, true)[0].filename, "diffusion_models/last.safetensors");
-  assert.equal(headersToRead(many, false).length, 61);
+  assert.deepEqual(headersToRead(many, true).slice(0, 2).map((file) => file.filename), ["diffusion_models/last.safetensors", "base.safetensors"]);
+  assert.equal(headersToRead(many, false).length, 62);
   calls.length = 0;
   assert.deepEqual(
     await confirmedSdxlCheckpoints("acme/other", many, undefined, new AbortController().signal, true), [],
@@ -217,6 +218,22 @@ test("an untagged repository reads the headers of its model files only, and no m
     await confirmedSdxlCheckpoints("acme/other", many, undefined, new AbortController().signal, true), [],
   );
   assert.equal(calls.length, 12);
+
+  const wan = listed([
+    ...Array.from({ length: 20 }, (_, i): [string, number] => [`split_files/diffusion_models/wan2.1_i2v_${i}.safetensors`, 5e9]),
+    ["split_files/diffusion_models/wan2.1_t2v_14B.safetensors", 5e9],
+    ["TI2V/Wan2_2-TI2V-5B.safetensors", 5e9],
+  ]);
+  assert.deepEqual(headersToRead(wan, true).slice(0, 2).map((file) => file.filename),
+    ["split_files/diffusion_models/wan2.1_t2v_14B.safetensors", "TI2V/Wan2_2-TI2V-5B.safetensors"]);
+
+  const mixed = listed(["a_video", "b_image", "c_video"].map((n): [string, number] => [`${n}.safetensors`, 5e9]));
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) =>
+    Response.json(String(input).includes("video.safetensors") ? "video" : "images"));
+  const pick = async (untagged: boolean, wanted?: "images" | "video") =>
+    (await confirmedSdxlCheckpoints("acme/mixed-pages", mixed, undefined, new AbortController().signal, untagged, wanted))
+      .map((file) => file.filename[0]).join("");
+  assert.deepEqual([await pick(true), await pick(true, "video"), await pick(false, "images")], ["ac", "ac", "b"]);
 });
 
 test("partial abort or Hub errors never exceed 12 untagged misses and stay retryable", async (t) => {
@@ -235,7 +252,7 @@ test("partial abort or Hub errors never exceed 12 untagged misses and stay retry
     seen++;
     if (seen === 2) firstAbort.abort();
     if (seen > 2) return new Response(null, { status: 502 });
-    return Response.json(false);
+    return Response.json(null);
   });
   assert.deepEqual(await confirmedSdxlCheckpoints("acme/partial", many, undefined, firstAbort.signal, true), []);
   assert.equal(confirmedCheckComplete(many), false);
@@ -243,7 +260,7 @@ test("partial abort or Hub errors never exceed 12 untagged misses and stay retry
   let secondSeen = 0;
   t.mock.method(globalThis, "fetch", async () => {
     secondSeen++;
-    return Response.json(false);
+    return Response.json(null);
   });
   assert.deepEqual(await confirmedSdxlCheckpoints("acme/partial", many, undefined, new AbortController().signal, true), []);
   assert.equal(secondSeen, 10);

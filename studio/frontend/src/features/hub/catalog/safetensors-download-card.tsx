@@ -32,6 +32,7 @@ import { useSharedBytes } from "../hooks/use-shared-bytes";
 import { deleteCachedModel } from "../inventory";
 import type { ModelInventoryFormat } from "../inventory";
 import {
+  artifactForRepoId,
   groupForRepoId,
   IMAGE_CATALOG,
   loadSpecFor,
@@ -138,10 +139,12 @@ export function SafetensorsDownloadCard({
 }) {
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
+  const taggedPage = taggedRuntime === "audio" ? undefined : taggedRuntime;
   const discoverCheckpoints =
-    (taggedRuntime === "images" || untagged) &&
+    (taggedPage !== undefined || untagged) &&
     !repoId.toLowerCase().startsWith("unsloth/") &&
-    !groupForRepoId(repoId, IMAGE_CATALOG);
+    !groupForRepoId(repoId, IMAGE_CATALOG) &&
+    !artifactForRepoId(repoId, VIDEO_CATALOG);
   const hfEndpoint = useHfEndpoint();
   const sizeKey = `${hfEndpoint}::${repoId}::${fingerprintToken(hfToken)}`;
   const [metadata, setMetadata] = useState<{ key: string; info: ModelSizeInfo | null; choices?: ImageCheckpointFile[] }>();
@@ -155,7 +158,7 @@ export function SafetensorsDownloadCard({
     : metadata?.key === sizeKey
       ? metadata.choices
       : remembered;
-  const assetRuntime = taggedRuntime ?? (choices?.length ? "images" : undefined);
+  const assetRuntime = taggedRuntime ?? (choices?.length ? (choices[0].page ?? "images") : undefined);
   const job = useRepoDownload({
     kind: "model",
     repoId,
@@ -243,7 +246,7 @@ export function SafetensorsDownloadCard({
         const currentRevision = info?.revision ?? revision;
         if (currentRevision) forgetSdxlCheckpoints(repoId, currentRevision);
         const choices = discoverCheckpoints && info
-          ? await confirmedSdxlCheckpoints(repoId, info, hfToken || undefined, signal, untagged)
+          ? await confirmedSdxlCheckpoints(repoId, info, hfToken || undefined, signal, untagged || taggedPage === "video", untagged ? undefined : taggedPage)
           : undefined;
         if (signal.aborted) return;
         if (choices?.length) rememberSdxlCheckpoints(repoId, choices, currentRevision);
@@ -263,7 +266,7 @@ export function SafetensorsDownloadCard({
     return () => {
       controller.abort();
     };
-  }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints, untagged, revision]);
+  }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints, untagged, taggedPage, revision]);
 
   // The size of a planned model has them left out already.
   const shared = useSharedBytes(
@@ -381,7 +384,7 @@ export function SafetensorsDownloadCard({
           <span className="flex min-w-0 items-center gap-1.5 text-ui-12 text-muted-foreground">
             {checkpoint && (
               <select
-                aria-label="Image checkpoint"
+                aria-label={assetRuntime === "video" ? "Video checkpoint" : "Image checkpoint"}
                 className="min-w-0 truncate rounded bg-background text-foreground"
                 value={checkpoint.filename}
                 disabled={downloading || Boolean(hubPlan) || assets.checking}

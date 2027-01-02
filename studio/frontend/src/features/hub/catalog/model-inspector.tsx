@@ -1013,8 +1013,8 @@ export const ModelInspector = memo(function ModelInspector({
               onRunPrecision={precisionRunAction}
               loadId={model.loadId}
               onRunPlanned={plannedRunAction}
-              onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
-                ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
+              onRunCheckpoint={mediaPage && onRun && model.hubRepoId
+                ? (checkpointFilename) => onRun({ checkpointFilename }, mediaPage)
                 : undefined}
             />
           )}

@@ -165,15 +165,15 @@ def get_models_folder(
     return redact_inventory_host_paths(payload, via_api_key = via_api_key)
 
 
-@router.get("/sdxl-checkpoint", response_model = bool)
-def is_sdxl_checkpoint(
+@router.get("/checkpoint-page", response_model = Optional[str])
+def get_checkpoint_page(
     repo_id: str = Query(..., min_length = 1, max_length = 192),
     filename: str = Query(..., pattern = r"(?i)^(?:[^/\\.][^/\\]*/)*[^/\\]+\.safetensors$"),
     revision: Optional[str] = Query(None, pattern = r"^[0-9a-f]{40}$"),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
 ):
-    from core.inference.diffusion_hub_evidence import hub_checkpoint_loads_as_sdxl
+    from core.inference.diffusion_hub_evidence import hub_checkpoint_page
     from huggingface_hub.utils import HFValidationError, validate_repo_id
 
     try:
@@ -185,7 +185,7 @@ def is_sdxl_checkpoint(
         account_access.require_model_allowed(repo_id)
     hf_token = account_access.account_hf_token(hf_token)
     try:
-        return hub_checkpoint_loads_as_sdxl(repo_id, filename, hf_token, revision)
+        return hub_checkpoint_page(repo_id, filename, hf_token, revision)
     except Exception:
         raise HTTPException(
             status_code = 502, detail = "Could not read the checkpoint header"

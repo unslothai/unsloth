@@ -14,7 +14,7 @@ register("./helpers/settings-api-resolver.mjs", import.meta.url);
 const { createElement, Fragment } = await import("react");
 const jsx = await import("react/jsx-runtime");
 const { formatDownloadBytes, sharedFilesNote } = await import("../src/features/hub/download-manager/required-assets.ts");
-const { catalogPageFor, loadSpecFor, VIDEO_CATALOG } = await import("../src/features/model-picker/components/model-selector/model-catalog.ts");
+const { artifactForRepoId, catalogPageFor, loadSpecFor, VIDEO_CATALOG } = await import("../src/features/model-picker/components/model-selector/model-catalog.ts");
 const { formatBytes } = await import("../src/features/hub/lib/format.ts");
 
 const REPOSITORY = 204e9;
@@ -73,7 +73,8 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
       "../hooks/use-shared-bytes": { useSharedBytes: (repoId: string | null) => (repoId ? shared : null) },
       "../inventory": parts,
       "@/features/model-picker/components/model-selector/model-catalog": {
-        groupForRepoId: (repoId: string) => (repoId === "org/packed" ? undefined : {}),
+        artifactForRepoId,
+        groupForRepoId: (repoId: string) => (["org/packed", "Comfy-Org/MiniMax-H3", "Lightricks/LTX-2.3"].includes(repoId) ? undefined : {}),
         IMAGE_CATALOG: [],
         loadSpecFor,
         VIDEO_CATALOG,
@@ -304,6 +305,7 @@ test("card discovery forgets stale revisions and saves confirmed files under the
         "../hooks/use-shared-bytes": { useSharedBytes: () => null },
         "../inventory": parts,
         "@/features/model-picker/components/model-selector/model-catalog": {
+          artifactForRepoId: () => undefined,
           groupForRepoId: () => undefined,
           IMAGE_CATALOG: [],
           loadSpecFor,
@@ -364,4 +366,13 @@ test("card discovery forgets stale revisions and saves confirmed files under the
     await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-2" }, [], false),
     ["forget:org/packed:rev-2"],
   );
+});
+
+test("video files are offered too, also where the catalog names the repository only as another name of a model", () => {
+  const file = { filename: "diffusion_models/minimax_h3_fl2va_int8.safetensors", bytes: 21e9, page: "video" };
+  for (const props of [{ repoId: "org/packed", untagged: true }, { repoId: "Comfy-Org/MiniMax-H3", untagged: true }, { repoId: "org/packed", assetRuntime: "video" }]) {
+    const { seen } = card(props, { required_bytes: 30e9, total_bytes: 30e9 }, undefined, null, [file]);
+    assert.deepEqual([seen.picked, seen.runtime], [file.filename, "video"]);
+  }
+  assert.equal(card({ repoId: "Lightricks/LTX-2.3", assetRuntime: "video" }, null, undefined, null, [file]).seen.picked, undefined);
 });
