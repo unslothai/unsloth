@@ -3489,6 +3489,10 @@ async def start_training(
 
         # before_spawn hook: runs only after start_training's guards pass.
         def _free_vram_for_training() -> None:
+            from core.inference.gpu_arbiter import refuse_during_benchmark
+
+            # This start is reserved by now, so llama-bench either sees it or is seen here.
+            refuse_during_benchmark()
             _refuse_a_foreign_export()
             try:
                 from core.export import get_export_backend
@@ -3581,7 +3585,7 @@ async def start_training(
                     raise
                 logger.warning("Inference/training memory coordination failed; proceeding: %s", e)
 
-        from core.inference.gpu_arbiter import SegmenterStillRunningError
+        from core.inference.gpu_arbiter import BenchmarkRunningError, SegmenterStillRunningError
         from core.training.provenance import ExactResumeResourcesUnavailable
         from routes.training_vram import ManagedEngineStillRunning
         from utils.transformers_version import SidecarSwapInProgress
@@ -3601,6 +3605,7 @@ async def start_training(
                 ExactResumeResourcesUnavailable,
                 ManagedEngineStillRunning,
                 SegmenterStillRunningError,
+                BenchmarkRunningError,
             ) as exc:
                 _reject_start_request(backend, reserved_start_request_id, str(exc))
                 raise
@@ -3662,6 +3667,7 @@ async def start_training(
             ExactResumeResourcesUnavailable,
             ManagedEngineStillRunning,
             SegmenterStillRunningError,
+            BenchmarkRunningError,
         ) as exc:
             raise HTTPException(status_code = 409, detail = str(exc))
 
@@ -4884,6 +4890,7 @@ async def start_diffusion_training(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Start an SDXL LoRA training job from an image + caption dataset."""
+    from core.inference import gpu_arbiter
     from core.inference.torch_free import torch_absent, torch_required_for
 
     # Not _refuse_training_without_torch: this trainer has no MLX path, so a Mac needs PyTorch too.
@@ -5115,6 +5122,7 @@ async def start_diffusion_training(
             except ResumeError as e:
                 raise HTTPException(status_code = 400, detail = str(e))
         # Offloaded: teardown blocks on generation locks and a subprocess join.
+        gpu_arbiter.refuse_during_benchmark()
         await asyncio.to_thread(_free_gpu_for_diffusion_training)
         job_id = service.start(config)
     except ValueError as e:

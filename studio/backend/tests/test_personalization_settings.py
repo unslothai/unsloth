@@ -208,6 +208,7 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("export", False),
     ("monitor", False),
     ("assistants", False),
+    ("benchmarks", False),
 ]
 
 
@@ -251,6 +252,7 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("export", False),
         ("monitor", False),
         ("assistants", False),
+        ("benchmarks", False),
     ]
 
 
@@ -556,6 +558,7 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                     {"id": "characters", "pinned": False},
                     {"id": "monitor", "pinned": False},
                     {"id": "assistants", "pinned": False},
+                    {"id": "benchmarks", "pinned": False},
                 ],
                 "sidebarNavAuto": [],
             },

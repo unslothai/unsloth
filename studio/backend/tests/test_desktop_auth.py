@@ -852,6 +852,16 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     browser_module.BROWSER_FRAME_PATH = "/api/browser/frame"
     browser_module.BROWSER_PRINT_PATH = "/api/browser/print"
     browser_module.EXPOSED_HEADERS = ()
+    benchmarks_module = ModuleType("routes.benchmarks")
+
+    class _PassthroughMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            await self.app(scope, receive, send)
+
+    benchmarks_module.BenchmarkTrafficMiddleware = _PassthroughMiddleware
     network_settings_module = ModuleType("routes.network_settings")
     network_settings_module.router = APIRouter()
     usage_cap_module = ModuleType("routes.usage_cap")
@@ -897,6 +907,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
+    monkeypatch.setitem(sys.modules, "routes.benchmarks", benchmarks_module)
     monkeypatch.setitem(sys.modules, "routes.network_settings", network_settings_module)
     monkeypatch.setitem(sys.modules, "routes.usage_cap", usage_cap_module)
     monkeypatch.setitem(sys.modules, "routes.web_search_settings", web_search_settings_module)

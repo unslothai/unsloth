@@ -189,6 +189,13 @@ def count(
         return len(_matching(account_id, exclude, include_external = include_external))
 
 
+def external_durable_count() -> int:
+    with _LOCK:
+        return sum(
+            1 for e in _ACTIVE.values() if e["external"] and getattr(e["event"], "durable", False)
+        )
+
+
 def foreign_count(account_id: str) -> int:
     with _LOCK:
         return sum(

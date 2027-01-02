@@ -1448,6 +1448,7 @@ export const ja = {
       settings: "設定",
       api: "API",
       apiMonitor: "API モニター",
+      benchmarks: "ベンチマーク",
       lightMode: "ライトモード",
       darkMode: "ダークモード",
       guidedTour: "ガイドツアー",

@@ -1555,6 +1555,7 @@ export const uk = {
       settings: "Налаштування",
       api: "API",
       apiMonitor: "Монітор API",
+      benchmarks: "Бенчмарки",
       lightMode: "Світлий режим",
       darkMode: "Темний режим",
       guidedTour: "Ознайомлювальний тур",

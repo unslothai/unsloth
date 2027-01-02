@@ -9,9 +9,10 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
 from contextlib import ExitStack, suppress
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import structlog
 
@@ -1252,7 +1253,10 @@ def _reload_snapshot_model(snap) -> str:
     return getattr(snap, "model", None) or "your model"
 
 
-def _reload_after_update(snap) -> Optional[str]:
+def _reload_after_update(
+    snap, still_running: Optional[Callable[[Future], None]] = None
+) -> Optional[str]:
+    """``still_running`` gets the reload when waiting for it timed out: it goes on loading."""
     loop = _reload_loop
     if loop is None or loop.is_closed():
         return "the server loop is unavailable"
@@ -1264,11 +1268,13 @@ def _reload_after_update(snap) -> Optional[str]:
     async def _go():
         await StudioChat(OWNER.username).reload(snap, None)
 
+    reload = None
     try:
-        asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop).result(
-            timeout = _RELOAD_TIMEOUT_SECONDS
-        )
+        reload = asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop)
+        reload.result(timeout = _RELOAD_TIMEOUT_SECONDS)
     except Exception as exc:
+        if still_running is not None and reload is not None and not reload.done():
+            still_running(reload)
         return str(exc) or exc.__class__.__name__
     return None
 
@@ -1621,7 +1627,7 @@ def _restore_model_after_failed_job() -> Optional[str]:
     return f"Could not restore {name} automatically. Reload your model to use it."
 
 
-def _run_claimed_job(phases: list[dict]) -> None:
+def _run_claimed_job(phases: list[dict], release_chat: Callable[[], None]) -> None:
     try:
         _flow.run_chained_update(
             phases, job = _job, job_lock = _job_lock, on_failure = _restore_model_after_failed_job
@@ -1637,6 +1643,7 @@ def _run_claimed_job(phases: list[dict]) -> None:
             )
     finally:
         _operation_lock.release()
+        release_chat()
         # The projector precision follows the installed backend.
         with suppress(Exception):
             from utils.models.model_config import device_mmproj_precision
@@ -1644,6 +1651,33 @@ def _run_claimed_job(phases: list[dict]) -> None:
 
 
 def _start_llama_job(backend_request: Optional[str] = None) -> dict:
+    # The install unloads the chat model, so a sweep refuses it and none starts until it ends.
+    from routes.benchmarks import admit_chat_eviction
+
+    try:
+        release_chat = admit_chat_eviction()
+    except RuntimeError as exc:
+        with _job_lock:
+            job = dict(_job)
+        return {
+            "started": False,
+            "reason": "benchmark_running",
+            "message": str(exc),
+            "job": job,
+        }
+    handed_to_worker = False
+    try:
+        result = _start_admitted_llama_job(backend_request, release_chat)
+        handed_to_worker = result["started"]
+        return result
+    finally:
+        if not handed_to_worker:
+            release_chat()
+
+
+def _start_admitted_llama_job(
+    backend_request: Optional[str], release_chat: Callable[[], None]
+) -> dict:
     # Read before the claim replaces the previous job.
     whisper_retry = _whisper_retry_owed()
     if not _claim_operation(backend_request):
@@ -1850,7 +1884,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
 
         thread = threading.Thread(
             target = _run_claimed_job,
-            args = (phases,),
+            args = (phases, release_chat),
             name = "llama-cpp-backend-switch" if backend_request else "llama-cpp-update",
             daemon = True,
         )
