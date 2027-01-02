@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 _SINGLE_FILE_SUFFIXES = (".safetensors", ".sft", ".gguf")
-_HEADER_BYTES = 1024 * 1024
+_GGUF_TABLE_BYTES = 1024 * 1024
 
 # (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
@@ -119,7 +119,7 @@ def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional
     from hub.utils.hf_tokens import normalize_token
 
     tensors = _gguf_header_tensors(
-        _read_gguf_header(repo_id, filename, normalize_token(hf_token), max_bytes = _HEADER_BYTES)
+        _read_gguf_header(repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES)
     )
     if tensors is None:
         raise ValueError("no complete GGUF tensor table in the header read")
@@ -239,7 +239,7 @@ def _prefetch_gguf_header(repo_id: str, filename: str, hf_token: Any) -> None:
     if is_h3_bundle_repo(repo_id) or cached_gguf_header(repo_id, filename) is not None:
         return
     header = _read_gguf_header(
-        repo_id, filename, normalize_token(hf_token), max_bytes = _HEADER_BYTES
+        repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
     )
     facts = read_facts(io.BytesIO(header)) if header else None
     if facts is None:
@@ -270,6 +270,7 @@ def _h3_denoiser_family(raw: bytes) -> Optional[str]:
     info = classify_tensors({name: list(entry["shape"]) for name, entry in header.items()}, meta)
     if info.role != ROLE_DIT or info.family != "minimax-h3" or info.layout != "comfy":
         return None
+    # The quantization marks are tensor data, which is not read here; the stored types tell the same.
     stored = {entry["dtype"] for name, entry in header.items() if name.endswith(".weight")}
     loads = {"I8", "F8_E4M3", "F8_E5M2", "BF16", "F16", "F32"}
     return info.family if stored and stored <= loads else None
@@ -310,7 +311,7 @@ def prefetch_video_pick(
             return
         # Not HfApi: its timeout restarts with every chunk, and it takes the whole file where Range is ignored.
         raw = _read_gguf_header(
-            repo_id, filename, normalize_token(hf_token), max_bytes = _HEADER_BYTES
+            repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
         )
         family = _h3_denoiser_family(raw)
     except Exception:  # noqa: BLE001
