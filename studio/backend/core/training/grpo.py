@@ -1811,8 +1811,6 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 
 def _changes_answers(dataset, column: str, asked: str, answers: list[str]) -> bool:
-    """Whether most rows ask a question that has other answers beside other texts, as "Double" and "Triple"
-    beside "Compute 7": without the text their prompts would be equal and contradict each other."""
     questions: dict = {}
     seen = 0
     for batch in dataset.select_columns(list({column, asked, *answers})).iter(100):
@@ -1836,8 +1834,7 @@ def _changes_answers(dataset, column: str, asked: str, answers: list[str]) -> bo
 
 
 def _holds_texts(dataset, column: str) -> Optional[bool]:
-    """Whether a column is for reading, not for topics such as "family" that come back (False) or ids and
-    links (None)."""
+    """Whether a column holds texts to read (True), repeating topics (False), or ids and links (None)."""
     topics, rows, ids, seen = set(), 0, 0, 0
     streams = not hasattr(dataset, "__len__")
     for batch in dataset.select_columns([column]).iter(100):
@@ -1870,7 +1867,6 @@ def reading_column(
     used: Iterable[Optional[str]],
     columns: Optional[Iterable[str]] = None,
 ) -> Optional[str]:
-    """`used` is the prompt column and then the columns with the answers."""
     asked, *answers = used = list(used)
     answers = [name for name in answers if name]
     by_name = {c.lower(): c for c in columns or dataset.column_names}
@@ -1888,7 +1884,6 @@ def reading_column(
             return name
         if holds is False:
             topics.append(name)
-    # A real text, also one of two, explains the answers better than a topic.
     if not answers or len(found) > 1:
         return None
     return next((c for c in topics if _changes_answers(dataset, c, asked, answers)), None)

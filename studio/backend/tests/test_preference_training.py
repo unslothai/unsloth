@@ -375,7 +375,6 @@ def test_a_short_text_that_changes_the_reply_stays_in_the_question(method):
 
     prompts, cols = _user_prompts(pairs(str), method)
     assert prompts[:2] == ["Alice won\n\nWho won?", "Betty won\n\nWho won?"]
-    # The same reply under both: only a topic.
     assert "context" not in _user_prompts(pairs(lambda w: "Alice"), method)[1]
 
 

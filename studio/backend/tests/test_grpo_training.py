@@ -4094,7 +4094,6 @@ def test_grpo_keeps_a_short_text_that_changes_the_answer():
     assert selector == ("context", "question")
     prompts = [p[-1]["content"] for p in train["prompt"][:2]]
     assert prompts == ["Double\n\nCompute 7", "Triple\n\nCompute 7"]
-    # A yes or no comes back beside other texts.
     facts = [("Alice won", "yes"), ("Betty won", "no"), ("Carl won", "no")]
     rows = [{"context": c, "question": "Did Alice win?", "answer": a} for c, a in facts * 3]
     assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
@@ -4103,14 +4102,11 @@ def test_grpo_keeps_a_short_text_that_changes_the_answer():
 @pytest.mark.parametrize(
     "rows",
     [
-        # The same answers under both topics, few questions that come back, answers that vary by themselves.
         [_task(t, n, n) for n in range(4) for t in ("family", "travel")],
         [_task(t, n, n) for n, t in enumerate(["family", "travel"] * 6)]
         + [_task("family", 50, 1), _task("travel", 50, 2)],
         [_task(t, 1, a) for t in ("family", "travel") for a in (1, 2, 3)],
-        # Every row has its own answer, as after "Summarize".
         [_task(("family", "travel")[i % 2], 1, i) for i in range(20)],
-        # Ids are never read, also when a few are words.
         [_task(f"id_{i}", 1, i) for i in range(6)],
         [_task(f"id_{i}" if i % 4 else "none", i // 4, i) for i in range(16)],
     ],

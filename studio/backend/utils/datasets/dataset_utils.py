@@ -164,7 +164,6 @@ def _alpaca_text_as_input(dataset, train_dataset = None):
             source, names = train_dataset, train_columns
     name = reading_column(source, ("instruction", "output"), names)
     if name and name not in columns:
-        # The evaluation file can call its text "passage" where the training file says "context".
         found = [c for c in columns if c.lower() in ("context", *_READING_COLUMNS, "document")]
         name = found[0] if len(found) == 1 else None
     if not name:
