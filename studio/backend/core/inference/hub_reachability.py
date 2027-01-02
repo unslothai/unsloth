@@ -286,6 +286,17 @@ def fetch_patiently(fetch: Callable[[], Any], repo_id: str, cancel: threading.Ev
         raise HubSilentError(repo_id, has_larger = False) from exc
 
 
+def or_cached(fetch: Callable[[], str], cached: Callable[[], Optional[str]]) -> str:
+    """huggingface_hub reads its cache without an answer, but not after a dropped connection."""
+    try:
+        return fetch()
+    except Exception as exc:
+        path = cached() if download_unanswered(exc) else None
+        if path is None:
+            raise
+        return path
+
+
 def endpoint() -> str:
     try:
         from huggingface_hub import constants

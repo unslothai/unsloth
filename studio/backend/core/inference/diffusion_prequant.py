@@ -2852,7 +2852,9 @@ def _download_checkpoint_name(
                 ):
                     raise
                 return elsewhere
-    return _fetch(cache_dir)
+    from .hub_reachability import or_cached
+
+    return or_cached(lambda: _fetch(cache_dir), lambda: _cached_in_root(source, cache_dir, name))
 
 
 def _resolve_checkpoint_path(

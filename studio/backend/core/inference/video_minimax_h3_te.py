@@ -10,6 +10,7 @@ import functools
 from functools import lru_cache
 from typing import Any, Optional
 
+from . import hub_reachability
 from .diffusion_batched import HostMemoryLoadError, host_memory_load_error, is_host_memory_error
 from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests name them here)
     build_convrot_hadamard,
@@ -457,7 +458,8 @@ def load_h3_quantized_text_encoder(
 
         # Resolve as the stager did, so a cached legacy copy is read, not re-pulled.
         source_repo = h3_te_quant_source(scheme)
-        path = hf_hub_download_with_xet_fallback(
+        fetch = functools.partial(
+            hf_hub_download_with_xet_fallback,
             source_repo,
             filename,
             hf_token,
@@ -465,8 +467,11 @@ def load_h3_quantized_text_encoder(
             cancel_event = cancel_event,
             # Pinned to cache_dir alone, a moved cache folder would re-pull 27 GB.
             reuse_other_cache_root = True,
-            local_files_only = local_files_only,
             gguf_header_delta = True,
+        )
+        path = hub_reachability.or_cached(
+            lambda: fetch(local_files_only = local_files_only),
+            lambda: fetch(local_files_only = True),
         )
 
         from .diffusion_families import pinned_revision_kwargs
