@@ -78,3 +78,77 @@ test("every branch is kept and the one that was open comes last", () => {
   assert.deepEqual([second.parentId, first.parentId], [u.id, u.id]);
   assert.ok(first.createdAt > second.createdAt);
 });
+
+const reusedCall = {
+  toolCalls: [{ id: "call_0", function: { name: "read", arguments: "{}" } }],
+};
+const toolResults = (messages: ParsedConversation["messages"]) =>
+  messages.flatMap(({ content }) =>
+    (content as ReadonlyArray<{ type: string; result?: string }>)
+      .filter((part) => part.type === "tool-call")
+      .map((part) => part.result),
+  );
+
+test("reused tool call IDs keep each result in legacy and JSONL exports", () => {
+  const rows: Row[] = [
+    ["u", null, "user", "query"],
+    ["a", "u", "assistant", "", reusedCall],
+    ["t", "a", "tool", "first", { toolCallId: "call_0" }],
+    ["b", "t", "assistant", "", reusedCall],
+    ["s", "b", "tool", "", { toolCallId: "call_0" }],
+  ];
+  assert.deepEqual(toolResults(read(rows, "s")), ["first", ""]);
+  const legacy = {
+    conv: { id: "import-check-001", name: "A", currNode: "s" },
+    messages: rows.map(([id, parent, role, content, rest], at) => ({
+      type: "text", timestamp: 1_800_000_000_000 + at, id, parent, role, content, ...rest,
+    })),
+  };
+  const imported = parseImportText(JSON.stringify(legacy), "A.json");
+  assert.equal(imported.length, 1);
+  assert.deepEqual(toolResults(imported[0].messages), ["first", ""]);
+});
+
+test("reused tool call IDs in sibling branches do not share results", () => {
+  const rows: Row[] = [
+    ROOT,
+    ["u", "root", "user", "query"],
+    ["a1", "u", "assistant", "", reusedCall],
+    ["t1", "a1", "tool", "left", { toolCallId: "call_0" }],
+    ["a2", "u", "assistant", "", reusedCall],
+    ["t2", "a2", "tool", "right", { toolCallId: "call_0" }],
+    ["a3", "u", "assistant", "", reusedCall],
+  ];
+  assert.deepEqual(toolResults(read(rows, "t2")), ["left", undefined, "right"]);
+  assert.deepEqual(toolResults(read(rows, "t1")), ["right", undefined, "left"]);
+});
+
+test("parallel and alternate tool results keep their nearest call", () => {
+  const parallel = {
+    toolCalls: [
+      { id: "x", function: { name: "read", arguments: "{}" } },
+      { id: "y", function: { name: "read", arguments: "{}" } },
+    ],
+  };
+  const messages = read(
+    [
+      ["a", null, "assistant", "", parallel],
+      ["t1", "a", "tool", "Y", { toolCallId: "y" }],
+      ["t2", "t1", "tool", "X", { toolCallId: "x" }],
+      ["alternate", "t1", "tool", "other X", { toolCallId: "x" }],
+    ],
+    "t2",
+  );
+  assert.deepEqual(toolResults(messages), ["X", "Y"]);
+});
+
+test("tool results without a parent link still match by call ID", () => {
+  const messages = read(
+    [
+      ["a", null, "assistant", "", reusedCall],
+      ["t", null, "tool", "unlinked", { toolCallId: "call_0" }],
+    ],
+    "a",
+  );
+  assert.deepEqual(toolResults(messages), ["unlinked"]);
+});

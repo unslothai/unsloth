@@ -75,7 +75,11 @@ function parsedArguments(raw: unknown): Json {
   return { _raw: str(raw) };
 }
 
-function assistantParts(message: Json, results: Map<string, string>): Json[] {
+function assistantParts(
+  message: Json,
+  results: Map<string, string>,
+  matched?: Map<string, string>,
+): Json[] {
   const parts: Json[] = [];
   const inline: string[] = [];
   const text = str(message.content).replace(INLINE_REASONING, (_, thought) => {
@@ -93,7 +97,7 @@ function assistantParts(message: Json, results: Map<string, string>): Json[] {
   for (const [index, call] of toolCalls(message.toolCalls).entries()) {
     const fn = isObject(call.function) ? call.function : call;
     const id = str(call.id) || `${str(message.id)}-${index}`;
-    const result = results.get(id);
+    const result = matched?.get(id) ?? results.get(id);
     parts.push({
       type: "tool-call",
       toolCallId: id,
@@ -140,11 +144,95 @@ export function llamaCppToConversation(
       currentId: conv.currNode,
     },
   });
-  const results = new Map(
-    nodes
-      .filter(({ raw: row }) => row.role === "tool")
-      .map(({ raw: row }) => [str(row.toolCallId), str(row.content)]),
-  );
+  const results = new Map<string, string>();
+  const matchedResults = new Map<string, Map<string, string>>();
+  if (nodes.some(({ raw: row }) => row.role === "tool")) {
+    // Tool call IDs can repeat between turns and branches. Follow the parent
+    // links to attach each result to the nearest preceding call with that ID.
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const children = new Map<string, typeof nodes>();
+    const roots: typeof nodes = [];
+    const seen = new Set<string>();
+    for (const node of nodes) {
+      if (node.parentId && seen.has(node.parentId)) {
+        const siblings = children.get(node.parentId);
+        if (siblings) siblings.push(node);
+        else children.set(node.parentId, [node]);
+      } else {
+        roots.push(node);
+      }
+      seen.add(node.id);
+    }
+    const active = new Set<string>();
+    let cursor = str(conv.currNode);
+    while (cursor && !active.has(cursor)) {
+      const node = byId.get(cursor);
+      if (!node) break;
+      active.add(cursor);
+      cursor = node.parentId ?? "";
+    }
+    const activeMatches = new Map<string, Set<string>>();
+    const owners = new Map<string, string>();
+    type Frame = {
+      node: (typeof nodes)[number];
+      undo?: Array<[string, string | undefined]>;
+    };
+    const stack: Frame[] = roots.map((node) => ({ node })).reverse();
+    while (stack.length > 0) {
+      const frame = stack.pop() as Frame;
+      const { id, raw: row } = frame.node;
+      if (frame.undo) {
+        for (let index = frame.undo.length - 1; index >= 0; index--) {
+          const [callId, previous] = frame.undo[index];
+          if (previous === undefined) owners.delete(callId);
+          else owners.set(callId, previous);
+        }
+        continue;
+      }
+      if (
+        row.role === "assistant" &&
+        row.type !== "root" &&
+        row.type !== "compaction" &&
+        !row.isSynthetic
+      ) {
+        const undo: Array<[string, string | undefined]> = [];
+        for (const [index, call] of toolCalls(row.toolCalls).entries()) {
+          const callId = str(call.id) || `${str(row.id)}-${index}`;
+          undo.push([callId, owners.get(callId)]);
+          owners.set(callId, id);
+        }
+        if (undo.length > 0) stack.push({ node: frame.node, undo });
+      } else if (row.role === "tool") {
+        const callId = str(row.toolCallId);
+        const owner = owners.get(callId);
+        if (owner === undefined) {
+          // Preserve matching for exports that do not link results to their calls.
+          results.set(callId, str(row.content));
+        } else {
+          let perCall = matchedResults.get(owner);
+          if (!perCall) {
+            perCall = new Map();
+            matchedResults.set(owner, perCall);
+          }
+          if (!activeMatches.get(owner)?.has(callId) || active.has(id)) {
+            perCall.set(callId, str(row.content));
+          }
+          if (active.has(id)) {
+            let selected = activeMatches.get(owner);
+            if (!selected) {
+              selected = new Set();
+              activeMatches.set(owner, selected);
+            }
+            selected.add(callId);
+          }
+        }
+      }
+      const kids = children.get(id) ?? [];
+      for (let index = kids.length - 1; index >= 0; index--) {
+        stack.push({ node: kids[index] });
+      }
+    }
+  }
   const threadId = crypto.randomUUID();
   const messages: MessageRecord[] = [];
   const sourceIds = new Map<string, string>();
@@ -158,7 +246,9 @@ export function llamaCppToConversation(
     }
     if (!ROLES.has(str(row.role))) continue;
     const content =
-      row.role === "assistant" ? assistantParts(row, results) : userParts(row);
+      row.role === "assistant"
+        ? assistantParts(row, results, matchedResults.get(sourceId))
+        : userParts(row);
     if (content.length === 0) continue;
     const sent = typeof row.timestamp === "number" ? row.timestamp : 0;
     // Stored messages sort by createdAt, so times must strictly increase.
