@@ -533,6 +533,34 @@ def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong,
         assert _score(spec, [power, "0.123"], [equal] * 2) == [1, 0]
 
 
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "power, equal, wrong",
+    [
+        ("3×10⁻³", "0.003", "10"),
+        ("3×10^{-3}", "0.003", "10"),
+        ("3²", "9", "3"),
+        ("3^2", "9", "3"),
+        ("3¹⁶", "43046721", "16"),
+        ("2⁻³", "0.125", "2"),
+        ("10⁺²", "100", "10"),
+        ("-2²", "-4", "4"),
+        ("2×10⁻¹⁹", "2e-19", "0"),
+    ],
+)
+def test_numeric_match_unicode_superscripts(power, equal, wrong, extract):
+    spec = {"type": "numeric_match", "extract": extract}
+    assert _score(spec, [equal, wrong], [power] * 2) == [1, 0]
+    assert _score(spec, [power, wrong], [equal] * 2) == [1, 0]
+
+
+def test_numeric_match_unicode_unit_exponents_unchanged():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, ["8 m²", "8 cm³", "3² then 8 m²"], ["8"] * 3) == [1, 1, 1]
+    assert _score(spec, ["2", "3"], ["8 m²", "8 cm³"]) == [0, 0]
+    assert _score({"type": "exact_match"}, ["3²"], ["9"]) == [0]
+
+
 def test_numeric_match_powers_inside_expressions_units_and_limits():
     spec = {"type": "numeric_match"}
     replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999"]

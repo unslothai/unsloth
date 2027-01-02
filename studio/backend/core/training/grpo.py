@@ -856,13 +856,21 @@ def _root_or_pi_number(
     return value if math.isfinite(value) else None
 
 
+# Translate mathematical superscripts only after a numeral, not unit exponents (m²).
+_SUPERSCRIPT_POWER = _re.compile(r"(?<=\d)[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?![⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹])")
+_SUPERSCRIPT_DIGITS = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789")
+
+
 def _numeric_answer(value: Any, mode: str) -> str:
     text = _completion_text(value)
     if "_" in text:
         text = _join_digit_groups(text.replace("\N{MINUS SIGN}", "-"))
         if r"\boxed{" in text:
             text = _BOXED_BASE.sub(r"\1\2}", text)
-    return extract_answer(text, mode)
+    return _SUPERSCRIPT_POWER.sub(
+        lambda match: "^{" + match[0].translate(_SUPERSCRIPT_DIGITS) + "}",
+        extract_answer(text, mode),
+    )
 
 
 def _answer_base(text: str) -> Optional[int]:
