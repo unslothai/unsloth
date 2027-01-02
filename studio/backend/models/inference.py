@@ -7282,6 +7282,11 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Sizes, lengths and frame rates the planned video model takes; null for an image model.",
     )
+    h3_task_open: bool = Field(
+        False,
+        description = "A MiniMax-H3 file whose name tells neither mode, and the request named none: without h3_task it "
+        "loads for text and frames to video.",
+    )
 
 
 class ChatImageModelRow(BaseModel):
@@ -7292,6 +7297,10 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+    max_condition_images: Optional[int] = Field(
+        None,
+        description = "Most pictures of one edit, the picture to change included. Only with edits=true.",
+    )
 
 
 class ConnectedImageChoice(BaseModel):

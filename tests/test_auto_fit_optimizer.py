@@ -1195,7 +1195,9 @@ def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
             model.generate(ids, max_new_tokens = 3, pad_token_id = 0)
         else:
             stop = before == "a stopped forward"
-            with torch.no_grad(), pytest.raises(ValueError) if stop else torch.no_grad():
+            # Unsloth's own loss, where another test has installed it, asserts the shape.
+            stops = pytest.raises((ValueError, AssertionError)) if stop else torch.no_grad()
+            with torch.no_grad(), stops:
                 model(ids, labels = torch.zeros(3, 1) if stop else None)
         model(input_ids = ids, labels = ids).loss.backward()
         held = [n for n, p in model.named_parameters() if p.grad is not None]

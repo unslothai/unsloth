@@ -4167,18 +4167,25 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
-            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, let_processor_pad\n"
+            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, let_processor_pad, loss_is_masked_later\n"
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
             "    if is_own_collator(data_collator, DataCollatorForSeq2Seq):\n"
             + (
                 "        if 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
-                "            data_collator = labels_if_missing(data_collator)\n"
+                "            data_collator = labels_if_missing(data_collator, args, _unsloth_dataset_column_names(train_dataset))\n"
                 if trainer_file == "sft_trainer"
                 else "        pass\n"
             )
             + "    elif is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling):\n"
             "        pass\n"
-            "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+            + (
+                "    elif loss_is_masked_later(data_collator, args, train_dataset, "
+                "eval_dataset if 'eval_dataset' in locals() else None):\n"
+                "        data_collator = None\n"
+                if trainer_file == "sft_trainer"
+                else ""
+            )
+            + "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
             "        data_collator = TransformersDataCollatorForLanguageModeling(\n"
             "            __tokenizer,\n"
             "            mlm = False,\n"
@@ -5667,14 +5674,19 @@ def _patch_base_reference_resume(cls):
         )
         had_ref = "ref" in configs
         trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
-        added = saved and not had_ref and not (native and base)
+        added = saved and not had_ref and not base
         if added:
             # Add first: load fills only known adapters; transformers 4 would skip the policy beside an unknown one.
             _add_frozen_adapter(self.model, "ref", folder)
         before = None
         if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
             before = _reference_digest(self.model)
-        result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        # The old ref's token tables would overwrite the model's, and another LoRA rank would stop the load.
+        self._unsloth_skip_old_ref = saved and base
+        try:
+            result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        finally:
+            del self._unsloth_skip_old_ref
         if added or trainer_ref:
             self.model._unsloth_trainer_ref = True
         if base:
@@ -6399,6 +6411,16 @@ def patch_functions(
     )
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
+    if (
+        trainer_file == "grpo_trainer"
+        and "self.rollout_func" in RLTrainer_source
+        and "_unsloth_call_rollout_func(" not in RLTrainer_source
+    ):
+        logger.warning(
+            "Unsloth: this TRL calls rollout_func in a way Unsloth does not know. With fast_inference, a "
+            "rollout_func that calls vLLM itself must pass lora_request = model.load_lora(...), or it "
+            "samples from the base model."
+        )
     return RLTrainer_source
 
 

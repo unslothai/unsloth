@@ -15,6 +15,8 @@ from collections.abc import Mapping
 
 import torch
 
+from ._int8_lora_offload import LayersLeftInRam
+
 __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
@@ -452,6 +454,7 @@ def _short(free, need):
 
 def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
     from . import _utils as u
+    from ._int8_lora_offload import codes_in, grow_swap, more_layers, without_codes
 
     if (
         getattr(model, "_unsloth_offload_layers_auto", None) is None
@@ -469,7 +472,7 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
                 break
             short = _short(free, _step_bytes(trainer, model, larger))
             target = min(free.values()) + short + _LEAST_ROOM
-            picks, room = swapper.more_layers(layers, target, free)
+            picks, room = more_layers(swapper, layers, target, free)
             if not picks or min(room.values()) < target:
                 continue
             more = u._auto_offload_host_bytes(layers, picks)
@@ -480,12 +483,15 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     if best is None:
         return False
     larger, picks, more, pool = best
-    int8 = _int8_bases(layers, picks)
+    int8, codes = _int8_bases(layers, picks), codes_in(layers, picks)
     try:
         if hasattr(swapper, "unlift"):
             swapper.unlift()
         u._drop_layer_int8(layers, picks)
-        moved = swapper.extend(layers, picks)
+        with without_codes(model, layers, picks, getattr(swapper, "device", None)):
+            moved = grow_swap(swapper, layers, picks)
+    except LayersLeftInRam:
+        raise  # the next forward would stop with a mix of devices
     except Exception as error:
         _say(
             f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."
@@ -500,6 +506,7 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
         free = min(free.values()) + _optimizer_bytes(trainer),
         kept = [i for i in moved if layers[i].__dict__.get("_unsloth_skip_checkpoint")],
         int8 = int8,
+        codes = codes,
         held = held,
         more = more,
         pool = pool,
@@ -565,6 +572,36 @@ def _as_free_as_before(trainer, state, moved):
     return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
 
 
+def _skip_checkpoint_again(model, layers, moved, back):
+    planner = getattr(model, "_unsloth_auto_skip", None)
+    for i in set(moved.get("kept", ())).intersection(back):
+        if planner is None or i in (planner.kept or ()):
+            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+
+
+def _shrink(model, swapper, layers, moved):
+    codes = moved.get("codes")
+    if not codes:
+        back = swapper.shrink(layers, moved["layers"])
+        _skip_checkpoint_again(model, layers, moved, back)
+        return back
+    from ._int8_lora_offload import codes_again
+
+    # One by one: the GPU has no room for all of their 16-bit weights at once.
+    back = []
+    for i in list(moved["layers"]):
+        if not swapper.shrink(layers, [i]):
+            break
+        codes_again(model, [c for c in codes if c[0] == i])
+        _skip_checkpoint_again(model, layers, moved, [i])
+        moved["layers"].remove(i)
+        back.append(i)
+    if moved["layers"]:
+        return False
+    moved["layers"] = back
+    return back
+
+
 def _out_of_the_swap_again(trainer, state, moved):
     """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
     swapper, layers = state["swapper"], state["layers"]
@@ -580,16 +617,11 @@ def _out_of_the_swap_again(trainer, state, moved):
         _empty_cache()
         if not _as_free_as_before(trainer, state, moved):
             return False
-        if not swapper.shrink(layers, moved["layers"]):
+        if not _shrink(trainer.model, swapper, layers, moved):
             return False
     except Exception as error:
         _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")
         return False
-    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
-    for i in moved["kept"]:
-        # A planner that chose again since the move would never take back a mark it does not know.
-        if planner is None or i in (planner.kept or ()):
-            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
     _int8_again(trainer.model, moved["int8"])
     plan = swapper.__dict__.get(_MEASURED_PLAN)
     if plan is None:
@@ -1282,6 +1314,8 @@ def patch_merged_accumulation(Trainer):
             if isinstance(samples, list) and samples:
                 _plan_step(self, samples, items)
                 _announce(self.__dict__[_STATE])
+        except LayersLeftInRam:
+            raise
         except Exception as error:
             state = self.__dict__.setdefault(_STATE, {"size": 0, "step": None, "said": True})
             state.update(size = 0, step = None)

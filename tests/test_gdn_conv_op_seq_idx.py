@@ -346,6 +346,8 @@ def test_real_qwen3_5_hybrid_packing_plus_block_compile_uses_conv_op(monkeypatch
     from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
     from unsloth.utils import packing as upack
 
+    if hasattr(q35, "chunk_gated_delta_rule"):
+        pytest.skip("this transformers takes the scan from fla itself, not through its kernels hub")
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     gcc.patch_gdn_causal_conv1d()

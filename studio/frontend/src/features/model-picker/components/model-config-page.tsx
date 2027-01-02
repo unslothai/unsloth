@@ -196,7 +196,10 @@ import {
   useDefaultChatTemplate,
   useModelMaxPositionEmbeddings,
 } from "../hooks/use-model-defaults";
-import { perModelConfigsEqual } from "../model-config/apply-per-model-config";
+import {
+  loadSettingsAwaitReload,
+  perModelConfigsEqual,
+} from "../model-config/apply-per-model-config";
 import {
   clearExtraArgsEditForDraft,
   clearModelConfigDraftEdited,
@@ -4021,7 +4024,9 @@ export function ModelConfigPage({
       : loadableConfig;
   const runtimeGpuMemoryMode = runtimeConfig.gpuMemoryMode ?? "auto";
   // Classification is tri-state: an unclassified GGUF may be DiffusionGemma.
-  const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
+  const presetReloadRequired = useChatRuntimeStore(loadSettingsAwaitReload);
+  const atLoaded = isActiveModel && atBaseline && !budgetReloadRequired && !presetReloadRequired;
+  const pricingResident = atLoaded && !targetIsMlx;
   const memoryEstimateRequest =
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
@@ -5258,7 +5263,7 @@ export function ModelConfigPage({
                 (!extraArgsLoadable && !sharedExtraArgsCleared) ||
                 sharedExtraArgsRefused ||
                 extraArgsHydrating ||
-                (isActiveModel && atBaseline && !budgetReloadRequired)
+                atLoaded
               }
               onClick={handleRun}
             >

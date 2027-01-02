@@ -3,6 +3,7 @@
 
 """Fixes torchao/torch bugs: state views drop dtype; AOTAutograd cache mixes state classes. Never imports torchao."""
 
+import dataclasses
 import hashlib
 import sys
 import types
@@ -102,6 +103,19 @@ def _key_dtensor_by_local_class():
     setattr(_stable_hash_for_caching, _MARK, True)
     DTensor._stable_hash_for_caching = _stable_hash_for_caching
     return True
+
+
+def keep_state_dtype(optimizer):
+    """Make a loaded DTensor's spec match its local dtype: older torchao keeps float32 moments under a bf16 spec, which breaks the compiled step."""
+    from torch.distributed.tensor import DTensor
+    for entry in optimizer.state.values():
+        for key, value in entry.items():
+            local, spec = getattr(value, "_local_tensor", None), getattr(value, "_spec", None)
+            if not hasattr(local, "__tensor_flatten__") or spec.tensor_meta.dtype == local.dtype:
+                continue
+            meta = spec.tensor_meta._replace(dtype = local.dtype)
+            spec = dataclasses.replace(spec, tensor_meta = meta)
+            entry[key] = DTensor(local, spec, requires_grad = False)
 
 
 def _on_host(p):

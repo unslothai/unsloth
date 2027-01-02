@@ -204,10 +204,20 @@ function workflowOf(model: ReadyEditModel): EditWorkflow | null {
 
 export function maxReferences(model: EditModel | null): number {
   if (!model) return 0;
-  if (model.kind === "downloaded" || model.kind === "arriving") return 3;
+  if (model.kind === "arriving") return 3;
+  if (model.kind === "downloaded") return Math.max(0, (model.source.max_condition_images ?? 4) - 1);
   const conditioning = conditioningOf(model);
   if (!conditioning || !(workflowOf(model) === "reference" || conditioning.unified_edit || conditioning.multi_image_edit)) return 0;
   return Math.max(0, conditioning.max_condition_images - 1);
+}
+
+/** Called before a model is loaded too: a draft can hold more pictures than the model picked since takes. */
+export function checkReferences(model: EditModel, count: number): void {
+  const limit = maxReferences(model);
+  if (count <= limit) return;
+  throw new Error(limit === 0
+    ? translate("imageEdit.noReferences")
+    : translate("imageEdit.referenceLimit", { count: limit }));
 }
 
 export interface EditSource {
@@ -256,12 +266,7 @@ export function editRequest(
         family,
       );
   const references = ask.references ?? [];
-  const limit = maxReferences(model);
-  if (references.length > limit) {
-    throw new Error(limit === 0
-      ? translate("imageEdit.noReferences")
-      : translate("imageEdit.referenceLimit", { count: limit }));
-  }
+  checkReferences(model, references.length);
   return {
     prompt: ask.prompt,
     saved_prompt: ask.title === ask.prompt ? undefined : ask.title,

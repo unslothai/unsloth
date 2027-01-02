@@ -518,7 +518,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             for model, guided in (("schnell", False), ("krea-dev", True), ("dev", True))
             for prefix in ("flux.1", "flux1", "flux-1", "flux")
         ),
-        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS + ("gfx1151",),
         cudnn_benchmark = False,
         pipeline_class = "FluxPipeline",
         uses_negative_prompt = False,
@@ -953,7 +953,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_static_skip = (("qwen/qwen-image", (("default", 2), ("max", 3), ("steps", 20))),),
             rdna_auto_w8a8 = _QWENIMAGE_RDNA_AUTO_W8A8,
         ),
-        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS + ("gfx1151",),
         comfy_flow_shift = 3.1,
         # Qwen-Image-Flash was distilled on its shipped static shift-3 grid.
         comfy_flow_shift_variants = (("qwen-image-flash", None),),
@@ -1131,7 +1131,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",
         ),
-        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151"),
+        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151", "gfx1200"),
         cudnn_benchmark = False,
         comfy_flow_shift = 3.0,
         pipeline_class = "ZImagePipeline",
@@ -1279,6 +1279,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
         cudnn_benchmark = True,
+        filter_reduction_configs_archs = ((8, 9),),
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),
             ("hunyuanimage", ()),
@@ -1360,9 +1361,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_output_side = 6272,
         max_output_pixels = 4096 * 4096,
         aliases = ("ideogram-4.6", "ideogram4.6", "ideogram-v4.6", "ideogram-4.6-dev"),
-        pipeline_only = True,
-        gguf_loadable = False,
-        single_file_loadable = False,
         pipeline_cuda_only = True,
     ),
     # The encoder needs transformers >= 5.3.
@@ -1517,6 +1515,7 @@ def trainable_family_names() -> tuple[str, ...]:
 
 
 IDEOGRAM4_FAMILY_NAME = "ideogram-4"
+IDEOGRAM_VERSIONS = frozenset({IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME})
 
 LUMINA2_FAMILY_NAME = "lumina-2"
 
@@ -1701,9 +1700,32 @@ def detect_family_for_pick(
         fam = detect_family(f"{repo_id}/{gguf_filename}", override)
     if fam is None and not override:
         fam = _family_from_hub_evidence(repo_id, gguf_filename)
+    fam = _ideogram_version(fam, repo_id, gguf_filename, bool(override))
     if not override:
         fam = _family_from_content(fam, repo_id, gguf_filename)
     return fam
+
+
+def _ideogram_version(
+    fam: Optional[DiffusionFamily],
+    repo_id: str,
+    filename: Optional[str],
+    requested: bool = False,
+) -> Optional[DiffusionFamily]:
+    if fam is None or not filename or fam.name not in IDEOGRAM_VERSIONS:
+        return fam
+    from .diffusion_content import inspect_checkpoint, local_pick_file
+    from .diffusion_hub_evidence import cached_family
+
+    path = local_pick_file(repo_id, filename)
+    name = inspect_checkpoint(path).family if path else cached_family(repo_id, filename)
+    if name not in IDEOGRAM_VERSIONS:
+        if requested:
+            return fam
+        named = detect_family(re.split(r"[/\\]+", str(filename))[-1])
+        # "ideogram" alone in a file name also reads as 4, so only 4.6 outranks the repository's name.
+        name = IDEOGRAM46_FAMILY_NAME if named and named.name == IDEOGRAM46_FAMILY_NAME else None
+    return detect_family("", override = name) if name else fam
 
 
 def _family_from_hub_evidence(
@@ -3271,21 +3293,20 @@ def _picked_text_encoder_quant() -> Optional[str]:
 
 # 9B's 16-bit encoder (15.3 GiB) never stays in these Macs' GPU memory; 4B keeps BF16 (Q8_0 changes its pictures more).
 _SMALL_MAC_MIB = 34 * 1024
+# Nor in the RAM of a PC with 16 GB, where the engine reads it from the disk for every new prompt.
+_SMALL_PC_MIB = 18 * 1024
 
 
-def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
+def _small_computer_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
     if encoders is not _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS:
         return None
+    from .diffusion_small_host import host_ram_mib
     from .sd_cpp_args import apple_silicon_machine
 
-    if not apple_silicon_machine():
+    total, _free = host_ram_mib()
+    if total is None or total > (_SMALL_MAC_MIB if apple_silicon_machine() else _SMALL_PC_MIB):
         return None
-    from .diffusion_memory import _system_memory_mib
-
-    total, _free = _system_memory_mib()
-    if total is None or total > _SMALL_MAC_MIB:
-        return None
-    # A Mac that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
+    # A computer that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
     from .diffusion import DiffusionBackend
 
     repo, large, _kind = encoders[0]
@@ -3482,7 +3503,7 @@ def sd_cpp_text_encoders_for(
         ):
             encoders = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
     return _with_text_encoder_quant(
-        encoders, sd_cpp_text_encoder_quant() or _small_mac_text_encoder_quant(encoders)
+        encoders, sd_cpp_text_encoder_quant() or _small_computer_text_encoder_quant(encoders)
     )
 
 
