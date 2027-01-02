@@ -13,6 +13,7 @@ import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
 import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
 import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { runGgufRepoPick } from "../src/lib/diffusion-gguf-pick.ts";
+import { negativeFromRecord, requestedNegative } from "../src/lib/negative-prompt-choice.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { effect, handler } from "./helpers/page-code.ts";
 
@@ -102,6 +103,9 @@ async function enhance(loaded: string, draft: object = DRAFT, file?: string) {
     status: { loaded: true, repo_id: loaded, model_kind: file && "single_file", gguf_filename: file },
     recipeModelToReload,
     ggufQuantLabel: (name: string) => name,
+    negativeFromRecord,
+    familyNegative: "watermark",
+    negativeSource: { default_negative_prompt_workflows: ["txt2img"] },
     lorasFromRecipe,
     loraReloadFor: () => null,
     exactCaption: { current: null },
@@ -139,6 +143,66 @@ test("Enhance runs on a form of its own, so uploads and settings stay", async ()
     handleGenerate: (_queue: boolean, form: unknown) => (sent = form),
   })();
   assert.deepEqual(sent, { workflow: "upscale", steps: 28, seed: "7" });
+});
+
+test("Enhance pairs both prompts from the draft without editing the next picture", async () => {
+  for (const [recorded, expected, guidance = 4, negativeCapable = true] of [
+    ["cars, crowds", "cars, crowds"],
+    ["", ""],
+    [null, ""],
+    ["watermark", undefined],
+    ["cars", undefined, 1],
+    ["cars", undefined, 4, false],
+  ] as const) {
+    const { queued } = await enhance(DRAFT.model, { ...DRAFT, negative_prompt: recorded, guidance });
+    const generateForm = { prompt: "a town", negativeChoice: "animals, foxes" };
+    let request: Record<string, unknown> = {};
+    effect(PAGE, "...generateForm, ...enhanceQueued", {
+      enhanceQueued: queued,
+      busy: null,
+      generateForm,
+      handleGenerate: (_queue: boolean, form: Record<string, unknown>) => {
+        request = handler<(index: number) => Record<string, unknown>>(PAGE, "requestFor", {
+          ...form,
+          cfg: form.guidance,
+          effectiveSteps: form.steps,
+          draft: null,
+          usesInit: true,
+          negativeEngaged: handler<(cfg: number, form: object) => boolean>(PAGE, "negativeEngagedFor", {
+            negativeCapable,
+            negativeMinGuidance: 1,
+            hiresEngagesNegative: () => false,
+            detailerEngagesNegative: () => false,
+            detailerReady: false,
+            hiresCapability: null,
+          })(guidance, form),
+          requestedNegative,
+          compare: null,
+          compareRequest: (_c: unknown, _i: number, _b: unknown, r: unknown) => r,
+          exact: form.prompt,
+          loraCapable: false,
+          controlnetCapable: false,
+          external: false,
+          viewerEdit: null,
+        })(0);
+      },
+    })();
+    assert.equal(request.prompt, DRAFT.prompt);
+    assert.equal(request.source_image_id, DRAFT.id);
+    assert.equal(request.negative_prompt, expected);
+    assert.deepEqual(generateForm, { prompt: "a town", negativeChoice: "animals, foxes" });
+  }
+  assert.equal((await enhance(DRAFT.model, { ...DRAFT, negative_prompt: null, guidance: 1 })).queued.negativeChoice, null);
+  const other = (await enhance("org/other", { ...DRAFT, negative_prompt: "cars" })).queued;
+  assert.deepEqual([other.negativeChoice, "steps" in other, "guidance" in other], ["cars", false, false]);
+  const typed = (await enhance("org/other", { ...DRAFT, negative_prompt: "watermark" })).queued;
+  assert.equal(typed.negativeChoice, "watermark", "the loaded model's default says nothing about another model's draft");
+  for (const missing of [null, "  "]) {
+    const unknown = (await enhance(DRAFT.model, { ...DRAFT, model: missing, negative_prompt: "watermark" })).queued;
+    assert.deepEqual([unknown.negativeChoice, "steps" in unknown, "guidance" in unknown], ["watermark", false, false]);
+  }
+  assert.equal((await enhance(DRAFT.model, { ...DRAFT, workflow: "", negative_prompt: "watermark" })).queued.negativeChoice, null);
+  assert.equal((await enhance(DRAFT.model, { ...DRAFT, workflow: "controlnet", negative_prompt: "watermark" })).queued.negativeChoice, "watermark");
 });
 
 test("a restored draft asks for the draft again, not for a draft of it", () => {
