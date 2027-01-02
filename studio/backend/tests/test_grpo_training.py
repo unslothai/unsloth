@@ -826,6 +826,31 @@ def test_numeric_match_reads_natural_logarithms(answer, equal, wrong):
     assert _score(spec, [answer], [equal]) == [1]
 
 
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\log_2 8", "3", "8"),
+        (r"\log_{10}{100}", "2", "100"),
+        (r"\boxed{2\log_{3}(9) + 1}", "5", "1"),
+        (r"\log_{0.5}(4)", "-2", "4"),
+        (r"\ln 2", "0.69314718", r"\log_{10} 2"),
+    ],
+)
+def test_numeric_match_reads_explicit_log_bases(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+@pytest.mark.parametrize(
+    "answer", [r"\log_{0}(8)", r"\log_{1}(8)", r"\log_{-2}(8)", r"\log_{2}(0)"]
+)
+def test_numeric_match_rejects_invalid_explicit_log_base_or_operand(answer):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [answer, answer], ["8", "0"]) == [0, 0]
+    assert _score(spec, [answer], [answer]) == [0]
+
+
 def test_numeric_match_ln_domain_and_scope():
     spec = {"type": "numeric_match"}
     assert _score(spec, [r"\ln(0)", "ln(-1)", r"\ln 2\pi"], ["0", "-1", "2.17758609"]) == [0, 0, 0]
