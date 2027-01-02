@@ -72,6 +72,53 @@ def engine_methods(llm, replacements):
                 setattr(llm, name, bound) if had_own else delattr(llm, name)
 
 
+def _runs_before_training_forward(model):
+    """The modules that every forward of the training model goes through. Compiled inner layers ignore late hooks."""
+    found, inner = {}, model
+    for _ in range(6):
+        if not hasattr(inner, "register_forward_pre_hook"):
+            break
+        found[id(inner)] = inner
+        inner = getattr(inner, "base_model", None) or getattr(inner, "model", None)
+    with contextlib.suppress(Exception):
+        embedding = model.get_input_embeddings()
+        found[id(embedding)] = embedding
+    return [module for module in found.values() if hasattr(module, "register_forward_pre_hook")]
+
+
+@contextlib.contextmanager
+def _one_load_per_rollout(llm, model):
+    """The LoRA only changes at an optimizer step: every call of this rollout shares one load and one prefix cache.
+
+    vLLM may fold it into the weights it shares with training, so a forward of the training model ends the fold first.
+    """
+    pause = scope = None
+    if os.environ.get("UNSLOTH_VLLM_ROLLOUT_SCOPE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        with contextlib.suppress(ImportError):
+            # An older unsloth_zoo has no pause, and its scope blocks calls from other threads.
+            from unsloth_zoo.vllm_utils import vllm_rollout_scope as scope
+            from unsloth_zoo.vllm_utils import vllm_rollout_scope_pause as pause
+    if pause is None:
+        yield
+        return
+    hooks = [
+        module.register_forward_pre_hook(lambda *_: pause(llm))
+        for module in _runs_before_training_forward(model)
+    ]
+    try:
+        with scope(llm):
+            yield
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+
+@contextlib.contextmanager
 def rollout_lora(trainer):
     """While a custom rollout runs, every direct call of a shared engine samples with the LoRA in training.
 
@@ -80,12 +127,12 @@ def rollout_lora(trainer):
     """
     generation = getattr(trainer, "vllm_generation", None)
     llm = getattr(generation, "llm", None) or getattr(trainer, "llm", None)
-    if not getattr(trainer, "use_vllm", False) or not getattr(llm, "shared_weights", False):
-        return contextlib.nullcontext()
     model = getattr(trainer, "model", None)
     load_lora = getattr(generation, "_unsloth_load_lora", None) or getattr(model, "load_lora", None)
-    if load_lora is None:
-        return contextlib.nullcontext()
+    shared = getattr(trainer, "use_vllm", False) and getattr(llm, "shared_weights", False)
+    if not shared or load_lora is None:
+        yield
+        return
     several_ranks = getattr(getattr(trainer, "accelerator", None), "num_processes", 1) > 1
 
     def load(*args, **kwargs):
@@ -100,9 +147,9 @@ def rollout_lora(trainer):
         return load_lora(*args, **kwargs)
 
     add_lora = functools.partial(with_lora, load_lora = load)
-    return engine_methods(
-        llm, {"generate": add_lora, "chat": add_lora, "collective_rpc": without_reload}
-    )
+    replacements = {"generate": add_lora, "chat": add_lora, "collective_rpc": without_reload}
+    with _one_load_per_rollout(llm, model), engine_methods(llm, replacements):
+        yield
 
 
 def call_rollout_func(trainer, *args, **kwargs):
