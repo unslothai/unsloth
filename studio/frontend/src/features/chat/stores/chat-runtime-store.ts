@@ -1595,6 +1595,12 @@ let modelPillsAppliedFor: string | null = null;
 let modelPillsUnderneath: ModelPills = {};
 let pillsUnpairedOn: string | null = null;
 
+let compareModels: readonly string[] = [];
+
+export function setCompareModels(models: readonly string[]): void {
+  compareModels = models;
+}
+
 function rememberModelPill(
   storageKey: string,
   value: boolean,
@@ -1602,7 +1608,10 @@ function rememberModelPill(
 ): void {
   const key = MODEL_PILL_BY_STORAGE_KEY.get(storageKey);
   if (!key || !checkpoint) return;
-  saveModelPills(checkpoint, { ...loadModelPills()[checkpoint], [key]: value });
+  // Compare's switches are for both sides, but only one model is loaded at the click.
+  for (const model of new Set([checkpoint, ...compareModels])) {
+    saveModelPills(model, { ...loadModelPills()[model], [key]: value });
+  }
   // On New chat the click also set the installation default.
   if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
     delete modelPillsUnderneath[key];

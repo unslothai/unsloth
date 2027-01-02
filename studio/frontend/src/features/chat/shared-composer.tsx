@@ -309,6 +309,7 @@ import {
   resolveToolsEnabledOnLoad,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
+  setCompareModels,
   codeToolsOn,
   openChatTokens,
   useChatRuntimeStore,
@@ -935,6 +936,10 @@ export function SharedComposer({
   const setMcpEnabledForChat = useChatRuntimeStore(
     (s) => s.setMcpEnabledForChat,
   );
+  useEffect(() => {
+    setCompareModels([model1?.id, model2?.id].filter((id): id is string => !!id));
+    return () => setCompareModels([]);
+  }, [model1?.id, model2?.id]);
   const { projects } = useChatProjects();
   const recentProjects = [...projects]
     .sort((a, b) => b.updatedAt - a.updatedAt)
