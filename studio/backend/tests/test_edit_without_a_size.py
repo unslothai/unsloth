@@ -60,6 +60,8 @@ class _Pipe(_FakePipe):
         callback_on_step_end = None,
         snapback = False,
         output_resolution = 1024,
+        max_area = None,
+        _auto_resize = True,
     ):
         self.last_kwargs = {"width": width, "height": height}
         size = (width, height) if width and height else reference_images[0][0].size
@@ -350,9 +352,13 @@ def test_a_given_size_and_a_picture_from_text_stay_as_they_were(
 
 
 def test_only_a_photo_the_model_reads_counts_as_a_reference():
-    def reads(workflows, **fields):
+    def reads(
+        workflows,
+        native = False,
+        **fields,
+    ):
         body = routes.DiffusionGenerateRequest(prompt = "p", **{"init_image": "x", **fields})
-        return routes._photo_is_a_reference(body, workflows)
+        return routes._photo_is_a_reference(body, workflows, native)
 
     klein = ["txt2img", "reference", "inpaint", "outpaint"]
     assert reads(klein)
@@ -361,6 +367,11 @@ def test_only_a_photo_the_model_reads_counts_as_a_reference():
     assert not reads(klein, upscale = 2.0)
     assert not reads(["txt2img", "img2img", "upscale", "inpaint"])
     assert reads(["edit"])
+    both = [*klein, "img2img", "upscale"]
+    assert reads(both) and not reads(both, strength = 0.6)
+    assert not reads(both, native = True)
+    assert reads(both, native = True, reference_images = ["y"])
+    assert reads(both, strength = 0.6, reference_images = ["y"])
 
 
 def test_the_mcp_tool_keeps_the_shape_and_names_the_size(monkeypatch, studio, tmp_path):

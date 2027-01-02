@@ -18,6 +18,8 @@ from utils.datasets import chat_media
 from utils.datasets.chat_media import left_out_media
 from utils.datasets.dataset_utils import format_and_template_dataset
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def _png(shade):
     data = io.BytesIO()
@@ -226,7 +228,8 @@ def test_a_text_run_finds_pictures_in_any_row(shuffled):
 
 @pytest.mark.parametrize("reads_media", [False, True])
 def test_a_vision_model_never_trains_on_the_text_alone(reads_media):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     trainer = UnslothTrainer.__new__(UnslothTrainer)
     trainer.__init__()
@@ -346,7 +349,8 @@ def test_a_line_that_is_too_long_to_parse_is_left_to_the_run(tmp_path, monkeypat
 
 
 def test_pictures_only_in_the_evaluation_rows_stop_a_text_run():
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     trainer = UnslothTrainer.__new__(UnslothTrainer)
     trainer.__init__()

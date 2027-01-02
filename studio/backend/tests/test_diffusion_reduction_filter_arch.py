@@ -65,6 +65,13 @@ def test_image_family_opts_in_on_the_pinned_archs(monkeypatch, name, cap):
     assert _filter_reaching_compile(monkeypatch, fam) is True
 
 
+@pytest.mark.parametrize("cap, pinned", [((8, 9), True), ((8, 6), False), ((12, 0), False)])
+def test_hunyuanimage_pins_the_filter_on_sm89_only(monkeypatch, cap, pinned):
+    """Fresh compiles gave different latents for one seed on an RTX 4090; other cards were not measured."""
+    _on(monkeypatch, cap)
+    assert _filter_reaching_compile(monkeypatch, _family("hunyuanimage-2.1")) is pinned
+
+
 def test_the_race_families_share_one_arch_list():
     from core.inference import diffusion_families
 
@@ -77,7 +84,9 @@ def test_the_race_families_share_one_arch_list():
             else diffusion_families._REDUCTION_RACE_ARCHS
         )
         if name == "z-image":
-            # gfx1151: the explicit int8 W8A8 build raced there across fresh processes.
+            # int8 W8A8 build raced on gfx1151/gfx1200 across fresh processes.
+            expected = tuple(expected) + ("gfx1151", "gfx1200")
+        elif name in ("flux.1", "qwen-image"):
             expected = tuple(expected) + ("gfx1151",)
         assert tuple(_family(name).filter_reduction_configs_archs) == tuple(expected)
     assert set(diffusion_families._REDUCTION_RACE_ARCHS) == set(_PINNED_ARCHS)

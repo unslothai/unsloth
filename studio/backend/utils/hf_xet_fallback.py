@@ -925,6 +925,7 @@ def hf_hub_download_with_xet_fallback(
     reuse_other_cache_root: bool = False,
     local_files_only: bool = False,
     gguf_header_delta: bool = False,
+    engram_table_shard: bool = False,
 ) -> str:
     """local_files_only skips the fallback: an old zoo could download."""
     if cache_dir is None:
@@ -962,7 +963,8 @@ def hf_hub_download_with_xet_fallback(
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Cancelled")
         return path
-    if gguf_header_delta and str(filename).lower().endswith(".gguf"):
+    reuse = gguf_header_delta or (engram_table_shard and not force_download)
+    if reuse and str(filename).lower().endswith(".gguf"):
         # A rebuilt file has the Hub's sha256, so it satisfies a forced fetch.
         try:
             from hub.utils.gguf_header_delta import prepare_media_gguf
@@ -974,6 +976,7 @@ def hf_hub_download_with_xet_fallback(
                 revision = revision,
                 cache_dir = cache_dir,
                 cancel_event = cancel_event,
+                table = engram_table_shard,
             ).placed:
                 force_download = False
         except Exception:  # noqa: BLE001 - an optimisation only: the normal download follows

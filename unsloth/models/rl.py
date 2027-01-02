@@ -3245,7 +3245,8 @@ _SFT_PREPARE_DATASET_REPLACEMENT = (
     r"\1    self._prepare_dataset = _unsloth_rank_zero_first_prepare(self._prepare_dataset)\n"
     r"\1except ImportError:\n"
     r"\1    pass\n"
-    r"\1train_dataset = self._prepare_dataset("
+    r"\1from unsloth.models._rows_a_run_reads import prepare_rows_on_request as _unsloth_prepare_rows_on_request\n"
+    r"\1train_dataset = _unsloth_prepare_rows_on_request(self, self._prepare_dataset)("
 )
 
 
@@ -4166,18 +4167,25 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
-            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, let_processor_pad\n"
+            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, let_processor_pad, loss_is_masked_later\n"
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
             "    if is_own_collator(data_collator, DataCollatorForSeq2Seq):\n"
             + (
                 "        if 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
-                "            data_collator = labels_if_missing(data_collator)\n"
+                "            data_collator = labels_if_missing(data_collator, args, _unsloth_dataset_column_names(train_dataset))\n"
                 if trainer_file == "sft_trainer"
                 else "        pass\n"
             )
             + "    elif is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling):\n"
             "        pass\n"
-            "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+            + (
+                "    elif loss_is_masked_later(data_collator, args, train_dataset, "
+                "eval_dataset if 'eval_dataset' in locals() else None):\n"
+                "        data_collator = None\n"
+                if trainer_file == "sft_trainer"
+                else ""
+            )
+            + "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
             "        data_collator = TransformersDataCollatorForLanguageModeling(\n"
             "            __tokenizer,\n"
             "            mlm = False,\n"
@@ -6398,6 +6406,16 @@ def patch_functions(
     )
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
+    if (
+        trainer_file == "grpo_trainer"
+        and "self.rollout_func" in RLTrainer_source
+        and "_unsloth_call_rollout_func(" not in RLTrainer_source
+    ):
+        logger.warning(
+            "Unsloth: this TRL calls rollout_func in a way Unsloth does not know. With fast_inference, a "
+            "rollout_func that calls vLLM itself must pass lora_request = model.load_lora(...), or it "
+            "samples from the base model."
+        )
     return RLTrainer_source
 
 

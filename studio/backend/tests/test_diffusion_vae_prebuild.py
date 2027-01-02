@@ -178,6 +178,47 @@ def test_video_kick_never_raises(monkeypatch, tmp_path):
     assert prebuild.maybe_kick_video(types.SimpleNamespace()) is False
 
 
+@pytest.mark.parametrize(
+    "owner, room_mib, starts",
+    [
+        ("image", None, True),
+        ("image", 12_288, True),
+        ("image", 12_287, False),
+        ("download", 6_144, True),
+        ("download", 6_143, False),
+    ],
+)
+def test_no_child_where_ram_plus_page_file_cannot_hold_it(monkeypatch, owner, room_mib, starts):
+    import multiprocessing as mp
+
+    from core.inference import diffusion_memory as mem
+
+    class Started(Exception):
+        pass
+
+    def start(_method):
+        raise Started
+
+    monkeypatch.setattr(mem, "_windows_commit_room_for_blocks_mib", lambda: room_mib)
+    monkeypatch.setattr(mp, "get_context", start)
+    job = {"name": "AutoencoderKLFlux2", "device": 0, "owner": owner}
+    if starts:
+        with pytest.raises(Started):
+            prebuild._spawn(job, None)
+    else:
+        assert prebuild._spawn(job, None) is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads the memory of a real Windows")
+def test_windows_itself_says_what_is_free(monkeypatch):
+    from core.inference import diffusion_memory as mem
+
+    monkeypatch.delenv(mem.WINDOWS_COMMIT_BLOCKS_ENV, raising = False)
+    room = mem._windows_commit_room_for_blocks_mib()
+    assert room and not prebuild._commit_is_short((room // 2) << 20)
+    assert prebuild._commit_is_short((room + 16_384) << 20)
+
+
 def test_a_quit_during_the_load_never_starts_the_child(monkeypatch):
     import multiprocessing as mp
 
@@ -272,6 +313,29 @@ def test_the_video_marker_follows_the_triton_cache_key_env(monkeypatch, tmp_path
     monkeypatch.setenv("TRITON_DISABLE_LINE_INFO", "1")
     b = prebuild._marker_path(job)
     assert a != b and a.startswith(str(tmp_path)) and b.startswith(str(tmp_path))
+
+
+@pytest.mark.parametrize("dist", ["triton", "triton-windows", "triton-rocm"])
+def test_a_new_triton_builds_the_kernels_again_under_every_name(monkeypatch, tmp_path, dist):
+    import importlib.metadata as metadata
+
+    real, installed = metadata.version, {}
+
+    def version(name):
+        if not name.startswith(("triton", "pytorch-triton")):
+            return real(name)
+        if name not in installed:
+            raise metadata.PackageNotFoundError(name)
+        return installed[name]
+
+    monkeypatch.setattr(metadata, "version", version)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d: (8, 9))
+    job = {"name": "x", "config": {}, "dtype": "bf16", "shape": [1], "device": 0}
+    installed[dist] = "3.7.0"
+    before = prebuild._marker_path(job)
+    installed[dist] = "3.8.0"
+    assert before and prebuild._marker_path(job) != before
 
 
 def test_legacy_triton_cache_dir_honours_triton_home(monkeypatch, tmp_path):

@@ -154,8 +154,8 @@ def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
 
 
 def _h3_task_of(name: str) -> Optional[str]:
-    leaf = str(name).replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
+    from utils.gguf_names import h3_partition
+    return h3_partition(name)
 
 
 def _h3_unusable(name: str) -> bool:

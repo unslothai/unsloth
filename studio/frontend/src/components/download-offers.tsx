@@ -81,7 +81,7 @@ export function RadioOption({
   );
 }
 
-const ENGINE_NAMES = { diffusers: "Diffusers", sd_cpp: "Native engine" } as const;
+const ENGINE_NAMES = { diffusers: "With Diffusers", sd_cpp: "With the native engine" } as const;
 
 export function DownloadOffers({
   offers,

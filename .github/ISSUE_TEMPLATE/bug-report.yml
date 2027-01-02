@@ -1,5 +1,5 @@
 name: Report a problem
-description: Something is broken or not working as expected
+description: Something is broken or not working
 title: "[Bug] "
 labels: [bug]
 body:
@@ -7,7 +7,7 @@ body:
     id: what-happened
     attributes:
       label: What happened?
-      description: What did you do, and what went wrong? Include the model name if there was one. Screenshots help.
+      description: What did you do, and what went wrong? Add the model name and a screenshot if you can.
     validations:
       required: true
 
@@ -30,8 +30,7 @@ body:
     attributes:
       label: Your setup
       description: >
-        In the app, open **Settings > About**, click **Copy diagnostics** and paste it here.
-        Or type your operating system, GPU and Unsloth version.
+        Paste from **Settings > About > Copy diagnostics**, or type your system, GPU and Unsloth version.
       placeholder: Windows 11, RTX 5090, Unsloth v0.1.943-beta
     validations:
       required: true
@@ -40,9 +39,6 @@ body:
     id: logs
     attributes:
       label: Error, logs or code
-      description: |
-        Paste the full error, or attach the file from **Settings > Logs > Download all logs**. If you use Python, add the code that causes it.
-
-        If the app won't start, click **Copy Diagnostics** on the error screen or attach `tauri.log` from the `.unsloth/studio` folder in your home folder.
-
-        Issues are public, so remove passwords, tokens and private chats first.
+      description: >
+        Paste the error, or attach the file from **Settings > Logs > Download all logs**. For Python, add your code.
+        If the app won't start, click **Copy Diagnostics** on the error screen. Remove passwords and private chats first.

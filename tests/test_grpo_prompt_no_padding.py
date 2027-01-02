@@ -20,11 +20,9 @@ TRL_120_TEXT = 'self.processing_class(text=prompts, return_tensors=None)["input_
 TRL_SOURCE_119 = TRL_SOURCE.replace(TRL_120_TEXT, TRL_119_TEXT)
 assert TRL_119_TEXT in TRL_SOURCE_119
 
-CONVERSATIONS = [
-    [{"role": "user", "content": "Hi"}],
-    [{"role": "user", "content": "What is the sum of seventeen and twenty five, step by step?"}],
-]
 TEXTS = ["Hi", "What is the sum of seventeen and twenty five, step by step?"]
+# As parts: the processors of Transformers 5.5 take no plain string.
+CONVERSATIONS = [[{"role": "user", "content": [{"type": "text", "text": t}]}] for t in TEXTS]
 
 
 def _load_edit():

@@ -3,6 +3,7 @@
 
 """UNSLOTH_PARALLEL=auto picks DDP if every rank fits, else (model does not fit) native FSDP2."""
 
+import math
 import multiprocessing
 import os
 
@@ -566,9 +567,57 @@ def test_unmodelled_loads_decline_with_a_reason(clean):
         auto, mp.setattr, model_types = ("gemma3",), supports_bf16 = False, force_float32 = ("gemma3",)
     )
     assert (
-        auto.resolve_for_load(from_pretrained, ("org/model",), {"load_in_4bit": False}) == "fsdp2"
+        auto.resolve_for_load(from_pretrained, ("org/model",), {"full_finetuning": True}) == "fsdp2"
     )
     assert "forced float32" in auto._STATE["reason"], auto._STATE["reason"]
+    _stub_loader_facts(auto, mp.setattr, model_types = ("gemma3",), force_float32 = ("gemma3",))
+    auto._STATE.update(choice = None, reason = None)
+    kwargs = {"load_in_4bit": True, "dtype": "float16"}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "fsdp2"
+    assert "on a card with bfloat16 is not sized" in auto._STATE["reason"], auto._STATE["reason"]
+
+
+@pytest.mark.parametrize("expert_parallel", [False, True])
+def test_a_float16_card_counts_float32_norms_and_activations(clean, expert_parallel):
+    mp, _, auto = clean
+    entries = []
+
+    def entry(model_type, supports_bf16):
+        if expert_parallel:
+            _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+        else:
+            header = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
+            header.append(("model.layers.0.input_layernorm.weight", "BF16", (4096,)))
+            mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: header)
+            mp.setenv("UNSLOTH_PARALLEL", "auto")
+            mp.setenv("WORLD_SIZE", "2")
+        mp.setattr(auto, "_budget", lambda *a: (24 * _GiB, 25 * _GiB))
+        mp.setattr(auto, "_loader_precision", lambda: (supports_bf16, ["qwen3_moe", "gemma3,"]))
+        mp.setattr(auto, "_model_types", lambda *a: [model_type])
+        mp.setattr(auto, "_gather", lambda e: entries.append(e) or [e, dict(e)])
+        auto._STATE.update(choice = None, reason = None)
+
+        def load(
+            model_name,
+            load_in_4bit = True,
+            **kwargs,
+        ):
+            pass
+
+        auto.resolve_for_load(load, ("org/model",), {})
+        norms = [math.prod(t[2]) for t in auto._checkpoint_tensors("x") if "norm" in t[0]]
+        return entries[-1], sum(norms)
+
+    forced = "qwen3_moe" if expert_parallel else "gemma3"
+    (wide, norms), (bf16, _) = entry(forced, False), entry(forced, True)
+    assert norms > 0
+    assert wide["weights"] - bf16["weights"] == 2 * norms
+    assert wide["margin"] == pytest.approx(2 * bf16["margin"], abs = 2)
+    assert bf16["margin"] == int(0.2 * 25 * _GiB)
+    if expert_parallel:
+        margin = [e["ep_need"] - e["ep_weights"] - e["ep_state"] for e in (wide, bf16)]
+        assert margin[0] == pytest.approx(2 * margin[1], abs = 2)
+    assert entry("llama", False)[0]["need"] == entry("llama", True)[0]["need"]
 
 
 def test_float_weights_count_at_the_loaded_dtype(clean):
@@ -1289,13 +1338,17 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         ({}, {"qat_scheme": "int4"}, "qat_scheme"),
         ({"quant_method": "gptq"}, {}, "gptq checkpoints"),
         ({"quant_method": "compressed-tensors"}, {}, "compressed-tensors checkpoints"),
+        ({"float32": True, "budget_gib": 9.5}, {}, "training in float32 streams layers no faster"),
     ],
 )
 def test_streamed_ddp_is_refused_where_fsdp2_is_the_safer_layout(clean, setup, kwargs, why):
     mp, _, auto = clean
     setup = dict(setup)
-    env = setup.pop("env", False)
+    env, float32 = setup.pop("env", False), setup.pop("float32", False)
     _offload_env(mp, auto, **setup)
+    if float32:
+        mp.setattr(auto, "_loader_precision", lambda: (False, ["gemma3,"]))
+        mp.setattr(auto, "_model_types", lambda *a: ["gemma3"])
     if env:
         mp.setenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD", "0")
     kwargs = {"load_in_4bit": False, **kwargs}
