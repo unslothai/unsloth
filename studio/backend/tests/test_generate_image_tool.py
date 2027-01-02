@@ -456,10 +456,13 @@ def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monke
     empty = {"width": 0, "height": 0, "seed": "", "loras": ""}
     tool.run_generate_image({"prompt": "x", **empty}, workdir = str(work))
     first, second, third = seen
-    assert third.model_fields_set == {"prompt"}
+    assert third.model_fields_set == {"prompt", "enhance_prompt"}
+    assert (
+        third.enhance_prompt is False
+    )  # the chat model writes the prompt; the upsampler stays off
     assert "steps" not in first.model_fields_set and "guidance" not in first.model_fields_set
     assert (first.width, first.height) == (1024, 256)
-    assert first.model_fields_set == {"prompt", "width", "height"}
+    assert first.model_fields_set == {"prompt", "width", "height", "enhance_prompt"}
     assert second.negative_prompt is None  # the family has no negative prompt
     engine.status_dict["supports_negative_prompt"] = True
     tool.run_generate_image({"prompt": "x", "negative_prompt": "blur"}, workdir = str(work))
@@ -742,7 +745,7 @@ def test_the_size_the_model_is_told_and_given_follows_the_loaded_family(
     tool.run_generate_image({"prompt": "x"}, workdir = work)
     assert (seen[0].width, seen[0].height) == (1536, 2048)
     assert (seen[1].width, seen[1].height) == (2048, 1024)
-    assert seen[2].model_fields_set == {"prompt"}
+    assert seen[2].model_fields_set == {"prompt", "enhance_prompt"}
 
     engine.status_dict["family"] = "z-image"
     schema = tool.generate_image_schema(engine.status_dict)["function"]

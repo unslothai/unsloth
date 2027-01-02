@@ -752,6 +752,8 @@ def _build_request(
 
     # Omitted steps and guidance stay unset so the core uses the loaded model's own defaults.
     fields: dict[str, Any] = {"prompt": prompt}
+    # A model is already writing the prompt in this context, so disable prompt enhancement.
+    fields["enhance_prompt"] = False
     if arguments.get("width") or arguments.get("height"):
         fields["width"], fields["height"] = _snap_size(arguments, status)
     if arguments.get("seed") not in (None, ""):
