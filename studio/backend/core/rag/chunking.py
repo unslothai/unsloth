@@ -139,41 +139,41 @@ def _merge(
 ) -> list[tuple[str, int, int]]:
     """Returns (chunk_text, char_start, char_end); starts[i] is pieces[i]'s page offset."""
     chunks: list[tuple[str, int, int]] = []
-    buf: list[_Piece] = []
-    buf_starts: list[int] = []
+    first = 0
     buf_tok = 0
 
-    def _flush() -> None:
-        raw = "".join(piece.text for piece in buf)
+    def _flush(stop: int) -> None:
+        raw = "".join(piece.text for piece in pieces[first:stop])
         stripped = raw.strip()
         if not stripped:
             return
         lead = len(raw) - len(raw.lstrip())
         trail = len(raw) - len(raw.rstrip())
-        start = buf_starts[0] + lead
-        end = buf_starts[0] + len(raw) - trail
+        start = starts[first] + lead
+        end = starts[first] + len(raw) - trail
         chunks.append((stripped, start, end))
 
-    for piece, start in zip(pieces, starts):
+    for i, piece in enumerate(pieces):
         # Reuse counts after the GGUF tokenizer's cache evicts earlier pieces.
         pt = piece.token_count
-        if buf and buf_tok + pt > max_tokens:
-            _flush()
+        if i > first and buf_tok + pt > max_tokens:
+            _flush(i)
             # Bound carry so carry + piece fits max_tokens, or the embedder overflows.
             carry_budget = min(overlap, max(0, max_tokens - pt))
-            carry, carry_starts, run = [], [], 0
-            for prev, prev_start in zip(reversed(buf), reversed(buf_starts)):
-                if run + prev.token_count > carry_budget:
+            # The overlap is a contiguous suffix of pieces[first:i].
+            # Find its start without copying pieces or their offsets.
+            carry_start = i
+            buf_tok = 0
+            while carry_start > first:
+                cost = pieces[carry_start - 1].token_count
+                if buf_tok + cost > carry_budget:
                     break
-                carry.insert(0, prev)
-                carry_starts.insert(0, prev_start)
-                run += prev.token_count
-            buf, buf_starts, buf_tok = carry, carry_starts, run
-        buf.append(piece)
-        buf_starts.append(start)
+                carry_start -= 1
+                buf_tok += cost
+            first = carry_start
         buf_tok += pt
-    if buf:
-        _flush()
+    if pieces:
+        _flush(len(pieces))
     return chunks
 
 
