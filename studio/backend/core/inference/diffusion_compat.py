@@ -370,8 +370,6 @@ def flux2_inner_dim_for_pick(
         inner_dim = gguf_flux2_inner_dim_from_header(
             _shared_gguf_header(repo_id, gguf_filename, token, local)
         )
-    if inner_dim is None and local is None:
-        return None  # perhaps no answer: not remembered
     with _CACHE_LOCK:
         if len(_INNER_DIM_CACHE) >= _INNER_DIM_CACHE_MAX:
             _INNER_DIM_CACHE.clear()

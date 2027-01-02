@@ -10327,9 +10327,10 @@ class DiffusionBackend:
             if kind == "pipeline":
                 base = kwargs["repo_id"]
             else:
-                # Without the card of a fine-tune its other files would come from the family's default model.
-                checkpoint = _local_gguf_path(kwargs["repo_id"], kwargs.get("gguf_filename") or "")
-                hub_reachability.needs_answer_unless(lambda: checkpoint is not None, cancel_event)
+                known = not _only_its_card_tells(
+                    fam, kwargs["repo_id"], kwargs.get("base_repo"), kwargs.get("gguf_filename")
+                )
+                hub_reachability.needs_answer_unless(lambda: known, cancel_event)
                 base = _resolve_base_repo(
                     kwargs["repo_id"],
                     kwargs.get("base_repo"),
@@ -12883,8 +12884,8 @@ class DiffusionBackend:
             # Unrecognised GGUF: raising would 500 the picker route, which asks for a plan on every hub pick.
             return {"entries": [], "total_bytes": 0, "required_bytes": 0, "checkpoint_bytes": 0}
         else:
-            checkpoint = _local_gguf_path(repo_id, gguf_filename or "")
-            hub_reachability.needs_answer_unless(lambda: checkpoint is not None)
+            known = not _only_its_card_tells(fam, repo_id, base_repo, gguf_filename)
+            hub_reachability.needs_answer_unless(lambda: known)
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
         load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
         load_base = load_base or base
@@ -27559,6 +27560,20 @@ def _pick_cached_while_hub_unreachable(
         return True
     except Exception:  # noqa: BLE001 - any doubt keeps the online load
         return False
+
+
+def _only_its_card_tells(
+    fam: Any, repo_id: str, base_repo: Optional[str], gguf_filename: Optional[str]
+) -> bool:
+    """A FLUX.2 klein fine-tune that is not on this computer and does not name its size: without its card the
+    other files would come from the 4B model."""
+    name = f"{repo_id}/{gguf_filename or ''}".lower()
+    return (
+        getattr(fam, "name", None) == "flux.2-klein"
+        and not (base_repo or "").strip()
+        and not any(size in name for size in ("4b", "9b"))
+        and _local_gguf_path(repo_id, gguf_filename or "") is None
+    )
 
 
 def _hf_base_model(repo_id: str, hf_token: Optional[str]) -> Optional[str]:

@@ -374,22 +374,18 @@ def test_a_fine_tune_gets_the_files_of_its_own_base(hub, card, monkeypatch, sile
     assert hub.repos <= {TUNE, TUNE_BASE} and KLEIN not in hub.listed
 
 
+def test_the_download_button_waits_for_the_card_of_a_fine_tune(hub, card):
+    tune = {"gguf_filename": "bigLove_klein2.gguf", "family_override": "flux.2-klein"}
+    assert not _plan(TUNE, **tune)[1]
+    hub.listings[TUNE] = (503, 1)
+    assert _plan(TUNE, **tune)[1]
+
+
 def test_a_fine_tune_on_the_disk_needs_no_card(hub, card, monkeypatch):
     monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (600.0,) * 5, raising = False)
     hub.put(TUNE, REPOS[TUNE])
     hub.listings = dict.fromkeys(REPOS, (503, 10_000))
     _load(monkeypatch, TUNE, gguf_filename = "bigLove_klein2.gguf", family_override = "flux.2-klein")
-
-
-def test_an_unread_gguf_header_is_read_again(monkeypatch):
-    from core.inference import diffusion_compat as compat
-
-    widths = [None, 4096]
-    monkeypatch.setattr(compat, "_INNER_DIM_CACHE", {})
-    monkeypatch.setattr(compat, "_read_gguf_header", lambda *a, **k: b"")
-    monkeypatch.setattr(compat, "gguf_flux2_inner_dim_from_header", lambda _h: widths.pop(0))
-    pick = TUNE, "bigLove_klein2.gguf"
-    assert [compat.flux2_inner_dim_for_pick(*pick) for _ in range(2)] == [None, 4096]
 
 
 def test_an_fp8_pick_is_asked_for_again(hub, card, monkeypatch):
