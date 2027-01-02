@@ -1348,35 +1348,17 @@ def test_a_resident_video_dit_that_fits_only_stored_gets_fp8_storage(tmp_path, m
 @pytest.fixture
 def hub_header(tmp_path, monkeypatch):
     """The Hub answers with the header of a local file; the list holds what was asked."""
-    import huggingface_hub
-
+    from core.inference import diffusion_compat
     from core.inference import diffusion_hub_evidence as evidence
 
     files, asked = {}, []
 
-    def parse(
-        _self,
-        repo_id,
-        filename,
-        *,
-        token = None,
-        revision = None,
-        **_k,
-    ):
+    def read(repo_id, filename, _token, *, max_bytes, **_k):
         asked.append((repo_id, filename))
-        raw = files[(repo_id, filename)].read_bytes()
-        size = int.from_bytes(raw[:8], "little")
-        header = json.loads(raw[8 : 8 + size])
-        meta = header.pop("__metadata__", None)
-        return types.SimpleNamespace(
-            metadata = meta,
-            tensors = {
-                k: types.SimpleNamespace(dtype = v["dtype"], shape = v["shape"])
-                for k, v in header.items()
-            },
-        )
+        path = files.get((repo_id, filename))
+        return path.open("rb").read(max_bytes) if path else b""
 
-    monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", parse)
+    monkeypatch.setattr(diffusion_compat, "_read_gguf_header", read)
     monkeypatch.setattr(evidence, "_VIDEO_VERDICTS", {})
     monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda *_a: None)
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
@@ -1392,7 +1374,7 @@ def hub_header(tmp_path, monkeypatch):
         files[(repo, name)] = tmp_path / "hub" / repo.replace("/", "--") / name
         _h3_file(files[(repo, name)], fmt, layers)
 
-    return types.SimpleNamespace(add = add, asked = asked)
+    return types.SimpleNamespace(add = add, asked = asked, files = files)
 
 
 @pytest.mark.parametrize("fmt", [None, "int8_tensorwise", "asym_w4a8_int8"])
@@ -1447,12 +1429,24 @@ def test_a_hub_header_that_is_no_loadable_h3_file_changes_nothing(hub_header):
     assert len(hub_header.asked) == 2
 
 
+def test_a_header_padded_with_spaces_is_read(hub_header):
+    from core.inference.diffusion_hub_evidence import cached_video_family, prefetch_video_pick
+
+    hub_header.add("someone/Clips", "x.safetensors", "int8_tensorwise")
+    path = hub_header.files[("someone/Clips", "x.safetensors")]
+    raw = path.read_bytes()
+    size, spaces = int.from_bytes(raw[:8], "little"), 4 << 20
+    header = (size + spaces).to_bytes(8, "little") + raw[8 : 8 + size] + b" " * spaces
+    path.write_bytes(header + raw[8 + size :])
+    prefetch_video_pick("someone/Clips", "x.safetensors", None, None)
+    assert cached_video_family("someone/Clips", "x.safetensors") == "minimax-h3"
+
+
 def test_no_header_is_read_where_the_name_answers_or_the_network_is_off(hub_header):
     from core.inference.diffusion_hub_evidence import cached_video_family, prefetch_video_pick
 
     hub_header.add("someone/Clips", "x.safetensors")
     prefetch_video_pick("someone/Clips", "x.safetensors", None, None, allow_network = False)
-    prefetch_video_pick("someone/Clips", "x-Q4_0.gguf", None, None)
     prefetch_video_pick(
         "Comfy-Org/MiniMax-H3", "minimax_h3_fl2va_pruned_bf16.safetensors", None, None
     )
@@ -1462,3 +1456,86 @@ def test_no_header_is_read_where_the_name_answers_or_the_network_is_off(hub_head
     prefetch_video_pick("someone/Clips", "missing.safetensors", None, None)
     prefetch_video_pick("someone/Clips", "missing.safetensors", None, None)
     assert len(hub_header.asked) == 2
+
+
+_ENTRY = {"dtype": "I8", "shape": [1, 1], "data_offsets": [0, 1]}
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"[" * 100_000,
+        b"[]",
+        json.dumps({"x.weight": 3}).encode(),
+        json.dumps({"x.weight": {"dtype": "I8"}}).encode(),
+        json.dumps({"x.weight": {**_ENTRY, "shape": 7}}).encode(),
+        json.dumps({"x.weight": {**_ENTRY, "shape": [-1, 2**80]}}).encode(),
+        json.dumps({"x.weight": _ENTRY, "__metadata__": [1]}).encode(),
+        json.dumps({f"{i}.weight": _ENTRY for i in range(20_000)}).encode(),
+        None,
+    ],
+)
+def test_a_broken_hub_header_ends_in_a_plain_refusal(hub_header, tmp_path, header):
+    from core.inference.diffusion_hub_evidence import prefetch_video_pick
+
+    path = tmp_path / "x.safetensors"
+    size = 1 << 63 if header is None else len(header)
+    path.write_bytes(size.to_bytes(8, "little") + (header or b""))
+    hub_header.files[("someone/Clips", path.name)] = path
+    prefetch_video_pick("someone/Clips", path.name, None, None)
+    assert hub_header.asked
+    with pytest.raises(ValueError, match = "not a supported text-to-video model"):
+        vid.VideoBackend().validate_load_request(
+            "someone/Clips", gguf_filename = path.name, model_kind = "single_file"
+        )
+
+
+def test_a_hub_that_sends_the_whole_file_or_trickles_does_not_hold_a_pick(monkeypatch):
+    import http.server
+    import threading
+    import time
+
+    import huggingface_hub
+
+    from core.inference import diffusion_compat
+    from core.inference.diffusion_hub_evidence import prefetch_video_pick
+
+    sent, stop = [], threading.Event()
+
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def do_GET(self):
+            trickles = "trickle" in self.path
+            self.send_response(206 if trickles else 200)
+            self.send_header("Content-Length", str(64 << 20))
+            self.end_headers()
+            try:
+                for _ in range(64):
+                    self.wfile.write(b" " if trickles else bytes(1 << 20))
+                    self.wfile.flush()
+                    sent.append(self.path)
+                    if trickles and stop.wait(0.2):
+                        return
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(huggingface_hub, "hf_hub_url", lambda _r, name, **_k: f"{base}/{name}")
+    monkeypatch.setattr(diffusion_compat, "hf_env_offline", lambda: False)
+    monkeypatch.setattr(diffusion_compat, "_HEADER_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda *_a: None)
+    try:
+        for name in ("trickle.safetensors", "whole.safetensors"):
+            start = time.monotonic()
+            prefetch_video_pick("someone/Clips", name, None, None)
+            assert time.monotonic() - start < 6
+        assert any("trickle" in path for path in sent)
+        assert sum("whole" in path for path in sent) < 64
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()

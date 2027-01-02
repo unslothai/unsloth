@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 _SINGLE_FILE_SUFFIXES = (".safetensors", ".sft", ".gguf")
-_GGUF_TABLE_BYTES = 1024 * 1024
+_HEADER_BYTES = 1024 * 1024
 
 # (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
@@ -98,25 +98,18 @@ def _read_hub_header(
     hf_token: Any,
     revision: Optional[str] = None,
 ) -> Any:
-    from .diffusion_content import classify_tensors
-
-    meta = _hub_metadata(repo_id, filename, hf_token, revision)
-    shapes = {name: list(info.shape) for name, info in meta.tensors.items()}
-    return classify_tensors(shapes, meta.metadata)
-
-
-def _hub_metadata(
-    repo_id: str,
-    filename: str,
-    hf_token: Any,
-    revision: Optional[str] = None,
-) -> Any:
     from huggingface_hub import HfApi
 
+    from .diffusion_content import classify_tensors
+
     from hub.utils.hf_tokens import normalize_token
-    return HfApi().parse_safetensors_file_metadata(
-        repo_id, filename, token = normalize_token(hf_token), revision = revision
+
+    token = normalize_token(hf_token)
+    meta = HfApi().parse_safetensors_file_metadata(
+        repo_id, filename, token = token, revision = revision
     )
+    shapes = {name: list(info.shape) for name, info in meta.tensors.items()}
+    return classify_tensors(shapes, meta.metadata)
 
 
 def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional[str]:
@@ -127,7 +120,7 @@ def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional
     from hub.utils.hf_tokens import normalize_token
 
     tensors = _gguf_header_tensors(
-        _read_gguf_header(repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES)
+        _read_gguf_header(repo_id, filename, normalize_token(hf_token), max_bytes = _HEADER_BYTES)
     )
     if tensors is None:
         raise ValueError("no complete GGUF tensor table in the header read")
@@ -247,7 +240,7 @@ def _prefetch_gguf_header(repo_id: str, filename: str, hf_token: Any) -> None:
     if is_h3_bundle_repo(repo_id) or cached_gguf_header(repo_id, filename) is not None:
         return
     header = _read_gguf_header(
-        repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
+        repo_id, filename, normalize_token(hf_token), max_bytes = _HEADER_BYTES
     )
     facts = read_facts(io.BytesIO(header)) if header else None
     if facts is None:
@@ -265,15 +258,22 @@ def cached_video_family(repo_id: Optional[str], filename: Optional[str]) -> Opti
     return _verdict(_key(str(repo_id), str(filename)), _VIDEO_VERDICTS)[1]
 
 
-def _h3_denoiser_family(meta: Any) -> Optional[str]:
+def _h3_denoiser_family(raw: bytes) -> Optional[str]:
     """The stored types say what the quantization marks (tensor data, not read here) would: INT8, FP8 or whole."""
-    from .diffusion_content import ROLE_DIT, classify_tensors
+    import json
 
-    shapes = {name: list(info.shape) for name, info in meta.tensors.items()}
-    info = classify_tensors(shapes, meta.metadata)
+    from .diffusion_content import _MAX_SAFETENSORS_HEADER, ROLE_DIT, classify_tensors
+
+    size = int.from_bytes(raw[:8], "little")
+    if size > _MAX_SAFETENSORS_HEADER:
+        return None
+    # Some files pad their header with megabytes of spaces, so it may be whole although ``raw`` ends before it.
+    header = json.loads(raw[8 : 8 + size])
+    meta = header.pop("__metadata__", None)
+    info = classify_tensors({name: list(entry["shape"]) for name, entry in header.items()}, meta)
     if info.role != ROLE_DIT or info.family != "minimax-h3" or info.layout != "comfy":
         return None
-    stored = {i.dtype for name, i in meta.tensors.items() if name.endswith(".weight")}
+    stored = {entry["dtype"] for name, entry in header.items() if name.endswith(".weight")}
     loads = {"I8", "F8_E4M3", "F8_E5M2", "BF16", "F16", "F32"}
     return info.family if stored and stored <= loads else None
 
@@ -292,6 +292,9 @@ def prefetch_video_pick(
     if not is_gguf and not filename.lower().endswith(".safetensors"):
         return
     try:
+        from hub.utils.hf_tokens import normalize_token
+
+        from .diffusion_compat import _read_gguf_header
         from .video import _cached_checkpoint_file
         from .video_families import detect_video_family
         from .video_minimax_h3_comfy import is_h3_comfy_name
@@ -308,7 +311,11 @@ def prefetch_video_pick(
             return
         if _verdict(_key(repo_id, filename), _VIDEO_VERDICTS)[0]:
             return
-        family = _h3_denoiser_family(_hub_metadata(repo_id, filename, hf_token))
+        # Not HfApi: its timeout restarts with every chunk, and it takes the whole file where Range is ignored.
+        raw = _read_gguf_header(
+            repo_id, filename, normalize_token(hf_token), max_bytes = _HEADER_BYTES
+        )
+        family = _h3_denoiser_family(raw)
     except Exception:  # noqa: BLE001
         return
     _remember(repo_id, filename, family, _VIDEO_VERDICTS)

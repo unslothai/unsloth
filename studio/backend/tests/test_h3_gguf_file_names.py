@@ -341,7 +341,7 @@ def test_no_header_is_read_for_our_own_files_or_another_model(video_routes):
     for repo, name in (
         ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va_pruned-Q4_K.gguf"),
         ("someone/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_0.gguf"),
-        ("someone/clips", "model.safetensors"),
+        ("Comfy-Org/MiniMax-H3", "minimax_h3_fl2va_pruned_bf16.safetensors"),
     ):
         prefetch_video_pick(repo, name, None, None)
     prefetch_video_pick("someone/clips", "x-Q4_0.gguf", None, None, allow_network = False)
