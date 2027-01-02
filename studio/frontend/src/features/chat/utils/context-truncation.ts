@@ -66,7 +66,7 @@ export function compactionNoticeKind(
 }
 
 export const COMPACTION_NOTICE_LABEL: Record<CompactionNoticeKind, string> = {
-  compacted: "Context compacted",
+  compacted: "Older messages dropped",
   summarized: "Earlier messages summarized",
   "summarized-by-provider": "Earlier messages summarized",
   dropped: "Older messages dropped",

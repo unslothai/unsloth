@@ -17,6 +17,7 @@ import {
 } from "../src/features/chat/utils/auto-compaction.ts";
 import {
   COMPACTION_NOTICE_LABEL,
+  appendCompactionMarker,
   compactionNoticeKind,
   mergeContextTruncation,
 } from "../src/features/chat/utils/context-truncation.ts";
@@ -156,7 +157,7 @@ test("the thread says whether history was summarized or had to be dropped", () =
   assert.equal(compactionNoticeKind({ ...fit, summary_failed: true }), "dropped-after-failed-summary");
   assert.equal(compactionNoticeKind({ ...fit, summary_failed: false }), "dropped");
   assert.notEqual(COMPACTION_NOTICE_LABEL.summarized, COMPACTION_NOTICE_LABEL.dropped);
-  assert.equal(COMPACTION_NOTICE_LABEL.compacted, "Context compacted");
+  assert.equal(COMPACTION_NOTICE_LABEL.compacted, "Older messages dropped");
 
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
   assert.match(divider, /label=\{COMPACTION_NOTICE_LABEL\[kind\]\}/);
@@ -220,4 +221,29 @@ test("summary_covered survives mergeContextTruncation and preserves the dropped 
   assert.equal(persisted.boundary_messages, 16);
   assert.equal(persisted.boundary_anchor, "TURN_U_8");
   assert.equal(compactionNoticeKind(persisted), "dropped");
+});
+
+test("the summary divider names the moment its prompt count was taken, not the chat's current size", () => {
+  // A tool reply re-reports the same summary on every pass; the divider keeps the first pass's count.
+  const summary = {
+    dropped_messages: 80,
+    boundary_messages: 80,
+    fits: true,
+    summarized: true,
+    summary_source: "unsloth" as const,
+    archived_messages: 0,
+  };
+  const first = { ...summary, prompt_tokens_before: 34_616, prompt_tokens_after: 598, checkpoint_started: true, manual: true };
+  let markers = appendCompactionMarker(undefined, first, null);
+  for (const after of [3_331, 3_601, 4_232]) {
+    markers = appendCompactionMarker(markers, { ...summary, prompt_tokens_before: 34_616 + after, prompt_tokens_after: after }, "call");
+  }
+  assert.equal(markers?.length, 1);
+  assert.equal(markers?.[0].truncation.prompt_tokens_after, 598);
+
+  const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
+  assert.match(divider, /label="Chat size"/);
+  assert.match(divider, /→ \$\{after\.toLocaleString\(\)\} tokens`/);
+  assert.match(divider, /summarized \? "Before and after the summary\." : "Before and after older messages were dropped\."/);
+  assert.match(divider, /New messages and tool calls add to it, so the token count at the top shows the size right now\./);
 });

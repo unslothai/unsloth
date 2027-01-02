@@ -42,14 +42,14 @@ export const CompactionDivider: FC<
       <DividerRule
         className={className}
         pending={true}
-        label={cloud ? "Summarizes on next message" : "Compacts on next message"}
+        label={cloud ? "Summarizes the chat on your next message" : "Shortens the chat on your next message"}
         action={
           onCancel ? (
             <button
               type="button"
               data-slot="compaction-divider-cancel"
               onClick={onCancel}
-              aria-label={cloud ? "Cancel summary" : "Cancel compaction"}
+              aria-label={cloud ? "Cancel summary" : "Cancel shortening"}
               className="relative shrink-0 rounded-full px-1.5 py-1 leading-none underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             >
               Cancel
@@ -89,13 +89,19 @@ export const CompactionDivider: FC<
           value={dropped}
         />
         {recalled > 0 && (
-          <DetailRow label="Passages recalled" value={recalled} />
+          <DetailRow label="Older parts brought back" value={recalled} />
         )}
         {before !== undefined && after !== undefined && (
-          <DetailRow
-            label="Prompt tokens"
-            value={`${before.toLocaleString()} → ${after.toLocaleString()}`}
-          />
+          <>
+            <DetailRow
+              label="Chat size"
+              value={`${before.toLocaleString()} → ${after.toLocaleString()} tokens`}
+            />
+            <p className="text-muted-foreground leading-snug">
+              {summarized ? "Before and after the summary." : "Before and after older messages were dropped."}{" "}
+              New messages and tool calls add to it, so the token count at the top shows the size right now.
+            </p>
+          </>
         )}
       </div>
     </DividerRule>
@@ -112,7 +118,7 @@ const DividerRule: FC<{
 }> = ({
   children,
   className = "mb-6",
-  label = "Context compacted",
+  label = "Older messages dropped",
   kind,
   pending = false,
   action,
@@ -131,13 +137,14 @@ const DividerRule: FC<{
       )}
     >
       <span aria-hidden={true} className={rule} />
-      <span className="inline-flex shrink-0 items-center gap-1">
+      <span className={cn("inline-flex items-center gap-1", pending ? "min-w-0" : "shrink-0")}>
         {pending ? (
           <span
             data-slot="compaction-divider-label"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap leading-none"
+            // Wraps instead of pushing Cancel out of a narrow pane.
+            className="inline-flex min-w-0 items-center gap-1.5 leading-tight"
           >
-            <HugeiconsIcon icon={Clock01Icon} className="size-3.5" aria-hidden={true} />
+            <HugeiconsIcon icon={Clock01Icon} className="size-3.5 shrink-0" aria-hidden={true} />
             {label}
           </span>
         ) : (
