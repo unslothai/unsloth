@@ -63,3 +63,36 @@ test("the same checkpoint of two runs gets separate GGUF default folders", () =>
 test("a run's final checkpoint keeps its GGUF default folder", () => {
   assert.equal(checkpointDir("gguf", "run_A", "run_A"), "run_A-GGUF");
 });
+
+test("a run's GGUF adapter and full model get separate default folders", () => {
+  for (const checkpoint of ["run_A", "checkpoint-100"]) {
+    const full = checkpointDir("gguf", "run_A", checkpoint);
+    const adapter = buildRelativeSaveDirectory(
+      "gguf",
+      "checkpoint",
+      "",
+      "run_A",
+      checkpoint,
+      "/",
+      true,
+    );
+    assert.equal(adapter, `${full}-LoRA`);
+    assert.equal(saveDirectoryField("mine", adapter).saveDirectory, "mine");
+  }
+});
+
+test("a long model name leaves room for the folder suffix", () => {
+  for (const ggufAsLora of [false, true]) {
+    const name = buildRelativeSaveDirectory(
+      "gguf",
+      "checkpoint",
+      "",
+      "r".repeat(300),
+      "r".repeat(300),
+      "/",
+      ggufAsLora,
+    );
+    assert.equal(name.length, 255);
+    assert.ok(name.endsWith(ggufAsLora ? "-GGUF-LoRA" : "-GGUF"));
+  }
+});
