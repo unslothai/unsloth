@@ -1031,8 +1031,28 @@ def _inkling2_model(model) -> bool:
     )
 
 
+def _takes_own_mean(source) -> bool:
+    """True if each loss call leaves the mean over this GPU's tokens to PyTorch: no count, reduction or ** passed on."""
+    import ast
+    import textwrap
+
+    losses = ("CrossEntropyLoss", "cross_entropy", "loss_function")
+    calls = [
+        call
+        for call in ast.walk(ast.parse(textwrap.dedent(source)))
+        if isinstance(call, ast.Call)
+        and getattr(call.func, "attr", getattr(call.func, "id", None)) in losses
+    ]
+    return bool(calls) and not any(
+        key.arg in (None, "num_items_in_batch")
+        or (key.arg == "reduction" and getattr(key.value, "value", None) != "mean")
+        for call in calls
+        for key in call.keywords
+    )
+
+
 def _shifted_targets_fault(forward) -> str:
-    """Returns "cut": the loss ignores shift_labels. "mean": num_items_in_batch too. "": fine, or unreadable."""
+    """Returns "cut": the loss ignores shift_labels. "mean": it ignores num_items_in_batch. "": fine, or unreadable."""
     import inspect
 
     try:
@@ -1047,7 +1067,11 @@ def _shifted_targets_fault(forward) -> str:
         or re.search(r"""['"]shift_labels['"]""", source)
         or re.search(r"loss_function\((?:[^()]|\([^()]*\))*\*\*", source)
     ):
-        return ""
+        try:
+            own = "num_items_in_batch" not in source and _takes_own_mean(source)
+        except SyntaxError:
+            return ""
+        return "mean" if own else ""
     return "cut" if "num_items_in_batch" in source else "mean"
 
 
