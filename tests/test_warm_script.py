@@ -123,3 +123,58 @@ def test_at_most_that_many_processes_stay(start, tmp_path):
     assert len(warm.servers) == 2 and first.server.process.poll() == 0
     ranks = [dict(json.loads(key))["RANK"] for key in warm.servers]
     assert ranks == ["1", "3"]  # 2 was used longest ago
+
+
+def test_warm_ranks_keeps_failing_log_on_peer_timeout_and_shares_compile_dir(tmp_path, monkeypatch):
+    from tests import _cp_tp_rl_runs as runs
+    from tests._shared import warm_script
+
+    started, fake_runs, servers = [], [], []
+
+    class FakeRun:
+        def __init__(self, log, outcome):
+            self.log, self.outcome, self.killed = str(log), outcome, False
+            fake_runs.append(self)
+
+        def wait(self, timeout = None):
+            if self.outcome == "timeout":
+                raise subprocess.TimeoutExpired(self.log, timeout)
+            return self.outcome
+
+        def kill(self):
+            self.killed = True
+
+    class FakeWarm:
+        def __init__(
+            self,
+            folder,
+            imports,
+            most = None,
+            per_run = (),
+        ):
+            self.closed = False
+            servers.append(self)
+
+        def start(self, script, args, env, cwd, log):
+            started.append((dict(env), str(log)))
+            if len(started) == 1:
+                log.write_text("Traceback: rank0 failed\n", encoding = "utf-8")
+                return FakeRun(log, 1)
+            return FakeRun(log, "timeout")
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(warm_script, "WarmScripts", FakeWarm)
+    with runs.warm_ranks(tmp_path / "warm", most = 2) as launch:
+        code, log = launch(
+            [], {"UNSLOTH_COMPILE_LOCATION": str(tmp_path / "other")}, tmp_path, 2, 12345
+        )
+    assert code == 1 and "Traceback: rank0 failed" in log
+    assert all(r.killed for r in fake_runs) and servers[0].closed
+    assert {e["UNSLOTH_COMPILE_LOCATION"] for e, _ in started} == {
+        str(tmp_path / "warm" / "compiled")
+    }
+    layouts = [run.split("-", 1)[0] for _, run in runs.FULL_RUNS]
+    switches = sum(a != b for a, b in zip(layouts, layouts[1:]))
+    assert switches == 1, f"FULL_RUNS thrashes warm_reference(most=2): {layouts}"

@@ -121,19 +121,28 @@ def warm_ranks(folder, most = None):
         if world > 1:
             env.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), TORCHELASTIC_RUN_ID = "none")
         ranks = []
-        for rank in range(world):
-            if world > 1:
-                env.update(RANK = str(rank), LOCAL_RANK = str(rank))
-                env.update(WORLD_SIZE = str(world), LOCAL_WORLD_SIZE = str(world))
-            ranks.append(warm.start(WORKER, args, env, cwd, cwd / f"{world}.{rank}.log"))
         code = 0
         try:
+            for rank in range(world):
+                if world > 1:
+                    env.update(RANK = str(rank), LOCAL_RANK = str(rank))
+                    env.update(WORLD_SIZE = str(world), LOCAL_WORLD_SIZE = str(world))
+                ranks.append(warm.start(WORKER, args, env, cwd, cwd / f"{world}.{rank}.log"))
             for rank in ranks:
-                code = rank.wait(60 if code else 900) or code
+                try:
+                    code = rank.wait(60 if code else 900) or code
+                except subprocess.TimeoutExpired:
+                    code = code or 124
+                    break
         finally:
             for rank in ranks:
                 rank.kill()
-        return code, "\n".join(open(rank.log, errors = "replace").read() for rank in ranks)
+        logs = []
+        for rank in ranks:
+            if os.path.exists(rank.log):
+                with open(rank.log, encoding = "utf-8", errors = "replace") as handle:
+                    logs.append(handle.read())
+        return code, "\n".join(logs)
 
     try:
         yield launch
@@ -538,13 +547,14 @@ def check_pp_layout_run(reference, arch, kind, layout, mode):
     check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
 
 
+# Grouped by layout so warm_reference(most=2) never evicts one layout for the other.
 FULL_RUNS = (
     ("sft", "pp2"),
-    ("sft", "cp2-block-router_loss"),
     ("dpo", "pp2-router_loss"),
+    ("grpo", "pp2"),
+    ("sft", "cp2-block-router_loss"),
     ("dpo", "cp2-eager-router_loss"),
     ("dpo", "cp2-block"),
-    ("grpo", "pp2"),
     ("grpo", "cp2-block"),
 )
 
