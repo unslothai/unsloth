@@ -378,6 +378,17 @@ def test_a_short_text_that_changes_the_reply_stays_in_the_question(method):
     assert "context" not in _user_prompts(pairs(lambda w: "Alice"), method)[1]
 
 
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+@pytest.mark.parametrize("name", ["context", "article"])
+def test_a_rejected_reply_is_never_shown_in_the_question(method, name):
+    rows = [
+        {"question": "Who won?", "chosen": "Alice won.", name: f"Nobody won, {i}."}
+        for i in range(4)
+    ]
+    prompts, cols = _user_prompts(rows, method, {"rejected_column": name})
+    assert "context" not in cols and set(prompts) == {"Who won?"}
+
+
 @pytest.mark.parametrize(
     "row",
     [

@@ -595,6 +595,19 @@ def test_the_evaluation_file_can_name_its_scores_differently(
         assert "without evaluation" in warnings[0]
 
 
+def test_class_numbers_of_a_small_evaluation_set_are_no_scores():
+    from core.training.worker import _embedding_scores
+
+    def rows(**more):
+        return Dataset.from_dict({"sentence1": ["a", "b"], "sentence2": ["c", "d"], **more})
+
+    train, small = rows(score = [0.1, 0.9]), rows(label = [1, 1])
+    assert _embedding_scores(train, small)[1] is not None
+    classes = small.cast_column("label", ClassLabel(names = ["same", "different"]))
+    _, evaluation, _, warnings = _embedding_scores(train, classes)
+    assert evaluation is None and "without evaluation" in warnings[0]
+
+
 def test_other_columns_of_a_scored_file_are_not_read_as_texts(run_embedding, tmp_path):
     rows = [
         {"split": "x", "sid": i, "score": i / 40, "sentence1": f"q{i}", "sentence2": f"a{i}"}

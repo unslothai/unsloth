@@ -6704,7 +6704,13 @@ def _embedding_scores(dataset, eval_dataset):
             eval_column = column
         elif column and not eval_column and len(eval_dataset.column_names) == 3:
             names = [c for c in _EMBEDDING_SCORE_COLUMNS if c in eval_dataset.column_names]
-            if names and len(eval_dataset.select_columns(names[:1]).unique(names[0])) == 1:
+            # A class number is no score: 1 can mean "not_entailment".
+            classes = names and getattr(eval_dataset.features[names[0]], "names", None)
+            if (
+                names
+                and not classes
+                and len(eval_dataset.select_columns(names[:1]).unique(names[0])) == 1
+            ):
                 eval_column = names[0]
         if column and eval_column and column != eval_column:
             highest, eval_highest = (

@@ -1867,9 +1867,11 @@ def reading_column(
     dataset,
     used: Iterable[Optional[str]],
     columns: Optional[Iterable[str]] = None,
+    rejected: Optional[str] = None,
 ) -> Optional[str]:
+    """`used` is the prompt column and then the columns with the answers."""
     asked, *answers = used = list(used)
-    answers = [name for name in answers if name]
+    answers = [name for name in answers if name and name != rejected]
     by_name = {c.lower(): c for c in columns or dataset.column_names}
     context = by_name.get("context")
     if context is not None and context in used:
