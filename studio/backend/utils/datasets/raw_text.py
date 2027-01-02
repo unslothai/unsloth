@@ -79,11 +79,13 @@ _TEXT_UNIT = re.compile(f"[{_UNSPACED}]|[^\\s{_UNSPACED}]{{1,16}}")
 def _pick_text_column(dataset: Dataset, text_cols: list[str]) -> str:
     if len(text_cols) == 1:
         return text_cols[0]
-    rows = list(islice(dataset.select_columns(text_cols), 100))
+    # Project only known schemas: select_columns raises if a streamed row omits a field.
+    source = dataset.select_columns(text_cols) if getattr(dataset, "features", None) else dataset
+    rows = list(islice(source, 100))
     return max(
         text_cols,
         key = lambda col: sum(
-            len(_TEXT_UNIT.findall(row[col])) for row in rows if isinstance(row[col], str)
+            len(_TEXT_UNIT.findall(row[col])) for row in rows if isinstance(row.get(col), str)
         ),
     )
 
@@ -95,13 +97,14 @@ def _split_scope(split_name: str | None) -> str:
 def _drop_invalid_text_rows(
     dataset: Dataset,
     *,
+    source_column: str = "text",
     mode_title: str,
     split_scope: str,
     allow_empty: bool = False,
 ) -> tuple[Dataset, list[RawTextNotice]]:
     if not hasattr(dataset, "__len__"):
         filtered_dataset = dataset.filter(
-            lambda ex: isinstance(ex["text"], str) and bool(ex["text"].strip())
+            lambda ex: isinstance(ex.get(source_column), str) and bool(ex[source_column].strip())
         )
         return filtered_dataset, [
             RawTextNotice(
@@ -115,7 +118,7 @@ def _drop_invalid_text_rows(
 
     filtered_dataset = dataset.filter(
         lambda texts: [isinstance(text, str) and bool(text.strip()) for text in texts],
-        input_columns = "text",
+        input_columns = source_column,
         batched = True,
     )
     dropped_rows = len(dataset) - len(filtered_dataset)
@@ -191,15 +194,18 @@ def prepare_raw_text_dataset(
                 level = "info",
             )
         )
-        dataset = dataset.rename_column(renamed_col, "text")
 
+    # Streaming rename_column requires the source key even on rows we would drop.
     dataset, invalid_row_notices = _drop_invalid_text_rows(
         dataset,
+        source_column = renamed_col,
         mode_title = mode_title,
         split_scope = split_scope,
         allow_empty = split_name == "eval",
     )
     notices.extend(invalid_row_notices)
+    if renamed_col != "text":
+        dataset = dataset.rename_column(renamed_col, "text")
 
     if append_eos:
         if not eos_token:

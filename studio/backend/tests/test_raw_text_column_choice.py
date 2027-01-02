@@ -141,3 +141,21 @@ def test_raw_text_streamed_json_without_a_text_column(tmp_path):
     )
     result = prepare_raw_text_dataset(dataset)
     assert [row["text"] for row in result.dataset] == ["First document.", "Second document."]
+
+
+@pytest.mark.parametrize(
+    ("column", "metadata"), [("text", {}), ("body", {}), ("body", {"title": "A"})]
+)
+def test_raw_text_untyped_stream_skips_rows_missing_the_document(column, metadata):
+    from datasets import IterableDataset
+
+    rows = [{column: "First document.", **metadata}, {"id": 2}, {column: "Last document.<eos>"}]
+    stream = IterableDataset.from_generator(lambda: iter(rows))
+
+    result = prepare_raw_text_dataset(stream, append_eos = True, eos_token = "<eos>")
+
+    assert result.source_column == column
+    assert list(result.dataset) == [
+        {"text": "First document.<eos>", **metadata},
+        {"text": "Last document.<eos>"},
+    ]
