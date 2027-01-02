@@ -38,13 +38,13 @@ def test_consumer_rdna_runs_the_gfx1201_head_dim_128_config(monkeypatch, arch):
 
 
 KLEIN = "Flux3Transformer2DModel"
+ZIMAGE = "ZImageTransformer2DModel"
+AUTO = {"gfx1200": frozenset({Q21, KLEIN, ZIMAGE}), "gfx1100": frozenset({Q21, KLEIN})}
 
 
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
-def test_consumer_rdna_linux_auto_races_qwen_image_21_and_klein_only(arch):
-    assert D.ROCM_AUTO_DITS[(arch, "linux")] == frozenset({Q21, KLEIN})
-    # Z-Image-Turbo is faster but too inaccurate (LPIPS); Krea-2 is unmeasured.
-    assert "ZImageTransformer2DModel" not in D.ROCM_AUTO_DITS[(arch, "linux")]
+def test_consumer_rdna_linux_auto_races_only_the_measured_models(arch):
+    assert D.ROCM_AUTO_DITS[(arch, "linux")] == AUTO[arch]
     assert "Krea2Transformer2DModel" not in D.ROCM_AUTO_DITS[(arch, "linux")]
     assert (arch, "win32") not in D.ROCM_AUTO_DITS
 
@@ -54,7 +54,7 @@ def test_rocm_auto_dits_reads_consumer_rdna(monkeypatch, arch):
     monkeypatch.delenv(D.ROCM_CONSUMER_KLEIN_ENV, raising = False)
     monkeypatch.setattr(I, "_gfx_arch", lambda index: arch)
     monkeypatch.setattr(D.sys, "platform", "linux")
-    assert D.rocm_auto_dits(0) == frozenset({Q21, KLEIN})
+    assert D.rocm_auto_dits(0) == AUTO[arch]
     monkeypatch.setattr(D.sys, "platform", "win32")
     assert D.rocm_auto_dits(0) == frozenset()
 
@@ -65,7 +65,7 @@ def test_consumer_klein_kill_switch_keeps_qwen_image_21(monkeypatch, arch, value
     monkeypatch.setenv(D.ROCM_CONSUMER_KLEIN_ENV, value)
     monkeypatch.setattr(I, "_gfx_arch", lambda index: arch)
     monkeypatch.setattr(D.sys, "platform", "linux")
-    assert D.rocm_auto_dits(0) == frozenset({Q21})
+    assert D.rocm_auto_dits(0) == AUTO[arch] - {KLEIN}
 
 
 def test_consumer_klein_kill_switch_leaves_the_r9700_table(monkeypatch):

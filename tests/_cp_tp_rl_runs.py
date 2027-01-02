@@ -3,10 +3,12 @@
 
 """What the test_cp_tp_rl_*_gloo.py files share: each trains a part of the runs, so that none takes over 15 minutes."""
 
+import collections
 import importlib.metadata
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -206,7 +208,10 @@ def check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         alone_run = dict(run, args = dict(run.get("args", {}), gradient_accumulation_steps = dp))
     tmp, one = reference(kind, arch, rows, **alone_run)
     assert max(one["seen"]) > 0 and one["cp_group"] is None and one["exchanges"] == 0
-    alone, split = COMPILED.get(arch, (LAYERS, LAYERS))
+    layers = run.get("layers") or LAYERS
+    alone, split = COMPILED.get(arch, (layers, layers))
+    if layers > LAYERS and arch.startswith("mm:qwen4"):
+        alone, split = layers, layers - 2
     if arch in _MOE:
         lora_on_experts = not run.get("attention_only") and not run.get("full")
         assert one["ran"]["expert_lora"] == lora_on_experts, one["ran"]
@@ -254,7 +259,9 @@ def check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         else:
             # Half of 3 + 8 tokens.
             assert res["seen"] and max(res["seen"]) <= 6, (rank, res["seen"])
-            assert res["generated"] == [batch // cp] * 2, (rank, res["generated"])
+            # Every rank generates all rows when the prompts (two answers each) cannot be shared out evenly.
+            share = batch if batch // 2 % cp else batch // cp
+            assert res["generated"] == [share] * 2, (rank, res["generated"])
             assert res["rewarded"] == [batch] * 2, (rank, res["rewarded"])
         assert res["norms"][0] == pytest.approx(one["norms"][0], rel = 1e-3), (layout, rank)
         close(res, one, (layout, rank), near_zero = arch == "deepseek_v41")
@@ -376,9 +383,9 @@ def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run)
         # Transformers 5.5 means Gemma 3 and 4 losses over one shard's tokens: refused under cp.
         if "CrossEntropyLoss" in inspect.getsource(getattr(transformers, name).forward):
             with pytest.raises(AssertionError, match = "whose forward accepts loss kwargs"):
-                check(reference, kind, arch, world, layout, 2, 1, dp, **run)
+                check(reference, kind, arch, world, layout, world // dp, 1, dp, **run)
             return
-    check(reference, kind, arch, world, layout, 2, 1, dp, **run)
+    check(reference, kind, arch, world, layout, world // dp, 1, dp, **run)
 
 
 def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
@@ -391,9 +398,10 @@ def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
         alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
     tmp, one = reference(kind, arch, rows, **alone)
     full = bool(run.get("full"))
-    for compiled in (False,) if full else moe_layer_modes(arch):
+    stages = world // replicas
+    for compiled in (False,) if full or stages > 2 else moe_layer_modes(arch):
         ranks = run_worker(tmp, kind, 4, arch, world, axes, compile = compiled, **run)
-        _check_pp_ranks(ranks, one, (axes, arch, kind), compiled, full)
+        _check_pp_ranks(ranks, one, (axes, arch, kind), compiled, full, stages)
         same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
 
 
@@ -403,15 +411,18 @@ def _check_pp_ranks(
     what,
     compiled,
     full = False,
+    stages = 2,
 ):
     axes, arch, _ = what
-    whole, owned = dict(ranks[-1], grads = {}, state = {}), {0: set(), 1: set()}
+    whole, owned = dict(ranks[-1], grads = {}, state = {}), collections.defaultdict(set)
     for res in ranks:
-        stage = int("stage 1" in res["stage"])
-        assert f"stage {stage}" in res["stage"] and res["is_ep"] == ("ep=" in axes), res["stage"]
+        stage = int(re.search(r"stage (\d+)", res["stage"]).group(1))
+        assert res["is_ep"] == ("ep=" in axes), res["stage"]
         assert (res["blocks_compiled"] > 0) == compiled, res["blocks_compiled"]
         ran = dict(one["ran"], compile = "block" if compiled else "eager")
-        assert res["ran"] == ran and res["ran"]["expert_lora"] != full, (res["ran"], one["ran"])
+        # NemoChonk's first layers hold no experts, so one of several stages may have none.
+        experts = {} if stages == 2 else dict(expert_lora = one["ran"]["expert_lora"])
+        assert dict(res["ran"], **experts) == ran, (res["ran"], one["ran"])
         owned[stage] |= set(res["grads"])
         for name, grad in res["grads"].items():
             if name in whole["grads"]:
@@ -419,7 +430,10 @@ def _check_pp_ranks(
             whole["grads"][name], whole["state"][name] = grad, res["state"][name]
         assert res["losses"] == pytest.approx(whole["losses"], rel = 1e-6, abs = 1e-7)
         assert res["norms"][0] == pytest.approx(one["norms"][0], rel = 1e-3), res["stage"]
-    assert owned[0] and owned[1] and not owned[0] & owned[1], "both stages train their own layers"
+    trains_experts = [res["ran"]["expert_lora"] for res in ranks]
+    assert any(trains_experts) != full, trains_experts
+    assert sorted(owned) == list(range(stages)) and all(owned.values()), sorted(owned)
+    assert sum(map(len, owned.values())) == len(whole["grads"]), "each stage trains its own layers"
     if full:
         one = dict(one, state = {name: one["state"][name] for name in one["grads"]})
     close(whole, one, what, near_zero = arch == "deepseek_v41")
@@ -514,6 +528,68 @@ def check_full_finetuning(reference, arch, kind, run):
         pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     full = dict(full = True, compile = compiled, gc = "unsloth", save = True, args = args)
     check_unless_refused(reference, kind, arch, 2, "cp=2", 1, needs, **full)
+
+
+# Together they meet both precisions on every layout; the full grid would take hours.
+FOUR_CARD_RUNS = (
+    ("sft", "pp4-lora"),
+    ("sft", "pp3-qlora-router_loss"),
+    ("dpo", "pp4-qlora-router_loss"),
+    ("dpo", "pp3-lora"),
+    ("grpo", "pp4-qlora"),
+    ("grpo", "pp3-lora"),
+    ("sft", "cp4-qlora-block-router_loss"),
+    ("dpo", "cp4-lora-eager-router_loss"),
+    ("dpo", "cp4-qlora-block"),
+    ("grpo", "cp4-lora-block"),
+)
+
+
+# A run takes one to three minutes of four processes: CI does these three, -m "slow or not slow" does all.
+FOUR_CARD_RUNS_IN_CI = (
+    ("Qwen3Moe", "sft", "pp3-qlora-router_loss"),
+    ("mm:qwen4_moe", "dpo", "cp4-qlora-block"),
+    ("deepseek_v41", "grpo", "pp4-qlora"),
+)
+
+
+def four_card_runs(arch):
+    runs = [
+        (arch, kind, run if arch in _ROUTER_LOSS else run.removesuffix("-router_loss"))
+        for kind, run in FOUR_CARD_RUNS
+    ]
+    marked = [
+        pytest.param(
+            *run,
+            id = "-".join(run),
+            marks = () if run in FOUR_CARD_RUNS_IN_CI else (pytest.mark.slow, pytest.mark.on_request),
+        )
+        for run in runs
+    ]
+    return pytest.mark.parametrize("arch, kind, run", marked)
+
+
+def check_four_card_run(reference, arch, kind, run):
+    _, needs = needs_transformers(arch)
+    trl = pytest.importorskip("trl")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    four = "qlora" in run
+    if four:
+        pytest.importorskip("bitsandbytes")
+    args = {}
+    if run.endswith("router_loss") and not (kind == "sft" and _trl_below_1()):
+        args["router_aux_loss_coef"] = 0.5
+    axis, cards = run[:2], int(run[2])
+    shared = dict(four = four, args = args, layers = 4)
+    if axis == "pp":
+        pytest.importorskip("torch.distributed.pipelining")
+        check_pp_run(reference, arch, kind, f"pp={cards}", cards, 1, **shared)
+        return
+    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
+        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
+    shared.update(compile = "block" in run, gc = "unsloth", save = True)
+    check_unless_refused(reference, kind, arch, cards, f"cp={cards}", 1, needs, **shared)
 
 
 LAYOUTS = {

@@ -82,6 +82,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
@@ -336,6 +337,9 @@ _wsl_system_rocm_lib_dirs = wsl_system_rocm_lib_dirs
 _dedupe_existing_dirs = dedupe_existing_dirs
 
 
+_WHISPER_DEVICE_ENV = "WHISPER_ARG_DEVICE"
+
+
 def _whisper_server_child_env(binary: str) -> dict[str, str]:
     """Scratch home dirs keep the binary from reading token caches."""
     binary = str(Path(binary).resolve())
@@ -397,6 +401,33 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     if cuda_sms:
         LlamaCppBackend._leave_out_old_cuda_cards(env, sms = cuda_sms)
     return keep_vulkan_kernels(env, binary)
+
+
+_CARD_INSTEAD_OF_IGPU: dict[tuple, Optional[int]] = {}
+
+
+def _card_instead_of_integrated_gpu(binary: str) -> Optional[int]:
+    """Vulkan packages only: whisper.cpp numbers GPUs across backends, and Vulkan is their only GPU backend."""
+    from utils import binary_scan
+
+    if (_whisper_install_marker(binary) or {}).get("backend") != "vulkan" or any(
+        (os.environ.get(name) or "").strip()
+        for name in ("GGML_VK_VISIBLE_DEVICES", _WHISPER_DEVICE_ENV)
+    ):
+        return None
+    key = binary_scan.file_identity(binary)
+    if key not in _CARD_INSTEAD_OF_IGPU:
+        from core.inference.audio_device import card_instead_of_integrated_gpu
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        rows = LlamaCppBackend._run_vulkan_probe(binary)
+        if not rows:
+            return None
+        known = all(row["type_known"] for row in rows)
+        _CARD_INSTEAD_OF_IGPU[key] = card_instead_of_integrated_gpu(
+            (row["index"], row["is_igpu"] and known) for row in rows
+        )
+    return _CARD_INSTEAD_OF_IGPU[key]
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:
@@ -801,6 +832,7 @@ class GgmlSttSidecar:
                 self._release_locked()
                 # Decided under the loading flag: training reads is_loading() without this lock.
                 yields = False
+                card = None
                 if force_cpu:
                     command.append("--no-gpu")
                 elif _training_active():
@@ -809,8 +841,14 @@ class GgmlSttSidecar:
                 elif marker is not None and marker.get("backend") == "cpu":
                     # Slim wiring links every ggml backend, so a cpu install still grabs the GPU without this.
                     command.append("--no-gpu")
-                elif (yields := stt_auto_yields_gpu(device, model_path)) or _training_active():
-                    command.append("--no-gpu")
+                else:
+                    card = _card_instead_of_integrated_gpu(binary)
+                    yields = stt_auto_yields_gpu(device, model_path, on_card = card is not None)
+                    if yields or _training_active():
+                        command.append("--no-gpu")
+                env = _whisper_server_child_env(binary)
+                if card is not None:
+                    env[_WHISPER_DEVICE_ENV] = str(card)
                 logger.info(
                     "Starting whisper-server for STT model %s on 127.0.0.1:%s",
                     model_id,
@@ -822,13 +860,15 @@ class GgmlSttSidecar:
                     raise SttLoadCancelledError(
                         "Unsloth is shutting down; not starting whisper-server."
                     )
-                process = subprocess.Popen(
-                    command,
-                    stdout = subprocess.DEVNULL,
-                    stderr = subprocess.DEVNULL,
-                    stdin = subprocess.DEVNULL,
-                    env = _whisper_server_child_env(binary),
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        command,
+                        stdout = subprocess.DEVNULL,
+                        stderr = subprocess.DEVNULL,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        **child_popen_kwargs(),
+                    )
                 )
                 with self._load_state_lock:
                     self._starting_process = process

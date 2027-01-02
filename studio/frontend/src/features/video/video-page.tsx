@@ -206,13 +206,11 @@ import {
   notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
-import {
-  readLastPrompt,
-  saveLastPrompt,
-} from "@/lib/last-prompt";
+import { readLastPrompt } from "@/lib/last-prompt";
 
 import { NATIVE_GPU_HINT, useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
 import { useOfferedPrecision } from "@/hooks/use-offered-precision";
@@ -275,6 +273,7 @@ import {
   videoSizeAspect,
   videoSizeLimits,
 } from "./video-size";
+import { samplerToSend, VIDEO_SAMPLER_LABELS, type VideoSampler } from "./video-sampler";
 import {
   type FpsPick,
   keptNumFrames,
@@ -1078,6 +1077,9 @@ function RecipePopover({
               }
             />
           ) : null}
+          {video.sampler ? (
+            <RecipeRow label="Sampler" value={VIDEO_SAMPLER_LABELS[video.sampler as VideoSampler] ?? video.sampler} />
+          ) : null}
           {video.seed != null ? <RecipeRow label="Seed" value={String(video.seed)} mono /> : null}
         </div>
         {!video.joined_from && (
@@ -1155,6 +1157,7 @@ type PendingH3Load = {
   source: ModelSelectorChangeMeta["source"];
   token: number;
   familyOverrideRequired: boolean;
+  allowOversized?: boolean;
 };
 
 const H3_BF16_REPO = "MiniMaxAI/MiniMax-H3";
@@ -1179,7 +1182,7 @@ type PickRevert = {
   appliedGuidance?: number;
   modelSeeded?: boolean;
   familySeeded?: boolean;
-  size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
+  size?: { former: [number, number]; chosen: boolean; applied: [number, number]; showFormer: () => void };
 };
 // Compared by identity, so each load releases only its own.
 type LoadHold = { notice: string };
@@ -1449,6 +1452,8 @@ function VideoGenerator({
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
   const [matchSource, setMatchSource] = useState(false);
   const restoredSizeRef = useRef(false);
+  // The clip last restored, for the sampler of the same clip made again.
+  const lastRestored = useRef<VideoFileSettings | null>(null);
   const [resolutionIntent, setResolutionIntent] = useState<[number, number]>(
     FALLBACK_RESOLUTION_PRESETS[0]!,
   );
@@ -1983,7 +1988,7 @@ function VideoGenerator({
     };
   }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
-    (params: VideoGenerationPresetParams) => {
+    (params: VideoGenerationPresetParams, named?: boolean) => {
       restoredClip.current = null;
       restoredSizeRef.current = false;
       const size = heldVideoSize(params.width, params.height, sizeLimits);
@@ -1994,7 +1999,7 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
-      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      resolutionChosen.current = named ?? handSize.current === `${params.width}x${params.height}`;
       sizeOfClip.current = null;
       handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
@@ -2004,9 +2009,10 @@ function VideoGenerator({
       // The stored length is rounded differently while no model is loaded.
       const sameLength = handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25;
       if (params === videoDefaultRecipe) durationChosen.current = false;
-      else if (sameLength) durationChosen.current = true;
+      else if (named || sameLength) durationChosen.current = true;
       handLength.current = null;
       if (!durationChosen.current) storeHandLength("");
+      else if (named) storeHandLength(String(params.durationSeconds));
       setDurationIntentSeconds(params.durationSeconds);
       setNegativeChoice(negativeFromStored(params));
       if (params.negativePrompt) setNegativeOpen(true);
@@ -2054,7 +2060,7 @@ function VideoGenerator({
   });
   useEffect(() => {
     if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
-  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
+  }, [sizePicked, storeHandSize, videoPresets.activePreset, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
@@ -2103,11 +2109,19 @@ function VideoGenerator({
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
+      const chosen = resolutionChosen.current;
       if (savedSize) {
         if (revert) {
           const former = revert.size?.former ?? resolutionIntentRef.current;
-          revert.size = { former, applied: savedSize, showFormer: () => showResolution(former) };
+          const formerChosen = revert.size?.chosen ?? chosen;
+          const showFormer = () => {
+            resolutionChosen.current = formerChosen;
+            showResolution(former);
+          };
+          revert.size = { former, chosen: formerChosen, applied: savedSize, showFormer };
         }
+        // The next model does not inherit this model's size.
+        resolutionChosen.current = false;
         showResolution(savedSize);
       }
       if (revert) {
@@ -2122,13 +2136,16 @@ function VideoGenerator({
         ...(savedSize && { width: savedSize[0], height: savedSize[1] }),
       };
       const untouched =
-        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && resolutionChosen.current);
+        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && chosen);
       if (sameSettings(before, after) || untouched) return;
       announceModelSettings("video", model, after, () => {
         claimVideoRecipe().commit();
         setSteps(before.steps);
         setGuidance(before.guidance);
-        if (savedSize) showResolution([width, height]);
+        if (savedSize) {
+          resolutionChosen.current = chosen;
+          showResolution([width, height]);
+        }
       });
     },
     [claimVideoRecipe, familyOverride, showResolution, videoFormClaimId],
@@ -2393,8 +2410,7 @@ function VideoGenerator({
   const saveAs = async (video: GalleryVideo, format: VideoExportFormat) => {
     const toastId = format === "mp4" ? null : toast.loading(`Converting to ${format.toUpperCase()}…`);
     try {
-      const savedFileName = await downloadVideo(await fetchGalleryVideoSignedUrl(video.id), video, format);
-      if (savedFileName !== undefined) toast.success("Video saved", { description: savedFileName });
+      await downloadVideo(await fetchGalleryVideoSignedUrl(video.id), video, format);
     } catch (err) {
       if (isDownloadCancelled(err)) return;
       toast.error("Could not save video", { description: err instanceof Error ? err.message : undefined });
@@ -2420,6 +2436,7 @@ function VideoGenerator({
       forgetAside();
       // A loading pick must not apply defaults or rollback over this restore.
       restoredClip.current = null;
+      lastRestored.current = video;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
       if (video.prompt) setPrompt(video.prompt);
       const restoredNegative = negativeFromRecord(video.negative_prompt, usesNegativePrompt(video.guidance ?? 0));
@@ -3508,6 +3525,18 @@ function VideoGenerator({
           }
         }
         if (thrown) throw thrown;
+        if (plan.h3_task_open && !plan.incompatible_reason) {
+          pickToast.dismiss(pickToastId);
+          setPendingH3Load({
+            repoId,
+            opts,
+            source,
+            token,
+            familyOverrideRequired,
+            allowOversized: advanced.allow_oversized_load,
+          });
+          return true;
+        }
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
@@ -3825,18 +3854,23 @@ function VideoGenerator({
         restored.step = "passed";
         applyVideoModelDefaults(pending.opts.displayRepoId ?? pending.repoId, undefined, pending.repoId);
       }
-      void loadOrStage(
-        pending.repoId,
-        { ...pending.opts, h3Task: task },
-        pending.source,
-        pending.token,
-        pending.familyOverrideRequired,
-      ).then((started) => {
-        if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
-          revertPick(revert);
-          quantRevert.current = null;
-        }
-      });
+      oversizedLoadOnce.current = pending.allowOversized === true;
+      try {
+        void loadOrStage(
+          pending.repoId,
+          { ...pending.opts, h3Task: task },
+          pending.source,
+          pending.token,
+          pending.familyOverrideRequired,
+        ).then((started) => {
+          if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
+            revertPick(revert);
+            quantRevert.current = null;
+          }
+        });
+      } finally {
+        oversizedLoadOnce.current = false;
+      }
     },
     [applyVideoModelDefaults, loadOrStage, pendingH3Load, pickGuard, revertPick],
   );
@@ -4480,6 +4514,10 @@ function VideoGenerator({
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
+      const restored = lastRestored.current;
+      if (!hosted && restored && !recipeModelToReload(restored, restoreStatusRef.current, ggufQuantLabel)) {
+        named.sampler = samplerToSend(restored, named, defaultFlowShift);
+      }
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {
@@ -4497,7 +4535,6 @@ function VideoGenerator({
       setGuidance(defaultGuidance);
       toast.info(fixedNote, { id: "video-fixed-recipe" });
     }
-    saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
       const rest = partlyTaken(runs, taken);
@@ -5137,6 +5174,7 @@ function VideoGenerator({
     prompt,
     setPrompt,
   });
+  useKeptPrompts("", useMemo(() => ({ video: prompt }), [prompt]), ideas.writing);
   const describe = (picture: string) => void ideas.write({ picture });
   const describeTarget: DropTarget = { id: "describe", label: "Write its prompt", icon: ScanImageIcon };
   const dropTargets: DropTarget[] = supportsReferences
@@ -6174,6 +6212,7 @@ function VideoGenerator({
                     setGuidance(recipe.guidance);
                     if (recipe.source === "saved" && recipe.width && recipe.height) {
                       applySize(recipe.width, recipe.height);
+                      resolutionChosen.current = false;
                     }
                   }}
                 />

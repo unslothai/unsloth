@@ -1457,6 +1457,10 @@ class _LogNegated(ConversionOps):
 
 
 def _glm5_next(config):
+    from transformers.models.glm5_next import modeling_glm5_next as glm
+
+    # transformers >= 5.28 scores in a layer of its own.
+    scorer = "selector." if hasattr(glm, "Glm5NextTextIndexerSelector") else ""
     renamings = [
         WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
         WeightRenaming(r"^output_norm\.", "model.norm."),
@@ -1466,7 +1470,7 @@ def _glm5_next(config):
         WeightRenaming(r"\.indexer\.attn_k\.", ".self_attn.indexer.wk."),
         WeightRenaming(r"\.indexer\.attn_q_b\.", ".self_attn.indexer.wq_b."),
         WeightRenaming(r"\.indexer\.k_norm\.", ".self_attn.indexer.k_norm."),
-        WeightRenaming(r"\.indexer\.proj\.", ".self_attn.indexer.weights_proj."),
+        WeightRenaming(r"\.indexer\.proj\.", f".self_attn.indexer.{scorer}weights_proj."),
         WeightRenaming(
             r"\.indexer_compressor_ape\.weight", ".self_attn.indexer.index_kpool_compress_ape"
         ),

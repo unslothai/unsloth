@@ -68,16 +68,21 @@ def _instrument(ep_native, tp_native, skew):
 
 
 def _run(rank, device, skew):
+    import peft
+    from packaging.version import Version
     from peft import LoraConfig, get_peft_model
 
     from unsloth.models import ep_native, tp_native
 
     model = _tiny_moe(device)
     torch.manual_seed(1)
-    model = get_peft_model(
-        model,
-        LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False),
+    experts = {}
+    if Version(peft.__version__) < Version("0.19"):
+        experts = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
+    config = LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False, **experts
     )
+    model = get_peft_model(model, config)
     ep_native.apply_expert_parallel(model)
     alive = _instrument(ep_native, tp_native, skew)
     ids = torch.randint(0, 128, (1, SEQ), generator = torch.Generator().manual_seed(rank)).to(device)

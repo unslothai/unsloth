@@ -14,6 +14,7 @@ import re
 import platform
 import sys
 import threading
+import time
 import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ from core.inference.diffusion_families import (
 )
 from core.inference.sd_cpp_backend import (
     _card_lookup_inventory,
+    _binary_stat_identity,
+    _device_listing_identity,
     _install_allowed,
     _managed_tree_in_use,
     _accelerator_changed,
@@ -250,6 +253,122 @@ def _vulkan_mask_selects() -> bool:
     return mask is None or bool(re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", mask))
 
 
+_LLAMA_VULKAN_PROBE_TTL_S = 30.0
+_LLAMA_VULKAN_PROBE_CACHE: dict[str, tuple[tuple, float, tuple, bool]] = {}
+_NO_VULKAN_CARD_NAME_RE = re.compile(
+    r"\s*(?:(?:Vulkan\d+)?\s*$|Microsoft Direct3D12)", re.IGNORECASE
+)
+
+
+def _llama_server_binary_path() -> Optional[str]:
+    try:
+        from core.inference.sd_cpp_engine import _llama_server_binary
+        return _llama_server_binary()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _llama_install_marker(binary: Optional[str] = None) -> Optional[dict]:
+    try:
+        from utils.llama_cpp_freshness import read_install_marker
+
+        target = _llama_server_binary_path() if binary is None else binary
+        if not target:
+            return None
+        marker = read_install_marker(target)
+        return marker if isinstance(marker, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _configured_llama_backend(binary: Optional[str] = None) -> Optional[str]:
+    from utils.prebuilt.llama_backend import (
+        environment_backend_override,
+        marker_backend,
+        marker_backend_request,
+    )
+
+    override = environment_backend_override(
+        os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
+    )
+    if override is not None:
+        return override
+    marker = _llama_install_marker(binary)
+    if not marker:
+        return None
+    request = marker_backend_request(marker)
+    effective = marker_backend(marker)
+    if marker.get("backend_request_unsatisfied"):
+        # Unsatisfied requests never opt in; fallback Vulkan stays eligible via "auto".
+        if request == "vulkan":
+            return None if effective == "vulkan" else (effective or "cpu")
+        return "auto" if effective == "vulkan" else request
+    if request == "vulkan" and effective is not None and effective != "vulkan":
+        return effective
+    return request
+
+
+def _vulkan_backend_requested() -> bool:
+    return _configured_llama_backend() == "vulkan"
+
+
+def _llama_vulkan_devices(binary: str) -> tuple[tuple[tuple[str, bool, bool], ...], bool]:
+    try:
+        from core.inference.llama_cpp import (
+            LlamaCppBackend,
+            _resolve_llama_binary,
+            _vulkan_probe_unanswered,
+        )
+
+        resolved = _resolve_llama_binary(binary)
+        identity = (
+            _device_listing_identity(binary),
+            _binary_stat_identity(str(resolved)),
+            _binary_stat_identity(str(resolved.parent)),
+        )
+        cached = _LLAMA_VULKAN_PROBE_CACHE.get(binary)
+        if cached is not None and cached[0] != identity:
+            cached = None
+        if cached is not None and time.monotonic() - cached[1] < _LLAMA_VULKAN_PROBE_TTL_S:
+            return cached[2], cached[3]
+        rows = tuple(
+            (str(row.get("name") or ""), bool(row.get("is_igpu")), row.get("type_known") is True)
+            for row in LlamaCppBackend._run_vulkan_probe(binary) or ()
+        )
+        answered = bool(rows) or not _vulkan_probe_unanswered(binary)
+    except Exception:  # noqa: BLE001
+        return (), False
+    if not answered and cached is not None:
+        rows, answered = cached[2], cached[3]
+    _LLAMA_VULKAN_PROBE_CACHE[binary] = (identity, time.monotonic(), rows, answered)
+    return rows, answered
+
+
+def _vulkan_build_installed() -> bool:
+    try:
+        from core.inference.sd_cpp_backend import _installer_module, managed_install_root
+        return _installer_module().installed_accelerator(managed_install_root()) == "vulkan"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _llama_vulkan_hardware_gpu(binary: Optional[str], *, allow_igpu: bool) -> bool:
+    if not binary:
+        return False
+    devices, answered = _llama_vulkan_devices(binary)
+    if not answered:
+        # A hung or crashed driver is not a missing card: never swap a working Vulkan build for the CPU one.
+        return _vulkan_build_installed()
+    from core.inference.llama_cpp import _SOFTWARE_GPU_NAME_RE
+
+    return any(
+        not _NO_VULKAN_CARD_NAME_RE.match(name)
+        and not _SOFTWARE_GPU_NAME_RE.search(name)
+        and (allow_igpu or (type_known and not is_igpu))
+        for name, is_igpu, type_known in devices
+    )
+
+
 def _vulkan_gpu_for_cpu_torch() -> bool:
     if not sd_cpp_vulkan_fallback_enabled():
         return False
@@ -266,34 +385,43 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
     if any(d.get("vendor") == "nvidia" for d in devices) or _nvidia_adapter_present():
         return False
 
-    from utils.prebuilt.llama_backend import environment_backend_override
+    gpus = [d for d in devices if d.get("vendor") in ("amd", "intel")]
+    masked = _masked_vendors()
+    if not gpus:
+        # Virtualized GPUs (e.g. virtio-gpu/Venus) are absent from AMD/Intel sysfs inventory.
+        if masked:
+            return False
+        binary = _llama_server_binary_path()
+        configured_backend = _configured_llama_backend(binary = binary)
+        if configured_backend not in (None, "auto", "vulkan"):
+            return False
+        return _vulkan_loader_loads() and _llama_vulkan_hardware_gpu(
+            binary, allow_igpu = configured_backend == "vulkan"
+        )
+    if sys.platform != "win32":
+        reachable = _accessible_render_vendors({d.get("vendor") for d in gpus})
+        gpus = [d for d in gpus if d.get("vendor") in reachable]
+    if not gpus or any(d.get("vendor") in masked for d in gpus):
+        return False
 
     # A non-Arc iGPU can render slower than the CPU build, so Vulkan must be requested.
-    vulkan_requested = (
-        environment_backend_override(
-            os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
-        )
-        == "vulkan"
-    )
+    vulkan_requested: Optional[bool] = None
 
     def _renders(device: dict) -> bool:
+        nonlocal vulkan_requested
         if device.get("vendor") == "amd":
             return True
         if device.get("vendor") != "intel":
             return False
-        if vulkan_requested:
-            return True
         if "xpu_class" in device:
-            return device.get("xpu_class") is True
-        return "arc" in str(device.get("name") or "").lower().replace("(tm)", " ").split()
+            if device.get("xpu_class") is True:
+                return True
+        elif "arc" in str(device.get("name") or "").lower().replace("(tm)", " ").split():
+            return True
+        if vulkan_requested is None:
+            vulkan_requested = _vulkan_backend_requested()
+        return vulkan_requested
 
-    gpus = [d for d in devices if d.get("vendor") in ("amd", "intel")]
-    if sys.platform != "win32":
-        reachable = _accessible_render_vendors({d.get("vendor") for d in gpus})
-        gpus = [d for d in gpus if d.get("vendor") in reachable]
-    masked = _masked_vendors()
-    if not gpus or any(d.get("vendor") in masked for d in gpus):
-        return False
     rendering = [d for d in gpus if _renders(d)]
     if len(rendering) < len(gpus):
         # Unpinned sd.cpp takes a discrete GPU before an iGPU, but mask ordinals may name the iGPU.
@@ -445,13 +573,8 @@ def _windows_arm64_vulkan_gpu() -> bool:
     vendors = {d.get("vendor") for d in devices if d.get("vendor") in ("nvidia", "amd", "intel")}
     if vendors & _masked_vendors():
         return False
-    if "nvidia" not in vendors:
-        from utils.prebuilt.llama_backend import environment_backend_override
-        requested = environment_backend_override(
-            os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
-        )
-        if requested != "vulkan":
-            return False
+    if "nvidia" not in vendors and not _vulkan_backend_requested():
+        return False
     return _hardware_vulkan_driver(vendors) and _vulkan_loader_loads()
 
 
@@ -1140,6 +1263,8 @@ def select_and_activate_engine(
         # Before lora_guard, so a CPU-only GGUF gets the actionable reason.
         raise ValueError(cpu_gguf_refusal(reason))
     lora_guard(choice)
+    # CUDA: PyTorch may still draw.
+    outgrows_torch = outgrows_torch and backend != "cuda"
     if requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
         failure = None if binary or server_binary else last_native_start_failure()
@@ -1504,7 +1629,9 @@ def predict_engine(
             )
         )
     if choice != ENGINE_SD_CPP and (
-        requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind)
+        requested == ENGINE_SD_CPP
+        or (outgrows_torch and backend != "cuda")
+        or native_gguf_only(fam, model_kind)
     ):
         if package_refusal is not None:
             raise NativePackageMissing(package_refusal)
@@ -1621,6 +1748,15 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     if native_eligible:
         # Only when eligible: on an idle poll this would import torch for every open chat page.
         out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
+        if (
+            runs_native
+            and out["gguf_diffusers_allowed"]
+            and out["engine_forced"] != ENGINE_SD_CPP
+            and not torch_absent()
+        ):
+            from .diffusion import _family_workflows
+            have = status.get("workflows") or ()
+            out["workflows_on_other_engine"] = [w for w in _family_workflows(fam) if w not in have]
     if status.get("loaded") and status.get("engine"):
         resolved = dict(status.get("resolved") or {})
         resolved["engine"] = _engine_resolved(status.get("engine"))

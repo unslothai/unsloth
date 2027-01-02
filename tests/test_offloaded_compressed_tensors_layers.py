@@ -543,3 +543,30 @@ def test_windows_without_the_right_to_make_links(tmp_path, monkeypatch, kind, pl
     assert torch.equal(_logits(model), want)
     assert any(temp.rglob("ct_disk*"))
     assert (tmp_path / "model.safetensors").read_bytes() == before
+
+
+def test_an_offloaded_int8_embedding_beside_packed_layers_is_saved_to_load_again(
+    tmp_path, monkeypatch
+):
+    import test_compressed_tensors_model_setup as gemma4
+    from accelerate.hooks import remove_hook_from_module
+
+    folder, decoded = gemma4._checkpoint(tmp_path, "e2b")
+    model, _ = gemma4._load(folder)
+    table = model.model.language_model.embed_tokens_per_layer
+    _offload_to_host_memory(table)
+    monkeypatch.setattr(
+        loader_utils,
+        "_nvfp4_module_routable",
+        lambda module: isinstance(module, torch.nn.Linear) and hasattr(module, "weight_packed"),
+    )
+    _prepare_compressed_tensors_model(model)
+    assert model._unsloth_compressed_tensors_nvfp4
+    name = "model.language_model.embed_tokens_per_layer"
+    assert name in model.config.quantization_config.quantization_config.ignore
+    remove_hook_from_module(table)
+    model.save_pretrained(tmp_path / "saved")
+    again, info = gemma4._load(tmp_path / "saved")
+    assert not [key for key in info["missing_keys"] if name in key]
+    weight = again.model.language_model.embed_tokens_per_layer.weight
+    assert torch.equal(weight.float(), decoded[name + ".weight"].to(weight.dtype).float())
