@@ -32492,7 +32492,6 @@ class LlamaCppBackend:
             return
         try:
             from utils.llama_cpp_path_settings import binary_gpu_backends
-
             backends = binary_gpu_backends(_resolve_llama_binary(binary))
         except Exception:  # noqa: BLE001 -- optional placement evidence must not fail a load
             return

@@ -395,7 +395,9 @@ def test_confirmed_gpu_ids_follow_the_healthy_cuda_process(tmp_path, monkeypatch
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: False))
     backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 10000, 16000), (1, 8000, 16000)])
     backend._select_gpus = lambda *a, **kw: ([0], False)
-    monkeypatch.setattr("utils.llama_cpp_path_settings.binary_gpu_backends", lambda binary: {"cuda"})
+    monkeypatch.setattr(
+        "utils.llama_cpp_path_settings.binary_gpu_backends", lambda binary: {"cuda"}
+    )
     backend._classify_gpu_offload = lambda *a: True
     _launch(backend, gguf, gpu_ids = [0])
     assert backend.confirmed_gpu_ids() == {0}
