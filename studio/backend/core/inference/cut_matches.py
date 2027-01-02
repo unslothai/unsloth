@@ -159,8 +159,9 @@ def _label(lead: str, passage: str) -> str:
 
 
 def _under(text: str, start: int, end: int, room: int) -> int:
-    """Where the lines indented under text[start:end] end: a function's body, the parts of a setting."""
-    first = text[start:end]
+    if (start > 0 and text[start - 1] != "\n") or (end < len(text) and text[end] != "\n"):
+        return end
+    first = next((line for line in text[start:end].split("\n") if line.strip()), "")
     indent = len(first) - len(first.lstrip())
     at = end
     while at < len(text):
@@ -175,7 +176,6 @@ def _under(text: str, start: int, end: int, room: int) -> int:
 
 
 def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) -> str:
-    """Lines of the hidden text, numbered from first, that hold a word or word pair of the request the shown text lacks."""
     if chars < _LEAST_CHARS or len(hidden) > _SCAN_CHARS:
         return ""
     terms_of = _Terms().of
@@ -201,10 +201,18 @@ def hidden_lines(hidden: str, first: int, shown: str, request: str, chars: int) 
     for at, quote in quotes:
         if at < seen:
             continue
-        start, seen = at, at + len(quote)
-        if hidden.startswith(quote, at):
-            seen = _under(hidden, at, seen, len(quote) + left)
-            left -= seen - at - len(quote)
-            quote = hidden[start:seen]
-        lines.append(f"[line {first + hidden.count(chr(10), 0, at)}] {quote}")
+        lead, under = _headed(quote)
+        end = at + len(under)
+        quote_at = at
+        if hidden.startswith(under, at):
+            seen = _under(hidden, at, end, len(under) + left)
+            left -= seen - end
+            head_at = end - len(quote)
+            if lead and head_at >= 0 and hidden.startswith(quote, head_at):
+                quote_at, quote = head_at, hidden[head_at:seen]
+            else:
+                quote = f"{lead}\n{hidden[at:seen]}" if lead else hidden[at:seen]
+        else:
+            seen = at + len(quote)
+        lines.append(f"[line {first + hidden.count(chr(10), 0, quote_at)}] {quote}")
     return "\n".join(lines)

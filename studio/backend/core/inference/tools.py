@@ -25650,7 +25650,7 @@ def _truncate(
         split = prefix + marker + text[-tail_chars:]
         if _dense_char_limit(split, cap, cost) >= len(split):
             head, on_boundary, preview = prefix, boundary, split
-    elif show_end and file_read is None and limit >= 512:
+    elif show_end and file_read is None and limit >= 512 and not omitted[0]:
         end = text[-(limit // 4) :]
         end = end[end.find("\n", 0, len(end) // 2) + 1 :]
         room = limit - len(end) - len(_OUTPUT_GAP)
@@ -25682,7 +25682,7 @@ def _truncate(
         # No +1 when the head ends in a newline, or the hint skips a line.
         shown = 0 if not head else head.count("\n") + (0 if head.endswith("\n") else 1)
         total = text.count("\n") + 1 + omitted[1]
-        page = shown * limit // len(head) if last else shown
+        page = shown * limit // len(head) if last and head else shown
         resume = f"sed -n '{shown + 1},{shown + max(1, page)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
         if file_read and shown and _posix_tools_available():

@@ -185,6 +185,14 @@ class TestPagingTheRest:
         assert out.startswith("building") and "漢" not in out
         assert tools._model_text_fits(out)
 
+    def test_drain_omitted_output_does_not_show_end_or_fall_through(self):
+        text = "Exit code 1:\n" + "\n".join(f"line {i}" for i in range(400)) + "\nerror: boom\n"
+        for failed in (False, True):
+            out = tools._truncate(
+                text, 1024, failed_command = failed, show_end = True, omitted = (1000, 50)
+            )
+            assert "[output omitted]" not in out and "and the end" not in out
+
     def test_dense_failure_tail_cannot_overrun_the_room(self, monkeypatch):
         _window(monkeypatch, 4096)
         _room(480)

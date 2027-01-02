@@ -50,11 +50,19 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
   const [, exit = "", shown = core] = core.match(
     /^((?:Exit code -?\d+|The [a-z ]+ \(exit code 1\)):\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
   ) ?? [];
-  const [start, ...rest] = shown.split(OMITTED_GAP);
-  const parts = rest.filter((part) => !part.startsWith(OMITTED_MATCHES));
-  if (full.startsWith(start) && parts.every((part) => full.includes(part))) {
-    const hint = result.slice(Math.max(marker, 0)).match(/\nHint:[\s\S]*$/)?.[0] ?? "";
+  const covers = (text: string): boolean => {
+    const [start, ...rest] = text.split(OMITTED_GAP);
+    return (
+      full.startsWith(start) &&
+      rest.every((part) => part.startsWith(OMITTED_MATCHES) || full.includes(part))
+    );
+  };
+  const hint = marker === -1 ? "" : (result.slice(marker).match(/\nHint:[\s\S]*$/)?.[0] ?? "");
+  if (exit && covers(shown)) {
     return `${exit}${full}${hint}`;
+  }
+  if (covers(core)) {
+    return `${full}${hint}`;
   }
   return `${full.replace(/\s+$/, "")}\n\n${result}`;
 }

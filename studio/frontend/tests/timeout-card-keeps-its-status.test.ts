@@ -156,4 +156,14 @@ test("a truncated result that shows its end too shows the output once", () => {
       `Exit code 1:\n${stream}\nHint: data.csv is missing`,
     );
   }
+  const exitText = `Exit code 1:\n${stream}`;
+  assert.equal(
+    preferFullToolOutput(exitText, `Exit code 1:\nstep 0${gap}${end}${NOTICE}`),
+    exitText,
+  );
+  const fullWithTrailing = `hello\nHint: user hint\n${" ".repeat(30)}`;
+  assert.equal(
+    preferFullToolOutput(fullWithTrailing, "Exit code 1:\nhello\nHint: user hint\n"),
+    `Exit code 1:\n${fullWithTrailing}`,
+  );
 });

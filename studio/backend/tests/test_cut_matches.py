@@ -395,3 +395,36 @@ def test_a_name_whose_parts_are_shown_apart_is_found_with_what_it_holds():
     rows = "\n".join(f"{n},{name},third floor on the left,{n * 7}" for n, name in enumerate(people))
     found = cut_matches.hidden_lines(rows, 9, "Bob Ash\nCid Oak", "Where does Bob Oak sit?", 500)
     assert found == "[line 15] 6,Bob Oak,third floor on the left,42"
+
+
+def test_headings_and_midline_fragments_keep_exact_lines_and_following_quotes():
+    detached = (
+        "## Section About Very Long Heading Title For Testing Overshoot\n"
+        + "\n".join(f"filler line {i} with ordinary text" for i in range(25))
+        + "\nThe alpha_code is 1111.\nplain separator line\nThe beta_code is 2222.\n"
+    )
+    out = cut_matches.hidden_lines(detached, 10, "", "What are alpha_code and beta_code?", 800)
+    assert "1111" in out and "2222" in out
+
+    adjacent = (
+        "intro line 1\n\n## Lisbon Office\nThe door code is 7967.\n\n"
+        "## Porto Office\nThe gate code is 4321.\n"
+    )
+    out = cut_matches.hidden_lines(
+        adjacent, 1, "", "What is the Lisbon door code and Porto gate code?", 500
+    )
+    assert "[line 3] ## Lisbon Office\nThe door code is 7967." in out
+    assert "[line 6] ## Porto Office\nThe gate code is 4321." in out
+
+    indented = (
+        "def big():\n"
+        "    " + ("filler words here " * 22) + ". The door code is 7967.\n"
+        "    unrelated_sibling = 100\n"
+    )
+    assert "unrelated_sibling" not in cut_matches.hidden_lines(
+        indented, 1, "", "What is the door code?", 500
+    )
+    double_space = "The door code is 7967.  " + ("more text on same line " * 18) + "\nnext line\n"
+    assert "more text on same line" not in cut_matches.hidden_lines(
+        double_space, 1, "", "What is the door code?", 500
+    )
