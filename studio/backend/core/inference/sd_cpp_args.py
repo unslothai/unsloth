@@ -18,6 +18,58 @@ from core.inference.diffusion_memory import (
     OFFLOAD_NONE,
     OFFLOAD_SEQUENTIAL,
 )
+from core.inference.diffusion_sampler import (
+    AUTOMATIC_SCHEDULE,
+    DEFAULT_SAMPLER,
+    SAMPLERS,
+    resolve_schedule,
+)
+
+# Public Images IDs mapped to the names accepted by the pinned sd.cpp build.
+_SD_CPP_SAMPLERS = {
+    DEFAULT_SAMPLER: None,
+    "euler": "euler",
+    "euler_a": "euler_a",
+    "dpmpp_2m": "dpm++2m",
+    "dpmpp_2m_sde": "dpm++2m_sde",
+}
+_SD_CPP_SCHEDULES = {
+    "uniform": "discrete",
+    "karras": "karras",
+    "exponential": "exponential",
+}
+
+
+def sd_cpp_sampler_options() -> list[dict]:
+    """Return native choices for the existing Images selector, with fresh lists for each status response."""
+    return [
+        {
+            "id": sampler,
+            "label": SAMPLERS[sampler][0],
+            "schedule_types": [AUTOMATIC_SCHEDULE, *_SD_CPP_SCHEDULES],
+        }
+        for sampler in _SD_CPP_SAMPLERS
+    ]
+
+
+def resolve_sd_cpp_sampling(
+    sampler: Optional[str], schedule_type: Optional[str]
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Map public request IDs to native method, native schedule, and public resolved schedule.
+
+    None for a native value keeps the loaded model's default. Automatic follows the shared
+    per-sampler policy, so metadata describes the schedule actually sent to either native transport.
+    Unsupported IDs raise before starting generation.
+    """
+    sampler = sampler or DEFAULT_SAMPLER
+    schedule_type = schedule_type or AUTOMATIC_SCHEDULE
+    if sampler not in _SD_CPP_SAMPLERS:
+        raise ValueError(f"Unknown native sampler '{sampler}'.")
+    if schedule_type != AUTOMATIC_SCHEDULE and schedule_type not in _SD_CPP_SCHEDULES:
+        raise ValueError(f"Unknown native schedule type '{schedule_type}'.")
+    resolved = resolve_schedule(sampler, schedule_type)
+    return _SD_CPP_SAMPLERS[sampler], _SD_CPP_SCHEDULES.get(resolved), resolved
+
 
 # Text-encoder flags in supply order; keyed by DiffusionFamily.name, not sd.cpp's name.
 _TE_FLAGS_BY_FAMILY: dict[str, tuple[str, ...]] = {

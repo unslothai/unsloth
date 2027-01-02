@@ -56,7 +56,7 @@ from core.inference import (
     mlx_diffusion_convert as convert,
 )
 from core.inference.mlx_diffusion_copies import link_from_another_copy
-from core.inference.mlx_diffusion_routing import mlx_capabilities
+from core.inference.mlx_diffusion_routing import mlx_capabilities, request_blocker
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
 from utils.account_context import account_thread, current_account_id
@@ -2032,10 +2032,16 @@ class MlxDiffusionBackend:
         allow_oversized: bool = False,
         # Interface parity with the other engines; a Hires fix request is refused.
         hires: Any = None,
+        sampler: Optional[str] = None,
+        schedule_type: Optional[str] = None,
         live_preview: Optional[bool] = None,  # noqa: ARG002
         mask_blur: Optional[int] = None,  # noqa: ARG002
         extending: bool = False,  # noqa: ARG002
     ) -> dict[str, Any]:
+        """Generate MLX images and reject sampler choices the runtime cannot apply."""
+        blocker = request_blocker({"sampler": sampler, "schedule_type": schedule_type})
+        if blocker:
+            raise ValueError(f"{blocker.capitalize()} is not supported on the MLX engine.")
         if hires is not None:
             raise ValueError("Hires fix is not available on the MLX engine.")
         if (
