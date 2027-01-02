@@ -115,6 +115,7 @@ from .diffusion_families import (
     generation_params_with_grid,
     names_another_family,
     detect_family,
+    detect_family_by_pipeline_index,
     detect_family_for_pick,
     excluded_model_reason,
     pinned_copy_of,
@@ -3198,8 +3199,7 @@ def _family_default_ids(
             fam.base_repo,
         )
     if getattr(fam, "name", None) in (MINIMAX_H3_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
-        # H3-Image: its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
-        # Ideogram 4.6: "ideogram" alone in a name means 4, which takes 20 steps and guidance 7.
+        # Family id only, not file or folder names: H3's steps are fixed by its checkpoint, and "ideogram" alone reads as 4.
         return (fam.name,)
     if getattr(fam, "name", None) == "flux.2-klein" and named_base(filename):
         return ("flux.2-klein-base",)
@@ -3540,6 +3540,8 @@ def _no_recast_pipeline_class(pipe_cls: Any) -> Any:
 
 _NO_WEIGHT = object()
 _DESKTOP_MAX_MIB = 1024
+_IDEOGRAM46_LAYERS_ABSENT = "This Ideogram 4.6 file is not complete: some layers of the model are not in it. Pick another file."
+
 _IDEOGRAM_FP8_RELEASES = frozenset(
     {"ideogram-ai/ideogram-4-fp8", "ideogram-ai/ideogram-4.6-dev-fp8"}
 )
@@ -9561,6 +9563,11 @@ class DiffusionBackend:
             raise ValueError(
                 f"Unsloth cannot run {fam.label or fam.name} from a GGUF or a single file. "
                 f"Pick the full repository instead, for example {fam.base_repo}."
+            )
+        if kind in ("gguf", "single_file") and _names_another_ideogram(fam, base_repo):
+            raise ValueError(
+                f"'{base_repo}' is Ideogram 4, and this file is Ideogram 4.6, which has a VAE of its own. Leave out "
+                f"base_repo, or use {fam.base_repo}."
             )
         # Imported here: the router imports this module's siblings.
         from .diffusion_engine_router import (
@@ -16898,10 +16905,22 @@ class DiffusionBackend:
                                         ),
                                     )
                                 else:
-                                    transformer = transformer_cls.from_single_file(
-                                        single_file_path, **sf_kwargs
-                                    )
+                                    try:
+                                        transformer = transformer_cls.from_single_file(
+                                            single_file_path, **sf_kwargs
+                                        )
+                                    except NotImplementedError as exc:
+                                        if (
+                                            fam.name != IDEOGRAM46_FAMILY_NAME
+                                            or "meta tensor" not in str(exc)
+                                        ):
+                                            raise
+                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT) from exc
                                 if kind == "gguf":
+                                    if fam.name == IDEOGRAM46_FAMILY_NAME and any(
+                                        param.is_meta for param in transformer.parameters()
+                                    ):
+                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT)
                                     _dequantize_gguf_outside_linears(transformer, dtype, logger)
                             self._raise_if_load_cancelled(_load_token)
 
@@ -19973,7 +19992,6 @@ class DiffusionBackend:
         check_cancelled: Callable[[], None],
         second: Any = None,
     ) -> Any:
-        """A picked transformer with the encoder, decoder, tokenizer and scheduler of the makers' repository."""
         components: dict = {}
         if target is not None:
             components = te_prequant_pipe_kwargs(
@@ -27496,10 +27514,10 @@ def _only_native_engine() -> bool:
     return env_forced_engine() == ENGINE_SD_CPP or torch_absent() or host_runs_gguf_native_only()
 
 
-def _names_another_ideogram(fam: DiffusionFamily, repo: str) -> bool:
-    if getattr(fam, "name", None) != IDEOGRAM46_FAMILY_NAME:
+def _names_another_ideogram(fam: DiffusionFamily, repo: Optional[str]) -> bool:
+    if getattr(fam, "name", None) != IDEOGRAM46_FAMILY_NAME or not (repo or "").strip():
         return False
-    named = detect_family(repo)
+    named = detect_family_by_pipeline_index(repo) if _is_local_path(repo) else detect_family(repo)
     return named is not None and named.name == IDEOGRAM4_FAMILY_NAME
 
 
@@ -27516,7 +27534,7 @@ def _resolve_base_repo(
     if not base:
         tag = _hf_base_model(repo_id, hf_token)
         if tag and _names_another_ideogram(fam, tag):
-            # A card for files of both versions: their VAEs normalise the picture differently.
+            # A card naming Ideogram 4 would lend its VAE, which normalises pictures differently.
             tag = ""
         if tag and _is_trusted_diffusion_repo(tag):
             base = canonical_base(tag)

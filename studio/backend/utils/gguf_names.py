@@ -91,3 +91,33 @@ def is_mtp_drafter_path(path: str) -> bool:
         return True
     p = path.replace("\\", "/").lower()
     return p.endswith(".gguf") and DSPARK_BEFORE_QUANT_RE.search(p.rsplit("/", 1)[-1]) is not None
+
+
+# The task must follow H3 at once: MiniMax-H3-Prompt-Rewriter-Qwen3.8-27B-FL2VA is a chat model.
+_H3_PARTITION_RE = re.compile(
+    r"(?:^|[-_. ])(?:minimax[-_. ]?)?h3[-_. ]+(fl2va|ref2va)(?![a-z0-9])", re.IGNORECASE
+)
+_H3_TASK_RE = re.compile(r"(?:^|[-_. ])(fl2v|ref2v)a?(?![a-z0-9])", re.IGNORECASE)
+_H3_PRUNED_RE = re.compile(r"(?:^|[-_. ])pruned(?![a-z0-9])", re.IGNORECASE)
+
+
+def _h3_leaf(name: Optional[str]) -> str:
+    return str(name or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def h3_named_task(name: Optional[str]) -> Optional[str]:
+    found = {m.group(1).lower() + "a" for m in _H3_TASK_RE.finditer(_h3_leaf(name))}
+    return found.pop() if len(found) == 1 else None
+
+
+def h3_partition(name: Optional[str]) -> Optional[str]:
+    return h3_named_task(name) if _H3_PARTITION_RE.search(_h3_leaf(name)) else None
+
+
+def is_h3_gguf(name: Optional[str]) -> bool:
+    leaf = _h3_leaf(name)
+    return leaf.lower().endswith(".gguf") and _H3_PARTITION_RE.search(leaf) is not None
+
+
+def h3_name_is_pruned(name: Optional[str]) -> bool:
+    return _H3_PRUNED_RE.search(_h3_leaf(name)) is not None

@@ -62,10 +62,9 @@ FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = frozenset({"krea2", "moss_image"})
 UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
     {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}
 )
-# ideogram: 4 and 4.6 both use it.
 AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"ideogram", "lumina2"})
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
-VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
+VIDEO_GGUF_ARCHS = frozenset({"ltxv", "minimax_h3", "wan"})
 
 # llama.cpp never builds a drafter head without its target model (#20647).
 DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3", "gemma4-assistant"})

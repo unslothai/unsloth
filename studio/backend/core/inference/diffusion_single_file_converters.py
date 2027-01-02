@@ -421,9 +421,9 @@ def ideogram_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> d
         if part != "qkv":
             converted[f"{stem}{'to_out.0' if part == 'o' else 'to_' + part}.weight"] = value
             continue
-        rows = int(value.shape[0])
-        if rows % 3:
-            raise ValueError(f"{raw_key}: {rows} rows do not split into q, k and v")
+        rows = int(value.shape[0]) if value.ndim == 2 else 0
+        if not rows or rows % 3:
+            raise ValueError(f"{raw_key}: {list(value.shape)} does not split into q, k and v")
         for name, piece in zip("qkv", _split_rows(raw_key, value, (rows // 3,) * 3)):
             converted[f"{stem}to_{name}.weight"] = piece
     return converted

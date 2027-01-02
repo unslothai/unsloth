@@ -124,7 +124,6 @@ def transformer_class() -> Any:
 
 
 def register_transformer_class() -> None:
-    """diffusers' single-file loader looks each class up in its own namespace by name."""
     import diffusers
     if _diffusers_class(IDEOGRAM46_TRANSFORMER_CLASS) is None:
         setattr(diffusers, IDEOGRAM46_TRANSFORMER_CLASS, transformer_class())
@@ -492,7 +491,6 @@ def load_ideogram46_pipeline(
     local_files_only: bool = False,
     transformer: Any = None,
 ) -> Any:
-    """``text_encoder`` / ``transformer``: ready ones; None loads the repo's own."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     import diffusers

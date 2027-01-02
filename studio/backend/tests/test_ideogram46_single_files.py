@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4.6 from one .safetensors or GGUF file: tiny real models through the real load and a real picture."""
-
 import json
 import struct
 import sys
@@ -11,6 +9,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _sparse_file import extend_sparse
 
 import core.inference.diffusion as d
 from core.inference import diffusion_content as dc
@@ -22,7 +22,6 @@ SPLIT = ("q", "k", "v", "o")
 
 
 def _header_shapes(version: str, parts = FUSED) -> dict:
-    """The layer names of the published files, one block."""
     shapes = {
         "adaln_proj.weight": [512, 4608],
         "embed_image_indicator.weight": [2, 4608],
@@ -44,7 +43,6 @@ def _header_shapes(version: str, parts = FUSED) -> dict:
 
 
 def _header_file(path: Path, version: str) -> Path:
-    """A sparse file: the real header, no weights on the disk."""
     path.parent.mkdir(parents = True, exist_ok = True)
     shapes = _header_shapes(version)
     if path.suffix == ".gguf":
@@ -76,8 +74,8 @@ def _header_file(path: Path, version: str) -> Path:
         raw = json.dumps(header).encode()
         head, total = struct.pack("<Q", len(raw)) + raw, 8 + len(raw) + offset
     with open(path, "wb") as handle:
-        handle.truncate(total)
         handle.write(head)
+        extend_sparse(handle, total)
     return path
 
 
@@ -102,6 +100,54 @@ def test_the_header_names_the_version_for_the_load_and_the_folder_list(
         assert {cc._local_model_task(row) for row in rows} == {"text-to-image"}
     found = d.DiffusionBackend().validate_load_request(str(path.parent), gguf_filename = path.name)
     assert found.name == f"ideogram-{version}"
+
+
+@pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
+@pytest.mark.parametrize("requested", ["ideogram-4", "ideogram-4.6"])
+def test_the_header_outranks_a_requested_version(tmp_path, suffix, requested):
+    pick = lambda path: d.DiffusionBackend().validate_load_request(  # noqa: E731
+        str(path.parent), gguf_filename = path.name, family_override = requested
+    )
+    assert pick(_header_file(tmp_path / f"new{suffix}", "4.6")).name == "ideogram-4.6"
+    with pytest.raises(ValueError, match = "Pick the full repository instead"):
+        pick(_header_file(tmp_path / f"old{suffix}", "4"))
+
+
+def test_a_base_of_ideogram_4_is_refused_for_a_4_6_file(tmp_path):
+    path = _header_file(tmp_path / "files" / "model.safetensors", "4.6")
+    folders = {}
+    for cls in ("Ideogram4Pipeline", "Ideogram46Pipeline"):
+        folders[cls] = tmp_path / "ideogram-4" / cls
+        folders[cls].mkdir(parents = True)
+        (folders[cls] / "model_index.json").write_text(json.dumps({"_class_name": cls}))
+    fam = fams.detect_family("", override = "ideogram-4.6")
+    assert not d._names_another_ideogram(fam, str(folders["Ideogram46Pipeline"]))
+    assert not d._names_another_ideogram(fam, "ideogram-ai/Ideogram-4.6-dev-nf4")
+    for base in ("ideogram-ai/ideogram-4-fp8", str(folders["Ideogram4Pipeline"])):
+        with pytest.raises(ValueError, match = "is Ideogram 4, and this file is Ideogram 4.6"):
+            d.DiffusionBackend().validate_load_request(
+                str(path.parent), gguf_filename = path.name, base_repo = base
+            )
+
+
+@pytest.mark.parametrize("dims", ["[1e999, 4608]", '["x", 4608]', "[[1], 2]", "7"])
+def test_a_header_with_impossible_shapes_never_raises(tmp_path, dims):
+    path = _header_file(tmp_path / "model.safetensors", "4.6")
+    raw = path.read_bytes()[8:4000].split(b"}}")[0].decode() + "}}"
+    raw = raw.replace("[512, 4608]", dims)
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw.encode())
+    assert dc.inspect_checkpoint(str(path)).role in (dc.ROLE_UNKNOWN, dc.ROLE_DIT)
+
+
+@pytest.mark.parametrize("version", ["4", "4.6"])
+def test_chat_names_the_images_page_only_for_a_gguf_it_can_load(tmp_path, monkeypatch, version):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from hub.services.models import catalog_classification as cc
+
+    monkeypatch.setattr(cc, "_family_buildable_for_listing", lambda *a, **k: True)
+    path = _header_file(tmp_path / "Ideogram4" / "model.gguf", version)
+    pickable = LlamaCppBackend._ambiguous_image_arch_is_pickable(str(path), "someone/Ideogram4")
+    assert pickable is (version == "4.6")
 
 
 def test_diffusers_layout_and_split_projections_are_known_too():
@@ -141,6 +187,18 @@ def test_a_hub_pick_reads_the_version_from_the_header(
         evidence.prefetch_for_pick(repo, name, None, None)
     assert reads == [name]
     assert fams.detect_family_for_pick(repo, name).name == f"ideogram-{version}"
+
+
+@pytest.mark.parametrize("version", ["4", "4.6"])
+def test_the_search_result_and_a_requested_version_follow_the_header(
+    monkeypatch, no_verdicts, version
+):
+    info = dc.classify_tensors(_header_shapes(version))
+    monkeypatch.setattr(evidence, "_read_hub_header", lambda *a, **k: info)
+    repo, name = "someone/Ideogram-4.6-files", "model.safetensors"
+    evidence.prefetch_for_pick(repo, name, "ideogram-4.6", None)
+    assert fams.detect_family_for_pick(repo, name, "ideogram-4.6").name == f"ideogram-{version}"
+    assert evidence.hub_checkpoint_loads_as_sdxl(repo, name, None) is (version == "4.6")
 
 
 def test_without_a_header_the_file_name_outranks_the_repository(no_verdicts):
@@ -216,8 +274,6 @@ def test_the_download_is_the_picked_file_and_the_parts_a_picture_needs(monkeypat
     assert not any(name.startswith("transformer/diffusion") for name in files)
 
 
-# ---- tiny real models -------------------------------------------------------------------------------------------
-
 torch = pytest.importorskip("torch")
 
 
@@ -268,7 +324,6 @@ def _int8_convrot(state: dict) -> dict:
 
 
 def _fp8_scaled(state: dict) -> dict:
-    """One scale per layer, and the layers outside the blocks too."""
     out = {}
     for key, value in state.items():
         if value.ndim != 2 or "indicator" in key:
@@ -299,7 +354,6 @@ def _write_gguf(path: Path, state: dict, kind: str) -> None:
 
 @pytest.fixture(scope = "module")
 def tiny(tmp_path_factory):
-    """(base folder without transformer weights, folder of one-file transformers, folder of the whole model)."""
     from safetensors.torch import save_file
     from test_diffusion_ideogram4_6 import (
         _require_diffusers,
@@ -413,8 +467,40 @@ def test_a_file_draws_and_edits_like_the_whole_model(tiny, reference, name, most
         backend.unload()
 
 
+@pytest.mark.parametrize(
+    "damage, message",
+    [
+        ("scalar", "does not split into q, k and v"),
+        ("rows", "does not split into q, k and v"),
+        ("width", "expected shape"),
+        ("missing", "some layers of the model are not in it"),
+    ],
+)
+@pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
+def test_a_file_with_wrong_layers_is_refused_in_words(tiny, tmp_path, damage, message, suffix):
+    from safetensors.torch import load_file, save_file
+
+    root, _table = tiny
+    state = load_file(str(root / "files" / "bf16-fused.safetensors"))
+    key = "layers.0.attention.qkv.weight"
+    if damage == "missing":
+        del state[key]
+    else:
+        value = state[key]
+        broken = {"scalar": value[0, 0], "rows": value[:-1], "width": value[:, :-32]}[damage]
+        state[key] = broken.contiguous().clone()
+    path = tmp_path / f"model{suffix}"
+    if suffix == ".gguf":
+        _write_gguf(path, state, "Q8_0")
+    else:
+        save_file(state, str(path))
+    backend = d.DiffusionBackend()
+    with pytest.raises(ValueError, match = message):
+        backend.load_pipeline(str(tmp_path), gguf_filename = path.name, base_repo = str(root / "base"))
+    assert not backend.status()["loaded"]
+
+
 def test_a_text_encoder_file_from_another_program_is_used(tiny, reference, tmp_path):
-    """Its base has no encoder weights, so the load works only with the picked file."""
     import shutil
 
     import numpy as np

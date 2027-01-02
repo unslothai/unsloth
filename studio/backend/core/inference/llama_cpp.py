@@ -52654,7 +52654,11 @@ class LlamaCppBackend:
                 detect_family_for_pick,
                 family_gguf_loadable,
             )
+            from hub.services.models.catalog_classification import _ideogram_gguf_task
 
+            task = _ideogram_gguf_task(gguf_path) if gguf_path else None
+            if task is not None:
+                return task == "text-to-image"
             for needle in (model_identifier, os.path.basename(gguf_path or "")):
                 if not needle:
                     continue
