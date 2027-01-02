@@ -107,6 +107,8 @@ def test_unet_compiles_its_repeated_blocks_not_the_whole_module(
     monkeypatch, _restore_dynamo_limits
 ):
     monkeypatch.delenv(targets.UNET_REGIONAL_ENV, raising = False)
+    # A card whose static GroupNorm reductions split (more than 32 SMs): the static compile.
+    monkeypatch.setattr(ds, "unet_static_reductions_unsplit", lambda *a, **k: False)
     unet = _tiny_unet()
     pipe = SimpleNamespace(unet = unet)
     assert ds._compile_repeated_blocks(pipe, LOG) is True
@@ -125,6 +127,82 @@ def test_unet_compiles_its_repeated_blocks_not_the_whole_module(
     assert ds.compile_fallback_error(pipe) == "InductorError: boom"
 
 
+def test_unet_blocks_compile_with_automatic_dynamic_shapes_on_a_small_card(
+    monkeypatch, _restore_dynamo_limits
+):
+    """At most 32 SMs on NVIDIA: static compile leaves CFG GroupNorm unsplit, so use dynamic=None."""
+    monkeypatch.delenv(targets.UNET_REGIONAL_ENV, raising = False)
+    monkeypatch.setattr(ds, "unet_static_reductions_unsplit", lambda *a, **k: True)
+    unet = _tiny_unet()
+    assert ds._compile_repeated_blocks(SimpleNamespace(unet = unet), LOG) is True
+    assert unet._unsloth_regional_compile_kwargs == {"fullgraph": True, "dynamic": None}
+    assert {type(m).__name__ for m in _compiled_blocks(unet)} == set(targets.UNET_REGIONAL_BLOCKS)
+
+
+def test_unet_static_reductions_unsplit_hardware_gates(monkeypatch):
+    """NVIDIA <= 32 SMs enables dynamic=None; ROCm, > 32 SMs, kill switch, no CUDA, or error stay False."""
+    monkeypatch.delenv(ds.UNET_SMALL_CARD_DYNAMIC_ENV, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.version, "hip", None)
+
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda idx: SimpleNamespace(multi_processor_count = 24)
+    )
+    assert ds.unet_static_reductions_unsplit(None, LOG) is True
+
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda idx: SimpleNamespace(multi_processor_count = 32)
+    )
+    assert ds.unet_static_reductions_unsplit(None, LOG) is True
+
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda idx: SimpleNamespace(multi_processor_count = 36)
+    )
+    assert ds.unet_static_reductions_unsplit(None, LOG) is False
+
+    # ROCm: multi_processor_count is CU count, so keep static until measured.
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda idx: SimpleNamespace(multi_processor_count = 24)
+    )
+    monkeypatch.setattr(torch.version, "hip", "6.2.41133")
+    assert ds.unet_static_reductions_unsplit(None, LOG) is False
+    monkeypatch.setattr(torch.version, "hip", None)
+
+    # Kill switch overrides small NVIDIA cards.
+    for val in ("0", "off", "false", "no"):
+        monkeypatch.setenv(ds.UNET_SMALL_CARD_DYNAMIC_ENV, val)
+        assert ds.unet_static_reductions_unsplit(None, LOG) is False
+    monkeypatch.delenv(ds.UNET_SMALL_CARD_DYNAMIC_ENV, raising = False)
+
+    # CUDA unavailable.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert ds.unet_static_reductions_unsplit(None, LOG) is False
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    # Non-current CUDA ordinal: reads the U-Net parameter's device index, not current_device().
+    seen_indices: list[int] = []
+
+    def _props_by_index(idx):
+        seen_indices.append(idx)
+        return SimpleNamespace(multi_processor_count = 24 if idx == 2 else 80)
+
+    fake_unet = SimpleNamespace(
+        parameters = lambda: [SimpleNamespace(device = SimpleNamespace(type = "cuda", index = 2))]
+    )
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", _props_by_index)
+    assert ds.unet_static_reductions_unsplit(fake_unet, LOG) is True
+    assert seen_indices == [2]
+
+    # Unreadable device properties.
+    def _boom(_idx):
+        raise RuntimeError("no device")
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", _boom)
+    assert ds.unet_static_reductions_unsplit(None, LOG) is False
+
+
 def test_unet_kill_switch_keeps_the_whole_module_compile(monkeypatch, _restore_dynamo_limits):
     monkeypatch.setenv(targets.UNET_REGIONAL_ENV, "0")
     unet = _tiny_unet()
@@ -136,9 +214,20 @@ def test_unet_kill_switch_keeps_the_whole_module_compile(monkeypatch, _restore_d
 
 def test_max_autotune_keeps_the_whole_module_compile(monkeypatch, _restore_dynamo_limits):
     monkeypatch.delenv(targets.UNET_REGIONAL_ENV, raising = False)
+    # Even on a small card, max_autotune keeps whole-module compile with dynamic=False.
+    seen = {}
+    monkeypatch.setattr(ds, "unet_static_reductions_unsplit", lambda *a, **k: True)
     unet = _tiny_unet()
+    orig_compile = unet.compile
+
+    def _capture(**kw):
+        seen.update(kw)
+        return orig_compile(**kw)
+
+    monkeypatch.setattr(unet, "compile", _capture)
     assert ds._compile_repeated_blocks(SimpleNamespace(unet = unet), LOG, max_autotune = True) is True
     assert getattr(unet, "_compiled_call_impl", None) is not None
+    assert seen.get("dynamic") is False
 
 
 def test_compile_cache_key_names_the_block_graphs(monkeypatch):
