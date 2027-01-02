@@ -218,7 +218,9 @@ def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, 
     call = flux3_backend._state.pipe.calls[-1]
     assert {k: call[k] for k in sent} == sent
     assert call["prompt"] in ("a cup", ["a cup"])
-    assert redraw_mod.EXTEND_TASK not in repr({k: v for k, v in out.items() if k != "images"})
+    assert redraw_mod.EXTEND_TASK.rstrip(" .") not in repr(
+        {k: v for k, v in out.items() if k != "images"}
+    )
 
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
@@ -237,6 +239,20 @@ def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, fam
     assert status["supports_inpaint_only_masked"] is True
     monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
     assert ("inpaint" in possible_workflows(fam.base_repo)) is fam.sd_cpp_init_image
+
+
+@pytest.mark.parametrize("only_native", [True, False])
+def test_the_model_list_promises_no_reference_that_the_native_engine_lacks(
+    monkeypatch, only_native
+):
+    from core.inference import diffusion_engine_router as router
+    from core.inference.diffusion import possible_workflows
+
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: only_native)
+    klein_2 = possible_workflows("unsloth/FLUX.2-klein-4B-GGUF")
+    assert "txt2img" in klein_2 and ("reference" in klein_2) is not only_native
+    for repo in ("unsloth/flux-3-image-klein-GGUF", "unsloth/Qwen-Image-2.1-GGUF"):
+        assert {"edit", "reference"} < set(possible_workflows(repo))
 
 
 def test_only_extend_shows_the_picture_as_a_reference(distilled, monkeypatch):
@@ -273,10 +289,11 @@ def test_extend_tells_the_model_its_task_and_keeps_the_users_words(distilled, mo
     common = dict(image = picture, strength = 1.0, mask_image = mask)
     _draw(distilled, **common, extending = True)
     _draw(distilled, **common)
-    assert asked == [redraw_mod.EXTEND_TASK + "a cup", "a cup"] or asked == [
-        [redraw_mod.EXTEND_TASK + "a cup"],
-        ["a cup"],
-    ]
+    words = (
+        "Replace the streaks at the edges with a natural continuation of the scene, as if the camera "
+        "had seen more of it, and show there: a cup."
+    )
+    assert asked in ([words, "a cup"], [[words], ["a cup"]])
 
 
 def test_the_memory_guard_prices_the_reference_a_redraw_has():

@@ -255,3 +255,30 @@ def test_the_cap_of_a_restart(look_back, cap, cancelled):
     assert loads == [(0.0, None), (1024.0, ("key", {}, 1024.0))][: 1 if cancelled else 2]
     assert b._gpu_oom_crashed_ctx == cap and b._gpu_oom_strikes == ("key", 1)
     assert not b._plans_former_launch and not b._draft_gain_off
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_longer_context_never_turns_muse_to_8_bit(tmp_path):
+    # Little RAM and no Q4_K_M projector: the drafter costs context here, and 8-bit K/V with it.
+    desktop = {
+        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+        "width": 16,
+        "ram_mib": 15484,
+        "avail_mib": 5000,
+        "hide": ["mmproj-*Q4_K_M*"],
+    }
+    profiles = {f"muse_{free}": {**desktop, "free_mib": free} for free in (22600, 22700, 22900)}
+    ids = {n: f"cuda-linux|muse_glimmer_q4kxl|v24|g4|r16|{n}" for n in profiles}
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(
+        tmp_path,
+        [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
+        profiles = profiles,
+    )
+    for free in (22600, 22700):
+        assert new[ids[f"muse_{free}"]][1] == old[ids[f"muse_{free}"]][1]
+        assert H.flag(new[ids[f"muse_{free}"]][2], "--cache-type-k") is None
+    now, before = (run[ids["muse_22900"]][2] for run in (new, old))
+    for argv in (now, before):
+        assert "--model-draft" in argv and H.flag(argv, "--cache-type-k") == "q8_0"
+    assert int(H.flag(now, "-c")) > int(H.flag(before, "-c"))

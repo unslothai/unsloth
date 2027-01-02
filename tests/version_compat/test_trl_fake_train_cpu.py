@@ -783,6 +783,11 @@ def test_gkd_trains_text_only_with_a_multimodal_processor(tmp_path, repo):
     except ImportError:
         from trl import GKDConfig, GKDTrainer
     assert GKDTrainer.__name__ == "UnslothGKDTrainer", "GKD patch did not apply"
+    modeling = None
+    if "Qwen3_5" in repo:
+        modeling = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
+    if getattr(modeling, "chunk_gated_delta_rule", None) is not None:
+        pytest.skip("this transformers calls fla's kernels itself, and the card here is a fake one")
     try:
         processor = from_hub(AutoProcessor, repo)
         torch.manual_seed(0)

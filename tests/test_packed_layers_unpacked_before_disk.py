@@ -24,7 +24,7 @@ from compressed_tensors.quantization import QuantizationConfig
 from compressed_tensors.quantization.utils import calculate_qparams
 from safetensors.torch import save_file
 
-from unsloth.models import _utils
+from unsloth.models import _utils, loader_utils
 from unsloth.models.loader_utils import (
     _prepare_compressed_tensors_model,
     unpack_compressed_tensors_while_loading,
@@ -327,3 +327,36 @@ def test_other_models_keep_the_plain_path():
     unpack_compressed_tensors_while_loading(state)
     state.evict(0, force = True)
     assert calls == [(0, True)] and state.evict is evict
+
+
+@pytest.mark.parametrize("old_zoo", [False, True])
+def test_a_layer_that_waits_for_its_experts_is_unpacked_before_it_leaves_the_card(
+    monkeypatch, old_zoo
+):
+    layer = torch.nn.Sequential(torch.nn.Linear(2, 2))
+    layer[0].quantization_status = types.SimpleNamespace(value = "compressed")
+    stack = torch.nn.Parameter(torch.empty(1, device = "meta"))
+    layer.register_parameter("unsloth_packed_down_proj_codes", stack)
+    calls = []
+    monkeypatch.setattr(
+        loader_utils, "_compressed_tensors_unpacker", lambda model: lambda m: calls.append("unpack")
+    )
+    state = types.SimpleNamespace(layers = [layer], done = set(), waiting = set())
+    state.model_ref = lambda: layer
+
+    if old_zoo:
+        del state.waiting
+
+    def evict(i, force = False):
+        calls.append("leave")
+        if not old_zoo:
+            state.waiting.add(i)
+
+    state.evict = evict
+    unpack_compressed_tensors_while_loading(state)
+    state.evict(0)
+    assert calls == (["leave"] if old_zoo else ["unpack", "leave"])
+    calls.clear()
+    del layer._parameters["unsloth_packed_down_proj_codes"]
+    state.evict(0)
+    assert calls == (["unpack", "leave"] if old_zoo else ["leave"])

@@ -46,7 +46,8 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   defaultParams: Params;
   currentParams: Params;
   keptParams?: Params;
-  applyParams: (params: Params) => Params;
+  // named: a preset the user picked (false: Default); undefined: the recipe of the last visit.
+  applyParams: (params: Params, named?: boolean) => Params;
   normalizeParams?: (params: Params) => unknown;
   // false: reopening loads the active named preset, not unsaved edits.
   restoreWorkingParams?: boolean;
@@ -338,7 +339,7 @@ export function useMediaGenerationPresets<Params extends object>({
         return;
       }
       claimForm(formClaim);
-      baselineParamsRef.current = applyParamsRef.current(preset.params);
+      baselineParamsRef.current = applyParamsRef.current(preset.params, name !== DEFAULT_PRESET_NAME);
       setActivePreset(preset.name);
     },
     [customPresets, presetsReady],
@@ -418,7 +419,7 @@ export function useMediaGenerationPresets<Params extends object>({
         paramsKeyRef.current(currentParamsRef.current) ===
           paramsKeyRef.current(paramsBeforeDelete);
       baselineParamsRef.current = formUnchanged
-        ? applyParamsRef.current(defaultParamsRef.current)
+        ? applyParamsRef.current(defaultParamsRef.current, false)
         : defaultParamsRef.current;
       setActivePreset(DEFAULT_PRESET_NAME);
     },

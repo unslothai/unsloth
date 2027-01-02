@@ -336,6 +336,7 @@ from .diffusion_memory import (
     plan_fits_total_capacity,
     denoisers_pinned_resident,
     denoiser_offload,
+    DENOISER_RESIDENT,
     agreed_placement,
     install_encode_release,
     dense_denoiser_exceeds_host_ram,
@@ -718,9 +719,12 @@ from .diffusion_single_file_converters import (
 )
 from .diffusion_text_length import (
     IDEOGRAM4_COMFY_GUIDANCE,
+    KLEIN_FAMILY,
     ideogram4_comfy_guidance_schedule,
     ideogram4_comfy_mu_std,
     flux_t5_kwarg,
+    klein_kwarg,
+    klein_length_runs,
     zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
@@ -6526,13 +6530,23 @@ def _image_cast_candidates(
 
 
 def _after_load_mode(
-    target: Any, engaged: Optional[str], *, compiled: bool, resident: bool, background: bool
+    target: Any,
+    engaged: Optional[str],
+    *,
+    compiled: bool,
+    resident: bool,
+    background: bool,
+    denoiser_resident: bool = False,
 ) -> Optional[str]:
     # with the background compile switched off nothing compiles outside an image
     if not compiled or background or not bg_compile.enabled():
         return None
-    early = bg_compile.nvidia_traces_after_load(target, engaged) or (
-        resident and rdna_compiles_after_load(target, engaged)
+    early = (
+        bg_compile.nvidia_traces_after_load(target, engaged)
+        or (resident and rdna_compiles_after_load(target, engaged))
+        or (
+            (resident or denoiser_resident) and bg_compile.radeon_traces_after_load(target, engaged)
+        )
     )
     return "compile" if early else None
 
@@ -7324,8 +7338,6 @@ def _denoiser_streams_from_host(state: Any) -> bool:
         return False
     if policy != OFFLOAD_GROUP:
         return True
-    from .diffusion_memory import DENOISER_RESIDENT
-
     return denoiser_offload(getattr(state, "pipe", None), policy) != DENOISER_RESIDENT
 
 
@@ -17394,17 +17406,13 @@ class DiffusionBackend:
                     if max_off_for_lora:
                         # A compiled transformer takes no adapters afterwards; default compiles the dequant only.
                         effective_speed = SPEED_DEFAULT
-                    _note_multigpu_default_request(
-                        pipe,
-                        fam,
-                        *_family_default_ids(fam),
-                        gguf_filename,
-                        content_variant_hint(repo_id, gguf_filename),
-                        repo_id,
-                        base,
+                    # Without `pipe`: a second reference would keep a cancelled load in memory.
+                    request_ids = (
+                        *_recipe_ids(repo_id, gguf_filename, base, fam),
                         fam.name if loaded is None else None,
-                        family = fam.name,
-                        loaded = loaded,
+                    )
+                    _note_multigpu_default_request(
+                        pipe, fam, *request_ids, family = fam.name, loaded = loaded
                     )
                     split_refine = _SplitPreviewRefine()
                     split_speed = effective_speed if effective_speed != SPEED_OFF else SPEED_DEFAULT
@@ -17866,9 +17874,14 @@ class DiffusionBackend:
                         if compile_ctx is not None and getattr(target, "device", None) == "cuda":
                             bg_compile.start_deferred_prewarm(logger)
 
-                    if kind not in ("single_file", "gguf") or not apply_file_recipe(
+                    if kind in ("single_file", "gguf") and apply_file_recipe(
                         pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
                     ):
+                        # A base file beside distilled companions has guidance again: two cards can share its steps.
+                        _note_multigpu_default_request(
+                            pipe, fam, *request_ids, family = fam.name, loaded = loaded
+                        )
+                    else:
                         apply_few_step_grid(
                             pipe,
                             fam,
@@ -18608,6 +18621,8 @@ class DiffusionBackend:
                             compiled = bool(speed_applied.get("compiled")),
                             resident = effective_policy == OFFLOAD_NONE,
                             background = load_bg_compile is not None,
+                            denoiser_resident = denoiser_offload(pipe, effective_policy)
+                            == DENOISER_RESIDENT,
                         ),
                         deferred_static_plan = deferred_static_plan,
                         compile_cache_ctx = compile_ctx,
@@ -23817,7 +23832,6 @@ class DiffusionBackend:
                         diffusion_tp2_rows.make_room(
                             state.pipe, _qwen21_tokens(width, height), plain, logger
                         )
-                # FLUX.2 pads every prompt to one length, Qwen-Image-2.1 keeps each row's own: any two rows pair.
                 any_pairs = zimage_pairs or (
                     rows_pairs and state.family.name in ("flux.2-klein", "qwen-image-2.1")
                 )
@@ -23853,6 +23867,11 @@ class DiffusionBackend:
 
                 if not (qwen21 and rows_pairs):
                     chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
+                chunks = [
+                    run
+                    for chunk in chunks
+                    for run in klein_length_runs(state.family.name, pipe, chunk)
+                ]
                 # SD / SDXL chunked encode pads a batch to its longest prompt: equal chunk counts only.
                 chunks = [
                     run
@@ -24929,11 +24948,17 @@ class DiffusionBackend:
                                 )
                             if isinstance(chunk_kwargs.get("negative_prompt"), list):
                                 chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
-                        text_len = flux_t5_kwarg(
-                            state.family.name, pipe, call_params, chunk_kwargs
-                        ) or zimage_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
+                        text_args = (state.family.name, pipe, call_params, chunk_kwargs)
+                        text_len = (
+                            flux_t5_kwarg(*text_args)
+                            or zimage_kwarg(*text_args)
+                            or klein_kwarg(*text_args)
+                        )
                         if text_len is not None:
                             chunk_kwargs["max_sequence_length"] = text_len
+                            if state.family.name == KLEIN_FAMILY:
+                                # A graph per text length would fill the slots that 512 tokens replay from.
+                                bypass_graphs = True
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.
                         if state.cuda_graphs:
                             cuda_graph.set_bypass(
@@ -25127,7 +25152,11 @@ class DiffusionBackend:
                                 and q21_host_prefix.give_up_room(state.pipe)
                             )
                             if less_kept or (
-                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                                oom
+                                and not cancel.is_set()
+                                # the pass after the load ends here: the first image decides with its own work
+                                and not batch_idle_race.may_compile()
+                                and rocm_card_room.give_up(state.device)
                             ):
                                 from .image_request_batching import _drop_tracebacks
 
@@ -26131,6 +26160,9 @@ class DiffusionBackend:
         transformer = getattr(state.pipe, "transformer", None)
         if transformer is None:
             return True
+        if not rocm_card_room.kernels_fit(state):
+            logger.info("diffusion.bg_compile: nothing runs after the load, the card is full")
+            return False
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
@@ -26982,7 +27014,7 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
 
     if grouped_packed_layers(getattr(pipe, "transformer", None)):
         return (
-            "LoRA is not available on this load: the file's W4A8 / W6A8 layers are kept packed and decoded per "
+            "LoRA is not available on this load: the file's W4A8 / W6A8 / W4A4 layers are kept packed and decoded per "
             f"layer, which cannot carry adapters. Set {GROUPED_PACKED_ENV}=0, or name the LoRA in the API load "
             "request (Unsloth then decodes those layers at load)."
         )
@@ -27109,12 +27141,22 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
+    if _native_cannot_edit(fam):
+        workflows = [w for w in workflows if w not in ("edit", "reference")]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]
     elif getattr(fam, "redraws_itself", False) and _only_native_engine():
         workflows = [w for w in workflows if w in _MAIN_PIPE_WORKFLOWS]
     return workflows
+
+
+def _native_cannot_edit(fam: DiffusionFamily) -> bool:
+    from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
+    from .openai_image_edits import can_edit
+    return (
+        family_sd_cpp_supported(fam) and _only_native_engine() and not can_edit(ENGINE_SD_CPP, fam)
+    )
 
 
 def _only_native_engine() -> bool:

@@ -61,6 +61,7 @@ function openPage() {
   const state: Scope = {
     status: { loaded: false }, steps: VIDEO_DEFAULT_GEN.steps, guidance: VIDEO_DEFAULT_GEN.guidance,
     flowShift: null, audioFlowShift: null, loraSelection: [], seededLoraKey: "|[]", pendingModelDefaults: null,
+    oversizedLoadOnce: { current: false },
     pickOnTrial: false, familyOverride: "auto", quantRevert: { current: null }, modelSeeded: { current: false },
     familySeeded: { current: false }, prevLoadedModelRef: { current: null }, formerDefaults: { current: null },
     resolutionChosen: { current: false }, resolutionIntentRef: { current: [864, 480] },

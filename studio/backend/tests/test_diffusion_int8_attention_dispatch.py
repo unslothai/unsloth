@@ -936,6 +936,48 @@ def test_krea2_with_16_bit_weights_takes_the_kernel_only_where_that_was_measured
     assert D.install(_Pipe(dits[1]), _TARGET) == 4
 
 
+@pytest.mark.parametrize(
+    "arch, weights, routed",
+    [
+        ("gfx1200", "int8", 4),
+        ("gfx1200", "native_int8", 4),
+        ("gfx1200", "bf16", 0),
+        ("gfx1200", "gguf", 0),
+        ("gfx1201", "bf16", 4),
+        ("gfx1201", "gguf", 4),
+    ],
+)
+def test_z_image_on_the_rx_9060_xt_takes_the_kernel_with_int8_weights_only(
+    monkeypatch, arch, weights, routed
+):
+    from core.inference.diffusion_native_quant import NATIVE_INT8, apply_native_weight_quant
+    from diffusers import WanTransformer3DModel
+
+    dit = _wan_dit()
+    dit.__class__ = type("ZImageTransformer2DModel", (WanTransformer3DModel,), {})
+    linear = dit.blocks[0].ffn.net[2]
+    if weights == "int8":
+        linear.weight = torch.nn.Parameter(
+            torch.zeros_like(linear.weight, dtype = torch.int8), requires_grad = False
+        )
+    elif weights == "native_int8":
+        assert apply_native_weight_quant(
+            dit, NATIVE_INT8, filter_fn = lambda m, n: m is linear, act_int8 = False
+        )
+    elif weights == "gguf":
+        gguf = pytest.importorskip("gguf")
+        from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter
+
+        dit.blocks[0].ffn.net[2] = linear = GGUFLinear(32, 4)
+        linear.weight = GGUFParameter(
+            torch.zeros(4, 34, dtype = torch.uint8), quant_type = gguf.GGMLQuantizationType.Q8_0
+        )
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, arch)
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(_Pipe(dit), _TARGET) == routed
+
+
 def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
     pipe = _Pipe(_wan_dit())
 
@@ -969,7 +1011,11 @@ def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
 def test_rocm_auto_table_is_the_measured_one():
     assert D.ROCM_AUTO_DITS == {
         ("gfx1100", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
-        ("gfx1200", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
+        ("gfx1200", "linux"): {
+            "QwenImage21Transformer2DModel",
+            "Flux3Transformer2DModel",
+            "ZImageTransformer2DModel",
+        },
         ("gfx1151", "linux"): {
             "Krea2Transformer2DModel",
             "MOSSImageTransformer",
