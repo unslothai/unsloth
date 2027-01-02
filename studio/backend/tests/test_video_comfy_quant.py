@@ -144,6 +144,10 @@ def _h3_file(
                 tensors[name + ".weight_scale_2"] = torch.ones(1)
             elif fmt == "convrot_w4a4":
                 codes = codes[:, : DIM // 2]
+            elif fmt in ("float8_e4m3fn", "mxfp8"):
+                codes = codes.to(torch.float8_e4m3fn)
+                if fmt == "mxfp8":
+                    scale = torch.zeros(128 * 4, dtype = torch.uint8)
             tensors[name + ".weight"], tensors[name + ".weight_scale"] = codes, scale
             tensors[name + ".comfy_quant"] = _conf(format = fmt)
     path.parent.mkdir(parents = True, exist_ok = True)
@@ -1403,7 +1407,7 @@ def hub_header(tmp_path, monkeypatch):
     return types.SimpleNamespace(add = add, asked = asked, files = files)
 
 
-@pytest.mark.parametrize("fmt", [None, "int8_tensorwise", "asym_w4a8_int8"])
+@pytest.mark.parametrize("fmt", [None, "int8_tensorwise", "asym_w4a8_int8", "float8_e4m3fn"])
 @pytest.mark.parametrize(
     "repo, name",
     [
@@ -1446,13 +1450,16 @@ def test_a_hub_header_that_is_no_loadable_h3_file_changes_nothing(hub_header):
     wan = {"blocks.0.self_attn.q.weight": torch.zeros(4, 4), "head.head.weight": torch.zeros(4, 4)}
     hub_header.add("someone/Clips", "packed.safetensors", "nvfp4")
     hub_header.add("someone/Clips", "other.safetensors", None, wan)
-    for name in ("packed.safetensors", "other.safetensors"):
+    hub_header.add("someone/Clips", "blocks.safetensors", "mxfp8")
+    for name, path in hub_header.files.items():
+        assert not h3c.is_h3_comfy_file(str(path)), name
+    for name in ("packed.safetensors", "other.safetensors", "blocks.safetensors"):
         prefetch_video_pick("someone/Clips", name, None, None)
         with pytest.raises(ValueError, match = "not a supported text-to-video model"):
             vid.VideoBackend().validate_load_request(
                 "someone/Clips", gguf_filename = name, model_kind = "single_file"
             )
-    assert len(hub_header.asked) == 2
+    assert len(hub_header.asked) == 3
 
 
 def test_a_header_padded_with_spaces_is_read(hub_header):

@@ -256,6 +256,19 @@ def cached_video_family(repo_id: Optional[str], filename: Optional[str]) -> Opti
     return _verdict(_key(str(repo_id), str(filename)), _VIDEO_VERDICTS)[1]
 
 
+def _has_block_scaled_fp8(header: dict) -> bool:
+    """MXFP8 stores the same type as FP8, with a scale per block instead of one per row or tensor."""
+    import math
+
+    for name, entry in header.items():
+        if name.endswith(".weight") and entry["dtype"].startswith("F8_"):
+            layer = name[: -len(".weight")]
+            scale = header.get(layer + ".weight_scale") or header.get(layer + ".scale_weight")
+            if scale and math.prod(scale["shape"]) not in (1, entry["shape"][0]):
+                return True
+    return False
+
+
 def _h3_denoiser_family(raw: bytes) -> Optional[str]:
     import json
 
@@ -273,7 +286,9 @@ def _h3_denoiser_family(raw: bytes) -> Optional[str]:
     # The quantization marks are tensor data, which is not read here; the stored types tell the same.
     stored = {entry["dtype"] for name, entry in header.items() if name.endswith(".weight")}
     loads = {"I8", "F8_E4M3", "F8_E5M2", "BF16", "F16", "F32"}
-    return info.family if stored and stored <= loads else None
+    if not stored or not stored <= loads or _has_block_scaled_fp8(header):
+        return None
+    return info.family
 
 
 def prefetch_video_pick(
