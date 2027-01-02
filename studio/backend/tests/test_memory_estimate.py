@@ -469,6 +469,61 @@ class TestMemoryBreakdown:
 
         monkeypatch.setattr(ri.LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(_size))
 
+    def test_qwen4_single_card_row_lists(self, tmp_path, monkeypatch):
+        path = _write_gguf(
+            tmp_path,
+            "qwen4exp",
+            {**_kv_mod.TestQwen4IndexerKV._FIELDS, "context_length": 131072},
+        )
+        config = SimpleNamespace(identifier = "local/qwen4", gguf_file = path, is_gguf = True)
+        live = ri.LlamaCppBackend(manages_processes = False)
+        live._process = SimpleNamespace(poll = lambda: None)
+        live._healthy = True
+        live._gpu_offload_active = True
+        live._gguf_path = path
+        live._child_gpu_physical_ids = (0,)
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
+        monkeypatch.setattr(ri.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: {})
+        monkeypatch.setattr(ri.LlamaCppBackend, "reserves_micro_batch_outputs", lambda *a: False)
+        monkeypatch.setattr(ri, "_cached_inference_devices", lambda: [(0, 0, 0)])
+
+        def price(**kw):
+            return ri._gguf_memory_breakdown(
+                config, path, n_ctx = 131072, n_ubatch = 512, cache_type_kv = "q8_0", **kw
+            )
+
+        legacy = price()
+        multi = price(n_parallel = 2)
+        live._qsa_kv_rows_ids = frozenset({0})
+        rows = price()
+        mask = 131072 * 512 * 2
+        assert legacy.compute_bytes - rows.compute_bytes == mask
+        assert legacy.gpu_bytes - rows.gpu_bytes == mask
+        assert legacy.total_bytes - rows.total_bytes == mask
+        assert rows.kv_bytes == legacy.kv_bytes
+        assert price(n_parallel = 2).compute_bytes == multi.compute_bytes
+        assert price(selected_gpu_ids = [1]).compute_bytes == legacy.compute_bytes
+        for layers in (0, 1):
+            partial = price(gpu_memory_mode = "manual", gpu_layers = layers)
+            live._qsa_kv_rows_ids = frozenset()
+            masked = price(gpu_memory_mode = "manual", gpu_layers = layers)
+            live._qsa_kv_rows_ids = frozenset({0})
+            assert partial.compute_bytes == masked.compute_bytes
+        every = price(gpu_memory_mode = "manual", gpu_layers = 99)
+        assert every.compute_bytes == rows.compute_bytes
+        host_kv = price(llama_extra_args = ["--no-kv-offload"])
+        assert host_kv.compute_bytes == legacy.compute_bytes
+        assert price(llama_extra_args = ["--device", "none"]).compute_bytes == legacy.compute_bytes
+        monkeypatch.setattr(ri, "_cached_inference_devices", lambda: [(0, 0, 0), (1, 0, 0)])
+        assert price().compute_bytes == legacy.compute_bytes
+        assert price(selected_gpu_ids = [0]).compute_bytes == rows.compute_bytes
+        live._flash_attn_enabled = False
+        assert price(selected_gpu_ids = [0]).compute_bytes == legacy.compute_bytes
+        live._flash_attn_enabled = True
+        live._healthy = False
+        assert price(selected_gpu_ids = [0]).compute_bytes == legacy.compute_bytes
+
     def test_weights_do_not_move_with_context(self, config, gqa_gguf):
         small = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 2048)
         large = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 32768)
