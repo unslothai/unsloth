@@ -32,8 +32,8 @@ _SKIPPABLE_NAME_MARKERS = (
     "encoder_attn",
     "cross_attn",
 )
-# PEFT's SEQ_CLS modules_to_save default; PEFT >= 0.22 adds DistilBERT's pre_classifier.
-_CLASSIFIER_HEADS = ("score", "classifier", "pre_classifier")
+# PEFT's SEQ_CLS modules_to_save default (PEFT >= 0.22 adds DistilBERT's pre_classifier), and a new pooler.
+_CLASSIFIER_HEADS = ("score", "classifier", "pre_classifier", "pooler")
 _SUBMODEL_CONFIG_KEYS = ("vision_config", "audio_config", "vision_tower", "speech_config")
 _MOE_CONFIG_KEYS = (
     "num_experts",

@@ -98,6 +98,26 @@ def lost_weights(model, missing):
     return lost
 
 
+def new_layers(model, missing):
+    """Layers of a classifier its checkpoint lacks: those beside the backbone, and a pooler inside it."""
+    if not _TASK_CLASS.search(type(model).__name__):
+        return []
+    prefix = f"{getattr(model, 'base_model_prefix', '')}.".replace("-", "_")
+    missing = set(missing)
+    missing = [name for name, _ in model.named_parameters() if name in missing]
+    layers = {n.split(".")[0] for n in missing if not n.startswith(prefix)}
+    layers |= {
+        n[: n.index(".pooler.") + 7] for n in missing if n.startswith(prefix) and ".pooler." in n
+    }
+    # PEFT matches the end of a name: a new `norm` would also take the norms of the backbone.
+    names = [name for name, _ in model.named_modules()]
+    return [
+        name
+        for name in names
+        if name in layers and all(n in layers for n in names if n.endswith(name))
+    ]
+
+
 def missing_media_parts(model, missing):
     """{part: its parameters} for each tower or projector left out whole, and the parts that did load."""
     missing, parts, loaded = set(missing), {}, set()
@@ -264,6 +284,8 @@ def install_missing_weight_check():
     def _finalize_model_loading(model, load_config, loading_info, *args, **kwargs):
         loading_info = original(model, load_config, loading_info, *args, **kwargs)
         missing = getattr(loading_info, "missing_keys", None)
+        if missing:
+            model._unsloth_new_layers = new_layers(model, missing)
         checks = _running() if missing else []
         if checks and os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1":
             lost = lost_weights(model, missing)

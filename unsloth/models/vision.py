@@ -7656,6 +7656,16 @@ class FastBaseModel:
             if (_cannot_generate or _is_audio_head_model(model)) and modules_to_save is None:
                 # The generic PeftModel neither trains nor saves the (often freshly initialized) head.
                 modules_to_save = _trainable_head_modules(model) or None
+        # PEFT saves only `classifier` or `score`; every load would draw the other new layers again.
+        if getattr(model, "_unsloth_new_layers", None):
+            _saved = tuple(modules_to_save or ())
+            _named = [f"{name}." for name, _ in model.named_modules() if name.endswith(_saved)]
+            _new_layers = [
+                name
+                for name in model._unsloth_new_layers
+                if not any(n.startswith(f"{name}.") for n in _named)
+            ]
+            modules_to_save = [*_saved, *_new_layers] or None
         if _is_text_seq2seq_config(getattr(model, "config", None)):
             # No vision tower: FastLanguageModel's finetune_vision_layers=False must not filter the encoder out.
             finetune_vision_layers = True
