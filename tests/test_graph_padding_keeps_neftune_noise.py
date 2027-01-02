@@ -139,7 +139,7 @@ def _trainer(**args):
 
 
 def test_no_padding_where_the_width_cannot_reach_the_step(monkeypatch):
-    monkeypatch.setattr(blocks, "_keep_noise_of_rows", lambda cls: None)
+    monkeypatch.setattr(blocks, "_keep_noise_of_rows", lambda trainer: None)
     monkeypatch.setattr(blocks, "_CUDAGRAPH_MODE", "auto")
     assert blocks.install_bucket_collator(_trainer())
     for args in ({"world_size": 2}, {"torch_compile": True}):
@@ -147,17 +147,21 @@ def test_no_padding_where_the_width_cannot_reach_the_step(monkeypatch):
         assert blocks.install_bucket_collator(_trainer(**args, neftune_noise_alpha = None))
 
 
-def test_a_failed_step_restores_alpha(monkeypatch):
+@pytest.mark.parametrize("on_trainer", [False, True])
+def test_a_failed_step_restores_alpha(on_trainer):
     class Trainer:
         def training_step(self, model, inputs):
             self.alpha = self.model.embeddings.neftune_noise_alpha
             raise RuntimeError("boom")
 
-    blocks._keep_noise_of_rows(Trainer)
-    once = Trainer.training_step
-    blocks._keep_noise_of_rows(Trainer)
-    assert Trainer.training_step is once
     trainer = Trainer()
+    if on_trainer:  # as the batch report does before training
+        before = trainer.training_step
+        trainer.training_step = lambda *args: before(*args)
+    blocks._keep_noise_of_rows(trainer)
+    once = Trainer.training_step, trainer.training_step
+    blocks._keep_noise_of_rows(trainer)
+    assert (Trainer.training_step, trainer.training_step) == once
     embeddings = SimpleNamespace(neftune_noise_alpha = 5.0)
     trainer.model = SimpleNamespace(embeddings = embeddings, get_input_embeddings = lambda: embeddings)
     ids = torch.ones(1, 64, dtype = torch.long)

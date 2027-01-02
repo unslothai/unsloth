@@ -1573,20 +1573,14 @@ def _noise_counts_our_padding(trainer):
     )
 
 
-def _keep_noise_of_rows(cls):
-    """Wraps the `training_step` that `cls` runs: graph padding must not weaken the NEFTune noise of a step."""
-    owner = next(c for c in cls.__mro__ if "training_step" in vars(c))
-    training_step = owner.training_step
-    if getattr(training_step, "_unsloth_keeps_noise", False):
-        return
-
+def _with_noise_of_rows(training_step):
     @functools.wraps(training_step)
     def step(self, model, inputs, *args, **kwargs):
         before = inputs.pop(NOISE_WIDTH_KEY, None) if isinstance(inputs, dict) else None
-        if before is None:
+        embeddings = None if before is None else self.model.get_input_embeddings()
+        alpha = getattr(embeddings, "neftune_noise_alpha", None)
+        if alpha is None:
             return training_step(self, model, inputs, *args, **kwargs)
-        embeddings = self.model.get_input_embeddings()
-        alpha = embeddings.neftune_noise_alpha
         embeddings.neftune_noise_alpha = alpha * math.sqrt(
             inputs["input_ids"].shape[1] / before.shape[1]
         )
@@ -1596,7 +1590,19 @@ def _keep_noise_of_rows(cls):
             embeddings.neftune_noise_alpha = alpha
 
     step._unsloth_keeps_noise = True
-    owner.training_step = step
+    return step
+
+
+def _keep_noise_of_rows(trainer):
+    """Graph padding must not weaken the NEFTune noise of a training step."""
+    owner = next(c for c in type(trainer).__mro__ if "training_step" in vars(c))
+    if not getattr(owner.training_step, "_unsloth_keeps_noise", False):
+        owner.training_step = _with_noise_of_rows(owner.training_step)
+    # One set on the trainer before now (run_report, tp_native) still calls the method as it was.
+    own = vars(trainer).get("training_step")
+    if own is not None and not getattr(own, "_unsloth_keeps_noise", False):
+        step = _with_noise_of_rows(lambda self, *args, **kwargs: own(*args, **kwargs))
+        trainer.training_step = types.MethodType(step, trainer)
 
 
 class _BucketCollator:
@@ -1635,14 +1641,13 @@ class _BucketCollator:
             is True,
             ignore_index = ignore_index,
         )
-        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads.
+        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads. train() sets the hook
+        # handle, and only its steps take this key out again.
         if (
             self._noise
             and padded is not batch
             and padded.get("packed_seq_lengths") is None
-            and hasattr(
-                trainer, "neftune_hook_handle"
-            )  # set by train(), whose steps take this out again
+            and hasattr(trainer, "neftune_hook_handle")
         ):
             ids = batch["input_ids"]
             padded[NOISE_WIDTH_KEY] = ids.new_empty((0, ids.shape[1]))
@@ -1679,7 +1684,7 @@ def install_bucket_collator(trainer):
             return False
         bucketed = _BucketCollator(collator, trainer)
         if noise:
-            _keep_noise_of_rows(type(trainer))
+            _keep_noise_of_rows(trainer)
             bucketed._noise = True
         trainer.data_collator = bucketed
         trainer._unsloth_batches_bucketed = True
