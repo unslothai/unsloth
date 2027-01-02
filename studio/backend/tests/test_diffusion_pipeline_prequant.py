@@ -491,7 +491,6 @@ def _balanced_backend(
     )
     monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
     monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: None)
-    monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *_a, **_k: _estimate())
     monkeypatch.setattr(
         DiffusionBackend,
         "_released_transformer_cached",
@@ -507,7 +506,8 @@ def _balanced_backend(
         (False, True, False, None),
         (True, False, True, "int8"),
         (False, True, True, "int8"),
-        (True, True, True, None),
+        (True, True, True, "int8"),
+        (True, True, False, None),
     ],
 )
 @pytest.mark.parametrize("offline", [False, True])
@@ -528,13 +528,11 @@ def test_balanced_lora_follows_the_family(monkeypatch, takes_loras, expected):
     assert _settle(backend, memory_mode = "balanced", loras = LORA) == expected
 
 
-@pytest.mark.parametrize("ram_pins_it, expected", [(False, "int8"), (True, None)])
-def test_balanced_streams_the_hosted_int8_denoiser_where_ram_is_short(
-    monkeypatch, ram_pins_it, expected
-):
-    """Short of RAM for its own int8 build, the full-size denoiser would stream up to 2x the bytes."""
+@pytest.mark.parametrize("ram_pins_it", [False, True])
+def test_balanced_downloads_the_hosted_int8_denoiser_whatever_the_ram(monkeypatch, ram_pins_it):
+    """The full-size weights are twice the download, and this load turns them into int8 itself."""
     backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it)
-    assert _settle(backend, memory_mode = "balanced") == expected
+    assert _settle(backend, memory_mode = "balanced") == "int8"
 
 
 def test_auto_memory_seeds_whatever_the_ram(monkeypatch):

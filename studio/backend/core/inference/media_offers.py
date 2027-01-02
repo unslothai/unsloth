@@ -355,7 +355,7 @@ def _first_denoiser_mib(model: _Model, target: Any, auto: Optional[str]) -> Opti
         in_8_bits = _HOSTED_GB.get(fam.name, in_8_bits)
     if not in_8_bits:
         return None
-    # As _inplace_int8_streams: converted weights stream only from page-locked RAM, else the load keeps 16 bits.
+    # Converted weights stream only from page-locked RAM, else the load keeps 16 bits.
     # A video load writes them to a file of its own instead and streams that.
     in_8_bits *= _MIB_PER_GB
     if auto == CONVERTED and not model.video and in_8_bits > _lockable_mib():

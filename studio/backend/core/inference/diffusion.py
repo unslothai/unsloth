@@ -12186,30 +12186,19 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
-                    if balanced:
-                        int8_cached = denoiser_prequant_cached(
+                    # Full-size weights alone on the disk load as they are: no second download.
+                    if (
+                        balanced
+                        and self._released_transformer_on_disk(fetch_base, base, repo_id)
+                        and not denoiser_prequant_cached(
                             fam,
                             rung,
                             base_repo = base,
                             path_override = transformer_prequant_path,
                             cache_dir = hub_cache_dir(),
                         )
-                        full_cached = self._released_transformer_on_disk(fetch_base, base, repo_id)
-                        # If exactly one build is on disk it loads: RAM shifting between loads must not start a second download.
-                        if full_cached and not int8_cached:
-                            return None
-                        if full_cached == int8_cached and self._inplace_int8_streams(
-                            target,
-                            base or repo_id or "",
-                            fam,
-                            memory_mode,
-                            reclaimable_host_mib,
-                            kind = kind,
-                            repo_id = repo_id,
-                            fetch_base = fetch_base,
-                            device_memory_override = replace(memory, free_mib = memory.total_mib),
-                        ):
-                            return None
+                    ):
+                        return None
                     if not torchao_survives_plan(
                         planned,
                         rung,
@@ -20681,31 +20670,6 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- sizing aid only; decide on the plan as built
             return plan
         return plan if repriced is None else repriced
-
-    def _inplace_int8_streams(
-        self,
-        target: Any,
-        base: str,
-        fam: Any,
-        memory_mode: Optional[str],
-        reclaimable_host_mib: int,
-        **kwargs: Any,
-    ) -> bool:
-        built = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
-        if built is None:
-            return False
-        plan = self._plan_memory(
-            target,
-            None,
-            base,
-            fam,
-            memory_mode,
-            False,
-            transformer_resident_override_mib = built.steady_transformer_mib,
-            **self._candidate_companion_overrides(built, fam, base, target, None),
-            **kwargs,
-        )
-        return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
 
     def lacks_denoiser_files(
         self,

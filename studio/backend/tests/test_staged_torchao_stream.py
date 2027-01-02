@@ -170,6 +170,32 @@ def test_the_load_leaves_the_released_shards_out_of_the_download(host, hub, monk
     assert fetched == ([entry] if staged else [])
 
 
+@pytest.mark.parametrize("repo", ["Tongyi-MAI/Z-Image-Turbo", KLEIN, QWEN, KREA])
+@pytest.mark.parametrize("total, available", [(15_900, 8_500), (64_000, 50_000)])
+@pytest.mark.parametrize("on_disk, expected", [("", "int8"), ("full", None), ("both", "int8")])
+def test_balanced_reads_the_hosted_int8_denoiser_with_little_and_with_much_ram(
+    host, monkeypatch, repo, total, available, on_disk, expected
+):
+    host.update(platform = "linux", total = total, available = available)
+    fam = _fake_card(monkeypatch, repo, 16_376)
+    monkeypatch.setattr(dmod, "denoiser_prequant_cached", lambda *_a, **_k: on_disk == "both")
+    monkeypatch.setattr(
+        DiffusionBackend, "_released_transformer_cached", staticmethod(lambda _repo: bool(on_disk))
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(dm.sys, "platform", host["platform"])
+        picked = DiffusionBackend()._pipeline_planned_denoiser_scheme(
+            fam,
+            base = repo,
+            kind = "pipeline",
+            transformer_quant = None,
+            speed_mode = None,
+            memory_mode = "balanced",
+            repo_id = repo,
+        )
+    assert picked == expected
+
+
 @pytest.mark.parametrize("case", ["switch", "partial", "capped", "rocm", "no_prefetch", "pins_off"])
 def test_hosts_that_cannot_stage_keep_their_pick(host, monkeypatch, case):
     if case == "switch":
