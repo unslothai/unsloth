@@ -1315,7 +1315,7 @@ _RTF_SKIP = frozenset(
     footerr footerf listtable listoverridetable rsidtbl generator filetbl revtbl themedata
     colorschememapping latentstyles datastore xmlnstbl mmathpr pgdsctbl fldinst bkmkstart
     bkmkend picprop shppict nonshppict userprops docvar xform template objdata sn sv pn annotation
-    xe tc
+    xe tc shprslt
     """.split()
 )
 _RTF_BREAKS = {
@@ -1422,6 +1422,7 @@ def _rtf_text(data: str) -> str:
     in_table = False
     sink = out
     notes: list[list[str]] = []
+    boxes: list[list[str]] = []
     note_refs: list[tuple[int, int]] = []
     deleted = hidden = False
     ignorable = False
@@ -1501,7 +1502,7 @@ def _rtf_text(data: str) -> str:
                 hidden = arg != "0"
             elif word == "upr":
                 upr = True
-            elif word == "ud":
+            elif word in ("ud", "shpinst"):
                 ignorable = False
             elif word == "plain":
                 flush()
@@ -1524,7 +1525,13 @@ def _rtf_text(data: str) -> str:
                 continue
             if skip:
                 continue
-            if word == "f" and arg:
+            if word == "shptxt":
+                # Listed after the body, as in .doc; its anchor can be inside a sentence or a cell.
+                flush()
+                skip = deleted or hidden
+                sink = []
+                boxes.append(sink)
+            elif word == "f" and arg:
                 flush()
                 codepage = fonts.get(int(arg), document_codepage)
             elif word == "u" and arg:
@@ -1551,6 +1558,8 @@ def _rtf_text(data: str) -> str:
             # Literal 8-bit text is in the document code page, like \'hh escapes.
             pending += text.encode("latin-1")
     flush()
+    for box in boxes:
+        out += ["\n", *box]
     bodies = [" ".join("".join(note).split()) for note in notes]
     for at, note in note_refs:
         if note < len(bodies) and bodies[note]:

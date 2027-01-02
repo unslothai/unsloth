@@ -2364,6 +2364,25 @@ def test_rtf_control_words_leave_the_text_intact(tmp_path, body, expected):
     assert _text(path) == expected
 
 
+def test_rtf_lists_text_boxes_after_the_body(tmp_path):
+    path = tmp_path / "boxes.rtf"
+    # Word writes each box twice: in \shpinst, and in \shprslt for older readers.
+    box = (
+        rb"{\shp{\*\shpinst\shpwr2{\sp{\sn shapeType}{\sv 202}}{\shptxt \pard\plain Due 4 May\par }}"
+        rb"{\shprslt\pard Due 4 May\par }}"
+    )
+    path.write_bytes(
+        rb"{\rtf1\ansi{\header "
+        + box
+        + rb"}\pard Pay"
+        + box
+        + rb"ment terms{\v "
+        + box
+        + rb"}\par}"
+    )
+    assert _text(path) == "Payment terms\n\nDue 4 May"
+
+
 def test_rtf_prefers_the_unicode_branch_of_upr(tmp_path):
     path = tmp_path / "upr.rtf"
     path.write_bytes(rb"{\rtf1\ansi \upr{?}{\*\ud{\u1040?}} end}")
