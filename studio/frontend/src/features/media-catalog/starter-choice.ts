@@ -198,6 +198,8 @@ function chooseFromGroup(
   host: StarterHost,
   downloads: StarterDownloads,
 ): StarterOption | null {
+  // Refused for RAM; no run shows that an FP8 repository of the same model (Cosmos3) needs less.
+  if (offersOf(host.mediaOffers, group.canonicalId)?.refused) return null;
   const rows = catalog[entry.scope];
   const fileFor = (repoId: string) =>
     entry.files.find((f) => f.repoId.toLowerCase() === repoId.toLowerCase());
