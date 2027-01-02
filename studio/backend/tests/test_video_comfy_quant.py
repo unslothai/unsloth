@@ -318,6 +318,8 @@ def test_h3_curve_metadata_comes_from_the_table_shape(tmp_path):
     path = _save(tmp_path / "h3.safetensors", {"adaln_t_table": torch.zeros(1025, 8)})
     meta = h3c.h3_comfy_curve_metadata(path)
     assert meta["curve_grid"] == 1025 and meta["curve_dim"] == 8 and meta["adaln_form"] == "curve"
+    table = {"model.diffusion_model.adaln_t_table": torch.zeros(1025, 8)}
+    assert h3c.h3_comfy_curve_metadata(_save(tmp_path / "merge.safetensors", table)) == meta
     dense = _save(tmp_path / "dense.safetensors", {"blocks.0.norm1.weight": torch.zeros(4)})
     assert h3c.h3_comfy_curve_metadata(dense) is None
 
@@ -786,6 +788,8 @@ def test_hv15_key_map_renames_splits_and_swaps_rows_only():
     assert m("transformer_blocks.0.attn.to_q.weight", (2048, 2048)) == [
         ("transformer_blocks.0.attn.to_q.weight", None)
     ]
+    qkv = "double_blocks.3.img_attn_qkv.weight"
+    assert m("model.diffusion_model." + qkv, (6144, 2048)) == m(qkv, (6144, 2048))
     with pytest.raises(ValueError, match = "not a HunyuanVideo-1.5"):
         m("double_blocks.0.mystery.weight", (4, 4))
     with pytest.raises(ValueError, match = "not a HunyuanVideo-1.5"):
@@ -1009,6 +1013,29 @@ def test_resident_mib_excludes_by_the_converted_name(tmp_path):
     assert (
         mapped > plain
     )  # time_embed.timestep_embedder.linear_1 is excluded, so it is priced at bf16
+
+
+@pytest.mark.parametrize("prefix", ["model.diffusion_model.", "diffusion_model."])
+def test_resident_mib_is_the_same_with_a_container_prefix(tmp_path, prefix):
+    from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
+
+    def price(name):
+        tensors = {
+            f"{name}.weight": torch.zeros(1024, 1024, dtype = torch.int8),
+            f"{name}.weight_scale": torch.ones(1024, 1),
+            f"{name}.comfy_quant": _conf(format = "int8_tensorwise"),
+        }
+        path = _save(tmp_path / "h3.safetensors", tensors)
+        return cq.comfy_resident_mib(
+            path,
+            keep_int8 = True,
+            keep_fp8 = False,
+            exclude_tokens = exclude_tokens_for_scheme("int8", "minimax-h3"),
+        )
+
+    plain = price("blocks.0.attn.out_proj")
+    assert price(prefix + "blocks.0.attn.out_proj") == plain
+    assert price(prefix + "blocks.0.adaln_proj.linear") > plain
 
 
 def test_offload_only_int8_is_priced_dense_for_a_resident_plan(monkeypatch, tmp_path):
