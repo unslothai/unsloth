@@ -13412,6 +13412,7 @@ _MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_KEEPS_LONG_CTX = {
     120: (frozenset({"qwen4exp"}), None, (30 * 1024, 33 * 1024)),
     86: (_INKLING2_ARCHS, "linux", (22 * 1024, 25 * 1024)),
+    89: (_INKLING2_ARCHS, "linux", (22 * 1024, 25 * 1024)),
 }
 # Cards with more memory are shared by several programs.
 _MMPROJ_KEEPS_CHATS_MAX_MIB = 33 * 1024
@@ -33788,14 +33789,7 @@ class LlamaCppBackend:
                 else:
                     intent_draft = intent.mtp_draft_path
                 requested_draft = Path(intent_draft).resolve() if intent_draft else None
-                # A drafter dropped on purpose counts as launched, else this reloads forever.
-                _loaded = self._mtp_draft_path or self._mtp_draft_suppressed_path
-                # The W1 launch runs the mainline sidecar for a request naming _Old.
-                if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
-                    _loaded = self._inkling_hip_w1_old_path
-                _small_for = getattr(self, "_dflash_small_for", None)
-                if _small_for and _loaded == _small_for[0]:
-                    _loaded = _small_for[1]
+                _loaded = self._asked_draft_path()
                 if is_built_mtp_head(_loaded):
                     _loaded = None
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
@@ -33811,6 +33805,16 @@ class LlamaCppBackend:
             ):
                 return False
         return True
+
+    def _asked_draft_path(self) -> Optional[str]:
+        """The drafter file the load asked for, which is not always the one that runs."""
+        # A drafter dropped on purpose counts as launched, else the same request reloads forever.
+        asked = self._mtp_draft_path or self._mtp_draft_suppressed_path
+        # The W1 launch runs the mainline sidecar for a request naming _Old.
+        if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
+            asked = self._inkling_hip_w1_old_path
+        small_for = getattr(self, "_dflash_small_for", None)
+        return small_for[1] if small_for and asked == small_for[0] else asked
 
     @property
     def n_layers(self) -> Optional[int]:
@@ -86522,6 +86526,7 @@ class LlamaCppBackend:
                     _oom_recovery = None
                     _oom_notice = None
                     _without_drafter = None
+                    _draft_ask = None
                     if self._died_of_gpu_oom(proc):
                         if not self._gpu_oom_respawn_allowed(intent):
                             fallback = (
@@ -86537,6 +86542,8 @@ class LlamaCppBackend:
                                     "projector or draft model."
                                 )
                                 return False
+                            if fallback[0].speculative_type != intent.speculative_type:
+                                _draft_ask = self._draft_ask_to_keep(intent)
                             intent, _oom_notice = fallback
                             logger.warning(_oom_notice)
                         elif self._mtp_runtime_fallback_active:
@@ -86612,6 +86619,8 @@ class LlamaCppBackend:
                         self.unload_model()
                         return False
                     if started:
+                        if _draft_ask:
+                            self._crash_pin = _draft_ask
                         pin = getattr(self, "_crash_pin", None)
                         if pin:
                             with self._lock:
@@ -87001,6 +87010,19 @@ class LlamaCppBackend:
         self._gpu_oom_respawns = count
         cap = _gpu_oom_max_respawns()
         return not (cap and count > cap)
+
+    def _draft_ask_to_keep(self, intent) -> Optional[dict]:
+        """What the user asked for, when Studio drops the drafter after repeated memory crashes.
+
+        Without it the same settings look like new ones: Apply would restart a healthy model and bring the drafter back."""
+        if _extra_args_set_spec_type(intent.extra_args):
+            return None
+        return {
+            "_requested_spec_mode": _canonicalize_spec_mode(intent.speculative_type) or "auto",
+            "_spec_fallback_reason": "runtime_error",
+            "_spec_drafter_kind": self._spec_drafter_kind,
+            "_mtp_draft_suppressed_path": self._asked_draft_path(),
+        }
 
     def _gpu_oom_fallback(self, intent):
         stage = int(getattr(self, "_gpu_oom_fallback_stage", None) or 0)
