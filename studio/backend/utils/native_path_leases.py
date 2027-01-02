@@ -231,7 +231,13 @@ def verify_native_path_lease(
 
     path = Path(str(payload["canonical_path"]))
     dropped = payload["path_kind"] == "attachment" and payload["source_kind"] == "drop"
-    _reject_network_or_device_path(path, allow_share = dropped)
+    dialog_folder = (
+        payload["operation"] == "link-documents"
+        and payload["path_kind"] == "document-folder"
+        and payload["path_type"] == "directory"
+        and payload["source_kind"] == "dialog"
+    )
+    _reject_network_or_device_path(path, allow_share = dropped, allow_wsl_share = dialog_folder)
     try:
         signed_lstat = os.lstat(path)
     except OSError as exc:
@@ -242,7 +248,7 @@ def verify_native_path_lease(
         resolved = path.resolve(strict = True)
     except OSError as exc:
         raise NativePathLeaseError("Native path is no longer accessible.") from exc
-    _reject_network_or_device_path(resolved, allow_share = dropped)
+    _reject_network_or_device_path(resolved, allow_share = dropped, allow_wsl_share = dialog_folder)
     if not _same_native_path(resolved, path):
         raise NativePathLeaseError("Native path grant no longer resolves to the selected path.")
 
@@ -464,28 +470,87 @@ def _remember_native_path_for_redaction(path: str, display_label: str) -> None:
         del _NATIVE_PATH_REDACTIONS[:-_MAX_NATIVE_PATH_REDACTIONS]
 
 
+_WSL_SHARE_HOSTS = frozenset({"wsl$", "wsl.localhost"})
+_WSL_VIRTUAL_FS_DIRS = frozenset({"dev", "proc", "sys"})
+
+
+def _share_after_name(text: str) -> tuple[bool, str, str, str] | None:
+    """Mirrors unc_share_split in native_path_policy.rs."""
+    normalized = text.replace("/", "\\").lower()
+    verbatim = normalized.startswith("\\\\?\\")
+    if verbatim:
+        share = normalized[8:] if normalized.startswith("\\\\?\\unc\\") else ""
+    else:
+        share = normalized[2:] if normalized.startswith("\\\\") else ""
+    server, _, rest = share.partition("\\")
+    if server in ("", ".", "?"):
+        return None
+    name, _, tail = rest.partition("\\")
+    if name in ("", ".", ".."):
+        return None
+    return verbatim, server, name, tail
+
+
 def _is_share(text: str) -> bool:
     """Mirrors is_unc_text in native_path_policy.rs."""
-    text = text.replace("/", "\\").lower()
-    if text.startswith("\\\\?\\"):
-        share = text[8:] if text.startswith("\\\\?\\unc\\") else ""
-    else:
-        share = text[2:] if text.startswith("\\\\") else ""
-    server, _, rest = share.partition("\\")
-    return server not in ("", ".", "?") and rest[:1] not in ("", "\\")
+    return _share_after_name(text) is not None
 
 
-def _reject_network_or_device_path(path: Path, *, allow_share: bool = False) -> None:
+def _is_wsl_share_parts(verbatim: bool, server: str, name: str) -> bool:
+    return server in _WSL_SHARE_HOSTS and (verbatim or bool(name.rstrip(". ")))
+
+
+def _is_wsl_share(text: str) -> bool:
+    """Mirrors is_wsl_share_text in native_path_policy.rs."""
+    parsed = _share_after_name(text)
+    return parsed is not None and _is_wsl_share_parts(parsed[0], parsed[1], parsed[2])
+
+
+def _wsl_share_subpath(text: str) -> list[str] | None:
+    """Mirrors wsl_share_subpath in native_path_policy.rs."""
+    parsed = _share_after_name(text)
+    if parsed is None or not _is_wsl_share_parts(parsed[0], parsed[1], parsed[2]):
+        return None
+    verbatim, _, _, tail = parsed
+    subpath: list[str] = []
+    for segment in tail.split("\\"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if subpath:
+                subpath.pop()
+            continue
+        clean = segment if verbatim else segment.rstrip(". ")
+        if clean:
+            subpath.append(clean)
+    return subpath
+
+
+def _is_wsl_virtual_fs(text: str) -> bool:
+    subpath = _wsl_share_subpath(text)
+    return bool(subpath) and subpath[0] in _WSL_VIRTUAL_FS_DIRS
+
+
+def _reject_network_or_device_path(
+    path: Path,
+    *,
+    allow_share: bool = False,
+    allow_wsl_share: bool = False,
+) -> None:
     text = str(path)
-    if os.name == "nt" and not (allow_share and _is_share(text)):
-        normalized = text.replace("/", "\\").lower()
-        if normalized.startswith("\\\\?\\"):
-            rest = normalized[4:]
-            is_local_drive = len(rest) >= 3 and rest[0].isalpha() and rest[1:3] == ":\\"
-            if not is_local_drive:
+    if os.name == "nt":
+        if allow_wsl_share and _is_wsl_share(text):
+            if _is_wsl_virtual_fs(text):
+                raise NativePathLeaseError("Device and virtual filesystem paths are not supported.")
+        elif not (allow_share and _is_share(text)):
+            normalized = text.replace("/", "\\").lower()
+            if normalized.startswith("\\\\?\\"):
+                rest = normalized[4:]
+                is_local_drive = len(rest) >= 3 and rest[0].isalpha() and rest[1:3] == ":\\"
+                if not is_local_drive:
+                    raise NativePathLeaseError("Network paths are not supported for native grants.")
+            elif normalized.startswith("\\\\"):
                 raise NativePathLeaseError("Network paths are not supported for native grants.")
-        elif normalized.startswith("\\\\"):
-            raise NativePathLeaseError("Network paths are not supported for native grants.")
     if os.name != "nt":
         for root in ("/dev", "/proc", "/sys"):
             if path.is_relative_to(root):
