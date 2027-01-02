@@ -37,6 +37,7 @@ import {
   ReplyReloadUnavailableContext,
   Thread,
 } from "@/components/assistant-ui/thread";
+import { RuntimeThreadPromptStorage } from "@/components/assistant-ui/thread-prompt-storage";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -2625,6 +2626,7 @@ function ProjectLanding({
 
   return (
     <>
+      <RuntimeThreadPromptStorage>
       {pendingNewThreadId ? (
         <SingleContent threadId={pendingNewThreadId} />
       ) : (
@@ -2988,6 +2990,7 @@ function ProjectLanding({
           </div>
         </div>
       )}
+      </RuntimeThreadPromptStorage>
       <AlertDialog
         open={active && confirmingDelete !== null}
         onOpenChange={(open) => {
