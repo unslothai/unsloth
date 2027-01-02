@@ -4812,7 +4812,7 @@ html[data-chat-font] .aui-root {
 
 		.aui-thread-root [data-streamdown="code-block-header"] {
 			position: sticky;
-			top: 0;
+			top: calc(-0.25rem * var(--ui-space-scale, 1));
 			z-index: 1;
 			flex-shrink: 0;
 			margin-inline: calc(-1rem * var(--ui-space-scale, 1));
@@ -4835,7 +4835,7 @@ html[data-chat-font] .aui-root {
 
 		.aui-thread-root [data-code-block-actions="pinned"] > div {
 			position: sticky;
-			top: 0;
+			top: calc(-0.25rem * var(--ui-space-scale, 1));
 		}
 	}
 
@@ -4847,7 +4847,7 @@ html[data-chat-font] .aui-root {
 
 		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"] {
 			position: sticky;
-			top: 0;
+			top: calc(0.125rem * var(--ui-space-scale, 1));
 			z-index: 2;
 			min-height: var(--trace-bar);
 			padding-bottom: calc(0.25rem * var(--ui-space-scale, 1));
@@ -4866,7 +4866,7 @@ html[data-chat-font] .aui-root {
 		}
 
 		.aui-thread-root [data-slot="reasoning-tail"]:not([data-capped]) :is([data-streamdown="code-block-header"], [data-code-block-actions="pinned"] > div) {
-			top: var(--trace-bar);
+			top: calc(0.125rem * var(--ui-space-scale, 1) + var(--trace-bar));
 		}
 
 		/* 1px of overlap, or code shows at the seam. */
