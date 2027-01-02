@@ -47,7 +47,7 @@ def _watch(model, seen):
     def first_layer(module, args, kwargs):
         hidden = args[0] if args else kwargs["hidden_states"]
         if not core.training or _PACKING_CHECKS & _callers():
-            return  # GRPO's packing self-checks compare two trained forwards
+            return
         noisy = not torch.equal(hidden.detach(), embed.weight.detach()[ids[-1]])
         adapters = "off" if tuner.disable_adapters else tuner.active_adapters[0]
         seen.add((adapters, torch.is_grad_enabled(), noisy))
@@ -151,7 +151,7 @@ def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path, m
     import unsloth.models._block_compile  # noqa: F401
     import unsloth.models._load_env as load_env
 
-    # Compile stays on, so GRPO makes both packing checks whatever earlier files left behind.
+    # Force compile on so GRPO runs both packing checks, whatever earlier files left behind.
     monkeypatch.setattr(load_env, "load_disables_compile", lambda model: False)
     trainer, seen = _train(name, tmp_path, **options)
     assert seen == {("default", True, True)} | {(adapters, False, False) for adapters in scored}
