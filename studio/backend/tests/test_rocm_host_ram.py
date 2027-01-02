@@ -205,13 +205,12 @@ def engine_of(monkeypatch):
         (KLEIN9_GGUF, 16, 8, "diffusers", FULL),
         # For the decode the denoiser goes into RAM.
         (KLEIN9_GGUF, 8, 12, "diffusers", FULL),
-        (QWEN_GGUF, 16, 16, "diffusers", FULL),
         (FLUX1_PICK, 16, 16, "sd_cpp", GGUF),
         # The card does not hold its text encoder, and the RAM not both.
         (FLUX1_PICK, 16, 12, "diffusers", FULL),
         (KLEIN9_GGUF, 32, 12, "diffusers", GGUF),  # PyTorch has the RAM.
-        (QWEN_GGUF, 32, 16, "sd_cpp", GGUF),
-        (QWEN_GGUF, 32, 12, "diffusers", FULL),
+        # The engine takes too much RAM for it.
+        (QWEN_GGUF, 32, 16, "diffusers", FULL),
         (QWEN_GGUF, 48, 16, "diffusers", GGUF),
     ],
 )
@@ -245,13 +244,6 @@ def test_what_the_other_engine_cannot_do_stays_with_pytorch(pc, engine_of, monke
     assert engine_of(KLEIN9_GGUF) == "diffusers"
     assert _offers(target)[KLEIN9.lower()] == [FULL, GGUF]
     assert {"reference", "inpaint"} < set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
-
-
-def test_layered_loras_stay_with_pytorch(pc, engine_of):
-    pc(32, "gfx1030", 16)
-    layered = ("unsloth/Qwen-Image-Layered-GGUF", "layered-Q4_K_M.gguf", "Qwen/Qwen-Image-Layered")
-    assert engine_of(layered, size_mib = 12_248) == "sd_cpp"
-    assert engine_of(layered, size_mib = 12_248, with_loras = True) == "diffusers"
 
 
 @pytest.mark.parametrize("arch, integrated", [("gfx1101", False), ("gfx1201", False)])

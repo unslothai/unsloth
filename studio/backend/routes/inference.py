@@ -205,7 +205,7 @@ from core.inference.tool_stream_exec import TOOL_APPROVAL_FLUSH_DELAY_S
 from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
-from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
+from core.inference.sd_cpp_args import ENGINE_RESTARTS_HINT, LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
@@ -61423,6 +61423,7 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
         "quant of this model.",
     ),
+    ((ENGINE_RESTARTS_HINT.lower(),), ENGINE_RESTARTS_HINT),
     (
         ("sd-server connection lost", "sd-cli exited", "process exited", "ggml_abort", "signal"),
         "The native image renderer stopped unexpectedly. Switch the engine to diffusers, or see "

@@ -543,3 +543,65 @@ def test_copied_adapter_config_keeps_residual_base(init):
     model.add_adapter("other", LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = init))
     now = dict(model.named_parameters())
     assert any(not torch.equal(now[n], b) for n, b in bases.items())
+
+
+def _two_layers(init, **settings):
+    from unsloth.models._utils import snapshot_residual_lora_init
+
+    torch.manual_seed(0)
+    base = torch.nn.Sequential(*[torch.nn.Linear(16, 16, bias = False) for _ in range(2)])
+    original = [layer.weight.detach().clone() for layer in base]
+    config = LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = ["0", "1"], init_lora_weights = init, **settings
+    )
+    model = peft.PeftModel(base, config)
+    snapshot_residual_lora_init(model, init)
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.add_(0.1 * torch.randn_like(p))
+    return model, original, config.to_dict()
+
+
+@pytest.mark.parametrize("init", ["pissa", "olora"])
+@pytest.mark.parametrize("rslora", [False, True])
+def test_live_lora_on_the_original_base_is_the_trained_model(init, rslora):
+    from unsloth.models._utils import lora_on_original_base
+
+    model, original, config = _two_layers(init, use_rslora = rslora)
+    state_dict = model.state_dict()
+    converted, new = lora_on_original_base(model, ["default"], state_dict, config)
+    assert (config["r"], new["r"], new["init_lora_weights"]) == (4, 8, True)
+    scale = new["lora_alpha"] / (new["r"] ** 0.5 if rslora else new["r"])
+    for i, W in enumerate(original):
+        layer = model.base_model.model[i]
+        A, B = (converted[f"base_model.model.{i}.lora_{x}.default.weight"] for x in "AB")
+        want = layer.get_base_layer().weight + layer.get_delta_weight("default")
+        torch.testing.assert_close(W + scale * B @ A, want, atol = 1e-5, rtol = 0)
+
+
+@pytest.mark.parametrize(
+    "why", ["loftq", "quantized base", "a layer without its first adapter", "olora", "astra"]
+)
+def test_a_live_lora_that_cannot_be_exact_is_not_converted(why):
+    from types import SimpleNamespace
+
+    from unsloth.models._utils import lora_on_original_base
+
+    model, _, config = _two_layers("pissa")
+    state_dict = model.state_dict()
+    assert lora_on_original_base(model, ["default"], state_dict, config) is not None
+    if why == "loftq":
+        model.peft_config["default"].init_lora_weights = "loftq"  # its init needs scipy
+    elif why == "quantized base":
+        model.base_model.model.config = SimpleNamespace(quantization_config = {"load_in_4bit": True})
+        model.config = model.base_model.model.config
+    elif why in ("olora", "astra"):  # an adapter that is left out
+        model.add_adapter(
+            "other", LoraConfig(r = 4, target_modules = ["0", "1"], init_lora_weights = "olora")
+        )
+        model.peft_config["other"].init_lora_weights = why  # not every PEFT has Astra
+        state_dict = model.state_dict()
+    else:
+        del model.base_model.model[1]._unsloth_initial_lora
+    assert lora_on_original_base(model, ["default"], state_dict, config) is None

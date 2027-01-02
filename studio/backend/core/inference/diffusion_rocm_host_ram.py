@@ -13,14 +13,12 @@ _OWN_RULE = ("flux.3", "minimax-h3-image", "ideogram-4")
 _GGUF_UNCHECKED = ("anima", "krea-2")
 # The smallest download that also edits pictures.
 _SMALL_MODEL = "black-forest-labs/FLUX.2-klein-4B"
-# The families that may leave PyTorch, with their largest Q4_K_M file: an offer knows no file yet.
+# The families that may leave PyTorch, with their largest Q4_K_M file: an offer knows no file yet. Not Qwen-Image: with a
+# 16 GB card the engine left under 2 GB of RAM, in a PC with 16 GB and with 24 GB.
 _Q4_MIB = {
     "flux.1": 7103,
     "flux.1-kontext": 7103,
     "flux.2-klein": 5635,
-    "qwen-image": 12683,
-    "qwen-image-edit": 12247,
-    "qwen-image-layered": 12248,
     "z-image": 3671,
 }
 _Q4_KLEIN_4B_MIB = 2483

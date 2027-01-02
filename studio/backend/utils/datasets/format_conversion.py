@@ -901,6 +901,26 @@ def _number_text(value, as_label):
     return cell_text(value)
 
 
+def _shows_choices(dataset, question_column, text_column, as_label):
+    from core.training.grpo import find_choices, show_named_choice
+
+    features = getattr(dataset, "features", None) or {}
+    # Reading the answers must not open picture options.
+    dataset = dataset.select_columns(
+        [name for name in dataset.column_names if "Image(" not in repr(features.get(name))]
+    )
+    # A label's names are in the answer text, not in the numbers of its column.
+    found = [
+        (columns, None if as_label else kind)
+        for columns, kind in find_choices(dataset, text_column, (question_column,))
+    ]
+    named = [choice for choice in found if choice[1]]
+    if not named and len(found) != 1:
+        return lambda question, row, answer: question
+    columns, kind = (named or found)[0]
+    return lambda question, row, answer: show_named_choice(question, row, columns, kind, answer)
+
+
 def convert_to_vlm_format(
     dataset,
     instruction = None,
@@ -948,6 +968,8 @@ def convert_to_vlm_format(
         uses_dynamic = False
 
     as_label = getattr((getattr(dataset, "features", None) or {}).get(text_column), "int2str", None)
+    if uses_dynamic and instruction_column:
+        show_choices = _shows_choices(dataset, instruction_column, text_column, as_label)
     _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
 
     def _fetch_repo_image(name):
@@ -1011,11 +1033,18 @@ def convert_to_vlm_format(
             current_instruction = sample[instruction_column]
             if not isinstance(current_instruction, str) or not current_instruction.strip():
                 current_instruction = empty_question_instruction(instruction_column, text_column)
-            elif instruction_column == "question" and sample.get("question_type") == "multi_choice":
-                choices = sample.get("choices")
-                if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
-                    if text_data in choices and "choices:" not in current_instruction.lower():
-                        current_instruction += "\nChoices:\n" + "\n".join(choices)
+            else:
+                shown = show_choices(current_instruction, sample, text_data)
+                if shown.count("<image>") in (current_instruction.count("<image>"), len(images)):
+                    current_instruction = shown
+                if (
+                    instruction_column == "question"
+                    and sample.get("question_type") == "multi_choice"
+                ):
+                    choices = sample.get("choices")
+                    if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
+                        if text_data in choices and "choices:" not in current_instruction.lower():
+                            current_instruction += "\nChoices:\n" + "\n".join(choices)
         else:
             current_instruction = instruction
 
@@ -1670,6 +1699,9 @@ def convert_video_to_vlm_format(
         if question_column
         else "Describe this video."
     )
+    show_choices = None
+    if question_column and getattr(dataset, "column_names", None):
+        show_choices = _shows_choices(dataset, question_column, text_column, as_label)
     converted = []
     for row in dataset:
         answer = row.get(text_column)
@@ -1697,6 +1729,8 @@ def convert_video_to_vlm_format(
         question = row.get(question_column) if question_column else None
         if not isinstance(question, str) or not question.strip():
             question = default_instruction
+        elif show_choices:
+            question = show_choices(question, row, answer)
         messages = [
             {
                 "role": "user",
