@@ -188,7 +188,6 @@ def hub(monkeypatch):
 
 
 def _images_page(repo: str, name: str):
-    """The header read and the check that the download plan and the load share."""
     from core.inference.diffusion import DiffusionBackend
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
 
