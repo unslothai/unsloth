@@ -3197,7 +3197,7 @@ def _family_default_ids(
         return ((ANIMA_TURBO_KEY,) if anima_turbo_named(filename, repo_id) else ()) + (
             fam.base_repo,
         )
-    if getattr(fam, "name", None) in (MINIMAX_H3_IMAGE_FAMILY_NAME, *IDEOGRAM_VERSIONS):
+    if getattr(fam, "name", None) in (MINIMAX_H3_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
         # H3-Image: its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
         # Ideogram 4.6: "ideogram" alone in a name means 4, which takes 20 steps and guidance 7.
         return (fam.name,)

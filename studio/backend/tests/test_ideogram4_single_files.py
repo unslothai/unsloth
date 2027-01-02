@@ -69,6 +69,13 @@ def test_the_second_file_is_the_one_of_the_same_kind(picked, files, second):
     assert ide.unconditional_file_for(picked, {picked: 5.8, **files}) == second
 
 
+def test_the_defaults_are_those_of_4_whatever_the_file_is_called(tmp_path):
+    fam = fams.detect_family("", override = "ideogram-4")
+    for name in ("model.safetensors", "ideogram4-Q4_0.gguf", "ideogram_4.6_mine.safetensors"):
+        found = d._generation_defaults_for(str(tmp_path), name, fam.base_repo, family = fam)
+        assert (found["steps"], found["guidance"]) == (20, 7.0)
+
+
 def test_a_second_file_is_not_offered_and_says_which_one_to_pick(tmp_path):
     from hub.services.models import catalog_classification as cc
     from hub.utils.comfy_models import _offer_loose_checkpoint
