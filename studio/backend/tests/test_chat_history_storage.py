@@ -611,6 +611,87 @@ def test_a_stale_window_delete_drops_replies_it_never_saw(
     assert parents == {"u1": None, "a1": "u1"}
 
 
+def test_a_stale_window_delete_drops_unseen_split_reply_steps(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    turns = [
+        _turn("u1", None, 1),
+        _turn("a1", "u1", 2),
+        _turn("u2", "a1", 3),
+        _turn("a2_step1", "u2", 4),
+        _turn("a2_step2", "a2_step1", 5),
+        _turn("u3", "a2_step2", 6),
+    ]
+    studio_db.sync_chat_messages("thread-1", turns)
+
+    messages = studio_db.sync_chat_messages(
+        "thread-1",
+        [turns[0], turns[1], {**turns[5], "parentId": "a1"}],
+        prune_missing = True,
+        deleted_message_ids = ["u2", "a2_step1"],
+    )
+    assert {m["id"]: m["parentId"] for m in messages} == {"u1": None, "a1": "u1", "u3": "a1"}
+
+    # Deleting a single assistant step must still preserve its assistant continuation.
+    studio_db.upsert_chat_thread(_thread("thread-2"))
+    single = [
+        {**m, "threadId": "thread-2"}
+        for m in [
+            _turn("u1b", None, 1),
+            _turn("a1b_step1", "u1b", 2),
+            _turn("a1b_step2", "a1b_step1", 3),
+        ]
+    ]
+    studio_db.sync_chat_messages("thread-2", single)
+    kept = studio_db.sync_chat_messages(
+        "thread-2",
+        [single[0]],
+        prune_missing = True,
+        deleted_message_ids = ["a1b_step1"],
+    )
+    assert {m["id"]: m["parentId"] for m in kept} == {"u1b": None, "a1b_step2": "u1b"}
+
+
+def test_a_late_split_reply_to_a_deleted_turn_is_dropped(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    turns = [
+        _turn("u1", None, 1),
+        _turn("a1", "u1", 2),
+        _turn("u2", "a1", 3),
+        _turn("a2_step1", "u2", 4),
+        _turn("a2_step2", "a2_step1", 5),
+    ]
+    studio_db.sync_chat_messages("thread-1", turns)
+    studio_db.sync_chat_messages(
+        "thread-1",
+        turns[:2],
+        prune_missing = True,
+        deleted_message_ids = ["u2", "a2_step1", "a2_step2"],
+    )
+
+    # Late multi-step alternate branch in out-of-order incoming list is dropped and later turns reparent.
+    messages = studio_db.sync_chat_messages(
+        "thread-1",
+        turns[:3]
+        + [
+            _turn("a2_alt2", "a2_alt1", 7),
+            _turn("a2_alt1", "u2", 6),
+            _turn("u3", "a2_alt2", 8),
+        ],
+    )
+    assert {m["id"]: m["parentId"] for m in messages} == {"u1": None, "a1": "u1", "u3": "a1"}
+
+    # Single upsert of a late continuation under a tombstoned assistant child of a deleted prompt is rejected.
+    with pytest.raises(studio_db.ChatMessageProtectedError):
+        studio_db.upsert_chat_message(_turn("a2_step3", "a2_step1", 9))
+    assert {m["id"]: m["parentId"] for m in studio_db.list_chat_messages("thread-1")} == {
+        "u1": None,
+        "a1": "u1",
+        "u3": "a1",
+    }
+
+
 def test_a_turn_had_another_reply_even_once_that_is_deleted(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread(_thread())

@@ -5885,6 +5885,24 @@ def upsert_chat_message(
         conn.close()
 
 
+def _assistant_descendants(roots: set[str], edges: Iterable[tuple[str, str | None]]) -> set[str]:
+    if not roots:
+        return set()
+    children: dict[str, list[str]] = {}
+    for message_id, parent_id in edges:
+        if parent_id is not None:
+            children.setdefault(parent_id, []).append(message_id)
+    found: set[str] = set()
+    pending = list(roots)
+    while pending:
+        parent_id = pending.pop()
+        for child_id in children.get(parent_id, ()):
+            if child_id not in found and child_id not in roots:
+                found.add(child_id)
+                pending.append(child_id)
+    return found
+
+
 def _deleted_chat_message_parents(
     conn: sqlite3.Connection, thread_id: str, incoming: list[dict]
 ) -> dict[str, str | None]:
@@ -5894,24 +5912,41 @@ def _deleted_chat_message_parents(
     ).fetchall()
     deleted = {str(row["message_id"]): row["parent_id"] for row in rows}
     deleted_user_ids = {str(row["message_id"]) for row in rows if row["role"] == "user"}
-    # Replies to a deleted user turn go with it, as on delete; a stored one is one the delete kept.
-    late_replies = [
-        m
-        for m in incoming
-        if m.get("role") == "assistant" and m.get("parentId") in deleted_user_ids
-    ]
-    if late_replies:
-        stored = {
-            str(row["id"])
-            for row in conn.execute(
-                "SELECT id FROM chat_messages WHERE thread_id = ?", (thread_id,)
+    if not deleted_user_ids or not any(m.get("role") == "assistant" for m in incoming):
+        return deleted
+    deleted_turn_ids = deleted_user_ids | _assistant_descendants(
+        deleted_user_ids,
+        (
+            (
+                str(row["message_id"]),
+                str(row["parent_id"]) if row["parent_id"] is not None else None,
             )
-        }
-        late = {
-            str(m["id"]): m["parentId"]
-            for m in late_replies
-            if str(m["id"]) not in stored and str(m["id"]) not in deleted
-        }
+            for row in rows
+            if row["role"] == "assistant"
+        ),
+    )
+    if not any(
+        m.get("role") == "assistant"
+        and (str(m["parentId"]) if m.get("parentId") is not None else None) in deleted_turn_ids
+        for m in incoming
+    ):
+        return deleted
+    stored = {
+        str(row["id"])
+        for row in conn.execute("SELECT id FROM chat_messages WHERE thread_id = ?", (thread_id,))
+    }
+    # Replies to a deleted user turn go with it, including split steps; stored ones were kept.
+    candidates: dict[str, str | None] = {}
+    for m in incoming:
+        if m.get("role") != "assistant":
+            continue
+        message_id = str(m["id"])
+        if message_id not in stored and message_id not in deleted and message_id not in candidates:
+            parent_id = m.get("parentId")
+            candidates[message_id] = str(parent_id) if parent_id is not None else None
+    late_ids = _assistant_descendants(deleted_turn_ids, candidates.items())
+    late = {message_id: candidates[message_id] for message_id in late_ids}
+    if late:
         conn.executemany(
             "INSERT OR IGNORE INTO chat_message_tombstones (thread_id, message_id, parent_id, role) "
             "VALUES (?, ?, ?, 'assistant')",
@@ -5919,11 +5954,17 @@ def _deleted_chat_message_parents(
         )
         deleted.update(late)
         # A row saved under a reply before that reply turned out late would be left dangling.
-        orphans = conn.execute(
-            f"SELECT id, parent_id FROM chat_messages WHERE thread_id = ? "
-            f"AND parent_id IN ({','.join('?' for _ in late)})",
-            (thread_id, *late),
-        ).fetchall()
+        late_list = list(late)
+        orphans = []
+        for start in range(0, len(late_list), _SQLITE_IN_CHUNK_SIZE):
+            chunk = late_list[start : start + _SQLITE_IN_CHUNK_SIZE]
+            orphans.extend(
+                conn.execute(
+                    f"SELECT id, parent_id FROM chat_messages WHERE thread_id = ? "
+                    f"AND parent_id IN ({','.join('?' for _ in chunk)})",
+                    (thread_id, *chunk),
+                ).fetchall()
+            )
         _reseat_protected_messages(
             conn,
             thread_id,
@@ -6045,18 +6086,31 @@ def sync_chat_messages(
             unseen_ids = {str(row["id"]) for row in stored_rows} - requested_ids
             pruned = unseen_ids - prune_protected_ids
             if explicitly_deleted_ids:
-                # Deleting a user message also deletes its replies, including ones this window never saw.
+                # Deleting a user message also deletes its full reply chain, including unseen steps.
                 deleted_user_ids = {
-                    str(row["id"]) for row in stored_rows if row["role"] == "user"
-                } & explicitly_deleted_ids
-                pruned &= explicitly_deleted_ids | (
-                    {
-                        str(row["id"])
+                    str(row["id"])
+                    for row in stored_rows
+                    if row["role"] == "user"
+                    and str(row["id"]) in pruned
+                    and str(row["id"]) in explicitly_deleted_ids
+                }
+                cascaded = _assistant_descendants(
+                    deleted_user_ids,
+                    (
+                        (
+                            str(row["id"]),
+                            str(row["parent_id"]) if row["parent_id"] is not None else None,
+                        )
                         for row in stored_rows
-                        if row["role"] == "assistant" and row["parent_id"] in deleted_user_ids
-                    }
-                    - managed_ids
+                        if row["role"] == "assistant"
+                        and str(row["id"]) in pruned
+                        and (
+                            str(row["id"]) not in managed_ids
+                            or str(row["id"]) in explicitly_deleted_ids
+                        )
+                    ),
                 )
+                pruned &= explicitly_deleted_ids | cascaded
         messages = [
             {**m, "parentId": _surviving_parent_id(conn, thread_id, str(m["parentId"]), pruned)}
             if m.get("parentId") in pruned
