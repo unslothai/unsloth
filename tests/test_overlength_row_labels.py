@@ -223,7 +223,6 @@ def test_accumulated_step_counts_only_kept_labels(model, tmp_path, smoothing):
         "fits",
         "no_mask",
         "packed",
-        "pipeline",
         "scoring",
         "overlength",
         "rounded",
@@ -243,8 +242,6 @@ def test_only_rows_the_forward_cuts_are_cut_early(model, case, monkeypatch):
         del batch["attention_mask"]
     elif case == "packed":
         batch["packed_seq_lengths"] = torch.tensor([SHORT, LONG])
-    elif case == "pipeline":
-        trainer._unsloth_pipeline_parallel = object()
     elif case == "scoring":
         Trainer.compute_loss._unsloth_rl_scoring_overlength = True
     elif case == "rounded":

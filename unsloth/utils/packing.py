@@ -253,21 +253,18 @@ def cut_batch_to_rows(batch, trainer):
         or mask.shape != ids.shape
         or "packed_seq_lengths" in batch
         or batch.get("prefix_seg_info") is not None
-        # Pipeline stages and these trainers' scoring read long rows whole.
-        or getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
+        # These trainers score long rows whole.
         or any(
             getattr(getattr(type(trainer), name, None), "_unsloth_rl_scoring_overlength", False)
             for name in ("training_step", "compute_loss", "get_batch_loss_metrics")
         )
     ):
         return batch
-    from ..context_parallel import get_cp_manager
     from ..models.llama import LlamaModel_fast_forward, logger, runs_fast_forward
 
     backbones = _fast_backbones([model])
     if (
-        get_cp_manager() is not None
-        or len(backbones) != 1
+        len(backbones) != 1
         or not runs_fast_forward(backbones[0], LlamaModel_fast_forward)
         or backbones[0].max_seq_length != limit
         or getattr(backbones[0], "_unsloth_allow_packed_overlength", False)
