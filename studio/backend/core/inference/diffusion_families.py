@@ -9,6 +9,7 @@ import importlib.util
 import json
 import contextlib
 import contextvars
+import math
 import os
 import re
 import sys
@@ -3315,6 +3316,110 @@ def _small_computer_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...
     return None if on_disk(repo, large) and not on_disk(repo, small) else "Q8_0"
 
 
+_QWEN21_TE_REPO = "unsloth/Qwen3-VL-8B-Instruct-GGUF"
+_QWEN21_SMALL_TE = "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
+_QWEN21_TE_BY_TAG = {
+    "BF16": "Qwen3-VL-8B-Instruct-BF16.gguf",
+    "Q8_0": "Qwen3-VL-8B-Instruct-Q8_0.gguf",
+    "Q4_K_M": _QWEN21_SMALL_TE,
+}
+# Below these RAM sizes the 8-bit encoder (+3.3 GiB) shrinks decode tiles; without NVIDIA, weights and decode share RAM.
+_QWEN21_LARGE_TE_RAM_MIB = 31 * 1024
+_QWEN21_LARGE_TE_SHARED_RAM_MIB = 60 * 1024
+_QWEN21_HALF_MODEL_EXTRA_MIB = 12 * 1024
+# A card this size fits a Q5-or-smaller model beside the 4-bit encoder, not the 8-bit one.
+_QWEN21_SMALL_TE_CARD_GIB = (30, 38)
+_QWEN21_LARGE_QUANTS = frozenset({"F16", "FP16", "BF16", "F32"})
+
+
+def _cuda_mask_hides_all(mask: Optional[str]) -> bool:
+    if mask is None:
+        return False
+    seen: set[int] = set()
+    for raw in mask.split(","):
+        token = raw.strip()
+        if not token:
+            return not seen
+        if token.upper().startswith(("GPU-", "MIG-")):
+            return False
+        if not re.fullmatch(r"[+-]?\d+", token):
+            return not seen
+        gpu_id = int(token)
+        if gpu_id < 0:
+            return not seen
+        if gpu_id in seen:
+            return True
+        seen.add(gpu_id)
+    return not seen
+
+
+def _nvidia_cards_gib() -> list[float]:
+    import platform
+
+    if _cuda_mask_hides_all(
+        os.environ.get("CUDA_VISIBLE_DEVICES")
+    ) or platform.machine().lower() in (
+        "arm64",
+        "aarch64",
+    ):
+        return []
+    try:
+        from .sd_cpp_backend import _card_lookup_inventory
+        devices = (_card_lookup_inventory() or {}).get("devices") or ()
+    except Exception:  # noqa: BLE001
+        return []
+    cards: list[float] = []
+    for device in devices:
+        if not isinstance(device, dict) or device.get("vendor") != "nvidia":
+            continue
+        if device.get("shared_memory_host_backed_gb"):
+            return []
+        try:
+            gib = float(device.get("memory_total_gb"))
+        except (TypeError, ValueError):
+            return []
+        if not (math.isfinite(gib) and gib > 0):
+            return []
+        cards.append(gib)
+    return cards
+
+
+def _qwen21_holds_large_text_encoder(gguf_filename: Optional[str]) -> bool:
+    from .diffusion_small_host import host_ram_mib
+    from .sd_cpp_args import apple_silicon_machine
+
+    total, _free = host_ram_mib()
+    if total is None:
+        return False
+    found = re.search(r"(?:^|[-_.])(Q\d|B?FP?16|F32)", gguf_filename or "", re.IGNORECASE)
+    quant = found.group(1).upper() if found else ""
+    extra = _QWEN21_HALF_MODEL_EXTRA_MIB if quant in _QWEN21_LARGE_QUANTS else 0
+    if apple_silicon_machine():
+        return total > _SMALL_MAC_MIB + extra
+    cards = _nvidia_cards_gib()
+    if not cards:
+        return total >= _QWEN21_LARGE_TE_SHARED_RAM_MIB + extra
+    low, high = _QWEN21_SMALL_TE_CARD_GIB
+    if quant not in ("Q6", "Q8", *_QWEN21_LARGE_QUANTS) and any(low <= gib < high for gib in cards):
+        return False
+    return total >= _QWEN21_LARGE_TE_RAM_MIB + extra
+
+
+def _qwen21_text_encoder(gguf_filename: Optional[str] = None) -> str:
+    tag = _picked_text_encoder_quant()
+    if tag is not None:
+        return _QWEN21_TE_BY_TAG[tag]
+    if not _qwen21_holds_large_text_encoder(gguf_filename):
+        return _QWEN21_SMALL_TE
+    # Keep the cached 4-bit file: no download, and the same seed keeps its picture.
+    from .diffusion import DiffusionBackend
+
+    large, on_disk = _QWEN21_TE_BY_TAG["Q8_0"], DiffusionBackend._hub_file_is_loadable
+    if on_disk(_QWEN21_TE_REPO, _QWEN21_SMALL_TE) and not on_disk(_QWEN21_TE_REPO, large):
+        return _QWEN21_SMALL_TE
+    return large
+
+
 def _with_text_encoder_quant(
     encoders: tuple[tuple[str, str, str], ...], tag: Optional[str]
 ) -> tuple[tuple[str, str, str], ...]:
@@ -3335,6 +3440,10 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     """Cached Q8_0 / Q4_K_M from older builds also serve cache-only loads, unless the TE quant env var is set."""
     if _picked_text_encoder_quant() is not None:
         return ()
+    if kind == "llm" and str(repo).lower() == _QWEN21_TE_REPO.lower():
+        if filename == _QWEN21_SMALL_TE:
+            return (_QWEN21_TE_BY_TAG["Q8_0"], _QWEN21_TE_BY_TAG["BF16"])
+        return tuple(name for name in _QWEN21_TE_BY_TAG.values() if name != filename)
     if kind != "llm" or str(repo).lower() not in _SD_CPP_REQUANTABLE_TE_REPOS:
         return ()
     match = _SD_CPP_LLM_GGUF_QUANT_RE.search(filename)
@@ -3483,6 +3592,8 @@ def sd_cpp_text_encoder_candidates(fam: DiffusionFamily) -> tuple[tuple[str, str
         for group in sets
         for tag in (None, *_SD_CPP_TEXT_ENCODER_QUANTS.values())
     ]
+    if fam.name == "qwen-image-2.1":
+        sets += [((_QWEN21_TE_REPO, name, "llm"),) for name in _QWEN21_TE_BY_TAG.values()]
     return tuple(dict.fromkeys(entry for group in sets for entry in group or ()))
 
 
@@ -3493,6 +3604,9 @@ def sd_cpp_text_encoders_for(
     inner_dim: Optional[int] = None,
 ) -> tuple[tuple[str, str, str], ...]:
     encoders = fam.sd_cpp_text_encoders
+    if fam.name == "qwen-image-2.1":
+        name = _qwen21_text_encoder(gguf_filename)
+        return tuple((repo, name if kind == "llm" else file, kind) for repo, file, kind in encoders)
     if fam.name == "flux.2-klein" and inner_dim != _FLUX2_KLEIN_4B_INNER_DIM:
         identity = f"{model_identity(repo_id)}/{gguf_filename or ''}".lower()
         # Match the size token alone: klein-BASE-9B is 9B too.

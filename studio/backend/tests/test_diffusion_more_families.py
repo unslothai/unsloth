@@ -720,8 +720,7 @@ def test_qwen_image_21_gguf_reaches_sd_cpp_with_its_own_vae_and_a_qwen3vl_encode
     assert encoders[1] == ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "mmproj-F16.gguf", "llm_vision")
     repo, filename, kind = encoders[0]
     assert repo == "unsloth/Qwen3-VL-8B-Instruct-GGUF"
-    assert filename == fam.sd_cpp_text_encoders[0][1]
-    assert filename.endswith(".gguf") and "Q4_K" in filename, filename
+    assert filename in {"Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "Qwen3-VL-8B-Instruct-Q8_0.gguf"}
     assert kind == "llm"
     assert text_encoder_flags_for_family(fam.name) == ("--llm",)
 
