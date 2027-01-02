@@ -2022,6 +2022,11 @@ def _shows_inline(prompt: str, label: str, text: str) -> bool:
 def show_named_choice(prompt: str, row, columns, kind: Optional[str], answer: str) -> str:
     """Adds the options when the answer is only the letter or number of one; without a kind, a letter counts."""
     options = _options_cell(row, columns)
+    # Tables saved with pandas name an empty cell "nan".
+    while (
+        len(columns) > 1 and options and _content_text(options[-1]).strip().lower() in ("", "nan")
+    ):
+        options.pop()
     labels, texts = _choices(options)
     name = _normalize_text(extract_answer(answer), False).strip("()")
     kind = kind or ("own" if labels else "letter")

@@ -478,3 +478,11 @@ def test_grpo_prompts_read_only_lowercase_option_columns():
         )
         assert "Choices" not in selector
         assert shown is None or [row["prompt"][-1]["content"] for row in out] == shown
+
+
+@pytest.mark.parametrize("empty", ["nan", None, "", float("nan")])
+def test_empty_last_option_columns_are_not_shown(empty):
+    last = [empty] * 2
+    columns = {"A": ["red", "cube"], "B": ["blue", "ball"], "C": last, "D": last}
+    out = _format({"question": _MC_QUESTIONS, **columns, "answer": ["B", "A"]})
+    assert [_turns(row)[0] for row in out] == _MC_SHOWN
