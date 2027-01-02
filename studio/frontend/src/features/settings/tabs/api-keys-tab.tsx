@@ -36,6 +36,7 @@ import {
   ApiKeyTableHeader,
   TOKEN_TABLE,
 } from "../components/api-key-row";
+import { ApiKeyModelsDialog } from "../components/api-key-models-dialog";
 import { CreateKeyForm } from "../components/create-key-form";
 import { KeyRevealCard } from "../components/key-reveal-card";
 import { CorsOriginsLink } from "../components/cors-origins-link";
@@ -72,6 +73,7 @@ export function ApiKeysTab() {
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [regenerate, setRegenerate] = useState(false);
+  const [modelsTarget, setModelsTarget] = useState<ApiKey | null>(null);
   const [renameTarget, setRenameTarget] = useState<ApiKey | null>(null);
   const [renameName, setRenameName] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -155,6 +157,7 @@ export function ApiKeysTab() {
           revokeTarget.name,
           expiryDays(revokeTarget),
           revokeTarget.access,
+          revokeTarget.allowed_models,
         );
         reveal(created.key, created.api_key);
       }
@@ -298,6 +301,7 @@ export function ApiKeysTab() {
                     onAccessChange={(key, access) =>
                       void changeAccess(key, access)
                     }
+                    onModels={setModelsTarget}
                     onRename={(key) => {
                       setRenameName(key.name);
                       setRenameError(null);
@@ -346,6 +350,20 @@ export function ApiKeysTab() {
 
           <ModelAliasesSection />
         </>
+      ) : null}
+
+      {modelsTarget ? (
+        <ApiKeyModelsDialog
+          apiKey={modelsTarget}
+          onClose={() => setModelsTarget(null)}
+          onSaved={(updated) => {
+            setKeys((current) =>
+              current.map((key) => (key.id === updated.id ? updated : key)),
+            );
+            setRevealedKey((key) => (key?.id === updated.id ? updated : key));
+            setModelsTarget(null);
+          }}
+        />
       ) : null}
 
       <Dialog

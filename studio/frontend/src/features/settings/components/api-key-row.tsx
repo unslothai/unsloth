@@ -16,6 +16,7 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Refresh01Icon,
   ArrowDataTransferHorizontalIcon,
+  CheckListIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
@@ -102,12 +103,14 @@ export function ApiKeyRow({
   onRegenerate,
   onRename,
   onAccessChange,
+  onModels,
 }: {
   apiKey: ApiKey;
   onRevoke: (key: ApiKey) => void;
   onRegenerate: (key: ApiKey) => void;
   onRename: (key: ApiKey) => void;
   onAccessChange: (key: ApiKey, access: ApiKeyAccess) => void;
+  onModels: (key: ApiKey) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -139,17 +142,25 @@ export function ApiKeyRow({
         {inferenceOnly && (
           <span
             className="shrink-0 rounded-full border px-1.5 text-ui-11 text-muted-foreground"
-            title={t(
-              switchesModels
-                ? "settings.apiKeys.accessSwitchHint"
-                : "settings.apiKeys.accessInferenceHint",
-            )}
+            title={[
+              t(
+                switchesModels
+                  ? "settings.apiKeys.accessSwitchHint"
+                  : "settings.apiKeys.accessInferenceHint",
+              ),
+              ...(apiKey.allowed_models ?? []),
+            ].join("\n")}
           >
-            {t(
-              switchesModels
-                ? "settings.apiKeys.accessSwitchBadge"
-                : "settings.apiKeys.accessInferenceBadge",
-            )}
+            {/* A limited key is always an inference key, so one badge says both. */}
+            {apiKey.allowed_models
+              ? t("settings.apiKeys.modelsBadge", {
+                  n: String(apiKey.allowed_models.length),
+                })
+              : t(
+                  switchesModels
+                    ? "settings.apiKeys.accessSwitchBadge"
+                    : "settings.apiKeys.accessInferenceBadge",
+                )}
           </span>
         )}
       </div>
@@ -216,6 +227,12 @@ export function ApiKeyRow({
                   ? "settings.apiKeys.accessSwitchStop"
                   : "settings.apiKeys.accessSwitchAllow",
               )}
+            </DropdownMenuItem>
+          )}
+          {!apiKey.purpose && (
+            <DropdownMenuItem onClick={() => onModels(apiKey)}>
+              <HugeiconsIcon icon={CheckListIcon} className="size-3.5 mr-2" />
+              {t("settings.accounts.modelAccess")}
             </DropdownMenuItem>
           )}
           <DropdownMenuItem onClick={() => onRegenerate(apiKey)}>

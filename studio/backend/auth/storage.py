@@ -18,7 +18,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 import uuid
-from typing import Iterable, Iterator, NamedTuple, Optional, Tuple
+from typing import Any, Iterable, Iterator, NamedTuple, Optional, Tuple
 
 from storage import sqlite_gate
 from utils.paths import auth_db_path, ensure_dir
@@ -360,6 +360,13 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
+    if "allowed_models" not in api_key_columns:
+        # NULL is every model, so rows predating the column keep what they had.
+        try:
+            conn.execute("ALTER TABLE api_keys ADD COLUMN allowed_models TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS app_secrets (
@@ -541,7 +548,7 @@ def _ensure_account_columns(conn: sqlite3.Connection, existing: set) -> None:
         raise
 
 
-_ACCOUNT_API_KEY_COLUMNS = "username, key_prefix, key_hash, name, created_at, expires_at, is_active, is_internal, account_id, access"
+_ACCOUNT_API_KEY_COLUMNS = "username, key_prefix, key_hash, name, created_at, expires_at, is_active, is_internal, account_id, access, allowed_models"
 
 
 _account_keys_synced: set[str] = set()
@@ -579,10 +586,13 @@ def _ensure_account_api_keys(conn: sqlite3.Connection, existing: set) -> None:
         );
         """
     )
-    # Mirror access, or a restored key gets full access; row[1] works with or without a Row factory.
-    if "access" not in {row[1] for row in conn.execute("PRAGMA table_info(account_api_keys)")}:
+    # Mirror access and models, or a restored key gets wider; row[1] works with or without a Row factory.
+    mirrored = {row[1] for row in conn.execute("PRAGMA table_info(account_api_keys)")}
+    for column in ("access", "allowed_models"):
+        if column in mirrored:
+            continue
         try:
-            conn.execute("ALTER TABLE account_api_keys ADD COLUMN access TEXT")
+            conn.execute(f"ALTER TABLE account_api_keys ADD COLUMN {column} TEXT")
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
@@ -2090,6 +2100,42 @@ STUDIO_CHAT_TOOLS_KEY_NAME = "Unsloth Studio chat tools"
 STUDIO_CHAT_TOOLS_API_KEY_NAME = "Unsloth Studio chat tools (API)"
 
 
+MAX_KEY_MODELS = 500
+MAX_KEY_MODEL_LENGTH = 512
+KEY_MODELS_NEED_INFERENCE = (
+    "Only an inference only API key can be limited to selected models: a full access key can load "
+    "any model and change settings."
+)
+_UNSET: Any = object()
+
+
+def normalize_key_models(entries) -> Optional[list[str]]:
+    """None means every model; an empty list means none."""
+    if entries is None:
+        return None
+    names: dict[str, str] = {}
+    for entry in entries:
+        name = entry.strip() if isinstance(entry, str) else ""
+        if not name or len(name) > MAX_KEY_MODEL_LENGTH or not name.isprintable():
+            raise ValueError("Each allowed model must be a model name.")
+        names.setdefault(name.lower(), name)
+    if len(names) > MAX_KEY_MODELS:
+        raise ValueError(f"At most {MAX_KEY_MODELS} models can be allowed.")
+    return list(names.values())
+
+
+def api_key_models(row) -> Optional[list[str]]:
+    """The limit in effect. A full access key keeps its list, unused, until it is narrowed again."""
+    if row["allowed_models"] is None or row["access"] in (None, API_KEY_ACCESS_FULL):
+        return None
+    try:
+        models = json.loads(row["allowed_models"])
+    except ValueError:
+        return []
+    # A damaged list allows nothing, never everything.
+    return models if isinstance(models, list) and all(isinstance(m, str) for m in models) else []
+
+
 def create_api_key(
     username: str,
     name: str,
@@ -2099,11 +2145,15 @@ def create_api_key(
     account_id: Optional[str] = None,
     purpose: Optional[str] = None,
     access: Optional[str] = None,
+    allowed_models: Optional[list[str]] = None,
 ) -> Tuple[str, dict]:
     """``expect_gen`` fences the insert so a password reset cannot mint a key that outlives it."""
     if access is not None and access not in API_KEY_ACCESS_LEVELS:
         raise ValueError(f"unknown API key access {access!r}")
     access = None if access == API_KEY_ACCESS_FULL else access
+    allowed_models = normalize_key_models(allowed_models)
+    if allowed_models is not None and access is None:
+        raise ValueError(KEY_MODELS_NEED_INFERENCE)
     raw_key = API_KEY_PREFIX + secrets.token_hex(16)
     key_hash = _fenced_hash(_pbkdf2_api_key(raw_key), username)
     key_prefix = raw_key[len(API_KEY_PREFIX) : len(API_KEY_PREFIX) + 8]
@@ -2128,8 +2178,8 @@ def create_api_key(
             account_id = _managed_account_id(conn, username)
         conn.execute(
             """
-            INSERT INTO api_keys (username, key_prefix, key_hash, name, created_at, expires_at, is_internal, account_id, purpose, access)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO api_keys (username, key_prefix, key_hash, name, created_at, expires_at, is_internal, account_id, purpose, access, allowed_models)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 username,
@@ -2142,6 +2192,7 @@ def create_api_key(
                 account_id,
                 purpose,
                 access,
+                None if allowed_models is None else json.dumps(allowed_models),
             ),
         )
         if account_id is not None:
@@ -2170,7 +2221,7 @@ def list_api_keys(
         cur = conn.execute(
             f"""
             SELECT id, username, key_prefix, name, created_at, last_used_at,
-                   expires_at, is_active, is_internal, purpose, access
+                   expires_at, is_active, is_internal, purpose, access, allowed_models
             FROM api_keys
             WHERE {scope}{internal}
             ORDER BY created_at DESC
@@ -2358,6 +2409,7 @@ def update_api_key(
     *,
     access: Optional[str] = None,
     name: Optional[str] = None,
+    allowed_models: Optional[list[str]] = _UNSET,
     account_id: Optional[str] = None,
 ) -> Optional[dict]:
     updates = {}
@@ -2367,6 +2419,9 @@ def update_api_key(
         updates["access"] = None if access == API_KEY_ACCESS_FULL else access
     if name is not None:
         updates["name"] = name
+    if allowed_models is not _UNSET:
+        allowed_models = normalize_key_models(allowed_models)
+        updates["allowed_models"] = None if allowed_models is None else json.dumps(allowed_models)
     if not updates:
         raise ValueError("No API key update provided")
     assignments = ", ".join(f"{column} = ?" for column in updates)
@@ -2374,6 +2429,15 @@ def update_api_key(
     conn = get_connection()
     try:
         scope, params = _key_scope(username, account_id)
+        if updates.get("allowed_models") is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                f"SELECT access, purpose FROM api_keys WHERE id = ? AND {scope}", (key_id, *params)
+            ).fetchone()
+            if row is not None and row["purpose"] is not None:
+                raise ValueError("This key belongs to an Unsloth connection and uses every model.")
+            if row is not None and updates.get("access", row["access"]) is None:
+                raise ValueError(KEY_MODELS_NEED_INFERENCE)
         # Internal keys' names and access belong to their workflow.
         cursor = conn.execute(
             f"UPDATE api_keys SET {assignments} WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
@@ -2505,7 +2569,7 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
                 touch = False
         cur = conn.execute(
             f"""
-            SELECT k.id, k.username, k.name, k.purpose, k.access, k.is_active, k.is_internal, k.expires_at,
+            SELECT k.id, k.username, k.name, k.purpose, k.access, k.allowed_models, k.is_active, k.is_internal, k.expires_at,
                    u.account_id, u.role, u.is_active AS account_active,
                    COALESCE(u.account_jwt_secret, u.jwt_secret) AS jwt_secret
             FROM api_keys k JOIN auth_user u ON u.username = k.username
@@ -2556,6 +2620,9 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
             else API_KEY_ACCESS_INFERENCE,
             "key_model_switch": row["access"] == API_KEY_ACCESS_INFERENCE_SWITCH,
             "key_id": row["id"],
+            "key_models": None
+            if (models := api_key_models(row)) is None
+            else frozenset(name.lower() for name in models),
         }
         return record, secret
     finally:

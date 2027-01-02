@@ -3,6 +3,11 @@
 
 import { authFetch } from "@/features/auth/api";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import {
+  type KeyModelRow,
+  type KeyModelsChange,
+  keyModelsFromCatalog,
+} from "../lib/api-key-models";
 
 export interface ApiKey {
   id: number;
@@ -14,6 +19,10 @@ export interface ApiKey {
   is_active: boolean;
   /** Older servers omit it: full access. */
   access?: ApiKeyAccess;
+  /** The only models the key may use. Null or missing: every model. */
+  allowed_models?: string[] | null;
+  /** Set on keys Unsloth made for its own connections. */
+  purpose?: string | null;
 }
 
 /** inference_switch may also load another downloaded model by name. */
@@ -40,6 +49,7 @@ export async function createApiKey(
   name: string,
   expiresInDays: number | null,
   access: ApiKeyAccess = "full",
+  allowedModels: string[] | null = null,
 ): Promise<{ key: string; api_key: ApiKey }> {
   const res = await authFetch("/api/auth/api-keys", {
     method: "POST",
@@ -48,6 +58,7 @@ export async function createApiKey(
       name,
       expires_in_days: expiresInDays,
       ...(access === "full" ? {} : { access }),
+      ...(allowedModels ? { allowed_models: allowedModels } : {}),
     }),
   });
   if (!res.ok) throw await actionError(res);
@@ -65,6 +76,26 @@ export async function updateApiKeyAccess(
   });
   if (!res.ok) throw await actionError(res);
   return res.json();
+}
+
+export async function updateApiKeyModels(
+  keyId: number,
+  change: KeyModelsChange,
+): Promise<ApiKey> {
+  const res = await authFetch(`/api/auth/api-keys/${keyId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (!res.ok) throw await actionError(res);
+  return res.json();
+}
+
+export async function fetchKeyModels(): Promise<KeyModelRow[]> {
+  // "all" adds the Decision API models, which an inference only key can also call.
+  const res = await authFetch("/v1/models?output_modalities=all");
+  if (!res.ok) throw new Error(`Failed to list models (${res.status})`);
+  return keyModelsFromCatalog(await res.json());
 }
 
 export async function revokeApiKey(keyId: number): Promise<void> {

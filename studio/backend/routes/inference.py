@@ -150,7 +150,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import chat_swap_kv, context_refusal, hub_replay, usage_cap
+from core.inference import chat_swap_kv, context_refusal, hub_replay, key_models, usage_cap
 from core.inference.gen_stepper import ThreadStepper, close_generator, stepper
 from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
@@ -12803,6 +12803,42 @@ async def _refuse_ignored_alias_load_settings(
         raise _ignored_alias_load_settings(request, alias)
 
 
+async def _require_key_model(
+    request: Request, _subject: str = Depends(get_current_subject)
+) -> None:
+    """Checks the name sent, before its alias was swapped. _reject_unservable_model holds the answer to it."""
+    if not key_models.limited():
+        return
+    from utils.model_aliases import ALIAS_SCOPE_KEY
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        body = None
+    alias = request.scope.get(ALIAS_SCOPE_KEY)
+    name = alias["name"] if alias else _raw_body_model(body)
+    status, message, code = 403, None, "model_not_allowed"
+    if isinstance(body, dict) and (body.get("provider_id") or body.get("provider_type")):
+        message = key_models.NO_PROVIDERS
+    elif not isinstance(name, str) or not name.strip():
+        status, message, code = 400, key_models.NAME_A_MODEL, "missing_required_parameter"
+    elif not key_models.permits_request(name):
+        message = key_models.refusal(name)
+    if message is not None:
+        raise HTTPException(
+            status_code = status,
+            detail = error_body_for_path(
+                request.url.path, message, status = status, code = code, param = "model"
+            ),
+        )
+
+
+_MODEL_REQUEST_CHECKS = [
+    Depends(_require_key_model),
+    Depends(_refuse_ignored_alias_load_settings),
+]
+
+
 def _refuse_alias_on_other_resident(fastapi_request) -> None:
     alias = _request_alias(fastapi_request)
     if alias is None:
@@ -13011,6 +13047,9 @@ def _withheld_without_torch(model_id: str, catalog) -> bool:
 
 async def _unavailable_model_message(requested_model: str) -> str:
     """A named model usually fails because it is not downloaded here, which POST /models/load cannot fix."""
+    if key_models.limited():
+        # The rest names this server's other models, or the one behind an alias.
+        return "The requested model is not available on this server."
     from core.inference.local_model_resolver import (
         MISS_VARIANT_NOT_FOUND,
         describe_local_miss,
@@ -13864,7 +13903,9 @@ def _innermost_indexed_owner(path: str) -> Optional[str]:
 async def _reject_unservable_model(
     requested_model: Optional[str], fastapi_request: Optional[Request]
 ) -> None:
-    """Namespace decides nothing: refuses only an explicit quant or a model present locally."""
+    """Namespace decides nothing: refuses only an explicit quant or a model present locally.
+
+    A key limited to some models is held to the name it sent, so the resident never stands in."""
     from core.inference.openai_auto_download import (
         looks_like_gguf_hub_repo_id,
         looks_like_quant,
@@ -14009,7 +14050,7 @@ async def _reject_unservable_model(
     except Exception as exc:
         # Cannot verify, so refuse only an explicit quant.
         logger.debug("unservable-model check failed for %r: %s", requested_model, exc)
-        if not quantified:
+        if not (quantified or key_models.limited()):
             return
         downloaded = here = switchable = torn = trained = False
     if still_indexing:
@@ -14017,7 +14058,7 @@ async def _reject_unservable_model(
     if gguf_hub_repo and not (quantified or here):
         # Only decisive if the resident has a hub-style id; directory loads use bare names.
         gguf_hub_repo = await asyncio.to_thread(_resident_id_is_namespaced)
-    if not (quantified or here or gguf_hub_repo):
+    if not (quantified or here or gguf_hub_repo or key_models.limited()):
         return
     if downloaded:
         # A spec-vouched ASR repo has an LLM header, so only this path catches it.
@@ -30760,7 +30801,7 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
     return _audio_run_response(record, wav_bytes, sample_rate, body.model)
 
 
-@router.post("/audio/speech")
+@router.post("/audio/speech", dependencies = [Depends(_require_key_model)])
 async def openai_audio_speech(
     body: AudioSpeechRequest,
     request: Request,
@@ -39981,7 +40022,7 @@ def compact_chat(payload: CompactChatRequest, current_subject: str = Depends(get
         raise HTTPException(422, str(exc)) from exc
 
 
-@router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/chat/completions", dependencies = _MODEL_REQUEST_CHECKS)
 @account_access.gpu_busy_route
 async def openai_chat_completions(
     payload: ChatCompletionRequest,
@@ -47317,6 +47358,7 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     not need and which can take longer than its HTTP deadline on slow scan folders.
     """
     models = await asyncio.to_thread(_openai_model_objects, include_slot = True)
+    models = await asyncio.to_thread(key_models.visible_loaded, models)
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 
@@ -47357,12 +47399,13 @@ async def openai_list_models(
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     if not wanted & {"all", "decisions"}:
-        return {"object": "list", "data": await _openai_catalog_with_aliases(listing = True)}
+        rows = await _openai_catalog_with_aliases(listing = True)
+        return {"object": "list", "data": key_models.visible(rows)}
     from routes.systemone import decision_model_objects
 
     data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(listing = True)
     data += await asyncio.to_thread(decision_model_objects)
-    return {"object": "list", "data": data}
+    return {"object": "list", "data": key_models.visible(data)}
 
 
 def _resident_gguf_quants() -> dict[str, str]:
@@ -47470,6 +47513,14 @@ async def openai_retrieve_model(model_id: str, current_subject: str = Depends(ge
     """
     from core.inference.model_ids import model_id_matches
 
+    if key_models.limited():
+        # Only what the list shows this key; the looser matches below would name other models.
+        wanted = model_id.lower()
+        for row in key_models.visible(await _openai_catalog_with_aliases(listing = True)):
+            if str(row.get("id", "")).lower() == wanted:
+                return row
+        raise _no_such_model(model_id)
+
     # Loaded models resolve without a catalog scan, which may hit the filesystem.
     from utils.model_aliases import resolve_model_alias
 
@@ -47526,7 +47577,11 @@ async def openai_retrieve_model(model_id: str, current_subject: str = Depends(ge
     pinned = await asyncio.to_thread(_pinned_quant_object, model_id, objects)
     if pinned is not None:
         return _with_openai_residency(pinned)
-    raise HTTPException(
+    raise _no_such_model(model_id)
+
+
+def _no_such_model(model_id: str) -> HTTPException:
+    return HTTPException(
         status_code = 404,
         detail = openai_error_body(
             f"The model '{model_id}' does not exist",
@@ -48284,7 +48339,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
     return response
 
 
-@router.post("/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/completions", dependencies = _MODEL_REQUEST_CHECKS)
 @account_access.gpu_busy_route
 async def openai_completions(request: Request, current_subject: str = Depends(get_current_subject)):
     """
@@ -49246,7 +49301,7 @@ def _embeddings_input_present(body: dict) -> bool:
     return inp is not None
 
 
-@router.post("/embeddings", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/embeddings", dependencies = _MODEL_REQUEST_CHECKS)
 @account_access.gpu_busy_route
 async def openai_embeddings(request: Request, current_subject: str = Depends(get_current_subject)):
     """OpenAI-compatible embeddings: the resident embedding GGUF when one is loaded,
@@ -49316,6 +49371,17 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
             raise HTTPException(status_code = 400, detail = "Request body must be a JSON object")
 
     if not _resident_serves_embeddings(llama_backend):
+        if key_models.limited():
+            # Unsloth's own embedder would answer under the name this key sent.
+            raise HTTPException(
+                status_code = 400,
+                detail = openai_error_body(
+                    f"The model '{_raw_body_model(body)}' cannot embed text.",
+                    status = 400,
+                    code = "invalid_value",
+                    param = "model",
+                ),
+            )
         return await _studio_embeddings(request, body, current_subject)
 
     # No claim here: middleware claims on 2xx, and llama-server can still reject a valid body.
@@ -52008,7 +52074,7 @@ async def _responses_stream(
     )
 
 
-@router.post("/responses", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/responses", dependencies = _MODEL_REQUEST_CHECKS)
 @account_access.gpu_busy_route
 async def openai_responses(
     payload: ResponsesRequest,
@@ -53590,7 +53656,7 @@ def _count_chat_context_tokens(
     return total, parts, rendered.get("prompt")
 
 
-@router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/chat/count_tokens", dependencies = _MODEL_REQUEST_CHECKS)
 async def chat_count_tokens(
     payload: ChatCountTokensRequest,
     current_subject: str = Depends(get_current_subject),
@@ -53606,6 +53672,9 @@ async def chat_count_tokens(
         raise HTTPException(status_code = 400, detail = "Cannot count tokens for a connected model.")
     await _route_to_extra_slot(payload.model, touch = False)
     await _await_crash_reload(request)
+    # The in-process Anthropic count sends no model; its caller already checked.
+    if key_models.limited() and "model" in payload.model_fields_set:
+        await _reject_unservable_model(payload.model, request)
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -54571,7 +54640,7 @@ async def _anthropic_messages_via_connection(
     return JSONResponse(_anthropic_message_from_events([event async for event in events]))
 
 
-@router.post("/messages/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/messages/count_tokens", dependencies = _MODEL_REQUEST_CHECKS)
 async def anthropic_count_tokens(
     payload: AnthropicMessagesRequest,
     request: Request,
@@ -55251,7 +55320,7 @@ async def _anthropic_in_process_messages(
     return _monitor_anthropic_response(response, monitor_id, context_length, cancel_event)
 
 
-@router.post("/messages", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@router.post("/messages", dependencies = _MODEL_REQUEST_CHECKS)
 @account_access.gpu_busy_route
 async def anthropic_messages(
     payload: AnthropicMessagesRequest,

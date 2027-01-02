@@ -34,6 +34,8 @@ class AccountContext:
     ui_chat: bool = field(default = False, compare = False)
     key_id: Optional[int] = field(default = None, compare = False)
     model_switch: bool = field(default = False, compare = False)
+    # Lowercased model names an API key is limited to; None is every model.
+    allowed_models: Optional[frozenset[str]] = field(default = None, compare = False)
 
     @property
     def is_owner(self) -> bool:

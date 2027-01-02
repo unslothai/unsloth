@@ -6,8 +6,10 @@ from typing import Literal, Optional
 from pydantic import Field, StrictBool, field_validator, model_validator
 
 from auth.storage import (
+    KEY_MODELS_NEED_INFERENCE,
     MIN_PASSWORD_LENGTH,
     normalize_denied_permissions,
+    normalize_key_models,
     normalize_model_allowlist,
     validate_account_username,
 )
@@ -125,6 +127,12 @@ class ChangePasswordRequest(BaseModel):
 ApiKeyAccess = Literal["full", "inference", "inference_switch"]
 
 
+_ALLOWED_MODELS_HELP = (
+    "The only models this key may list and use, by the ids /v1/models lists; an alias does not "
+    "allow the model behind it. null: every model. []: none. Needs an inference only key"
+)
+
+
 class CreateApiKeyRequest(BaseModel):
     """Request body to create a new API key."""
 
@@ -141,11 +149,29 @@ class CreateApiKeyRequest(BaseModel):
         "no model loads, downloads or settings. inference_switch: inference, and a request may load "
         "another downloaded model by name while Switch model by request is on",
     )
+    allowed_models: Optional[list[str]] = Field(None, description = _ALLOWED_MODELS_HELP)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def validate_allowed_models(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        return normalize_key_models(value)
+
+    @model_validator(mode = "after")
+    def limit_needs_inference(self):
+        if self.allowed_models is not None and self.access == "full":
+            raise ValueError(KEY_MODELS_NEED_INFERENCE)
+        return self
 
 
 class UpdateApiKeyRequest(BaseModel):
     access: Optional[ApiKeyAccess] = None
     name: Optional[str] = Field(None, min_length = 1, max_length = 128)
+    allowed_models: Optional[list[str]] = Field(None, description = _ALLOWED_MODELS_HELP)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def validate_allowed_models(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        return normalize_key_models(value)
 
     @field_validator("name", mode = "before")
     @classmethod
@@ -155,9 +181,9 @@ class UpdateApiKeyRequest(BaseModel):
     @model_validator(mode = "after")
     def require_update(self):
         if not self.model_fields_set or any(
-            getattr(self, field) is None for field in self.model_fields_set
+            getattr(self, field) is None for field in self.model_fields_set - {"allowed_models"}
         ):
-            raise ValueError("Provide a name or access; neither may be null")
+            raise ValueError("Provide a name, access or allowed_models; only the last may be null")
         return self
 
 
@@ -174,6 +200,7 @@ class ApiKeyResponse(BaseModel):
     # Read-only: set by the server at mint.
     purpose: Optional[str] = None
     access: ApiKeyAccess = "full"
+    allowed_models: Optional[list[str]] = None
 
 
 class CreateApiKeyResponse(BaseModel):

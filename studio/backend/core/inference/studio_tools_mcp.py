@@ -98,6 +98,7 @@ def _mint(account: Any, limit: float) -> tuple[str, dict]:
         account_id = None if record.is_owner else record.account_id,
         # An inference only key's chat tools must not get wider access.
         access = storage.API_KEY_ACCESS_INFERENCE if account.load_policy == "never" else None,
+        allowed_models = None if account.allowed_models is None else sorted(account.allowed_models),
     )
 
 

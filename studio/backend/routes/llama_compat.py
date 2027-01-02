@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
 from auth.authentication import get_current_subject
+from core.inference import key_models
 from loggers import get_logger
 from utils.lazy_model import BaseModel
 
@@ -176,7 +177,17 @@ async def llama_props(current_subject: str = Depends(get_current_subject)):
     if await asyncio.to_thread(_resident_hidden_from_caller):
         from hub.services.models.account_access import hidden_resident_response
         return hidden_resident_response()
-    return await asyncio.to_thread(_server_props)
+    name = None
+    if key_models.limited():
+        name = await asyncio.to_thread(_resident_name_for_key)
+        if name is None:
+            from hub.services.models.account_access import hidden_resident_response
+            return hidden_resident_response()
+    props = await asyncio.to_thread(_server_props)
+    if name is not None:
+        props.pop("model_alias", None)
+        props["model_path"] = name
+    return props
 
 
 def _resident_hidden_from_caller() -> bool:
@@ -191,6 +202,12 @@ def _resident_hidden_from_caller() -> bool:
     except Exception:  # noqa: BLE001 - a backend that cannot say has nothing to hide
         return False
     return bool(slot) and account_access.resident_hidden("chat", slot)
+
+
+def _resident_name_for_key() -> Optional[str]:
+    llama = _inference().get_llama_cpp_backend()
+    quant = getattr(llama, "hf_variant", None) if getattr(llama, "is_loaded", False) else None
+    return key_models.resident_name(_loaded_public_model_id(), quant)
 
 
 def _caller_is_managed_account() -> bool:
@@ -218,6 +235,9 @@ async def _forward_to_llama_server(request: Request, path: str) -> Response:
     # Owner only: /slots and /metrics are server-wide.
     if await asyncio.to_thread(_caller_is_managed_account):
         return _engine_error(404, "API endpoint not found")
+    # These requests name no model: they always reach the loaded one.
+    if key_models.limited() and await asyncio.to_thread(_resident_name_for_key) is None:
+        return _engine_error(503, "No model this API key may use is loaded")
     llama_backend = _inference().get_llama_cpp_backend()
     # Unload flips is_loaded before clearing _port, and port None raises InvalidURL.
     port = getattr(llama_backend, "_port", None)
@@ -472,7 +492,7 @@ async def _lifecycle_answer(work, model_id: str, *, label: str):
 @router.get("/models", include_in_schema = False)
 @router.get("/models/", include_in_schema = False)
 async def manage_list_models(current_subject: str = Depends(get_current_subject)):
-    return {"object": "list", "data": await _chat_catalog(stale_ok = True)}
+    return {"object": "list", "data": key_models.visible(await _chat_catalog(stale_ok = True))}
 
 
 @router.post("/models/load", include_in_schema = False)
