@@ -2892,6 +2892,10 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Focused(_)) {
+                app_menu::focus_changed(window.app_handle());
+            }
             if window.label() == "main" {
                 match event {
                     tauri::WindowEvent::Focused(focused) => {

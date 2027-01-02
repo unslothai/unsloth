@@ -113,6 +113,12 @@ fn open(app: &AppHandle, path: &str) -> Result<(), String> {
         log::warn!("Could not set up media for a chat window: {error}");
     }
     let _ = window.set_focus();
+    // Its first focus event came before it was listed.
+    #[cfg(target_os = "macos")]
+    {
+        let menu_app = app.clone();
+        let _ = app.run_on_main_thread(move || crate::app_menu::focus_changed(&menu_app));
+    }
     Ok(())
 }
 
