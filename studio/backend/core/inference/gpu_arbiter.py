@@ -802,7 +802,9 @@ def would_evict(
             if gpu_ids is not None
             else (frozenset(need_mib) if need_mib else None)
         )
-        chat_gpus = _view().get(CHAT)
+        from core.inference.gpu_residency import _overlap_view
+
+        chat_gpus = _overlap_view(owner).get(CHAT)
         if chat_gpus is not None and target is not None and not set(chat_gpus) & set(target):
             return False
     if policy == "always":

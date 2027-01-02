@@ -1676,15 +1676,19 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
 def chat_load_in_flight() -> bool:
     """A chat load's GPUs are unknown before launch, so it overlaps all."""
     try:
-        from core.inference import llama_keepwarm, model_slots
-        from core.inference.llama_cpp import chat_load_active
-        return bool(
-            (llama_keepwarm._load_lock.locked() and not image_swap_owns_chat_load_gate.get())
-            or chat_load_active()
-            or model_slots.loading is not None
-        )
+        return _chat_loading()
     except Exception:  # noqa: BLE001
         return False
+
+
+def _chat_loading() -> bool:
+    from core.inference import llama_keepwarm, model_slots
+    from core.inference.llama_cpp import chat_load_active
+    return bool(
+        (llama_keepwarm._load_lock.locked() and not image_swap_owns_chat_load_gate.get())
+        or chat_load_active()
+        or model_slots.loading is not None
+    )
 
 
 def chat_growth_unpriced() -> bool:
@@ -1850,6 +1854,31 @@ def foreign_on(owner: str, account_id: Optional[str]) -> int:
     return 0
 
 
+def _overlap_view(owner: str) -> dict[str, Optional[frozenset[int]]]:
+    """Refine an unknown CHAT claim for this media decision only, never across reloads."""
+    view = arb._view()
+    if owner not in MEDIA_OWNERS or view.get(arb.CHAT, ...) is not None:
+        return view
+    try:
+        from core.inference import model_slots
+
+        routes = sys.modules.get("routes.inference")
+        if routes is None or _chat_loading() or model_slots.stuck or model_slots.holds_vram():
+            return view
+        worker = model_slots.in_slot(None, routes._peek_inference_backend)
+        if worker is not None and (
+            worker.active_model_name or worker.loading_models or worker.is_worker_alive()
+        ):
+            return view
+        llama = model_slots.in_slot(None, routes.get_llama_cpp_backend)
+        ids = llama.confirmed_gpu_ids()
+        if ids:
+            view[arb.CHAT] = ids
+    except Exception:  # noqa: BLE001 -- unknown placement overlaps every GPU
+        pass
+    return view
+
+
 def _overlaps(gpus: Optional[Iterable[int]], target: Optional[Iterable[int]]) -> bool:
     return gpus is None or target is None or bool(set(gpus) & set(target))
 
@@ -1905,7 +1934,9 @@ def _free_steps(
         return bool(freed)
 
     def overlapping() -> list[str]:
-        return [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
+        return [
+            n for n, gpus in _overlap_view(owner).items() if n != owner and _overlaps(gpus, target)
+        ]
 
     # Residents still loading can't be sized.
     for name in overlapping():
@@ -2120,7 +2151,7 @@ def unload_chat_for_media(owner: str, cancel: Any = None) -> bool:
     _lock_unless_cancelled(cancel)
     try:
         arb._sync_from_view()
-        view = arb._view()
+        view = _overlap_view(owner)
         if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(owner)):
             return False
         if active_generations.count() or chat_load_in_flight():
@@ -2356,7 +2387,9 @@ def coreside_locked(
     )
     _release_image_copy(owner, target)
     overlap = [
-        name for name, gpus in arb._view().items() if name != owner and _overlaps(gpus, target)
+        name
+        for name, gpus in _overlap_view(owner).items()
+        if name != owner and _overlaps(gpus, target)
     ]
     for name in [n for n in overlap if n not in arb._KEPT_UNDER_ALWAYS]:
         if not allow_evict:
@@ -2417,7 +2450,9 @@ def coreside_locked(
         media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
     )
     if not can_load_alongside(owner, need_mib)[0]:
-        rest = [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
+        rest = [
+            n for n, gpus in _overlap_view(owner).items() if n != owner and _overlaps(gpus, target)
+        ]
         if spare_chat and arb.CHAT in rest:
             raise arb.GpuOwnerBusyError(arb.CHAT)
         for name in rest:

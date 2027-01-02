@@ -85,6 +85,7 @@ def cores(calls, monkeypatch):
     monkeypatch.setattr(
         sys.modules["utils.hardware.hardware"], "get_parent_visible_gpu_ids", lambda: []
     )
+    env.chat_load_in_flight = res.chat_load_in_flight
     monkeypatch.setattr(res, "chat_load_in_flight", lambda: False)
     monkeypatch.setattr(res, "_media_busy", lambda owner: (False, False))
     monkeypatch.setattr(res, "_loaded_or_loading", lambda owner: True)
@@ -343,6 +344,101 @@ def test_unpriced_image_load_on_another_gpu_keeps_chat(cores, policy):
     arb.acquire_for(arb.DIFFUSION, lambda: None, policy = policy, gpu_ids = [1])
     assert cores.calls == []
     assert arb.residents() == {arb.CHAT: frozenset({0}), arb.DIFFUSION: frozenset({1})}
+
+
+@pytest.fixture
+def pinned_chat(cores, monkeypatch, tmp_path):
+    import routes.inference as inf
+    import utils.hardware.hardware as hardware
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    # The parent sees physical cards 3, 2 in that order. Chat runs on card 2.
+    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [3, 2])
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"\x7fELF")
+    (tmp_path / "libggml-cuda.so").touch()
+    proc = types.SimpleNamespace(args = [str(binary)], poll = lambda: None)
+    llama = LlamaCppBackend()
+    monkeypatch.setattr(llama, "_process", proc)
+    llama._healthy = llama._gpu_offload_active = True
+    llama._child_gpu_physical_ids = (2,)
+    llama._process_env = (proc, {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "2"})
+    monkeypatch.setattr(llama, "_loaded_ggml_backends", lambda process: {"cuda"})
+    llama._confirm_gpu_ids(proc)
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: llama)
+    monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
+    placement = inf._LoadPlacement([2], [2], False, False)
+    kwargs = inf._chat_fit_kwargs(types.SimpleNamespace(is_gguf = True), placement, "off")
+    arb.acquire_for_request(arb.CHAT, lambda: None, **kwargs)
+    assert arb.residents() == {arb.CHAT: None}
+    return llama
+
+
+@pytest.mark.parametrize("policy", ["fit", "always", "off"])
+def test_image_after_chat_policy_change(cores, pinned_chat, policy):
+    assert arb.would_evict(arb.DIFFUSION, policy = policy, gpu_ids = [0]) is (policy == "off")
+    arb.acquire_for(arb.DIFFUSION, lambda: None, policy = policy, gpu_ids = [0])
+    if policy == "off":
+        assert cores.calls == ["evict-chat"]
+    else:
+        assert cores.calls == []
+        assert arb.residents() == {arb.CHAT: None, arb.DIFFUSION: frozenset({3})}
+
+
+@pytest.mark.parametrize(
+    "case", ["rejected", "stale", "worker", "extra", "stuck", "unreadable", "both"]
+)
+def test_unknown_chat_stays_protected(cores, pinned_chat, monkeypatch, case):
+    from core.inference import llama_cpp, model_slots
+    import routes.inference as inf
+
+    llama = pinned_chat
+    target = [0]
+    if case == "rejected":
+        # Registration succeeds but the replacement fails before the old server stops.
+        arb.acquire_for(arb.CHAT, lambda: None)
+        target = [1]
+    elif case == "stale":
+        assert not arb.would_evict(arb.DIFFUSION, policy = "fit", gpu_ids = target)
+        llama._process = object()
+    elif case == "worker":
+        worker = types.SimpleNamespace(active_model_name = "other")
+        monkeypatch.setattr(inf, "_peek_inference_backend", lambda: worker)
+    elif case == "extra":
+        monkeypatch.setattr(model_slots, "holds_vram", lambda: True)
+    elif case == "stuck":
+        monkeypatch.setattr(model_slots, "stuck", [object()])
+    elif case == "unreadable":
+
+        def broken():
+            raise RuntimeError("unavailable")
+
+        monkeypatch.setattr(llama_cpp, "chat_load_active", broken)
+    elif case == "both":
+        llama._child_gpu_physical_ids = (2, 3)
+        llama._process_env[1]["CUDA_VISIBLE_DEVICES"] = "2,3"
+        llama._confirm_gpu_ids(llama._process)
+
+    with pytest.raises(arb.MultiModelAlwaysRefusal):
+        arb.acquire_for(arb.DIFFUSION, lambda: None, policy = "always", gpu_ids = target)
+    assert cores.calls == []
+    assert arb.would_evict(arb.DIFFUSION, policy = "fit", gpu_ids = target)
+    arb.acquire_for(arb.DIFFUSION, lambda: None, policy = "fit", gpu_ids = target)
+    assert cores.calls == ["evict-chat"]
+
+
+def test_pinned_chat_is_not_reclaimed_on_another_card(cores, pinned_chat, monkeypatch):
+    from core.inference import gpu_residency as res, llama_cpp, load_policy
+
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.ANY)
+    monkeypatch.setattr(res, "chat_load_in_flight", cores.chat_load_in_flight)
+    with llama_cpp.chat_load_in_flight(), pytest.raises(res.ChatLoadInFlightRefusal):
+        arb.acquire_for(arb.DIFFUSION, lambda: None, policy = "always", gpu_ids = [0])
+    arb.acquire_for(arb.DIFFUSION, lambda: None, policy = "fit", gpu_ids = [0])
+    monkeypatch.setattr(res, "current_policy", lambda: "fit")
+    assert not res.unload_chat_for_media(arb.DIFFUSION)
+    assert res.free_for(arb.DIFFUSION, [3], "test") == []
+    assert cores.calls == []
 
 
 def test_media_fit_kwargs_keep_the_gpu_without_a_price(monkeypatch):
