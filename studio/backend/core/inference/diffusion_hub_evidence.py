@@ -15,7 +15,6 @@ _GGUF_TABLE_BYTES = 1024 * 1024
 
 # (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
-# The same for GGUF files picked on the Video page -> (monotonic time, GgufHeaderFacts).
 _VIDEO_GGUF_HEADERS: dict[tuple[str, str], tuple[float, Any]] = {}
 _LOCK = threading.Lock()
 _MAX_VERDICTS = 1024
@@ -205,7 +204,6 @@ def hub_checkpoint_loads_as_sdxl(
 
 
 def cached_video_gguf(repo_id: Optional[str], filename: Optional[str]) -> Any:
-    """What ``prefetch_video_pick`` read, or None; no network, no disk."""
     if not repo_id or not filename:
         return None
     key = _key(str(repo_id), str(filename))
@@ -224,8 +222,6 @@ def prefetch_video_pick(
     hf_token: Any,
     allow_network: bool = True,
 ) -> None:
-    """Reads the header of a GGUF that is or may be MiniMax-H3: the name may not say so, and some files store
-    their tensors in a way the engine cannot read. Fails open."""
     if not allow_network or not is_hub_id(repo_id) or not filename:
         return
     repo_id, filename = str(repo_id).strip(), str(filename)
@@ -255,7 +251,7 @@ def prefetch_video_pick(
             repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
         )
         facts = read_facts(io.BytesIO(header)) if header else None
-    except Exception:  # noqa: BLE001 - evidence is best effort; validation and the load still decide
+    except Exception:  # noqa: BLE001
         return
     if facts is None:
         return

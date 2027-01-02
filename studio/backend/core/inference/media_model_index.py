@@ -736,7 +736,7 @@ def partition_matches(status: dict[str, Any], pick: Optional[MediaModelPick] = N
         return True
     filename = (pick.gguf_filename if pick else None) or ""
     if filename.lower().endswith(".gguf") and h3_named_task(filename) is None:
-        return True  # either mode runs on this file
+        return True
     expected = h3_transformer_task(filename) if filename else H3_TASK_KEYFRAMES
     return resident == str(expected or "").strip().lower()
 

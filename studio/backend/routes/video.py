@@ -178,7 +178,6 @@ def _h3_task_is_open(fam, kind: str, request: VideoLoadRequest) -> bool:
 
 
 async def _read_hub_header_for_pick(request, allow_network: bool = True) -> None:
-    """Validation reads no network, so the header of a GGUF from the Hub is read before it."""
     from core.inference.diffusion_hub_evidence import prefetch_video_pick
     await asyncio.to_thread(
         prefetch_video_pick,

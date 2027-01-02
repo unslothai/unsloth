@@ -93,8 +93,7 @@ def is_mtp_drafter_path(path: str) -> bool:
     return p.endswith(".gguf") and DSPARK_BEFORE_QUANT_RE.search(p.rsplit("/", 1)[-1]) is not None
 
 
-# Publishers write minimax_h3_fl2va_pruned-Q4_K, MiniMax-H3-FL2VA-Pruned-Q4_K_M or NAME-MiniMax-H3-Ref2VA. The task must
-# follow H3 at once: MiniMax-H3-Prompt-Rewriter-Qwen3.8-27B-FL2VA is a chat model.
+# The task must follow H3 at once: MiniMax-H3-Prompt-Rewriter-Qwen3.8-27B-FL2VA is a chat model.
 _H3_PARTITION_RE = re.compile(
     r"(?:^|[-_. ])(?:minimax[-_. ]?)?h3[-_. ]+(fl2va|ref2va)(?![a-z0-9])", re.IGNORECASE
 )
@@ -107,13 +106,11 @@ def _h3_leaf(name: Optional[str]) -> str:
 
 
 def h3_named_task(name: Optional[str]) -> Optional[str]:
-    """The mode that a file already known as MiniMax-H3 names; None for no mode, or both (a merge of the two)."""
     found = {m.group(1).lower() + "a" for m in _H3_TASK_RE.finditer(_h3_leaf(name))}
     return found.pop() if len(found) == 1 else None
 
 
 def h3_partition(name: Optional[str]) -> Optional[str]:
-    """ "fl2va" or "ref2va" when a file name or variant key names a MiniMax-H3 video transformer."""
     return h3_named_task(name) if _H3_PARTITION_RE.search(_h3_leaf(name)) else None
 
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the header of a media GGUF says about it, from a local file or from the first bytes of one on the Hub."""
-
 from __future__ import annotations
 
 import functools
@@ -11,8 +9,7 @@ import struct
 from dataclasses import dataclass
 from typing import Any, Optional
 
-# In the tags of the stable-diffusion.cpp releases that Studio pinned and that end the load of such tensors with
-# "wrong shape". The pull request that pins the first release which loads them empties this tuple.
+# Tags of stable-diffusion.cpp releases that fail on reshaped tensors; empty this once a pinned one loads them.
 ENGINES_WITHOUT_TRUE_SHAPES: tuple[str, ...] = ("-u948c5de", "-u12fa72a")
 _ORIGINAL_SHAPE_PREFIX = "comfy.gguf.orig_shape."
 _GGUF_ARRAY, _GGUF_INT32 = 9, 5
@@ -21,7 +18,6 @@ _GGUF_ARRAY, _GGUF_INT32 = 9, 5
 @dataclass(frozen = True)
 class GgufHeaderFacts:
     family: Optional[str] = None
-    # Tensors stored under another shape than their own, the true one in the metadata.
     reshaped: int = 0
 
 
@@ -33,7 +29,6 @@ def _ggml_dims(dims: Any) -> tuple[int, ...]:
 
 
 def read_facts(f: Any) -> Optional[GgufHeaderFacts]:
-    """None when the header is cut off or not a GGUF one."""
     from utils.gguf_dims import drop_padded_dims
     from utils.models.gguf_metadata import (
         iter_gguf_kv,
@@ -55,10 +50,9 @@ def read_facts(f: Any) -> Optional[GgufHeaderFacts]:
                 start = f.tell()
                 item, count = struct.unpack("<IQ", f.read(12))
                 if item != _GGUF_INT32 or not 1 <= count <= 8:
-                    f.seek(start)  # left unread, so it is skipped
+                    f.seek(start)
                     continue
                 shape = struct.unpack(f"<{count}i", f.read(4 * count))
-                # outermost dimension first, ggml's the other way round
                 originals[key[len(_ORIGINAL_SHAPE_PREFIX) :]] = _ggml_dims(reversed(shape))
         stored = {
             name.decode("utf-8", "replace"): dims
@@ -106,7 +100,7 @@ def engine_reads_reshaped_tensors() -> bool:
         # No tag means the newest release, which is not known here.
         tag = _installer_module()._pinned_tag() or ENGINES_WITHOUT_TRUE_SHAPES[0]
         return not any(mark in tag for mark in ENGINES_WITHOUT_TRUE_SHAPES)
-    except Exception:  # noqa: BLE001 - which engine is unknown: refuse before the download
+    except Exception:  # noqa: BLE001
         return False
 
 

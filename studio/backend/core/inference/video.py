@@ -1354,7 +1354,6 @@ def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int
 
 
 def _h3_gguf_header(repo_id: str, filename: Optional[str]) -> Any:
-    """The header of a GGUF on this PC, or what was read of one on the Hub for this request; else None."""
     from .gguf_header_facts import header_facts
 
     path = _cached_checkpoint_file(repo_id, filename) if filename else None
@@ -12463,7 +12462,6 @@ class VideoBackend:
                         raise h3_offline_miss_error(repo, wanted) from exc
                     raise h3_download_error(repo, wanted, exc) from exc
             if not resolved:
-                # The denoiser comes first: a header that the Hub did not give is read before the other files arrive.
                 _check_h3_gguf_pick(str(local.parent), local.name)
             resolved.append(local)
 

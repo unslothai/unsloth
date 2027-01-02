@@ -275,7 +275,6 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
             return whole
     task = _arch_to_task(arch, name_hints = name_hints)
     if task in (None, _UNSUPPORTED_DIFFUSION_TASK):
-        # A renamed MiniMax-H3 file: writers store no architecture, or that of another model.
         from core.inference.diffusion_content import inspect_checkpoint
         if inspect_checkpoint(str(path)).family == "minimax-h3":
             return _h3_video_task() or task
@@ -342,7 +341,6 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
         from core.inference.video_families import detect_video_family
         from core.inference.video_moe_pair import moe_pick_pairs
 
-        # MiniMax-H3-Image has the same architecture name.
         image = _foreign_arch_image_task(name_hints) if normalized == "minimax_h3" else None
         if image is not None:
             return image

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 GGUFs of other makers: names such as MiniMax-H3-FL2VA-..., names that do not say the mode, and files that
-store tensors in another shape."""
-
 from __future__ import annotations
 
 import struct
@@ -51,7 +48,6 @@ _H3_TENSORS = {
     "audio_patch_proj.weight": (32, 5376),
     "adaln_t_table": (8, 1025),
 }
-# ggml order: a 2688-wide tensor cut into rows of 256, and one that only repeats its own shape
 _RESHAPED = {"condition_proj.weight": ((256, 56448), (5376, 2688)), "time.bias": ((96,), (96,))}
 
 
@@ -166,7 +162,6 @@ def test_an_h3_image_gguf_lists_as_an_image_model(monkeypatch):
     assert catalog_classification._arch_to_task("minimax_h3", hints) == "text-to-image"
 
 
-# A name that says no mode, both, or nothing at all: the header says what the file is, the user which mode.
 OPEN_NAMES = {
     "Minimax-H3-Singularity-Q3_K_M.gguf": None,
     "minimax_h3_hybrid_fl2va_ref2va_b25-49-Q4_0.gguf": None,
@@ -294,7 +289,7 @@ def test_only_an_engine_with_the_change_takes_tensors_in_another_shape(monkeypat
     monkeypatch.setattr(facts, "ENGINES_WITHOUT_TRUE_SHAPES", _ENGINES_WITHOUT)
     for tag in ("948c5de", "12fa72a", "12fa72a1"):
         assert refused(f"master-982-0518b34-u{tag}")
-    assert refused("")  # the newest release, whichever that is
+    assert refused("")
     assert not refused("master-982-0518b34-u0000000")
     monkeypatch.setattr(facts, "ENGINES_WITHOUT_TRUE_SHAPES", ())
     assert not refused("") and not refused("master-982-0518b34-u12fa72a")
@@ -311,7 +306,6 @@ def test_no_header_is_read_for_our_own_files_or_another_model(video_routes):
         prefetch_video_pick(repo, name, None, None)
     prefetch_video_pick("someone/clips", "x-Q4_0.gguf", None, None, allow_network = False)
     assert video_routes.reads == []
-    # A Hub that gives no header changes nothing: the name still decides.
     assert video_routes.plan("someone/x", "MiniMax-H3-FL2VA-Q4_0.gguf").status_code == 200
     assert video_routes.plan("someone/x", "clips-Q4_0.gguf").status_code == 400
 
