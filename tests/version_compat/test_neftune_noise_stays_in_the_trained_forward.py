@@ -18,6 +18,8 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
 _spoof.apply()
 
+_PACKING_CHECKS = {"packing_reference_forward", "first_packed_batch_diff"}
+
 
 def _classes(name):
     import trl
@@ -44,8 +46,8 @@ def _watch(model, seen):
 
     def first_layer(module, args, kwargs):
         hidden = args[0] if args else kwargs["hidden_states"]
-        if not core.training or "packing_reference_forward" in _callers():
-            return  # GRPO's packing self-check compares two trained forwards
+        if not core.training or _PACKING_CHECKS & _callers():
+            return  # GRPO's packing self-checks compare two trained forwards
         noisy = not torch.equal(hidden.detach(), embed.weight.detach()[ids[-1]])
         adapters = "off" if tuner.disable_adapters else tuner.active_adapters[0]
         seen.add((adapters, torch.is_grad_enabled(), noisy))
@@ -71,6 +73,7 @@ def _train(
 
     import peft
     import torch
+    import unsloth.models._block_compile  # noqa: F401  GRPO's second packing check runs only with it
     from datasets import Dataset
 
     trainer_cls, config_cls = _classes(name)
