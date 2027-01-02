@@ -104,6 +104,43 @@ def test_qwen_image_21_without_guidance_renders_alone_on_a_mac(monkeypatch, guid
     assert engine._flux3_rows_alone(state, guidance) is alone
 
 
+def _nvidia_int8(monkeypatch, **changes):
+    engine, rows = _mac(monkeypatch, on_mps = False)
+    monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True)
+    engine._state = dataclasses.replace(
+        engine._state, **{"kind": "pipeline", "transformer_quant": "int8", **changes}
+    )
+    return engine, rows
+
+
+def test_four_int8_klein_pictures_on_one_nvidia_card_need_no_graph_of_their_own(monkeypatch):
+    import numpy as np
+
+    engine, rows = _nvidia_int8(monkeypatch)
+    assert engine.request_batching()["mode"] == "serial"
+    got = _render(engine, seed = 7, batch_size = 4)
+    assert rows == [1] * (4 * STEPS)
+    want = [_render(engine, seed = seed)[0] for seed in (7, 8, 9, 10)]
+    assert len(got) == 4 and all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+@pytest.mark.parametrize(
+    "case", ["not_nvidia", "switched_off", "16_bit", "gguf", "race_won", "streamed", "compiled"]
+)
+def test_an_int8_klein_load_that_was_not_measured_keeps_the_batched_call(monkeypatch, case):
+    changes = {"16_bit": {"transformer_quant": None}, "gguf": {"kind": "gguf"}}.get(case, {})
+    engine, rows = _nvidia_int8(monkeypatch, **changes)
+    if case == "not_nvidia":
+        monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: False)
+    if case == "switched_off":
+        monkeypatch.setenv(FLUX2_ENV, "0")
+    mode = {"race_won": "measured", "streamed": "any", "compiled": "compiled_sizes"}.get(case)
+    if mode:
+        monkeypatch.setattr(engine, "request_batching", lambda: {"mode": mode, "reason": "x"})
+    _render(engine, seed = 7, batch_size = 4)
+    assert rows == [4] * STEPS
+
+
 def test_the_device_is_read_from_the_denoiser():
     torch = pytest.importorskip("torch")
     pipe = types.SimpleNamespace(transformer = torch.nn.Linear(2, 2))
