@@ -12,7 +12,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-runtime-store.ts");
-const { applyPresetLoadConfig, capturePresetLoadConfig, EMPTY_PRESET_LOAD_CONFIG } = await import(
+const { applyPresetLoadConfig, capturePresetLoadConfig, EMPTY_PRESET_LOAD_CONFIG, normalizePresetLoadConfig } = await import(
   "../src/features/chat/presets/preset-load-config.ts"
 );
 const { applyActiveModelStatusToStore, loadedModelState } = await import(
@@ -51,6 +51,15 @@ test("a preset saved with Auto context loads the next model with Auto context", 
   const state = useChatRuntimeStore.getState();
   assert.equal(state.customContextLength, null);
   assert.equal(state.speculativeType, "mtp");
+});
+
+test("a preset saved with every load setting on its default restores Auto context", () => {
+  loaded({ speculativeType: "auto", specDraftNMax: null });
+  const stored = normalizePresetLoadConfig(JSON.parse(JSON.stringify(capturePresetLoadConfig() ?? null)));
+  loaded({ customContextLength: 65536, speculativeType: "auto", specDraftNMax: null });
+  applyPresetLoadConfig(stored);
+  assert.equal(useChatRuntimeStore.getState().customContextLength, null);
+  assert.equal(normalizePresetLoadConfig({}), undefined);
 });
 
 test("a context set by hand and the one of a fixed layer count are saved", () => {
