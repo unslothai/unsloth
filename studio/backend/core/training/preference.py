@@ -650,6 +650,41 @@ def _row_features(dataset, cols: dict, method: str) -> dict:
     return {"prompt": turns, "chosen": turns, "rejected": turns}
 
 
+def _graded_reply(dataset, cols: dict) -> str:
+    """Return the reply column a KTO label grades; `answer` can be the reference beside a graded attempt."""
+    columns = list(dataset.column_names)
+    completion = cols["completion"]
+    rejected = _pick(columns, None, REJECTED_COLUMN_CANDIDATES, "rejected")
+    if rejected is None or _pick(columns, None, CHOSEN_COLUMN_CANDIDATES, "chosen") is None:
+        return completion
+    features = dataset.features
+    texts = [
+        name
+        for name in columns
+        if name not in (cols["prompt"], cols["label"])
+        and getattr(features[name], "dtype", None) in ("string", "large_string")
+    ]
+    replies = [name for name in texts if name != rejected]
+    if rejected not in texts or completion not in replies or len(replies) < 2:
+        return completion
+    # A reply with a false label must be the rejected one (index True); a mere copy of the rejected
+    # column matches the other rows too.
+    seen, same = [0, 0], [dict.fromkeys(replies, 0) for _ in range(2)]
+    rows = dataset.select(range(min(len(dataset), 10_000)))
+    for row in rows.select_columns([cols["label"], *texts]):
+        if row[rejected]:
+            wrong = str(row[cols["label"]]).strip().lower() in _FALSE | {"0.0"}
+            seen[wrong] += 1
+            for name in replies:
+                same[wrong][name] += row[name] == row[rejected]
+    found = [
+        name
+        for name in replies
+        if 2 * same[True][name] > seen[True] and 2 * same[False][name] <= seen[False]
+    ]
+    return found[0] if len(found) == 1 and not same[True][completion] else completion
+
+
 def build_preference_dataset(
     dataset,
     method: str,
@@ -663,6 +698,8 @@ def build_preference_dataset(
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
     cols = resolve_columns(method, columns, settings, getattr(dataset, "features", None))
+    if "completion" in cols and not settings.get("completion_column") and len(dataset):
+        cols["completion"] = _graded_reply(dataset, cols)
     asked = "" if settings.get("prompt_column") else str(cols["prompt"]).lower()
     context = next((c for c in columns if c.lower() == "input"), None)
     if asked == "instruction" and context is not None:
