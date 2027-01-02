@@ -1035,7 +1035,6 @@ def convert_to_vlm_format(
                 current_instruction = empty_question_instruction(instruction_column, text_column)
             else:
                 shown = show_choices(current_instruction, sample, text_data)
-                # Add options only if their <image> count fits the instruction or the row's pictures.
                 if shown.count("<image>") in (current_instruction.count("<image>"), len(images)):
                     current_instruction = shown
                 if (
