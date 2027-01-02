@@ -103,11 +103,9 @@ def engine_reads_reshaped_tensors() -> bool:
 
 
 def pick_facts(path: Any, repo_id: str, filename: Optional[str]) -> Optional[GgufHeaderFacts]:
-    """The facts of the file at ``path``; without one, what was read of the Hub's for this request."""
     if path:
         return header_facts(path)
     from .diffusion_hub_evidence import cached_gguf_header
-
     return cached_gguf_header(repo_id, filename)
 
 

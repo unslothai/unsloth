@@ -1347,7 +1347,6 @@ def test_a_resident_video_dit_that_fits_only_stored_gets_fp8_storage(tmp_path, m
 
 @pytest.fixture
 def hub_header(tmp_path, monkeypatch):
-    """The Hub answers with the header of a local file; the list holds what was asked."""
     from core.inference import diffusion_compat
     from core.inference import diffusion_hub_evidence as evidence
 
@@ -1452,7 +1451,6 @@ def test_no_header_is_read_where_the_name_answers_or_the_network_is_off(hub_head
     )
     prefetch_video_pick("someone/Wan2.2-TI2V-5B", "x.safetensors", None, None)
     assert hub_header.asked == [] and cached_video_family("someone/Clips", "x.safetensors") is None
-    # A Hub that cannot be reached: no answer is kept, so the next pick asks again.
     prefetch_video_pick("someone/Clips", "missing.safetensors", None, None)
     prefetch_video_pick("someone/Clips", "missing.safetensors", None, None)
     assert len(hub_header.asked) == 2

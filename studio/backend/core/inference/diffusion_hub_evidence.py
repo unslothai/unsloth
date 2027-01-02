@@ -16,7 +16,6 @@ _HEADER_BYTES = 1024 * 1024
 # (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
 _GGUF_HEADERS: dict[tuple[str, str], tuple[float, Any]] = {}
-# .safetensors files of the Video page: "minimax-h3" when the header is a denoiser that Studio loads, else None.
 _VIDEO_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
 _LOCK = threading.Lock()
 _MAX_VERDICTS = 1024
@@ -252,14 +251,12 @@ def _prefetch_gguf_header(repo_id: str, filename: str, hf_token: Any) -> None:
 
 
 def cached_video_family(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:
-    """What ``prefetch_video_pick`` read of a .safetensors file; no network, no disk."""
     if not repo_id or not filename:
         return None
     return _verdict(_key(str(repo_id), str(filename)), _VIDEO_VERDICTS)[1]
 
 
 def _h3_denoiser_family(raw: bytes) -> Optional[str]:
-    """The stored types say what the quantization marks (tensor data, not read here) would: INT8, FP8 or whole."""
     import json
 
     from .diffusion_content import _MAX_SAFETENSORS_HEADER, ROLE_DIT, classify_tensors
