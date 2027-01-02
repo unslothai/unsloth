@@ -32,7 +32,8 @@ from core.inference.diffusion_families import (
 )
 from core.inference.sd_cpp_backend import (
     _card_lookup_inventory,
-    _hardware_inventory_generation,
+    _binary_stat_identity,
+    _device_listing_identity,
     _install_allowed,
     _managed_tree_in_use,
     _accelerator_changed,
@@ -253,51 +254,11 @@ def _vulkan_mask_selects() -> bool:
 
 
 _LLAMA_VULKAN_PROBE_TTL_S = 30.0
-_LLAMA_VULKAN_PROBE_CACHE: dict[
-    str, tuple[tuple[Any, ...], float, tuple[tuple[str, bool, bool], ...]]
-] = {}
-_LLAMA_VULKAN_PROBE_LOCK = threading.Lock()
-_LLAMA_VULKAN_ENV_VARS: tuple[str, ...] = (
-    "GGML_VK_VISIBLE_DEVICES",
-    "VK_ICD_FILENAMES",
-    "VK_DRIVER_FILES",
-    "VK_ADD_DRIVER_FILES",
-    "VK_LOADER_DRIVERS_SELECT",
-    "VK_LOADER_DRIVERS_DISABLE",
-    "MESA_VK_DEVICE_SELECT",
-    "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
-    "DRI_PRIME",
+_LLAMA_VULKAN_PROBE_CACHE: dict[str, tuple[tuple, float, tuple, bool]] = {}
+# ggml's placeholder names, no name, and Vulkan over Direct3D (WSL), which the llama.cpp installer skips too.
+_NO_VULKAN_CARD_NAME_RE = re.compile(
+    r"\s*(?:(?:Vulkan\d+)?\s*$|Microsoft Direct3D12)", re.IGNORECASE
 )
-_SYNTHETIC_VULKAN_NAME_RE = re.compile(r"\s*Vulkan\d+\s*", re.IGNORECASE)
-
-
-def _path_stat_stamp(path: str) -> Optional[tuple[int, int, int, int, int]]:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return (
-        st.st_dev,
-        st.st_ino,
-        st.st_size,
-        st.st_mtime_ns,
-        getattr(st, "st_ctime_ns", 0),
-    )
-
-
-def _vulkan_lib_stamps(
-    lib_dir: Any,
-) -> tuple[tuple[str, Optional[tuple[int, int, int, int, int]]], ...]:
-    stem = "ggml-vulkan.dll" if sys.platform == "win32" else "libggml-vulkan.so"
-    try:
-        entries = sorted(
-            (entry.name, entry.path)
-            for entry in os.scandir(lib_dir)
-            if (entry.name == stem or entry.name.startswith(stem + ".")) and entry.is_file()
-        )
-    except OSError:
-        return ()
-    return tuple((name, _path_stat_stamp(path)) for name, path in entries)
 
 
 def _llama_server_binary_path() -> Optional[str]:
@@ -352,77 +313,61 @@ def _vulkan_backend_requested() -> bool:
     return _configured_llama_backend() == "vulkan"
 
 
-def _llama_vulkan_probe_identity(
-    binary: str, lib_dir: Any, resolved: Any
-) -> Optional[tuple[Any, ...]]:
-    binary_stamp = _path_stat_stamp(binary)
-    if binary_stamp is None:
-        return None
-    resolved_stamp = binary_stamp if str(resolved) == binary else _path_stat_stamp(str(resolved))
-    return (
-        binary_stamp,
-        resolved_stamp,
-        _path_stat_stamp(str(lib_dir)),
-        _vulkan_lib_stamps(lib_dir),
-        tuple(os.environ.get(var) for var in _LLAMA_VULKAN_ENV_VARS),
-        _hardware_inventory_generation(),
-    )
-
-
-def _llama_vulkan_devices(binary: str) -> tuple[tuple[str, bool, bool], ...]:
+def _llama_vulkan_devices(binary: str) -> tuple[tuple[tuple[str, bool, bool], ...], bool]:
+    """(name, is_igpu, type_known) rows, and whether the driver answered at all."""
     try:
         from core.inference.llama_cpp import (
             LlamaCppBackend,
-            _lib_dir_has_ggml_backend,
-            _load_probe_memo_armed,
             _resolve_llama_binary,
+            _vulkan_probe_unanswered,
         )
 
         resolved = _resolve_llama_binary(binary)
-        lib_dir = resolved.parent
-        memo_armed = _load_probe_memo_armed()
-    except Exception:  # noqa: BLE001 -- unavailable llama.cpp probe keeps CPU routing
-        return ()
-    identity = None if memo_armed else _llama_vulkan_probe_identity(binary, lib_dir, resolved)
-    if identity is not None:
-        with _LLAMA_VULKAN_PROBE_LOCK:
-            cached = _LLAMA_VULKAN_PROBE_CACHE.get(binary)
-            if cached is not None and cached[0] == identity:
-                if time.monotonic() - cached[1] < _LLAMA_VULKAN_PROBE_TTL_S:
-                    return cached[2]
+        identity = (
+            _device_listing_identity(binary),
+            _binary_stat_identity(str(resolved)),
+            _binary_stat_identity(str(resolved.parent)),
+        )
+        cached = _LLAMA_VULKAN_PROBE_CACHE.get(binary)
+        if cached is not None and cached[0] != identity:
+            cached = None
+        if cached is not None and time.monotonic() - cached[1] < _LLAMA_VULKAN_PROBE_TTL_S:
+            return cached[2], cached[3]
+        rows = tuple(
+            (str(row.get("name") or ""), bool(row.get("is_igpu")), row.get("type_known") is True)
+            for row in LlamaCppBackend._run_vulkan_probe(binary) or ()
+        )
+        answered = bool(rows) or not _vulkan_probe_unanswered(binary)
+    except Exception:  # noqa: BLE001 -- a failed probe must not break routing
+        return (), False
+    if not answered and cached is not None:
+        rows, answered = cached[2], cached[3]
+    _LLAMA_VULKAN_PROBE_CACHE[binary] = (identity, time.monotonic(), rows, answered)
+    return rows, answered
+
+
+def _vulkan_build_installed() -> bool:
     try:
-        # Use raw probe directly to avoid writing/reading UI-only _vulkan_inventory_cache or mutating rows.
-        rows = LlamaCppBackend._run_vulkan_probe(binary) or ()
-    except Exception:  # noqa: BLE001 -- failed probe must not be cached or break routing
-        return ()
-    result = tuple(
-        (str(row.get("name") or ""), bool(row.get("is_igpu")), row.get("type_known") is True)
-        for row in rows
-        if isinstance(row, dict)
-    )
-    # Empty rows from a Vulkan-capable bundle may be a timeout/crash; cache only CPU-only or non-empty.
-    should_cache = identity is not None and (
-        bool(result) or not _lib_dir_has_ggml_backend(lib_dir, "vulkan")
-    )
-    if should_cache:
-        with _LLAMA_VULKAN_PROBE_LOCK:
-            _LLAMA_VULKAN_PROBE_CACHE[binary] = (identity, time.monotonic(), result)
-    return result
+        from core.inference.sd_cpp_backend import _installer_module, managed_install_root
+        return _installer_module().installed_accelerator(managed_install_root()) == "vulkan"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _llama_vulkan_hardware_gpu(binary: Optional[str], *, allow_igpu: bool) -> bool:
     if not binary:
         return False
-    try:
-        from core.inference.llama_cpp import _SOFTWARE_GPU_NAME_RE
-    except Exception:  # noqa: BLE001 -- unavailable llama.cpp probe keeps CPU routing
-        return False
+    devices, answered = _llama_vulkan_devices(binary)
+    if not answered:
+        # A hung or crashed driver is not a missing card: never swap a working Vulkan build for the CPU one.
+        return _vulkan_build_installed()
+    from core.inference.llama_cpp import _SOFTWARE_GPU_NAME_RE
+
     return any(
-        name.strip()
-        and not _SYNTHETIC_VULKAN_NAME_RE.fullmatch(name)
+        not _NO_VULKAN_CARD_NAME_RE.match(name)
         and not _SOFTWARE_GPU_NAME_RE.search(name)
         and (allow_igpu or (type_known and not is_igpu))
-        for name, is_igpu, type_known in _llama_vulkan_devices(binary)
+        for name, is_igpu, type_known in devices
     )
 
 

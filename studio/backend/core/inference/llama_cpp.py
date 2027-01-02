@@ -30157,12 +30157,22 @@ def _load_probe_memo_get(kind, binary):
 
 
 def _load_probe_memo_put(kind, binary, rows) -> None:
+    if kind == "vulkan_outcome":
+        _LOAD_PROBE_STATE.last_vulkan_outcome = (binary, rows)
     if not _load_probe_memo_armed():
         return
     store = getattr(_LOAD_PROBE_STATE, "rows", None)
     if store is None:
         store = _LOAD_PROBE_STATE.rows = {}
     store[(kind, binary)] = rows
+
+
+def _vulkan_probe_unanswered(binary) -> bool:
+    """Whether this thread's last Vulkan probe of ``binary`` hung or crashed, in or outside a load."""
+    return getattr(_LOAD_PROBE_STATE, "last_vulkan_outcome", None) in (
+        (binary, "timeout"),
+        (binary, "crashed"),
+    )
 
 
 def _arm_load_probe_memo() -> None:

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import io
+import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -863,6 +865,7 @@ def test_virtualized_vulkan_gpu_respects_masks_loader_and_nvidia_guards(
         "   ",
         "Vulkan0",
         "vulkan1",
+        "Microsoft Direct3D12 (AMD Radeon RX 7900 XTX)",
     ],
 )
 def test_software_or_unnamed_vulkan_devices_stay_on_cpu_even_when_requested(monkeypatch, name):
@@ -943,132 +946,117 @@ def test_mixed_software_and_venus_selects_vulkan(monkeypatch):
     assert r.image_install_accelerator("cpu") == "vulkan"
 
 
-def test_llama_vulkan_device_cache_tracks_env_binary_inventory_and_errors(monkeypatch, tmp_path):
+def test_llama_vulkan_answers_are_kept_until_something_changes(monkeypatch, tmp_path):
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.hardware import gpu_query
 
-    binary = tmp_path / "llama-server"
-    binary.write_bytes(b"v1")
-    calls: list[str] = []
-    outcomes: list = [
-        [_VENUS_ROW],
-        [_VENUS_ROW],
-        RuntimeError("probe boom"),
-        [_VENUS_ROW],
-        [_VENUS_ROW],
-    ]
-
-    def _probe(path = None):
-        calls.append(path)
-        item = outcomes.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(_probe))
-    assert len(r._llama_vulkan_devices(str(binary))) == 1
-    assert len(r._llama_vulkan_devices(str(binary))) == 1
-    assert len(calls) == 1
-
-    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")
-    assert len(r._llama_vulkan_devices(str(binary))) == 1
-    assert len(calls) == 2
-
-    binary.write_bytes(b"v2-longer")
-    assert r._llama_vulkan_devices(str(binary)) == ()
-    assert len(calls) == 3
-    assert len(r._llama_vulkan_devices(str(binary))) == 1
-    assert len(calls) == 4
-
-    gpu_query.invalidate_static("test hotplug")
-    assert len(r._llama_vulkan_devices(str(binary))) == 1
-    assert len(calls) == 5
-
-
-def test_llama_vulkan_cache_watches_wrapper_lib_dir_and_skips_empty_on_vulkan_bundle(
-    monkeypatch, tmp_path
-):
-    from core.inference import llama_cpp as llama_mod
-
-    bin_dir = tmp_path / "build" / "bin"
-    bin_dir.mkdir(parents = True)
-    real_bin = bin_dir / "llama-server"
-    real_bin.write_bytes(b"elf")
-    vk_lib = bin_dir / ("ggml-vulkan.dll" if sys.platform == "win32" else "libggml-vulkan.so")
-    vk_lib.write_bytes(b"vk1")
+    real = tmp_path / "build" / "bin" / "llama-server"
+    real.parent.mkdir(parents = True)
+    real.write_bytes(b"elf")
     wrapper = tmp_path / "llama-server"
     wrapper.write_text('#!/bin/sh\nexec "$(dirname "$0")/build/bin/llama-server" "$@"\n')
-    calls: list[str] = []
-    answers: list[list[dict]] = [[_VENUS_ROW], [], [_VENUS_ROW]]
+    binary = str(wrapper)
+    calls: list = []
+    answers: list = []
 
     def _probe(path = None):
         calls.append(path)
-        return answers.pop(0)
+        if answers:
+            raise answers.pop()
+        return [_VENUS_ROW]
 
-    monkeypatch.setattr(llama_mod.LlamaCppBackend, "_run_vulkan_probe", staticmethod(_probe))
-    assert len(r._llama_vulkan_devices(str(wrapper))) == 1
-    assert len(r._llama_vulkan_devices(str(wrapper))) == 1
-    assert len(calls) == 1
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(_probe))
 
-    # In-place replacement of the Vulkan module under an unchanged wrapper must invalidate.
-    vk_lib.write_bytes(b"vk2-updated")
-    assert r._llama_vulkan_devices(str(wrapper)) == ()
-    assert len(calls) == 2
-    # Empty rows from a Vulkan-capable bundle must not be cached.
-    assert len(r._llama_vulkan_devices(str(wrapper))) == 1
-    assert len(calls) == 3
+    def _probes_for(change):
+        change()
+        before = len(calls)
+        for _ in range(2):
+            devices, answered = r._llama_vulkan_devices(binary)
+            assert answered and devices == ((_VENUS_ROW["name"], False, True),)
+        return len(calls) - before
 
-    # Removing the Vulkan module allows caching the empty CPU-only answer.
-    vk_lib.unlink()
-    answers.append([])
-    assert r._llama_vulkan_devices(str(wrapper)) == ()
-    assert r._llama_vulkan_devices(str(wrapper)) == ()
-    assert len(calls) == 4
+    assert _probes_for(lambda: None) == 1
+    assert _probes_for(lambda: None) == 0
+    assert _probes_for(lambda: monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")) == 1
+    assert _probes_for(lambda: real.write_bytes(b"elf-updated")) == 1
+    assert _probes_for(lambda: gpu_query.invalidate_static("test hotplug")) == 1
+    real.write_bytes(b"elf-updated-again")
+    answers.append(RuntimeError("probe boom"))
+    assert r._llama_vulkan_devices(binary) == ((), False)
+    assert _probes_for(lambda: None) == 1
 
 
-def test_llama_vulkan_probe_bypasses_display_cache_and_load_memo_cache(monkeypatch, tmp_path):
-    import time as time_mod
-    from core.inference import llama_cpp as llama_mod
-    from utils.hardware import gpu_query
+@pytest.fixture
+def venus_host(monkeypatch, tmp_path):
+    """The real probe of a Vulkan llama.cpp bundle, with only its child process faked."""
+    from core.inference import llama_cpp, sd_cpp_backend, sd_cpp_engine
+    from utils import llama_cpp_freshness
 
-    binary = tmp_path / "llama-server"
-    binary.write_bytes(b"bin")
-    probe_calls: list[Optional[str]] = []
+    binary = tmp_path / "llama" / "llama-server"
+    binary.parent.mkdir()
+    binary.write_bytes(b"elf")
+    name = "ggml-vulkan.dll" if sys.platform == "win32" else "libggml-vulkan.so"
+    (binary.parent / name).write_bytes(b"vk")
+    sd_root = tmp_path / "sd"
+    sd_root.mkdir()
+    monkeypatch.setattr(r, "_physical_inventory", lambda: _host())
+    monkeypatch.setattr(sd_cpp_engine, "_llama_server_binary", lambda: str(binary))
+    monkeypatch.setattr(llama_cpp_freshness, "read_install_marker", lambda _b: None)
+    monkeypatch.setattr(sd_cpp_backend, "managed_install_root", lambda: sd_root)
+    answer = {"stdout": "0\t4096\t0\t4096\tVirtio-GPU Venus (AMD Radeon)\t1\t\n"}
+    calls = []
 
-    def _run_probe(path = None):
-        probe_calls.append(path)
-        if len(probe_calls) == 1:
-            return [dict(_VENUS_ROW)]
-        return [{**_VENUS_ROW, "name": ""}]
+    def _run(cmd, **_kw):
+        if not any("_vulkan_probe.py" in str(part) for part in cmd):
+            raise FileNotFoundError(cmd[0])
+        calls.append(cmd)
+        if answer.get("hang"):
+            raise subprocess.TimeoutExpired(cmd, 15)
+        code = answer.get("code", 0)
+        return subprocess.CompletedProcess(cmd, code, "" if code else answer["stdout"], "")
 
-    monkeypatch.setattr(llama_mod.LlamaCppBackend, "_run_vulkan_probe", staticmethod(_run_probe))
-    monkeypatch.setattr(llama_mod, "_vulkan_inventory_cache", {})
-    with gpu_query.display_reads():
-        assert r._llama_vulkan_devices(str(binary))[0][0] == _VENUS_ROW["name"]
-        # Direct _run_vulkan_probe leaves UI-only _vulkan_inventory_cache untouched.
-        assert llama_mod._vulkan_inventory_cache == {}
-        monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")
-        rows = r._llama_vulkan_devices(str(binary))
-        assert rows == (("", False, True),)
-    assert len(probe_calls) == 2
+    monkeypatch.setattr(llama_cpp.subprocess, "run", _run)
 
-    # Raw empty name must be rejected by hardware detection.
-    assert r._llama_vulkan_hardware_gpu(str(binary), allow_igpu = True) is False
+    def _sd_build(accelerator):
+        record = sd_cpp_backend._installer_module().INSTALL_RECORD
+        (sd_root / record).write_text(json.dumps({"accelerator": accelerator}))
 
-    # Pre-seed a matching cache sentinel; armed load memo must neither read nor overwrite it.
-    resolved = llama_mod._resolve_llama_binary(str(binary))
-    identity = r._llama_vulkan_probe_identity(str(binary), resolved.parent, resolved)
-    sentinel = (("SENTINEL", False, True),)
-    monkeypatch.setattr(
-        r, "_LLAMA_VULKAN_PROBE_CACHE", {str(binary): (identity, time_mod.monotonic(), sentinel)}
-    )
-    probe_calls.clear()
-    with llama_mod._load_probe_memo_scope():
-        llama_mod._arm_load_probe_memo()
-        got = r._llama_vulkan_devices(str(binary))
-        assert got == ((_VENUS_ROW["name"], False, True),)
-        assert len(probe_calls) == 1
-        assert r._LLAMA_VULKAN_PROBE_CACHE[str(binary)][2] == sentinel
+    return SimpleNamespace(answer = answer, calls = calls, sd_build = _sd_build)
+
+
+_CRASH = 3221225477 if sys.platform == "win32" else -11
+
+
+@pytest.mark.parametrize("failure", [{"hang": True}, {"code": _CRASH}])
+def test_a_silent_driver_never_swaps_the_vulkan_build_for_the_processor_one(venus_host, failure):
+    venus_host.sd_build("vulkan")
+    venus_host.answer.update(failure)
+    # The first load after a restart: nothing remembered, only the installed build.
+    for _ in range(3):
+        assert r.image_install_accelerator("cpu") == "vulkan"
+    assert len(venus_host.calls) == 1
+
+
+@pytest.mark.parametrize("failure", [{"hang": True}, {"code": _CRASH}])
+def test_a_silent_driver_does_not_start_a_vulkan_install(venus_host, failure):
+    venus_host.sd_build("cpu")
+    venus_host.answer.update(failure)
+    assert r.image_install_accelerator("cpu") == "auto"
+
+
+def test_the_last_answer_holds_while_the_driver_is_silent(monkeypatch, venus_host):
+    monkeypatch.setattr(r, "_LLAMA_VULKAN_PROBE_TTL_S", 0.0)
+    assert r.image_install_accelerator("cpu") == "vulkan"
+    venus_host.answer["hang"] = True
+    for _ in range(2):
+        assert r.image_install_accelerator("cpu") == "vulkan"
+    assert len(venus_host.calls) == 3
+
+
+def test_a_driver_that_answers_no_card_still_means_the_processor_build(venus_host):
+    venus_host.sd_build("vulkan")
+    venus_host.answer["stdout"] = ""
+    assert r.image_install_accelerator("cpu") == "auto"
 
 
 def test_the_page_learns_that_venus_pictures_run_through_vulkan(monkeypatch):
