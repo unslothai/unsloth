@@ -229,7 +229,9 @@ export function getDeletablePreset(
   activePreset: string,
   rawName: string,
 ): Preset | null {
-  if (rawName.trim() !== activePreset) return null;
+  if (BUILTIN_PRESET_NAMES.has(activePreset) || rawName.trim() !== activePreset) {
+    return null;
+  }
   return customPresets.find((preset) => preset.name === activePreset) ?? null;
 }
 

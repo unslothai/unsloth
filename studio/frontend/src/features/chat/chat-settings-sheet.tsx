@@ -699,11 +699,6 @@ export function ChatSettingsPanel({
   const deletablePreset = settingsHydrated
     ? getDeletablePreset(customPresets, activePreset, presetNameInput)
     : null;
-  const activeBuiltinPreset = useMemo(
-    () =>
-      BUILTIN_PRESETS.find((preset) => preset.name === activePreset) ?? null,
-    [activePreset],
-  );
   const hasUnsavedPresetChanges = useMemo(() => {
       if (activePresetDefinition == null) {
         return false;
@@ -996,6 +991,7 @@ export function ChatSettingsPanel({
         applyPresetLoadConfig(fallbackPreset.loadConfig);
       }
       setActivePreset(fallbackPreset.name);
+      setPresetNameInput(fallbackPreset.name);
       setActivePresetSource("builtin-default");
     }
   }
@@ -1340,9 +1336,7 @@ export function ChatSettingsPanel({
                 className="text-muted-foreground hover:text-destructive"
                 title={
                   deletablePreset
-                    ? activeBuiltinPreset
-                      ? t("runSettings.preset.resetBuiltin")
-                      : t("runSettings.preset.deleteSelected")
+                    ? t("runSettings.preset.deleteSelected")
                     : t("runSettings.preset.nothingToDelete")
                 }
               >
