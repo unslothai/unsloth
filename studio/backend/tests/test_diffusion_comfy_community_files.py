@@ -766,7 +766,7 @@ def test_an_unsupported_model_already_in_the_hub_cache_is_refused(tmp_path, monk
     from core.inference import diffusion_compat
 
     path = tmp_path / "twin.safetensors"
-    save_file({key: torch.zeros(1) for key in _TWIN_FLOW}, str(path))
+    safetensors_torch.save_file({key: torch.zeros(1) for key in _TWIN_FLOW}, str(path))
     monkeypatch.setattr(diffusion_compat, "_local_gguf_path", lambda *a: str(path))
     with pytest.raises(ValueError, match = "TwinFlow Z-Image"):
         diffusion_compat.assert_pick_is_not_speech("o/r", path.name, None, False)
