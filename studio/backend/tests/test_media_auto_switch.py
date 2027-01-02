@@ -3183,7 +3183,6 @@ def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatc
         repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
     )
     assert mas._resident_serves(arb.DIFFUSION, yes) is True
-    # Native loaders lack gguf_filename, so another quant in the repo can't be ruled out.
     b._loading = types.SimpleNamespace(repo_id = "unsloth/Z-Image-Turbo-GGUF", error = None)
     assert mas._resident_serves(arb.DIFFUSION, yes) is False
 

@@ -169,7 +169,6 @@ def test_two_programs_with_two_models_each_get_their_own(studio):
     async def scenario():
         b = asyncio.ensure_future(studio.ask(B, "for b"))
         assert await studio.until(studio.b_loading.is_set)
-        # A is still resident, but a draw begun now would be cut short when B lands.
         a = [asyncio.ensure_future(studio.ask(A, f"for a {i}", 20)) for i in range(2)]
         await studio.until(studio.a_draws.is_set, 1.0)
         studio.b_may_land.set()
