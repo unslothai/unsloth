@@ -13,8 +13,7 @@ _OWN_RULE = ("flux.3", "minimax-h3-image", "ideogram-4")
 _GGUF_UNCHECKED = ("anima", "krea-2")
 # The smallest download that also edits pictures.
 _SMALL_MODEL = "black-forest-labs/FLUX.2-klein-4B"
-# The families that may leave PyTorch, with their largest Q4_K_M file: an offer knows no file yet. Not Qwen-Image: with a
-# 16 GB card the engine left under 2 GB of RAM, in a PC with 16 GB and with 24 GB.
+# Not Qwen-Image: with a 16 GB card the engine left under 2 GB of RAM, in a PC with 16 GB and with 24 GB.
 _Q4_MIB = {
     "flux.1": 7103,
     "flux.1-kontext": 7103,
@@ -115,11 +114,7 @@ def engine_draws(
     target: Any,
     gguf_mib: Optional[int] = None,
 ) -> bool:
-    """Whether the engine without PyTorch takes a GGUF that PyTorch refuses on this PC.
-
-    By the RAM of the PC, not the free RAM: the same file then gets the same engine at every load. The denoiser has to
-    fit the card. What the card gives up between encoding, steps and decode waits in RAM: the larger of text encoder and
-    denoiser, or both where the card cannot hold the encoder."""
+    """Whether the engine without PyTorch takes a GGUF that PyTorch refuses here, by total RAM: the same at every load."""
     from utils.host_memory import ram_for_a_load_mib
 
     from . import diffusion_memory as memory

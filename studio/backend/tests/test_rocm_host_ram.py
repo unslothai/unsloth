@@ -167,7 +167,6 @@ Q4_MIB = {KLEIN9: 5411, QWEN: 12683, FLUX1: 7103}
 
 @pytest.fixture
 def engine_of(monkeypatch):
-    """The engine that the plan and the load pick for a GGUF, by the two functions that the routes ask."""
     from core.inference import diffusion_engine_router as router, mac_native_route
 
     for env in ("DIFFUSION_ENGINE", "DIFFUSION_SD_CPP", "DIFFUSION_APU_NATIVE_WHEN_SHORT"):
@@ -201,16 +200,12 @@ def engine_of(monkeypatch):
     "gguf, ram_gib, card_gib, engine, first",
     [
         (KLEIN9_GGUF, 16, 12, "sd_cpp", GGUF),
-        # Neither the denoiser nor the text encoder fits the card.
         (KLEIN9_GGUF, 16, 8, "diffusers", FULL),
-        # The RAM does not hold the text encoder while the card draws.
         (KLEIN9_GGUF, 12, 12, "diffusers", FULL),
         (FLUX1_PICK, 12, 16, "diffusers", FULL),
         (FLUX1_PICK, 16, 16, "sd_cpp", GGUF),
-        # The card does not hold its text encoder, and the RAM not both.
         (FLUX1_PICK, 16, 12, "diffusers", FULL),
-        (KLEIN9_GGUF, 32, 12, "diffusers", GGUF),  # PyTorch has the RAM.
-        # The engine takes too much RAM for it.
+        (KLEIN9_GGUF, 32, 12, "diffusers", GGUF),
         (QWEN_GGUF, 32, 16, "diffusers", FULL),
         (QWEN_GGUF, 48, 16, "diffusers", GGUF),
     ],
@@ -219,7 +214,6 @@ def test_a_gguf_that_pytorch_refuses_goes_to_the_other_engine(
     pc, engine_of, monkeypatch, gguf, ram_gib, card_gib, engine, first
 ):
     target = pc(ram_gib, "gfx1030", card_gib)
-    # The RAM that is free right now does not change the engine.
     for free in (512, ram_gib * 1024 - 512):
         monkeypatch.setattr(
             diffusion_memory, "_allocatable_host_memory_mib", lambda *_a, _free = free: _free
@@ -235,8 +229,7 @@ def test_what_the_other_engine_cannot_do_stays_with_pytorch(pc, engine_of, monke
     assert engine_of(KLEIN9_GGUF) == "sd_cpp"
     assert engine_of(KLEIN9_GGUF, engine = "diffusers") == "diffusers"
     assert engine_of(KLEIN9_GGUF, load_blocker = "a precision of PyTorch") == "diffusers"
-    assert engine_of(KLEIN9_GGUF, size_mib = 9_500) == "diffusers"  # Q8_0
-    # Also before the engine is installed.
+    assert engine_of(KLEIN9_GGUF, size_mib = 9_500) == "diffusers"
     for installed in (True, False):
         monkeypatch.setattr(router, "native_binary_installed", lambda _i = installed, **_k: _i)
         assert not {"reference", "inpaint"} & set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
@@ -256,7 +249,6 @@ def test_radeons_with_bf16_keep_pytorch(pc, engine_of, arch, integrated):
 @pytest.mark.parametrize(
     "cards, picked, engine",
     [
-        # (arch, GiB, integrated), the first one is the default card.
         ([("gfx1030", 16, False), ("gfx1032", 8, False)], 1, "diffusers"),
         ([("gfx1032", 8, False), ("gfx1030", 16, False)], 1, "sd_cpp"),
         ([("gfx1201", 16, False), ("gfx1030", 16, False)], 1, "sd_cpp"),
@@ -416,7 +408,6 @@ def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
 def test_the_refusal_names_a_gguf_that_loads_here(
     pc, zimage_repo, monkeypatch, ram_gib, switch, named
 ):
-    """FLUX.1 is refused in both files. At 12 GB only the engine without PyTorch draws the small model."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", switch)
     pc(ram_gib, "gfx1031", 12)
     for repo, file in ((FLUX1, None), ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf")):

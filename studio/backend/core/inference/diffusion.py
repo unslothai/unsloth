@@ -27211,7 +27211,6 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
 
 
 def _native_lacks(fam: DiffusionFamily, repo_id: str) -> tuple[str, ...]:
-    """The tools that PyTorch has and sd.cpp does not, where only sd.cpp draws this model."""
     from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
     from .generate_image_tool import edit_workflow
     from .openai_image_edits import _native_workflows, engine_workflows
