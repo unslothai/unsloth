@@ -53,6 +53,8 @@ const fit = (
   base: MemoryFitCapacity = IDLE_DISCRETE,
 ) => resolveMemoryFit({ ...SIZED, ...estimate }, { ...base, ...capacity }, enText);
 
+const formatCount = new Intl.NumberFormat().format;
+
 test("a footprint well inside the capacity fits", () => {
   assert.equal(classifyMemoryFit(8 * GB, 24), "fits");
 });
@@ -441,15 +443,15 @@ test("a figure is always finite and never negative", () => {
 test("the KV caption names the dtype, what was priced, and where it lives", () => {
   assert.equal(
     resolveKvNote({ cacheTypeKv: "q8_0", nCtx: 32768, nParallel: 1, kvOnGpu: true }, enText),
-    "q8_0 · 32,768 tokens",
+    `q8_0 · ${formatCount(32768)} tokens`,
   );
   assert.equal(
     resolveKvNote({ cacheTypeKv: null, nCtx: 4096, nParallel: 4, kvOnGpu: false }, enText),
-    "f16 · 4,096 tokens · 4 slots · host RAM",
+    `f16 · ${formatCount(4096)} tokens · 4 slots · host RAM`,
   );
   assert.equal(
     resolveKvNote({ cacheTypeKv: "f16", nCtx: 4096, nParallel: 1, kvOnGpu: false }, enText),
-    "f16 · 4,096 tokens · host RAM",
+    `f16 · ${formatCount(4096)} tokens · host RAM`,
   );
 });
 
@@ -614,7 +616,7 @@ test("an unpinned context over the card is not an overage when the floor fits", 
   assert.equal(result.totalFit, "fits");
   assert.equal(
     result.advisory?.text,
-    "Estimated at the full 40,960-token context. Auto context will shrink it to fit.",
+    `Estimated at the full ${formatCount(40960)}-token context. Auto context will shrink it to fit.`,
   );
   assert.equal(result.advisory?.tone, "muted");
 });
@@ -671,7 +673,7 @@ test("a single pool draws the same verdict from the floor", () => {
   assert.equal(result.totalFit, "fits");
   assert.equal(
     result.advisory?.text,
-    "Estimated at the full 262,144-token context. Auto context will shrink it to fit.",
+    `Estimated at the full ${formatCount(262144)}-token context. Auto context will shrink it to fit.`,
   );
 });
 
