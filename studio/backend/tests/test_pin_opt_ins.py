@@ -2199,12 +2199,14 @@ def test_nemochonk_on_16gb_lends_nothing_beside_a_memory_setting_of_the_user(tmp
         as_auto = None,
         target = None,
         as_auto_draft = False,
+        card = (16303, "NVIDIA GeForce RTX 5080"),
     ):
         backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
         backend._architecture = "nemochonk"
         backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
-        backend._detected_gpu_free_mib, backend._detected_gpu_total_mib = (15700,), (16303,)
+        backend._detected_gpu_free_mib, backend._detected_gpu_total_mib = (15700,), (card[0],)
         backend._single_cuda_gpu_sm = lambda _gpu: 120
+        backend._cuda_card_name = lambda _gpu: card[1]
         backend._as_auto_fit_target = as_auto
         backend._as_auto_draft_ubatch = as_auto_draft
         cmd = [*plan, "--fit-target", str(target or 512), *typed]
@@ -2221,6 +2223,14 @@ def test_nemochonk_on_16gb_lends_nothing_beside_a_memory_setting_of_the_user(tmp
     )
     everything, nothing = (True, True, True), (False, False, False)
     assert run() == everything
+    # Larger cards with as much left do not get the reserve, and no laptop was timed.
+    for card in (
+        (24564, "NVIDIA GeForce RTX 4090"),
+        (32607, "NVIDIA GeForce RTX 5090"),
+        (49140, "NVIDIA RTX 6000 Ada Generation"),
+        (16303, "NVIDIA GeForce RTX 5080 Laptop GPU"),
+    ):
+        assert run(card = card) == nothing, card
     for typed in (
         ["--fit-target", "256"],
         ["-fitt", "512"],
