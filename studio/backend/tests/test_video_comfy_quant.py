@@ -317,6 +317,8 @@ def test_h3_curve_metadata_comes_from_the_table_shape(tmp_path):
     path = _save(tmp_path / "h3.safetensors", {"adaln_t_table": torch.zeros(1025, 8)})
     meta = h3c.h3_comfy_curve_metadata(path)
     assert meta["curve_grid"] == 1025 and meta["curve_dim"] == 8 and meta["adaln_form"] == "curve"
+    table = {"model.diffusion_model.adaln_t_table": torch.zeros(1025, 8)}
+    assert h3c.h3_comfy_curve_metadata(_save(tmp_path / "merge.safetensors", table)) == meta
     dense = _save(tmp_path / "dense.safetensors", {"blocks.0.norm1.weight": torch.zeros(4)})
     assert h3c.h3_comfy_curve_metadata(dense) is None
 
@@ -785,6 +787,8 @@ def test_hv15_key_map_renames_splits_and_swaps_rows_only():
     assert m("transformer_blocks.0.attn.to_q.weight", (2048, 2048)) == [
         ("transformer_blocks.0.attn.to_q.weight", None)
     ]
+    qkv = "double_blocks.3.img_attn_qkv.weight"
+    assert m("model.diffusion_model." + qkv, (6144, 2048)) == m(qkv, (6144, 2048))
     with pytest.raises(ValueError, match = "not a HunyuanVideo-1.5"):
         m("double_blocks.0.mystery.weight", (4, 4))
     with pytest.raises(ValueError, match = "not a HunyuanVideo-1.5"):
