@@ -177,4 +177,36 @@ def test_warm_ranks_keeps_failing_log_on_peer_timeout_and_shares_compile_dir(tmp
     }
     layouts = [run.split("-", 1)[0] for _, run in runs.FULL_RUNS]
     switches = sum(a != b for a, b in zip(layouts, layouts[1:]))
-    assert switches == 1, f"FULL_RUNS thrashes warm_reference(most=2): {layouts}"
+    assert switches == 1, f"FULL_RUNS thrashes warm_ranks(most=2): {layouts}"
+
+
+def test_reference_fixture_only_warms_when_module_sets_warm_ranks(tmp_path, monkeypatch):
+    import contextlib
+    import types
+    from tests import _cp_tp_rl_runs as runs
+
+    class Factory:
+        def mktemp(self, name):
+            p = tmp_path / name
+            p.mkdir(parents = True, exist_ok = True)
+            return p
+
+    opened = []
+
+    @contextlib.contextmanager
+    def fake_warm(folder, most = None):
+        opened.append((folder, most))
+        yield "warm_launch"
+
+    monkeypatch.setattr(runs, "warm_ranks", fake_warm)
+    fn = getattr(runs.reference, "__wrapped__", runs.reference)
+    cold_req = types.SimpleNamespace(module = types.SimpleNamespace())
+    warm_req = types.SimpleNamespace(module = types.SimpleNamespace(WARM_RANKS = True))
+
+    gen_cold = fn(cold_req, Factory())
+    assert next(gen_cold).launch is None
+    assert list(gen_cold) == [] and opened == []
+
+    gen_warm = fn(warm_req, Factory())
+    assert next(gen_warm).launch == "warm_launch"
+    assert list(gen_warm) == [] and len(opened) == 1 and opened[0][1] == 2

@@ -5,18 +5,15 @@ import sys
 
 import pytest
 
-from tests._cp_tp_rl_runs import (  # noqa: F401
-    check_four_card_run,
-    four_card_runs,
-    warm_reference,
-)
+from tests._cp_tp_rl_runs import check_four_card_run, four_card_runs, reference  # noqa: F401
 
 pytestmark = [
     pytest.mark.timeout(900),
     pytest.mark.skipif(sys.platform == "win32", reason = "torchrun needs libuv, absent on Windows"),
 ]
+WARM_RANKS = True
 
 
 @four_card_runs("mm:gemma4_moe")
-def test_three_or_four_cards_match_one_process(warm_reference, arch, kind, run):  # noqa: F811
-    check_four_card_run(warm_reference, arch, kind, run)
+def test_three_or_four_cards_match_one_process(reference, arch, kind, run):  # noqa: F811
+    check_four_card_run(reference, arch, kind, run)

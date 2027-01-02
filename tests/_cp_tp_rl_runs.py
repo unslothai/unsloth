@@ -228,14 +228,12 @@ def _references(tmp_path_factory, launch = None):
 
 
 @pytest.fixture(scope = "module")
-def reference(tmp_path_factory):
-    return _references(tmp_path_factory)
-
-
-@pytest.fixture(scope = "module")
-def warm_reference(tmp_path_factory):
-    with warm_ranks(tmp_path_factory.mktemp("warm"), most = 2) as launch:
-        yield _references(tmp_path_factory, launch)
+def reference(request, tmp_path_factory):
+    if getattr(request.module, "WARM_RANKS", False):
+        with warm_ranks(tmp_path_factory.mktemp("warm"), most = 2) as launch:
+            yield _references(tmp_path_factory, launch)
+    else:
+        yield _references(tmp_path_factory)
 
 
 def skip_grpo_below_trl_0_24():
@@ -544,7 +542,7 @@ def check_pp_layout_run(reference, arch, kind, layout, mode):
     check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
 
 
-# Grouped by layout to avoid thrashing warm_reference(most=2).
+# Grouped by layout to avoid thrashing warm_ranks(most=2).
 FULL_RUNS = (
     ("sft", "pp2"),
     ("dpo", "pp2-router_loss"),
