@@ -570,7 +570,6 @@ def test_unmodelled_loads_decline_with_a_reason(clean):
         auto.resolve_for_load(from_pretrained, ("org/model",), {"full_finetuning": True}) == "fsdp2"
     )
     assert "forced float32" in auto._STATE["reason"], auto._STATE["reason"]
-    # An explicit float16 on a card with bf16 keeps FSDP2.
     _stub_loader_facts(auto, mp.setattr, model_types = ("gemma3",), force_float32 = ("gemma3",))
     auto._STATE.update(choice = None, reason = None)
     kwargs = {"load_in_4bit": True, "dtype": "float16"}
@@ -618,7 +617,6 @@ def test_a_float16_card_counts_float32_norms_and_activations(clean, expert_paral
     if expert_parallel:
         margin = [e["ep_need"] - e["ep_weights"] - e["ep_state"] for e in (wide, bf16)]
         assert margin[0] == pytest.approx(2 * margin[1], abs = 2)
-    # A model that trains in float16 there is counted as on a card with bf16.
     assert entry("llama", False)[0]["need"] == entry("llama", True)[0]["need"]
 
 
@@ -1340,7 +1338,6 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         ({}, {"qat_scheme": "int4"}, "qat_scheme"),
         ({"quant_method": "gptq"}, {}, "gptq checkpoints"),
         ({"quant_method": "compressed-tensors"}, {}, "compressed-tensors checkpoints"),
-        # Gemma 3 on a card without bf16: its larger margin makes room for 9.5 GiB a tight fit.
         ({"float32": True, "budget_gib": 9.5}, {}, "training in float32 streams layers no faster"),
     ],
 )

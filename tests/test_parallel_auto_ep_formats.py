@@ -469,9 +469,7 @@ def test_a_child_streams_when_its_script_passes_offload_layers_none(clean, choic
 
 
 def _lora_model(experts, rank = 16):
-    """Qwen3-30B-A3B's LoRA parameters by name and size, on the meta device: attention only, or the experts too."""
     import torch
-
     class Lora(torch.nn.Module):
         peft_config = {"default": None}
 
@@ -506,7 +504,6 @@ def _lora_model(experts, rank = 16):
     "experts, rank, says", [(False, "0", True), (True, "0", False), (False, "1", False)]
 )
 def test_the_trainer_says_when_ep_would_have_fit_the_real_lora(clean, capsys, experts, rank, says):
-    # Two 16 GB cards: LoRA on every layer does not fit with ep=2, on the attention layers alone it does.
     mp, _, auto = clean
     _ep_env(mp, auto, QWEN, budget_gib = 14.5)
     mp.setenv("RANK", "0")
@@ -525,4 +522,4 @@ def test_the_trainer_says_when_ep_would_have_fit_the_real_lora(clean, capsys, ex
     if says:
         assert "13.4M LoRA parameters, none of them on the experts" in said, said
     auto.resolve_for_trainer(model, args)
-    assert capsys.readouterr().out == ""  # once
+    assert capsys.readouterr().out == ""

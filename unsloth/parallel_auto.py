@@ -47,7 +47,6 @@ _ACTIVATION_SHARE = 0.2
 _EP_ACTIVATION_SHARE = 0.27
 # The GGUF sizes count every expert adapter; a prequantized bitsandbytes stack's are undercounted.
 _EP_GGUF_ACTIVATION_SHARE = 0.22
-# FORCE_FLOAT32 models train without autocast on a float16 card: activations take twice the bytes.
 _FORCED_FLOAT32_ACTIVATIONS = 2
 # Layers kept on the GPU by offload_layers = N: the running one plus prefetch_depth (2).
 _EP_SWAP_SLOTS = 3
@@ -1157,7 +1156,7 @@ def _resolve_ep(
 
 
 def _ep_later(ep, entries):
-    """What the Trainer needs to size expert parallel again: the load assumed LoRA on every layer, experts too."""
+    """Expert-parallel sizing for the Trainer; the load assumed LoRA on every layer, experts too."""
     if not ep or "frozen" not in ep or not all("total" in e for e in entries):
         return None
     return dict(
@@ -1169,7 +1168,6 @@ def _ep_later(ep, entries):
 
 
 def _ep_note_for_trainer(model, training_args, optimizer):
-    """FSDP2 is set at load. The LoRA layers are known only now: say when expert parallel would have fit."""
     later, _STATE["ep_later"] = _STATE.get("ep_later"), None
     if not later or _STATE["choice"] != FSDP2 or getattr(model, "peft_config", None) is None:
         return None
@@ -1184,7 +1182,7 @@ def _ep_note_for_trainer(model, training_args, optimizer):
         count, width = p.numel(), p.element_size()
         trained += count
         if _is_routed_expert(name):
-            # Cut over the ranks, and outside DDP: no bucket copy of its gradient.
+            # Experts sit outside DDP, so their gradients get no bucket copy.
             routed += count
             need += count // size * width + training_state_bytes(
                 count // size, width, "sgd", bucket_copy = False
@@ -1221,7 +1219,7 @@ def _ep_advice(entries):
         f"{_gib(ram)} of system RAM (it then offloads some layers)" if ram else "",
     ]
     if not any(ways):
-        return None  # the GPUs are too small, whatever is closed
+        return None
     return (
         "Unsloth: expert parallel would train this model faster than FSDP2. For that, free "
         + ", or ".join(w for w in ways if w)
@@ -1630,7 +1628,6 @@ def _quant_skip_modules(model_types):
 
 
 def _forced_float32(model_types, force_float32):
-    """Whether the loader trains these model types in float32 on a card without bf16."""
     joined = ",".join(model_types) + ","
     return any(
         f in joined or any(f == t.replace("-", "").replace("_", "") for t in model_types)
@@ -2117,7 +2114,7 @@ def resolve_for_load(loader, args, kwargs):
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
         if forced:
-            # The frozen weights stay in float16 and only the norms load in float32.
+            # Frozen weights stay float16; norms load in float32: 2 extra bytes per element.
             weights += 2 * _norm_numel(tensors)
             probe["share"] = _FORCED_FLOAT32_ACTIVATIONS * _ACTIVATION_SHARE
             # Two T4s: 7% slower to 5% faster than FSDP2, and Gemma 4 E4B, mostly embeddings, found no plan.
