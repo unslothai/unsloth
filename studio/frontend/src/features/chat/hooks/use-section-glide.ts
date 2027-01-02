@@ -5,7 +5,6 @@ import { useReducedMotionConfig } from "motion/react";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useSummaryOrder } from "../stores/summary-order-store";
 
-// Motion's own timing for layout changes.
 const GLIDE: KeyframeAnimationOptions = { duration: 450, easing: "cubic-bezier(0.4, 0, 0.1, 1)" };
 
 const sectionsOf = (group: HTMLElement | null) =>
@@ -31,8 +30,7 @@ export function holdGlides(): void {
   }
 }
 
-/** Sections glide only when their order changes. Motion's layout prop also moved them for every new row, by a
- *  transform that stayed for good when its frame loop stopped: the rows then lay over each other (#29547). */
+/** Not Motion's layout prop: it also moved sections on new rows, and a stuck transform left them overlapping (#29547). */
 export function useSectionGlide(group: RefObject<HTMLElement | null>, order: readonly string[]): void {
   const still = useReducedMotionConfig();
   const before = useRef(new Map<Element, number>());
@@ -59,7 +57,6 @@ export function useSectionGlide(group: RefObject<HTMLElement | null>, order: rea
     queueMicrotask(() => {
       for (const section of sectionsOf(group.current)) {
         const top = tops.get(section);
-        // The held card follows the pointer.
         if (top === undefined || section.hasAttribute("data-lifted")) continue;
         glides.get(section)?.cancel();
         glides.delete(section);
