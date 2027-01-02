@@ -152,15 +152,13 @@ def _drm_used_bytes() -> dict[str, int]:
         ):
             _drm_files = _open_drm_files()
             _drm_scanned_at, _drm_generation = now, generation
-        clients: dict[tuple[str, str], tuple[str, int]] = {}
-        for path in _drm_files:
-            client = _drm_client(path)
-            if client is not None:
-                clients[client[:2]] = (path, client[2])
-        _drm_files = [path for path, _ in clients.values()]
+        read = {path: client for path in _drm_files if (client := _drm_client(path)) is not None}
+        # Duplicates stay listed: the client outlives the one of them that closes first.
+        _drm_files = list(read)
+        clients = {(bdf, client): size for bdf, client, size in read.values()}
         _drm_reporting.update(bdf for bdf, _ in clients)
         used = dict.fromkeys(_drm_reporting, 0)
-        for (bdf, _), (_, size) in clients.items():
+        for (bdf, _), size in clients.items():
             used[bdf] += size
         return used
 

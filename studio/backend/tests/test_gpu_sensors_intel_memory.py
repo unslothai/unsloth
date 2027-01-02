@@ -153,6 +153,17 @@ def test_a_program_that_ends_or_cannot_be_read_is_left_out(linux, monkeypatch):
 
 
 @posix_only
+@pytest.mark.parametrize("closed", ["41", "42"])
+def test_a_shared_file_still_counts_when_one_copy_closes(linux, closed):
+    linux.card(ARC, "i915")
+    for pid in (41, 42):
+        linux.opens(pid, 5, "drm-resident-local0:\t2048 MiB")
+    assert _fill(_arc()) == [2.0]
+    (linux.proc / closed / "fdinfo" / "5").unlink()
+    assert _fill(_arc()) == [2.0]
+
+
+@posix_only
 def test_other_users_are_not_walked(linux, monkeypatch):
     linux.card(ARC, "i915")
     linux.opens(41, 5, "drm-resident-local0:\t2048 MiB")
