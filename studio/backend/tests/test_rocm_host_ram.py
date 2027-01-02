@@ -22,6 +22,7 @@ from core.inference import (  # noqa: E402
     diffusion_small_host,
     diffusion_transformer_quant as tq,
     host_pinning,
+    mac_native_route,  # Here: a first import inside another test would keep that test's fake card.
     media_offers,
     video_minimax_h3,
 )
@@ -176,7 +177,7 @@ Q4_MIB = {KLEIN9: 5411, QWEN: 12683, FLUX1: 7103}
 
 @pytest.fixture
 def engine_of(monkeypatch):
-    from core.inference import diffusion_engine_router as router, mac_native_route
+    from core.inference import diffusion_engine_router as router
 
     for env in ("DIFFUSION_ENGINE", "DIFFUSION_SD_CPP", "DIFFUSION_APU_NATIVE_WHEN_SHORT"):
         monkeypatch.delenv(f"UNSLOTH_{env}", raising = False)
