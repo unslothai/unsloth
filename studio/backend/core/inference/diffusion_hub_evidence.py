@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import struct
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import Any, Optional
 
 _SINGLE_FILE_SUFFIXES = (".safetensors", ".sft", ".gguf")
 _GGUF_TABLE_BYTES = 1024 * 1024
+_UNREADABLE_HEADER = "__unreadable__"
+_HEADER_PARSE_ERROR_NAMES = frozenset({"SafetensorsParsingError", "NotASafetensorsRepoError"})
 
 # (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
@@ -65,23 +68,29 @@ def _verdict(key: tuple[str, str], verdicts: Optional[dict] = None) -> tuple[boo
         return True, hit[1]
 
 
-def cached_family(repo_id: Optional[str], filename: Optional[str] = None) -> Optional[str]:
+def cached_family_verdict(
+    repo_id: Optional[str], filename: Optional[str] = None
+) -> tuple[bool, Optional[str]]:
     if not is_hub_id(repo_id) or not _is_single_file(filename):
-        return None
+        return False, None
     repo_id = str(repo_id).strip()
     known, family = _verdict(_key(repo_id, str(filename)))
     if known:
-        return family
+        return True, None if family == _UNREADABLE_HEADER else family
     from utils.models.gguf_metadata import is_tokenized_llama_gguf
 
     from .diffusion_compat import _local_gguf_path
 
     local = _local_gguf_path(repo_id, str(filename))
     if not local or is_tokenized_llama_gguf(local):
-        return None
+        return False, None
     from .diffusion_content import inspect_checkpoint
 
-    return _dit_family(inspect_checkpoint(local))
+    return True, _dit_family(inspect_checkpoint(local))
+
+
+def cached_family(repo_id: Optional[str], filename: Optional[str] = None) -> Optional[str]:
+    return cached_family_verdict(repo_id, filename)[1]
 
 
 def read_hub_checkpoint_family(
@@ -109,6 +118,15 @@ def _read_hub_header(
     meta = HfApi().parse_safetensors_file_metadata(
         repo_id, filename, token = token, revision = revision
     )
+    if revision is None:
+        from .diffusion_compat import remember_safetensors_header
+        tensors = {
+            name: (str(getattr(info, "dtype", "")), tuple(info.shape))
+            for name, info in meta.tensors.items()
+        }
+        remember_safetensors_header(
+            repo_id, filename, hf_token, tensors, getattr(meta, "metadata", None) or {}
+        )
     shapes = {name: list(info.shape) for name, info in meta.tensors.items()}
     return classify_tensors(shapes, meta.metadata)
 
@@ -123,11 +141,14 @@ def read_hub_gguf_family(repo_id: str, filename: str, hf_token: Any) -> Optional
     header = _read_gguf_header(
         repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
     )
+    if not header:
+        raise OSError("GGUF header unavailable")
     facts = _remember_gguf_header(repo_id, filename, header)
     if facts is not None and facts.family == "minimax-h3-image":
         return facts.family
     tensors = _gguf_header_tensors(header)
     if tensors is None:
+        import gguf  # noqa: F401 - a missing package must not mark the header corrupt
         raise ValueError("no complete GGUF tensor table in the header read")
     shapes = {str(t.name): [int(d) for d in reversed(t.shape)] for t in tensors}
     return _dit_family(classify_tensors(shapes, gguf = True))
@@ -145,6 +166,7 @@ def prefetch_for_pick(
         return
     repo_id = str(repo_id).strip()
     filename = str(filename)
+    unread_version = False
     try:
         from .diffusion_compat import _local_gguf_path
         from .diffusion_families import (
@@ -179,7 +201,7 @@ def prefetch_for_pick(
         unread_version = (
             fam is not None
             and fam.name in IDEOGRAM_VERSIONS
-            and cached_family(repo_id, filename) is None
+            and not cached_family_verdict(repo_id, filename)[0]
         )
         if not (unread_whole_gguf or unread_version) and (
             family_override
@@ -190,7 +212,12 @@ def prefetch_for_pick(
             family = read_hub_gguf_family(repo_id, filename, hf_token)
         else:
             family = read_hub_checkpoint_family(repo_id, filename, hf_token)
-    except Exception:  # noqa: BLE001 - evidence is best effort; validation and the load still decide
+    except Exception as exc:  # noqa: BLE001
+        if unread_version and (
+            isinstance(exc, (ValueError, struct.error))
+            or type(exc).__name__ in _HEADER_PARSE_ERROR_NAMES
+        ):
+            _remember(repo_id, filename, _UNREADABLE_HEADER)
         return
     _remember(repo_id, filename, family)
 
@@ -226,7 +253,13 @@ def hub_checkpoint_loads_as_sdxl(
         _remember(repo_id, filename, whole)
     fam = detect_family_for_pick(repo_id, filename, None)
     if whole in IDEOGRAM_VERSIONS:
-        return fam is not None and fam.name == whole and not fam.pipeline_only
+        from .diffusion_families import IDEOGRAM4_FAMILY_NAME
+        from .diffusion_ideogram4 import is_unconditional_file
+        return (
+            fam is not None
+            and fam.name == whole
+            and not (whole == IDEOGRAM4_FAMILY_NAME and is_unconditional_file(filename))
+        )
     return (
         fam is not None
         and fam.single_file_is_pipeline == bool(whole)

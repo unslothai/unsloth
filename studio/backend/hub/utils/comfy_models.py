@@ -396,6 +396,10 @@ def _single_file_loadable(
     if image_fam is not None:
         if image_fam.pipeline_only or not getattr(image_fam, "single_file_loadable", True):
             return False
+        if image_fam.name == "ideogram-4":
+            from core.inference.diffusion_ideogram4 import is_unconditional_file
+            if is_unconditional_file(filename):
+                return False
         if str(filename or "").lower().endswith(".gguf") and not getattr(
             image_fam, "gguf_loadable", True
         ):
