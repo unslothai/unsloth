@@ -29,6 +29,8 @@ import {
 } from "./audio-api-snippets";
 import {
   EXAMPLE_TRAINING_API_REQUEST,
+  type NativeTrainingLang,
+  buildNativeTrainingSnippet,
   buildTrainingApiSnippet,
   buildTrainingCancelSnippet,
 } from "./training-api-snippets";
@@ -37,6 +39,11 @@ const LANGS: { id: AudioApiLang; label: string }[] = [
   { id: "curl", label: "curl" },
   { id: "python", label: "Python" },
   { id: "javascript", label: "JavaScript" },
+];
+
+const NATIVE_LANGS: { id: NativeTrainingLang; label: string }[] = [
+  { id: "curl", label: "curl" },
+  { id: "python", label: "Python" },
 ];
 
 export function TrainingApiExamples({
@@ -94,8 +101,13 @@ export function TrainingApiExamples({
     () => buildTrainingCancelSnippet({ base, apiKey: key, lang, os }),
     [base, key, lang, os],
   );
-  const shikiLang =
-    lang === "curl" ? (os === "windows" ? "powershell" : "bash") : lang;
+  const nativeLang: NativeTrainingLang = lang === "python" ? "python" : "curl";
+  const nativeSnippet = useMemo(
+    () => buildNativeTrainingSnippet({ base, apiKey: key, lang: nativeLang, os }),
+    [base, key, nativeLang, os],
+  );
+  const shellLang = os === "windows" ? "powershell" : "bash";
+  const shikiLang = lang === "curl" ? shellLang : lang;
 
   const pickLang = (next: AudioApiLang) => {
     setLang(next);
@@ -166,6 +178,30 @@ export function TrainingApiExamples({
         label={t("settings.apiKeys.trainingApi.cancelTitle")}
         redactFromReload={Boolean(apiKey)}
         pills={null}
+        os={os}
+        onOsChange={setOs}
+      />
+      <div className="flex flex-col gap-1">
+        <h3 className="text-sm font-medium text-foreground">
+          {t("settings.apiKeys.trainingApi.nativeTitle")}
+        </h3>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t("settings.apiKeys.trainingApi.nativeDescription")}
+        </p>
+      </div>
+      <ExampleCodeBox
+        code={nativeSnippet}
+        language={nativeLang === "python" ? "python" : shellLang}
+        label={t("settings.apiKeys.trainingApi.nativeTitle")}
+        redactFromReload={Boolean(apiKey)}
+        pills={
+          <ExampleToggle
+            label={t("settings.apiKeys.exampleLanguage")}
+            value={nativeLang}
+            options={NATIVE_LANGS}
+            onChange={pickLang}
+          />
+        }
         os={os}
         onOsChange={setOs}
       />
