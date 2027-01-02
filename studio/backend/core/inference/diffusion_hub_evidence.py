@@ -165,13 +165,9 @@ def prefetch_for_pick(
             and fam.name in IDEOGRAM_VERSIONS
             and cached_family(repo_id, filename) is None
         )
-        if not unread_whole_gguf and (
+        if not (unread_whole_gguf or unread_version) and (
             family_override
-            or (
-                fam is not None
-                and not unread_version
-                and _family_from_hub_evidence(repo_id, filename) is None
-            )
+            or (fam is not None and _family_from_hub_evidence(repo_id, filename) is None)
         ):
             return
         if is_gguf:
@@ -198,7 +194,7 @@ def hub_checkpoint_loads_as_sdxl(
 ) -> bool:
     """The loader's own verdict also applies, so name-vetoed variants (inpaint, edit) are not offered."""
     from .diffusion_content import PAGE_IMAGE, ROLE_DIT, SAME_ARCH_VARIANTS
-    from .diffusion_families import detect_family_for_pick
+    from .diffusion_families import IDEOGRAM_VERSIONS, detect_family_for_pick
 
     info = _read_hub_header(repo_id, filename, hf_token, revision)
     if info.role != ROLE_DIT or not info.family or info.page != PAGE_IMAGE:
@@ -207,6 +203,8 @@ def hub_checkpoint_loads_as_sdxl(
     if whole:
         _remember(repo_id, filename, whole)
     fam = detect_family_for_pick(repo_id, filename, None)
+    if whole in IDEOGRAM_VERSIONS:
+        return fam is not None and fam.name == whole and not fam.pipeline_only
     return (
         fam is not None
         and fam.single_file_is_pipeline == bool(whole)

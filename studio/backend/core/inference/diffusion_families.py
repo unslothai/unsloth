@@ -1700,22 +1700,29 @@ def detect_family_for_pick(
         fam = detect_family(f"{repo_id}/{gguf_filename}", override)
     if fam is None and not override:
         fam = _family_from_hub_evidence(repo_id, gguf_filename)
+    fam = _ideogram_version(fam, repo_id, gguf_filename, bool(override))
     if not override:
-        fam = _ideogram_version(fam, repo_id, gguf_filename)
         fam = _family_from_content(fam, repo_id, gguf_filename)
     return fam
 
 
 def _ideogram_version(
-    fam: Optional[DiffusionFamily], repo_id: str, filename: Optional[str]
+    fam: Optional[DiffusionFamily],
+    repo_id: str,
+    filename: Optional[str],
+    requested: bool = False,
 ) -> Optional[DiffusionFamily]:
-    """One repository can hold files of 4 and 4.6: the header read for a Hub pick decides, else the file's name."""
+    """One repository can hold files of 4 and 4.6: the header decides, also over a requested version, else the name."""
     if fam is None or not filename or fam.name not in IDEOGRAM_VERSIONS:
         return fam
+    from .diffusion_content import inspect_checkpoint, local_pick_file
     from .diffusion_hub_evidence import cached_family
 
-    name = cached_family(repo_id, filename)
+    path = local_pick_file(repo_id, filename)
+    name = inspect_checkpoint(path).family if path else cached_family(repo_id, filename)
     if name not in IDEOGRAM_VERSIONS:
+        if requested:
+            return fam
         named = detect_family(re.split(r"[/\\]+", str(filename))[-1])
         # "ideogram" alone in a file name also reads as 4, so only 4.6 outranks the repository's name.
         name = IDEOGRAM46_FAMILY_NAME if named and named.name == IDEOGRAM46_FAMILY_NAME else None
