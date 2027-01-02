@@ -534,7 +534,7 @@ function ReasoningTail({
         onOverflowRef.current(now);
       }
     };
-    // The folded box's scrollbar width, kept free when open so nothing rewraps.
+    // Kept free when open too, so folding never rewraps.
     const keepGutter = () => box.style.setProperty("--trace-gutter", `${box.offsetWidth - box.clientWidth}px`);
     if (!capped) {
       box.removeAttribute("data-more-below");
@@ -605,7 +605,7 @@ function ReasoningTail({
           "-ml-[calc(1.25rem*var(--ui-space-scale,1))] -mr-[calc(0.5rem*var(--ui-space-scale,1))] mt-2 min-w-0 [--fold-cap:min(22rem,48vh)] pl-[calc(1.25rem*var(--ui-space-scale,1))] pb-3 [&>[data-slot=reasoning-text]]:pt-1",
         capped &&
           "max-h-(--fold-cap) overflow-x-hidden overflow-y-auto pr-[calc(0.5rem*var(--ui-space-scale,1))] [scrollbar-gutter:stable]",
-        // No scroller here: code bars inside must stick to the chat.
+        // No scroller: code bars inside stick to the chat.
         expanded && "pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--trace-gutter,0px))]",
       )}
     >

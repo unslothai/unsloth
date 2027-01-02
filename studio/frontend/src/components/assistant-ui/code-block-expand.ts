@@ -39,7 +39,7 @@ export function setCodeBlockExpanded(actions: HTMLElement, expanded: boolean): v
 
 export type Pinned = "held" | "passing" | null;
 
-// A wallpaper must show through the bar, so the text under it is masked, not covered.
+// Masked, not covered: a wallpaper must show through the bar.
 function cutUnder(bar: HTMLElement, under: () => Iterable<HTMLElement>): (on: boolean) => void {
   let scroller: HTMLElement | null = null;
   let last = 0;
@@ -55,7 +55,7 @@ function cutUnder(bar: HTMLElement, under: () => Iterable<HTMLElement>): (on: bo
       if (covered) box.style.setProperty("--bar-cut", `${depth + lead}px`);
     }
   };
-  // The mask can lag a frame behind the scroll, so it runs a step ahead.
+  // A step ahead: the mask can lag a frame behind the scroll.
   const follow = () => {
     const top = scroller?.scrollTop ?? 0;
     lead = Math.max(0, top - last, lead / 2);
@@ -101,7 +101,7 @@ export function watchPinned(
         report(above ? (ratio > 0.9 ? "held" : "passing") : null);
         cut(above && ratio > 0);
       },
-      // Far down, or a jump from above the screen to below it goes unreported.
+      // Far down, or a jump past the block goes unreported.
       { root: scroller, rootMargin: `${-line}px 0px 1000000px 0px`, threshold: [0, 0.9, 1] },
     );
     observer.observe(bar);

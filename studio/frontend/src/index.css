@@ -4869,7 +4869,7 @@ html[data-chat-font] .aui-root {
 			top: var(--trace-bar);
 		}
 
-		/* The 1px overlap keeps code from showing at the seam. */
+		/* 1px of overlap, or code shows at the seam. */
 		.aui-thread-root [data-pinned] > [data-streamdown="code-block"] > [data-streamdown="code-block-header"]::after,
 		.aui-thread-root [data-slot="reasoning-root"][data-state="open"]:not([data-code-held]) > [data-slot="reasoning-header"][data-pinned]::after {
 			content: "";
@@ -6609,7 +6609,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	padding-right: var(--overlay-scrollbar-gutter, 0px);
 }
 
-/* Not inherited: a write per scroll must not restyle all the code inside. */
+/* Not inherited: it is written on every scroll. */
 @property --bar-cut {
   syntax: "<length>";
   inherits: false;
@@ -8147,7 +8147,6 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
 }
-/* A stuck bar lets the wallpaper through: code-block-expand.ts masks the text instead. */
 :is(html[data-glass="macos"], :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready]) .aui-thread-root :is([data-streamdown="code-block"] > [data-streamdown="code-block-header"], [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"]) {
   background: transparent;
 }
