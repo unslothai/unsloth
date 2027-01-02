@@ -608,7 +608,16 @@ def cpu_step_threads():
             per_core = max(1, round(threads / cores))
     except Exception:
         pass
-    return max(1, logical // per_core - 1)
+    return _within_limit(max(1, logical // per_core - 1))
+
+
+def _within_limit(threads):
+    try:
+        from .._cpu_thread_limit import cpu_limit
+    except ImportError:  # this file alone, loaded by its path
+        return threads
+    limit = cpu_limit()
+    return threads if limit is None else min(threads, limit)
 
 
 def _float(x):
@@ -1383,7 +1392,7 @@ class CpuStepEngine:
             logical = len(os.sched_getaffinity(0))
         except Exception:
             logical = os.cpu_count() or 1
-        return sorted({self.threads, max(1, logical - 1)}, reverse = True)
+        return sorted({self.threads, _within_limit(max(1, logical - 1))}, reverse = True)
 
     @staticmethod
     def _worker(ref, jobs):

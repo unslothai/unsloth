@@ -238,7 +238,8 @@ def _has_cuda():
 
 
 @pytest.mark.skipif(not _has_cuda(), reason = "needs CUDA")
-def test_tiled_ranges_leave_no_pin_records_and_release_everything():
+def test_tiled_ranges_leave_no_pin_records_and_release_everything(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
     module = _module()
     torch.manual_seed(0)
     model = torch.nn.Sequential(torch.nn.Embedding(8192, 512), torch.nn.Linear(512, 256)).cuda()

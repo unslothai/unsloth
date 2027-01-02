@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -79,11 +81,12 @@ def _run(
     n_gpus = 1,
     free = FREE12,
     model = "m.gguf",
+    **kw,
 ):
     env = {} if env is None else env
     cmd = [binary, "-m", model, *args]
     done = lc._pin_opt_in_env(
-        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free
+        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free, **kw
     )
     return [d for d in done if d == ENV], env
 
@@ -104,6 +107,121 @@ def test_inkling_2_lends_on_16gb_cuda(tmp_path, arch):
     assert _run(binary, I16, arch = arch, backend = "rocm", free = FREE16) == ([], {})
 
 
+INKLING_SETS = {
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "20480",
+}
+INKLING_Q3 = [
+    "-m", "Inkling-2-Mini-UD-Q3_K_XL.gguf", "-c", "145920", "--parallel", "2", "--kv-unified", "--fit", "on",
+    "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--load-mode", "none", *CACHE,
+    "--spec-type", "draft-dspark", "--spec-draft-n-max", "2",
+]  # fmt: skip
+
+
+def test_inkling_2_lends_on_16gb_under_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: True)
+    binary = _build(tmp_path, kept = True)
+
+    def lent(
+        extra = (),
+        free = 14500,
+        arch = "inkling2_loop",
+        sm = 120,
+        **kw,
+    ):
+        return _run(binary, [*INKLING_Q3, *extra], arch = arch, free = (free,), cuda_sm = sm, **kw)[1]
+
+    want = {ENV: "40960", **INKLING_SETS}
+    assert lent() == {}  # a llama.cpp that frees the logits too soon
+    _repaired(binary)
+    # With pictures: the encoder is in RAM there.
+    assert lent(["--mmproj", "mmproj-F16.gguf", "--no-mmproj-offload"]) == want
+    assert lent() == lent(arch = "inkling2") == lent(["--ubatch-size", "512"]) == want
+    assert lent(free = 14337) == lent(free = 15360) == lent(["-c", "81920"]) == want
+    for extra in (
+        ["-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf"], ["-c", "81664"], ["--parallel", "4"], ["--parallel", "1"],
+        ["--cache-type-v", "f16"], ["--no-kv-unified"], ["--fit", "off"], ["--ubatch-size", "1024"],
+        ["--spec-draft-n-max", "3"], ["--spec-type", "ngram-mod"], ["--load-mode", "mmap"],
+        ["--moe-cache-mib", "4096"],
+    ):  # fmt: skip
+        assert lent(extra) == {}, extra
+    assert (
+        lent(sm = 86)
+        == lent(sm = 89)
+        == lent(free = 14336)
+        == lent(backend = "rocm")
+        == lent(n_gpus = 2)
+        == {}
+    )
+    # A card with nothing on it: a context typed by the user lends as before.
+    assert lent(free = 15361) == {ENV: "20480", SHARE: "0"}
+    monkeypatch.setenv(SWITCH, "0")
+    assert lent() == {}
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: False)
+    assert lent() == {}
+
+
+def test_inkling_2_lends_on_a_16gb_rtx_50_beside_a_desktop(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: False)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _build(tmp_path, kept = True)
+
+    def lent(
+        extra = (),
+        free = 14463,
+        arch = "inkling2_loop",
+        sm = 120,
+        link = 15.754,
+        **kw,
+    ):
+        kw |= {"cuda_sm": sm, "link_gbps": link}
+        return _run(
+            binary,
+            [*INKLING_Q3, "-c", "152064", "--fit-target", "640", *extra],
+            arch = arch,
+            free = (free,),
+            **kw,
+        )[1]
+
+    want = {ENV: "40960", **INKLING_SETS}
+    assert lent() == {}  # a llama.cpp that frees the logits too soon
+    _repaired(binary)
+    assert lent(["--mmproj", "mmproj-F16.gguf", "--no-mmproj-offload"]) == want
+    assert lent() == lent(arch = "inkling2") == lent(["--ubatch-size", "512"]) == want
+    assert lent(free = 14337) == lent(free = 15360) == want
+    assert lent(["-c", "131073"]) == lent(["-c", "163840"]) == want
+    for extra in (
+        ["-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf"], ["-c", "131072"], ["-c", "163841"], ["--parallel", "4"],
+        ["--parallel", "1"], ["--cache-type-v", "f16"], ["--no-kv-unified"], ["--fit", "off"],
+        ["--ubatch-size", "1024"], ["--spec-draft-n-max", "3"], ["--spec-type", "ngram-mod"],
+        ["--load-mode", "mmap"], ["--moe-cache-mib", "4096"], ["--fit-target", "1024"],
+    ):  # fmt: skip
+        assert lent(extra) == {}, extra
+    assert lent(sm = 89) == lent(sm = 86) == lent(free = 14336) == lent(link = 7.877) == {}
+    assert lent(backend = "rocm") == lent(n_gpus = 2) == {}
+    # A card with nothing on it: a context typed by the user lends as before.
+    assert lent(free = 15361)[ENV] == "20480"
+    # Switched on by hand, it still needs the card that was measured.
+    monkeypatch.setenv(SWITCH, "on")
+    assert lent() == want and lent(sm = 89).get(ENV) != "40960"
+    monkeypatch.setenv(SWITCH, "0")
+    assert lent() == {}
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "off")
+    assert lent() == {}
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert lent() == {}
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert lent() == {}
+
+
 @pytest.mark.parametrize(
     "free, on",
     [((6656,), False), ((6657,), True), ((7877,), True), ((8192,), True), ((8193,), False)],
@@ -121,6 +239,99 @@ def test_inkling_2_lends_on_8gb_cuda(tmp_path, free, on):
     # Memory-mapped experts upload too slowly to earn the growth back.
     mapped = [a for a in I8 if a not in ("--load-mode", "none")]
     assert run(old, mapped) == run(new, mapped) == run(new, [*mapped, "--mlock"]) == {}
+
+
+INK12 = [
+    "-c",
+    "155904",
+    "--parallel",
+    "1",
+    "--ubatch-size",
+    "2048",
+    "--fit",
+    "on",
+    "--load-mode",
+    "none",
+]
+INK12 += ["--spec-type", "ngram-mod", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", *CACHE]
+
+
+def _but(flag, value):
+    args = [*INK12]
+    args[args.index(flag) + 1] = value
+    return args
+
+
+def _ink12(
+    binary,
+    args = INK12,
+    model = "Inkling-2-Mini-UD-Q3_K_XL.gguf",
+    **kw,
+):
+    launch = {
+        "backend": "cuda",
+        "n_gpus": 1,
+        "gpu_free_mib": (11741,),
+        "cuda_sm": 120,
+        "link_gbps": 15.754,
+        **kw,
+    }
+    env = dict(launch.pop("env", {}))
+    done = lc._pin_opt_in_env(
+        [binary, "-m", model, *args], env, architecture = "inkling2_loop", **launch
+    )
+    return env if ENV in done else {}
+
+
+def test_inkling_2_lends_on_a_12gb_rtx_40_or_50(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    old, new = _build(tmp_path / "old", kept = True), _repaired(_build(tmp_path / "new", kept = True))
+    lent = {ENV: "20480", **dict(lc._KV_LEND_KEEP_SETS)}
+    assert _ink12(new) == _ink12(new, cuda_sm = 89) == lent and _ink12(old) == {}
+    free = {mib: _ink12(new, gpu_free_mib = (mib,)) for mib in (11264, 11265, 12288, 12289)}
+    assert free == {11264: {}, 11265: lent, 12288: lent, 12289: {}}
+    ctx = {n: _ink12(new, _but("-c", n)) for n in ("131071", "131072", "163840", "163841")}
+    assert ctx == {"131071": {}, "131072": lent, "163840": lent, "163841": {}}
+    # Not timed: another card, two cards, Radeon.
+    for other in (
+        {"cuda_sm": 86},
+        {"cuda_sm": None},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"link_gbps": 7.877},
+        {"link_gbps": None},
+    ):
+        assert _ink12(new, **other) == {}, other
+    assert _ink12(new, model = "Inkling-2-Mini-UD-Q4_K_XL.gguf") == {}
+    for flag, value in (
+        ("--parallel", "2"),
+        ("--ubatch-size", "1024"),
+        ("--cache-type-k", "f16"),
+        ("--cache-type-v", "f16"),
+        ("--load-mode", "mmap"),
+        ("--spec-type", "ngram-mod,draft-dflash"),
+    ):
+        assert _ink12(new, _but(flag, value)) == {}, (flag, value)
+    # A lending setting of the user's own stays alone.
+    assert _ink12(new, env = {f"{ENV}_STEP": "4096"}) == {}
+
+
+@pytest.mark.parametrize("name", ["_x86_64_linux", "_is_wsl"])
+def test_inkling_2_on_12gb_lends_on_native_linux_only(tmp_path, linux, monkeypatch, name):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _repaired(_build(tmp_path, kept = True))
+    assert _ink12(binary)
+    monkeypatch.setattr(lc, name, lambda: name == "_is_wsl")
+    assert _ink12(binary) == {}
+
+
+def test_inkling_2_on_12gb_keeps_its_switch(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _repaired(_build(tmp_path, kept = True))
+    monkeypatch.setenv(SWITCH, "off")
+    assert _ink12(binary) == {}
 
 
 @pytest.mark.parametrize("arch", ["qwen4exp", "nemochonk", "qwen35moe", "qwen3moe", None])
@@ -517,6 +728,35 @@ def test_every_lending_plan_needs_the_growth_fix(tmp_path, monkeypatch, arch, ar
 
 def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
+    inkling = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_16gb_lends))
+    assert inkling.archs == lc._INKLING2_ARCHS and inkling.cuda_sms == {120}
+    assert inkling.switch == SWITCH and inkling.single_gpu and inkling.value == "40960"
+    assert inkling.free_mib == (14336, 15360) and dict(inkling.sets) == INKLING_SETS
+    assert inkling.drops == ((SHARE, "1"),)
+    assert inkling.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
+    linux = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_16gb_linux_lends))
+    assert linux.measured_card_only and linux.min_link_gbps == lc._PCIE_4_X8_GBPS
+    for name in (
+        "archs",
+        "backends",
+        "switch",
+        "value",
+        "free_mib",
+        "sets",
+        "drops",
+        "markers",
+        "cuda_sms",
+    ):
+        assert getattr(linux, name) == getattr(inkling, name), name
+    assert linux.single_gpu
+    # RTX 40: only the launch that a nearly empty card is planned with.
+    rtx40 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_16gb_linux_lends))
+    assert rtx40.cuda_sms == {89} and rtx40.free_mib == (14699, 15360)
+    assert rtx40 == dataclasses.replace(linux, cuda_sms = rtx40.cuda_sms, free_mib = rtx40.free_mib)
+    ink12 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_12gb_lends))
+    assert ink12.archs == lc._INKLING2_ARCHS and ink12.cuda_sms == {89, 120} and ink12.single_gpu
+    assert (ink12.free_mib, ink12.value, ink12.switch) == ((11264, 12288), "20480", SWITCH)
+    assert ink12.sets == lc._KV_LEND_KEEP_SETS and ink12.drops == ((SHARE, "1"),)
     assert [(r.archs, r.backends, r.free_mib) for r in rows] == [
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
@@ -526,18 +766,63 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (17408, 22528)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
-    windows, q4_k_m = rows.pop(12), rows.pop(12)
-    assert windows == dataclasses.replace(rows[11], when = lc._kv_lend_windows_q4_k_m_launch)
+    slow = rows.pop(8)
+    assert slow.switch == SWITCH and slow.value == "8192" and slow.single_gpu
+    assert slow.when is lc._qwen4_16gb_can_lend_slow and slow.cuda_sms == {120}
+    assert slow.drops == ((SHARE, "1"),) and slow.sets == lc._QWEN4_16GB_LEND_SLOW_SETS
+    one_pass = next(r for r in lc._PIN_OPT_INS if r.when is lc._qwen4_one_pass_prompts)
+    for name in ("free_mib", "cuda_sms", "min_link_gbps", "max_link_gbps", "table_in_ram"):
+        assert getattr(slow, name) == getattr(one_pass, name), name
+    assert (one_pass.env, one_pass.value) in slow.sets and set(one_pass.sets) <= set(slow.sets)
+    flashnext = rows.pop(10)
+    assert flashnext.when is lc._flashnext_lends and flashnext.cuda_sms == {89}
+    assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
+    assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
+    assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
+    for sm in (86, 120, 89, 120):
+        other = rows.pop(10)
+        assert other == dataclasses.replace(
+            flashnext, free_mib = other.free_mib, cuda_sms = frozenset({sm})
+        )
+    nemochonk_32gb, nemochonk_16gb = rows.pop(), rows.pop()
+    assert nemochonk_32gb == dataclasses.replace(
+        nemochonk_16gb, when = lc._nemochonk_lends_32gb, free_mib = (24576, 30720)
+    )
+    assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
+    assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
+    assert nemochonk_16gb.when is lc._nemochonk_lends_16gb
+    assert nemochonk_16gb.sets == lc._KV_LEND_KEEP_SETS[:-1]
+    assert nemochonk_16gb.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
+    small = rows.pop(11)
+    assert small.when is lc._qwen4_8gb_lends and small.cuda_sms == {89, 120}
+    nemochonk_held = rows.pop()
+    assert nemochonk_held == dataclasses.replace(
+        rows[-1], free_mib = (17408, 22528), when = lc._nemochonk_lends_24gb_held
+    )
+    windows, q4_k_m = rows.pop(14), rows.pop(14)
+    assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
-    assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
+    assert q4_k_m == dataclasses.replace(rows[13], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
     q4_rtx50 = rows.pop(6)
     assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
     assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
@@ -547,8 +832,15 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert held.sets == (*q4_rtx50.sets, *room) and held.cuda_sms == {120}
     assert held.when is lc._qwen4_16gb_can_lend_f16
     assert (held.drops, held.value) == (q4_rtx50.drops, q4_rtx50.value)
+    fast, fast_held = rows.pop(6), rows.pop(6)
+    assert fast.when is lc._qwen4_16gb_can_lend_fast and fast.cuda_sms == {120}
+    assert fast_held.when is lc._qwen4_16gb_can_lend_fast_f16
+    assert fast_held == dataclasses.replace(fast, when = fast_held.when, free_mib = fast_held.free_mib)
+    assert fast.sets == (*lc._QWEN4_16GB_LEND_FAST_SETS, *room)
+    assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
+    assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
-    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "40960"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
     assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {
@@ -731,3 +1023,108 @@ def test_a_release_without_the_repair_still_gets_it(tmp_path):
         assert env[f"{ENV}_KEEP"] == was[f"{ENV}_KEEP"] and PRESERVE not in env
         assert was[PRESERVE] == "0"
         assert new[cell][2] == older[cell][2]
+
+
+def test_a_plan_without_the_expert_cache_is_made_again_with_the_larger_micro_batch():
+    seen = []
+
+    class _Backend:
+        _serial_load_lock = contextlib.nullcontext()
+        _cancel_event = threading.Event()
+
+        @lc._plan_again_for_lent_context
+        def load(
+            self,
+            intent,
+            load_cancel_event = None,
+        ):
+            seen.append(getattr(lc._LENT_CONTEXT_PLAN, "no_nemochonk", False))
+            if not seen[-1]:
+                raise lc._LentContextPlan(nemochonk = lc._FORMER_LAUNCH)
+            return "started"
+
+    assert _Backend().load(None) == "started"
+    assert seen == [False, True] and lc._LENT_CONTEXT_PLAN.no_nemochonk is False
+
+
+def test_what_the_smaller_micro_batch_of_nemochonk_must_bring():
+    lent = {"LLAMA_KV_LEND": "20480"}
+    cmd = ["llama-server", "--moe-cache-mib", "auto"]
+    assert lc._nemochonk_launch_pays(cmd, lent)
+    assert not lc._nemochonk_launch_pays(cmd, {})
+    assert not lc._nemochonk_launch_pays([*cmd, "--moe-cache-mib", "3840"], lent)
+
+
+def _planned(
+    former,
+    longer,
+    own_cache_ram = False,
+):
+    seen = []
+
+    class _Backend:
+        _serial_load_lock = contextlib.nullcontext()
+        _cancel_event = threading.Event()
+
+        @lc._plan_again_for_lent_context
+        def load(
+            self,
+            intent,
+            load_cancel_event = None,
+        ):
+            was = lc._LENT_CONTEXT_PLAN.no_nemochonk if seen else False
+            ctx, cache = (
+                former if was else longer(getattr(lc._LENT_CONTEXT_PLAN, "nemochonk_ctx", 0))
+            )
+            seen.append(ctx)
+            cmd = [
+                "llama-server",
+                "-c",
+                str(ctx),
+                "--cache-ram",
+                str(cache),
+                "--moe-cache-mib",
+                "auto",
+            ]
+            again = lc._nemochonk_plan_again(
+                cmd, {"LLAMA_KV_LEND": "20480"}, not was, own_cache_ram
+            )
+            if again is not None:
+                raise again
+            return ctx, cache
+
+    return _Backend().load(None), seen
+
+
+def test_the_longer_context_of_one_chat_gives_way_for_saved_chats():
+    def longer(at_full, step = 150):
+        return lambda limit: (
+            limit or 291072,
+            at_full + (291072 - (limit or 291072)) // 31744 * step,
+        )
+
+    assert _planned((37120, 4000), longer(1024)) == ((291072, 1024), [291072])
+    assert _planned((37120, 2287), longer(1010))[0] == (259328, 1160)
+    assert _planned((37120, 1818), longer(424))[0] == (164096, 1024)
+    assert _planned((37120, 1818), longer(423))[0] == (37120, 1818)
+    assert _planned((37120, 700), longer(700))[0] == (291072, 700)
+    assert _planned((37120, 0), longer(0))[0] == (291072, 0)
+    assert _planned((131072, 3000), lambda _limit: (131072, 500))[0] == (131072, 3000)
+    assert _planned((37120, 0), longer(0), own_cache_ram = True) == ((291072, 0), [291072])
+
+
+def test_one_chat_on_a_24gb_card_keeps_its_launch_without_the_short_drafter_head():
+    cmd = ["llama-server", "-c", "441344", "--moe-cache-mib", "auto"]
+    lends = {"LLAMA_KV_LEND": "20480"}
+    head, back = {"LLAMA_MTP_DRAFT_HEAD_NEMOCHONK": "1"}, {"LLAMA_KV_LEND_KEEP": "2"}
+    for parts, stays in (
+        ({}, False),
+        (head, False),
+        (back, False),
+        ({**head, "LLAMA_KV_LEND_KEEP": "0"}, False),
+        ({**head, **back}, True),
+    ):
+        again = lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False, True)
+        assert (again is None) is stays, parts
+        assert lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False) is None
+    assert again is None

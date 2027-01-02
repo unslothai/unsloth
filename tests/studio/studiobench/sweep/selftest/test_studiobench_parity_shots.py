@@ -464,8 +464,6 @@ NOT_GATED: dict[str, str] = {
     "studio/backend/core/inference/key_exchange.py": "encrypts stored credentials. studiobench "
     "posts its provider without one, so this code is not on the measured path",
     "studio/backend/core/inference/pricing.py": "cost figures, which the scene never renders",
-    "studio/backend/core/inference/provider_model_capabilities.py": "OpenRouter and models.dev "
-    "capability catalogs; studiobench registers a custom provider, which neither catalog describes",
     "studio/backend/core/inference/openai_realtime_speech.py": "direct OpenAI speech models and "
     "Realtime synthesis; studiobench registers a custom provider and never lists speech models",
     "studio/backend/utils/encryption_support.py": "tells whether stored credentials can be decrypted. "
@@ -514,6 +512,8 @@ def test_every_import_of_a_measured_route_is_gated_or_explicitly_waived():
 
 def test_every_waiver_names_a_file_that_exists_and_gives_a_reason():
     repo = Path(__file__).resolve().parents[5]
+    workflow = (repo / ".github/workflows/studiobench-ui-parity.yml").read_text(encoding = "utf-8")
     for path, why in NOT_GATED.items():
         assert (repo / path).exists(), path
+        assert path not in workflow, f"{path} is both gated and waived"
         assert len(why) > 40, path

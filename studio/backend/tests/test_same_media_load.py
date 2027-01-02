@@ -35,6 +35,7 @@ from studio.backend.tests.test_diffusion_routes import (  # noqa: F401
     client,
 )
 from studio.backend.tests.test_diffusion_sequence_parallel import _loop, _model, _router
+from studio.backend.tests.test_video_routes import _ample_cpu_host_ram  # noqa: F401 -- fixture
 
 PICK = {"model_path": "unsloth/Z-Image-Turbo-GGUF", "gguf_filename": "z-image-turbo-Q4_K_S.gguf"}
 FAMILY = detect_family("Tongyi-MAI/Z-Image-Turbo")

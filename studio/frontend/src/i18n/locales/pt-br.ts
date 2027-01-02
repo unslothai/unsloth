@@ -86,6 +86,11 @@ export const ptBR = {
     lensShrink: "Reduzir",
   },
 
+  savedFile: {
+    copy: "Cópia salva em {folder}",
+    named: "{name} salvo em {folder}",
+    many: "{count} arquivos salvos em {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir no navegador do Unsloth",
     openExternal: "Abrir no navegador externo",
@@ -478,9 +483,15 @@ export const ptBR = {
     switchToNewTabsSetting: "Mudar para novas abas imediatamente",
     switchToNewTabsSettingDescription: "Ao abrir um link em uma nova aba com ⌘ ou Ctrl, mostrá-la em vez de abri-la em segundo plano.",
     switchToNewTabsNative: "No aplicativo para desktop, as páginas sempre abrem novas abas em primeiro plano.",
-    blockAdsSetting: "Bloquear anúncios",
+    blockAdsSetting: "Bloquear anúncios e rastreadores",
     blockAdsSettingDescription:
-      "As páginas ignoram servidores conhecidos de anúncios, pop-ups e redirecionamentos (EasyList). Desative se um site não funcionar.",
+      "As páginas no navegador integrado ignoram servidores conhecidos de anúncios, rastreamento e pop-ups. Desative se um site não funcionar.",
+    blockHarmfulSetting: "Bloquear sites nocivos",
+    blockHarmfulSettingDescription:
+      "As páginas no navegador integrado não conseguem acessar servidores conhecidos por malware ou páginas de login falsas.",
+    blockHarmfulOffTitle: "Desativar o bloqueio de sites nocivos?",
+    blockHarmfulOffDescription:
+      "As páginas no navegador integrado poderão então carregar de servidores conhecidos por malware ou páginas de login falsas.",
     defaultZoomSetting: "Zoom padrão",
     defaultZoomSettingDescription: "O tamanho das páginas ao abrir. Redefinir o zoom de uma página volta para este valor.",
     newTabPageTitle: "Página de nova aba",
@@ -1149,6 +1160,13 @@ export const ptBR = {
       "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
     reloadDescription:
       "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
+    pictureTitle: "As imagens estão lentas agora",
+    pictureDescription:
+      "Outro programa está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Feche-o e a próxima imagem voltará a ser rápida.",
+    pictureOwnDescription:
+      "Outro modelo do Unsloth está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Descarregue-o e a próxima imagem voltará a ser rápida.",
+    pictureNoRoomDescription:
+      "A parte deste modelo que lê imagens não cabe na placa de vídeo ao lado do modelo: faltam {mib} MiB. O processador lê as imagens.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1312,6 +1330,7 @@ export const ptBR = {
     cancel: "Cancelar",
     close: "Fechar",
     delete: "Excluir",
+    remove: "Remover",
     discard: "Descartar",
     done: "Concluir",
     error: "Erro",
@@ -2559,6 +2578,7 @@ export const ptBR = {
     },
     sandbox: {
       title: "Segurança",
+      turnOff: "Desativar",
       description: "Indica se as chamadas de ferramentas de Python e Terminal rodam dentro de um sandbox do sistema neste computador.",
       docs: "Documentação",
       docsLabel: "Abrir a documentação do sandbox",
@@ -2646,6 +2666,23 @@ export const ptBR = {
       trustedFoldersAdd: "Adicionar pasta",
       trustedFoldersChooseTitle: "Escolher uma pasta confiável",
       trustedFoldersInvalidPathError: "Não é possível adicionar pastas cujo caminho contenha quebras de linha ou espaços no início ou no fim.",
+      modelChecks: {
+        title: "Verificações de modelos",
+        gguf: {
+          label: "Verificar modelos de chat GGUF",
+          description: "Antes de um GGUF carregar, procura comandos escondidos no modelo de chat e arquivos escondidos atrás dos pesos.",
+          offTitle: "Desativar a verificação de GGUF?",
+          offDescription: "Arquivos GGUF sinalizados seriam carregados sem aviso. Um modelo de chat nocivo pode fazer um modelo executar comandos pelas ferramentas dele.",
+        },
+        remoteCode: {
+          label: "Verificar código próprio dos modelos",
+          description: "Analisa o código Python de que alguns modelos safetensors precisam (trust_remote_code) antes que ele possa ser executado.",
+          offTitle: "Desativar a verificação de código próprio?",
+          offDescription: "Código nocivo não seria mais sinalizado nem bloqueado, e ele pode fazer neste computador tudo o que você pode. O Unsloth ainda pergunta antes de executar o código de um modelo.",
+        },
+        loadError: "Não foi possível carregar as verificações de modelos.",
+        saveError: "Não foi possível salvar as verificações de modelos.",
+      },
       network: {
         title: "Rede",
         modeLabel: "O que o modelo pode acessar",
@@ -2713,9 +2750,7 @@ export const ptBR = {
       downloadAllLogs: "Baixar todos os logs (.zip)",
       downloadingAllLogs: "Compactando os logs...",
       exportMaskedNote: "As credenciais são mascaradas nos arquivos exportados. Logs muito grandes mantêm apenas as linhas mais recentes, e alguns podem ficar de fora por completo; veja EXPORT_WARNINGS.txt no arquivo.",
-      downloadedTo: "Salvo em {path}",
       downloadedToBrowser: "Download iniciado.",
-      showInFolder: "Mostrar na pasta",
       openLogsFolder: "Abrir a pasta de logs",
       openLogsFolderFailed: "Não foi possível abrir a pasta de logs.",
       exportFailed: "Não foi possível baixar os logs.",
@@ -3084,7 +3119,7 @@ export const ptBR = {
           "Carrega, antes de responder, um modelo baixado indicado em uma requisição da API. Desativado por padrão.",
         idleUnload: "Descarregamento automático por inatividade",
         idleUnloadDescription:
-          "Libera a VRAM após esta quantidade de segundos de inatividade. 0 mantém o modelo carregado; o mínimo é 60.",
+          "Libera a VRAM após esta quantidade de segundos de inatividade. A próxima mensagem carrega o modelo de novo. 0 mantém o modelo carregado; o mínimo é 60.",
         idleSecondsAriaLabel:
           "Segundos até o descarregamento automático por inatividade",
         mediaEnable: "Trocar de modelo de imagem e vídeo por requisição",
@@ -3098,8 +3133,6 @@ export const ptBR = {
           "Segundos até o descarregamento automático por inatividade de imagem e vídeo",
         mediaIdlePaused:
           "Pausado enquanto “Manter o modelo na memória da GPU” estiver ativado.",
-        idleNeedsEnable: "Primeiro, ative Trocar de modelo por requisição.",
-        idleActiveViaEnv: "Ativo por meio de UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Falha ao carregar as configurações de troca automática de modelo.",
         saveError: "Falha ao salvar as configurações de troca automática de modelo.",
         idleError: "Insira 0 para manter o modelo carregado, ou pelo menos 60 segundos.",
@@ -4065,7 +4098,7 @@ export const ptBR = {
         title: "Carregamento do modelo",
         keepResident: "Manter o modelo na memória da GPU",
         keepResidentDescription: "Permanece na VRAM entre os prompts.",
-        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt.",
+        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt. Mesmo assim, o Windows pode mover o modelo para a RAM quando o PC entra em suspensão.",
         noRamReserve: "Não reservar RAM do sistema para o modelo",
         noRamReserveDescription: "Reduz a RAM ocupada pelos pesos do modelo.",
         noRamReserveHint: "Ignora o carregamento mapeado em memória nas versões compatíveis do Windows quando o modelo está totalmente descarregado na GPU, para que suas páginas não fiquem residentes. Caso contrário, mantém o carregamento mapeado em memória. Buffers de CPU necessários ainda podem usar RAM. Remove --no-mmap e --mlock.",
@@ -5699,13 +5732,13 @@ export const ptBR = {
       streaming: {
         label: "Ativar streaming",
         description:
-          "Use datasets de texto do Hugging Face em streaming em vez de baixá-los.",
+          "Leia datasets de texto do Hugging Face ou de arquivos locais durante o treinamento, em vez de baixar ou preparar todos os dados primeiro.",
         unavailable: "Streaming indisponível. Para ativar:",
         completionsUnavailable:
           "Indisponível enquanto o streaming do dataset estiver ativado.",
         blockers: {
           source:
-            "Use um dataset do Hugging Face (não um upload local nem uma origem S3).",
+            "Use um dataset do Hugging Face ou local (não uma origem S3).",
           maxSteps:
             "Defina Passos Máximos > 0 — datasets em streaming não têm comprimento conhecido.",
           trainOnCompletions:
@@ -5750,6 +5783,17 @@ export const ptBR = {
       endPlaceholder: "Fim",
       clear: "Limpar",
       dropFileOrClick: "Solte 1 arquivo aqui ou clique para fazer upload",
+      addLocalLabel: "Usar um arquivo ou pasta local",
+      dropOrChoose: "Solte ou escolha um arquivo ou pasta",
+      inPlaceDetails:
+        "Usado onde está, sem cópia e com qualquer tamanho. PDF, DOCX e TXT não são datasets prontos para treino; converta-os primeiro em Learning Recipes.",
+      chooseFolder: "Escolher uma pasta",
+      chooseTitle: "Escolher um dataset",
+      chooseConfirm: "Escolher",
+      chooseEvalFile: "Escolher arquivo de avaliação",
+      chooseLargeFile: "Escolha {file} aqui para usá-lo sem cópia.",
+      datasetAdded: "Dataset adicionado",
+      usedInPlace: "{file} é usado onde está. Nada foi copiado.",
       uploadDetails: "Detalhes do upload",
       uploadDetailsTooltip:
         "Até {limit} por arquivo. PDF, DOCX e TXT não são datasets prontos para treinamento; converta-os primeiro em Receitas.",
@@ -6806,6 +6850,7 @@ export const ptBR = {
       descriptionPlaceholder: "{{char}} é um faroleiro aposentado que...",
       greetings: "Saudações",
       greetingsHint: "Como um novo chat começa.",
+      greetingsOpenWith: "Novos chats começam com “{greeting}”. As setas abaixo alternam para as outras.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Adicionar saudação",
@@ -7920,6 +7965,7 @@ export const ptBR = {
     filesIntro: "Arquivos Python que podem ser executados no seu computador se você continuar:",
     nothingFlagged:
       "Nosso verificador automático não encontrou arquivos preocupantes, mas confira mesmo assim.",
+    notChecked: "Este código não foi verificado, porque a verificação de código próprio está desativada em Configurações > Segurança.",
     unscannedTitle: "Não foi possível verificar os arquivos do modelo",
     unscannedBody: "{model} inclui pesos pickle, que podem executar código ao carregar, e não há verificação de malware disponível para eles, então não pode ser carregado. {note}",
     unscannedIntro: "Arquivos que não puderam ser verificados:",
@@ -8603,7 +8649,7 @@ export const ptBR = {
       mtpPartialOffload:
         "Com o MTP ativado, parte deste modelo teria que rodar na CPU, onde o estado extra do MTP custa mais do que o rascunho recupera, então o Automático o desativou neste carregamento. Libere espaço na GPU para todas as camadas para tê-lo de volta ou escolha MTP em Configurações para forçá-lo.",
       drafterNoVram:
-        "Este modelo cabe na VRAM, mas o drafter {drafter} dele não, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
+        "A VRAM não tem espaço para o drafter {drafter} junto com este modelo e o contexto dele, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
       drafterMoeSpill:
         "Parte dos especialistas deste modelo já roda a partir da RAM do sistema, e a VRAM do drafter {drafter} moveria ainda mais deles para lá, o que deixaria a decodificação mais lenta do que sem ele. O Automático desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo.",
       runtimeError:

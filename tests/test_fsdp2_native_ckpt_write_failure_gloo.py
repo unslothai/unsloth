@@ -236,7 +236,13 @@ def _case_trainer_cross_format(native, dist, rank, tmp):
     return res
 
 
-def _case_scheduler_fail(native, dist, rank, tmp):
+def _case_scheduler_fail(
+    native,
+    dist,
+    rank,
+    tmp,
+    sharded = False,
+):
     import types
 
     from transformers import Trainer
@@ -260,10 +266,20 @@ def _case_scheduler_fail(native, dist, rank, tmp):
         args = types.SimpleNamespace(should_save = rank == 0),
         is_fsdp_enabled = False,
     )
+    if sharded:
+        native.native_save_optimizer(
+            model, opt, os.path.join(ckpt, "optimizer.pt"), should_save = rank == 0
+        )
+        os.environ["UNSLOTH_FSDP2_DCP_OPTIM"] = "1"
     error, elapsed = _attempt(lambda: Trainer._save_optimizer_and_scheduler(trainer, ckpt))
-    res = {"save_error": error, "elapsed": elapsed}
+    os.environ.pop("UNSLOTH_FSDP2_DCP_OPTIM", None)
+    res = {"save_error": error, "elapsed": elapsed, "files": sorted(os.listdir(ckpt))}
     res["post_collective"] = _post_collective(dist) if error is None else None
     return res
+
+
+def _case_sharded_scheduler_fail(native, dist, rank, tmp):
+    return _case_scheduler_fail(native, dist, rank, tmp, sharded = True)
 
 
 def _case_gathered_body_fail(native, dist, rank, tmp):
@@ -409,6 +425,7 @@ _CASES = {
     "optimizer_overwrite": _case_optimizer_overwrite,
     "trainer_cross_format": _case_trainer_cross_format,
     "scheduler_fail": _case_scheduler_fail,
+    "sharded_scheduler_fail": _case_sharded_scheduler_fail,
     "gathered_body_fail": _case_gathered_body_fail,
     "dcp_overwrite": _case_dcp_overwrite,
     "dcp_overwrite_per_node": _case_dcp_overwrite_per_node,
@@ -528,6 +545,14 @@ def test_scheduler_write_failure_raises_everywhere(tmp_path):
     _assert_all_raised(_run("scheduler_fail", str(tmp_path)), "scheduler_fail")
 
 
+def test_interrupted_sharded_save_leaves_no_older_optimizer_pt(tmp_path):
+    pytest.importorskip("transformers")
+    results = _run("sharded_scheduler_fail", str(tmp_path))
+    _assert_all_raised(results, "sharded_scheduler_fail")
+    for r in results.values():
+        assert r["files"] == ["optimizer_dcp"], r
+
+
 def test_gathered_write_failure_raises_everywhere(tmp_path):
     pytest.importorskip("transformers")
     _assert_all_raised(_run("gathered_body_fail", str(tmp_path)), "gathered_body_fail")
@@ -580,3 +605,23 @@ def test_resolve_dcp_dir_prefers_the_complete_copy(tmp_path):
     assert native._resolve_dcp_dir(d) is None
     make(d)
     assert native._resolve_dcp_dir(d) == d
+
+
+def test_a_failed_swap_keeps_the_full_optimizer(tmp_path, monkeypatch):
+    native = _load_native()
+    d, full = str(tmp_path / "optimizer_dcp"), tmp_path / "optimizer.pt"
+    for path in (d, d + ".tmp-2"):
+        os.makedirs(path)
+        open(os.path.join(path, ".metadata"), "wb").close()
+    full.write_bytes(b"x")
+
+    def broken(temp):
+        raise OSError(28, "No space left on device (injected)")
+
+    with monkeypatch.context() as m:
+        m.setattr(native, "_write_dcp_inventory", broken)
+        with pytest.raises(OSError):
+            native._commit_dcp_dir(d + ".tmp-2", d, str(full))
+    assert full.exists()
+    native._commit_dcp_dir(d + ".tmp-2", d, str(full))
+    assert os.listdir(tmp_path) == ["optimizer_dcp"]

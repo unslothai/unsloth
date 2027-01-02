@@ -85,9 +85,11 @@ export function diffusionStagingEntries(
     repo_id: string;
     files: string[];
     bytes: number;
+    shared_bytes?: number;
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
+    download_dir?: string | null;
   }[],
   repoId: string,
   opts: { filename?: string; displayRepoId?: string },
@@ -98,11 +100,13 @@ export function diffusionStagingEntries(
       repoId: e.repo_id,
       files: e.files,
       bytes: e.bytes,
+      ...(e.shared_bytes && { sharedBytes: e.shared_bytes }),
       ggufFilename: e.gguf_filename,
       // `??`: false is an answer; the fallback is only for older backends.
       checkpoint:
         e.checkpoint ?? (opts.filename ? e.files.includes(opts.filename) : e.repo_id === planRepoId),
       hostedDenoiser: e.hosted_denoiser,
+      ...(e.download_dir !== undefined && { downloadDir: e.download_dir }),
     }))
     .filter((e) => planRepoId === repoId || !e.checkpoint || e.hostedDenoiser);
 }

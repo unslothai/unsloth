@@ -29,7 +29,7 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(
         ggml_module,
         "_decode_audio_bounded",
-        lambda audio, cancel_event = None: np.zeros(16000, dtype = np.float32),
+        lambda audio, cancel_event = None: np.full(16000, 0.1, dtype = np.float32),
     )
     ggml_module._REQUEST_PATH_SUPPORT.clear()
 

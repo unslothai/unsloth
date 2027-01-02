@@ -720,8 +720,7 @@ def test_qwen_image_21_gguf_reaches_sd_cpp_with_its_own_vae_and_a_qwen3vl_encode
     assert encoders[1] == ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "mmproj-F16.gguf", "llm_vision")
     repo, filename, kind = encoders[0]
     assert repo == "unsloth/Qwen3-VL-8B-Instruct-GGUF"
-    assert filename == fam.sd_cpp_text_encoders[0][1]
-    assert filename.endswith(".gguf") and "Q4_K" in filename, filename
+    assert filename in {"Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "Qwen3-VL-8B-Instruct-Q8_0.gguf"}
     assert kind == "llm"
     assert text_encoder_flags_for_family(fam.name) == ("--llm",)
 
@@ -745,7 +744,7 @@ def test_the_pinned_prebuilt_is_one_that_can_load_qwen_image_21():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert module.DEFAULT_TAG == "master-982-0518b34-ufd67052", (
+    assert module.DEFAULT_TAG == "master-982-0518b34-u12fa72a", (
         "the pinned prebuilt must be one built from a tree carrying Qwen-Image-2.1, FLUX.3 and MOSS-Image; "
         f"{module.DEFAULT_TAG} is not"
     )

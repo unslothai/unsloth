@@ -61,7 +61,10 @@ def h3_pdd_heads_from_header(
     filename: Optional[str] = None,
 ) -> int:
     """Heads per stream (1 if plain); ValueError on a PDD trunk without its bank or bad shapes."""
+    from .diffusion_comfy_quant import without_container_prefix
+
     name = os.path.basename(str(filename or "")) or "this checkpoint"
+    header = {without_container_prefix(k): v for k, v in header.items()}
     metadata = header.get("__metadata__") or {}
     video = header.get(VIDEO_HEAD_KEY) or {}
     audio = header.get(AUDIO_HEAD_KEY) or {}

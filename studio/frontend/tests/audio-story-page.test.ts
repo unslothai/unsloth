@@ -13,6 +13,7 @@ import * as storyText from "../src/features/audio/story/story-text.ts";
 import * as storyVoices from "../src/features/audio/story/story-voices.ts";
 import * as storyWords from "../src/features/audio/story/story-words.ts";
 import { languageOf } from "../src/features/audio/text-language.ts";
+import { isImeKey } from "../src/lib/ime-key.ts";
 import { jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { settleEach } from "../src/lib/settle-each.ts";
@@ -97,6 +98,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@/components/ui/popover": { Popover: "Popover", PopoverContent: "PopoverContent", PopoverTrigger: "PopoverTrigger" },
     "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }), usePlaybackOf: () => "off" },
     "@/features/native-intents/use-native-file-drop": { useNativeFileDrop: () => ({ ref: () => undefined, dragging: false, dragHandlers: {} }) },
+    "@/lib/ime-key": { isImeKey },
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },
     "../api": {},
@@ -201,7 +203,7 @@ test("Enter lets the speaker form submit but picks the first search result", (t)
   Object.assign(globalThis, { HTMLInputElement: Input });
   const { popupKeys } = loadWithStubs<typeof import("../src/features/audio/simple/popup-list.tsx")>(
     new URL("../src/features/audio/simple/popup-list.tsx", import.meta.url),
-    { react: { ...react, createContext: () => ({}) }, "react/jsx-runtime": jsxRuntime, "radix-ui": {}, "@/lib/utils": {} },
+    { react: { ...react, createContext: () => ({}) }, "react/jsx-runtime": jsxRuntime, "radix-ui": {}, "@/lib/ime-key": { isImeKey }, "@/lib/utils": {} },
   );
   const press = (form: object | null) => {
     const did: string[] = [];

@@ -203,6 +203,72 @@ def test_header_classification(rel):
         assert info.family in known
 
 
+def test_a_model_built_from_a_video_model_is_not_taken_for_it(tmp_path):
+    def real(family, key):
+        return next(
+            r["shapes"]
+            for r in _FIXTURE.values()
+            if r["expect_family"] == family and key in _bare(r)
+        )
+
+    def classify(shapes):
+        info = dc.classify_tensors(shapes, {})
+        assert info.role == dc.ROLE_DIT
+        return info
+
+    def _bare(row):
+        return {k.removeprefix("model.diffusion_model.") for k in row["shapes"]}
+
+    hunyuan = real("hunyuanvideo-1.5", "img_in.proj.weight")
+    assert classify(hunyuan).family == "hunyuanvideo-1.5"
+    hv_sr = classify({**hunyuan, "img_in.proj.weight": [2048, 98, 1, 1, 1]})
+    assert (hv_sr.family, hv_sr.refusal) == (None, vf.HV15_UPSCALER_REFUSAL)
+    hunyuan_diff = real("hunyuanvideo-1.5", "x_embedder.proj.weight")
+    assert classify(hunyuan_diff).family == "hunyuanvideo-1.5"
+    hv_diff_sr = classify({**hunyuan_diff, "x_embedder.proj.weight": [2048, 98, 1, 1, 1]})
+    assert (hv_diff_sr.family, hv_diff_sr.refusal) == (None, vf.HV15_UPSCALER_REFUSAL)
+
+    wan = real("wan2.2-ti2v-5b", "head.head.weight")
+    assert classify(wan).family == "wan2.2-ti2v-5b"
+    for ovi_shapes in (
+        {**wan, "audio_model.head.head.weight": [20, 3072]},
+        {**wan, "blocks.0.cross_attn.k_fusion.weight": [3072, 3072]},
+        {
+            "video_model.patch_embedding.weight": [3072, 48, 1, 2, 2],
+            "audio_model.head.head.weight": [20, 3072],
+        },
+        {"audio_model.blocks.0.cross_attn.k_fusion.weight": [3072, 3072]},
+    ):
+        ovi = classify(ovi_shapes)
+        assert (ovi.family, ovi.refusal) == (None, vf.OVI_REFUSAL)
+
+    ltx = real("ltx-2", "audio_adaln_single.linear.weight")
+    assert classify(ltx).family == "ltx-2"
+    audio = {k: v for k, v in ltx.items() if "patchify_proj" not in k or "audio_" in k}
+    assert len(audio) < len(ltx)
+    assert (classify(audio).family, classify(audio).refusal) == (None, vf.LTX2_AUDIO_ONLY_REFUSAL)
+    scenema = {"velocity_model.transformer_blocks.0.audio_attn1.to_q.weight": [2048, 2048]}
+    assert (classify(scenema).family, classify(scenema).refusal) == (
+        None,
+        vf.LTX2_AUDIO_ONLY_REFUSAL,
+    )
+    for name, shapes, expected in (
+        (
+            "renamed-sr.safetensors",
+            {**hunyuan, "img_in.proj.weight": [2048, 98, 1, 1, 1]},
+            vf.HV15_UPSCALER_REFUSAL,
+        ),
+        (
+            "renamed-ovi.safetensors",
+            {**wan, "blocks.0.cross_attn.k_fusion.weight": [3072, 3072]},
+            vf.OVI_REFUSAL,
+        ),
+        ("renamed-audio.safetensors", scenema, vf.LTX2_AUDIO_ONLY_REFUSAL),
+    ):
+        _write_safetensors(tmp_path / name, shapes)
+        assert dc.refusal_for(str(tmp_path / name), dc.PAGE_VIDEO) == expected
+
+
 def test_fixture_covers_every_single_file_family_in_both_layouts():
     comfy = {r["expect_family"] for r in _AUDIT.values() if r["expect_role"] == dc.ROLE_DIT}
     diffusers = {r["expect_family"] for r in _DIFFUSERS.values()}

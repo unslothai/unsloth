@@ -27,6 +27,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
@@ -2300,9 +2301,9 @@ class _InferenceRuntimeFields(BaseModel):
             "re-enable it (show the update affordance); 'runtime_error' -> the "
             "current build could not run it; 'drafter_not_found' -> the model's "
             "separate MTP or DSpark drafter could not be resolved; "
-            "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
-            "GPU but the drafter's reserve does not, and Auto keeps the context "
-            "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_no_vram' -> an Auto-mode fit downgrade: the drafter's reserve "
+            "does not fit beside the model and its context, and Auto keeps the "
+            "context rather than shrink it; select the drafter in Settings to force it. "
             "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
             "spills so many experts to system RAM that its DSpark sidecar decodes "
             "slower than no drafter, and the sidecar's reserve would spill more; "
@@ -2759,6 +2760,21 @@ class LlamaFlagCatalogResponse(BaseModel):
     )
 
 
+class PictureMemory(BaseModel):
+    missing_mib: int = Field(
+        0,
+        description = "Graphics memory the last picture lacked, so the CPU read it; 0 = read on the card.",
+    )
+    cause: Optional[Literal["other", "own", "no_room"]] = Field(
+        None,
+        description = "other / own: another program / another Unsloth model took that memory after the start; "
+        "no_room: nothing shows that.",
+    )
+    server: Optional[int] = Field(
+        None, description = "The running server; another one after each load."
+    )
+
+
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
@@ -2817,6 +2833,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         None,
         description = "Non-blocking advisory about the active load, or null: the "
         "memory_warning its load response carried, kept while that model is running.",
+    )
+    picture_memory: Optional[PictureMemory] = Field(
+        None,
+        description = "Whether pictures find room on the graphics card where the vision projector waits in system "
+        "RAM; null for every other model.",
     )
     gpu_memory_squeezed: Optional[bool] = Field(
         None,
@@ -5426,6 +5447,18 @@ class MediaUnloadOutcome(BaseModel):
 class DiffusionLoadRequest(BaseModel):
     """Request to load a local diffusion (text-to-image) checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     load_token: Optional[str] = Field(
         None,
         max_length = 128,
@@ -5521,7 +5554,9 @@ class DiffusionLoadRequest(BaseModel):
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
-        "instead of downloading it. Applies to this image load only.",
+        "instead of downloading it. Applies to this image load only. Without it, a load with missing files unloads "
+        "the chat model first and downloads then. To keep that model until the files are here, send true: missing "
+        "files are a 409 before anything is unloaded, and POST /api/inference/images/download-plan names them.",
     )
     planned_te_bf16_auto: bool = Field(
         False,
@@ -6048,6 +6083,22 @@ class DraftSpec(BaseModel):
     steps: int = Field(..., ge = 1, le = 100)
 
 
+class ExtendCanvas(BaseModel):
+    """How Images built the padded input. A recipe, not an instruction to pad it again."""
+
+    percent: int = Field(..., ge = 10, le = 100, multiple_of = 5)
+    top: bool
+    bottom: bool
+    left: bool
+    right: bool
+
+    @model_validator(mode = "after")
+    def _at_least_one_side(self) -> "ExtendCanvas":
+        if not (self.top or self.bottom or self.left or self.right):
+            raise ValueError("Choose at least one side to extend.")
+        return self
+
+
 class DiffusionGenerateRequest(BaseModel):
     """Request to generate one image from the loaded diffusion model."""
 
@@ -6223,6 +6274,11 @@ class DiffusionGenerateRequest(BaseModel):
         "after init_image and in this order. The loaded family bounds the total including "
         "init_image (FLUX.2: 4, Qwen-Image-2.1: 10), as does a connected model; more is refused, "
         "never truncated.",
+    )
+    extend_canvas: Optional[ExtendCanvas] = Field(
+        None,
+        description = "How the padded init_image of an Extend was built. Only saved with the picture, "
+        "so that Restore can set it again.",
     )
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = Field(
         None,
@@ -6453,6 +6509,19 @@ class DiffusionGenerateRequest(BaseModel):
             )
         return self
 
+    @model_validator(mode = "before")
+    @classmethod
+    def _the_picture_sets_the_size(cls, data: Any) -> Any:
+        # Inpaint, Extend and Upscale ignore the size sent, so a saved picture's own can be sent back.
+        if not isinstance(data, dict) or data.get("provider_id") or not data.get("init_image"):
+            return data
+        factor = data.get("upscale")
+        if not (data.get("mask_image") or (isinstance(factor, (int, float)) and factor > 1)):
+            return data
+        sizes = {k: data[k] for k in ("width", "height") if type(data.get(k)) is int}
+        fits = {k: min(max(round(v / 16) * 16, 256), MAX_REQUEST_SIDE) for k, v in sizes.items()}
+        return {**data, **fits}
+
     @field_validator("width", "height")
     @classmethod
     def _multiple_of_16(cls, value: int) -> int:
@@ -6460,6 +6529,15 @@ class DiffusionGenerateRequest(BaseModel):
         if value % 16 != 0:
             raise ValueError("must be a multiple of 16")
         return value
+
+    @model_validator(mode = "after")
+    def _outpaint_has_its_pictures(self) -> "DiffusionGenerateRequest":
+        if self.workflow == "outpaint" and not (self.init_image and self.mask_image):
+            raise ValueError(
+                "workflow outpaint needs init_image, the picture with its padded border, and mask_image, "
+                "white where the border is"
+            )
+        return self
 
     @model_validator(mode = "after")
     def _local_image_count(self) -> "DiffusionGenerateRequest":
@@ -6731,6 +6809,9 @@ class GalleryImage(BaseModel):
     )
     embeddings: Optional[list[str]] = Field(
         None, description = "Textual-inversion embeddings the prompts used (filename stems)"
+    )
+    extend_canvas: Optional[ExtendCanvas] = Field(
+        None, description = "Sides and percentage of an Extend; null = not recorded"
     )
     mask_blur: Optional[int] = Field(
         None, description = "Inpaint mask blur radius (px) applied; null = none"
@@ -7107,8 +7188,10 @@ class DiffusionDownloadPlanEntry(BaseModel):
         "also pull the packaged root single, transformer/ shards and fp16 twins the loader "
         "never opens (tens of GB on a FLUX repo).",
     )
-    bytes: int = Field(
-        0, description = "Declared size of the files still missing from cache, 0 when unknown"
+    bytes: int = Field(0, description = "Size of the files still to download, 0 when unknown")
+    shared_bytes: int = Field(
+        0,
+        description = "Size of the files that another model on this PC has; not in bytes, because they are linked",
     )
     gguf_filename: Optional[str] = Field(
         None, description = "Set when this entry is the single-file GGUF checkpoint"
@@ -7123,6 +7206,9 @@ class DiffusionDownloadPlanEntry(BaseModel):
         False,
         description = "This checkpoint entry holds a hosted denoiser replacing the pipeline's "
         "dense weights, which a pinned snapshot of that pipeline does not contain.",
+    )
+    download_dir: Optional[str] = Field(
+        None, description = "Folder to download these files to; null for the Models folder."
     )
 
 
@@ -7164,12 +7250,20 @@ class DiffusionDownloadPlanResponse(BaseModel):
     incompatible_code: Optional[str] = Field(
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
-        "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
+        "check refused the pick (send allow_oversized_load to attempt it anyway), 'host-ram' when this computer has too "
+        "little RAM, or on Windows RAM plus page file, to load it (its files can still be downloaded), 'no-engine-package' when "
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
     )
     engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
         None, description = "Engine the files are planned for; null when no family was resolved."
+    )
+    download_dir: Optional[str] = Field(
+        None,
+        description = "Folder a load of this plan has to name, where the entries go too; null for the Models folder.",
+    )
+    folder_notice: Optional[str] = Field(
+        None, description = "Where the model was, when that folder cannot be read now."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -7184,6 +7278,15 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "planned model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
         "can be asked for. Null as a whole when no family was resolved.",
     )
+    video_limits: Optional[VideoLimits] = Field(
+        None,
+        description = "Sizes, lengths and frame rates the planned video model takes; null for an image model.",
+    )
+    h3_task_open: bool = Field(
+        False,
+        description = "A MiniMax-H3 file whose name tells neither mode, and the request named none: without h3_task it "
+        "loads for text and frames to video.",
+    )
 
 
 class ChatImageModelRow(BaseModel):
@@ -7194,6 +7297,10 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+    max_condition_images: Optional[int] = Field(
+        None,
+        description = "Most pictures of one edit, the picture to change included. Only with edits=true.",
+    )
 
 
 class ConnectedImageChoice(BaseModel):
@@ -7652,6 +7759,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
         "engine only. Null unless native_engine_eligible.",
     )
+    workflows_on_other_engine: List[str] = Field(
+        default_factory = list,
+        description = "Workflows the native sd.cpp engine lacks for the loaded GGUF and PyTorch has.",
+    )
     lora_via_native: bool = Field(
         False,
         description = "LoRA is unavailable on the current engine for this GGUF, but reloading it on the "
@@ -7769,6 +7880,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
+    )
     slower_notice: Optional[str] = Field(
         None,
         description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
@@ -7798,7 +7913,7 @@ class DiffusionStatusResponse(BaseModel):
     )
     generation_defaults_from_header: bool = Field(
         False,
-        description = "The loaded file's header names its model, so its file name does not decide the defaults",
+        description = "The model that the load found decides the defaults, not the name of its file",
     )
 
 
@@ -7845,6 +7960,17 @@ class DiffusionInferenceInfoResponse(BaseModel):
     families: List[DiffusionInferenceInfo] = Field(default_factory = list)
 
 
+_PHOTO_FIELDS = (
+    "image",
+    "images",
+    "image[]",
+    "init_image",
+    "reference_images",
+    "mask",
+    "mask_image",
+)
+
+
 class ImageGenerationRequest(BaseModel):
     """OpenAI ``CreateImageRequest`` for ``POST /v1/images/generations``.
 
@@ -7861,7 +7987,9 @@ class ImageGenerationRequest(BaseModel):
         "auto", description = "'auto' or '<width>x<height>' (256-2048, each a multiple of 16)."
     )
     response_format: Literal["url", "b64_json"] = Field(
-        "url", description = "Return each image as a URL or a base64-encoded PNG."
+        "url",
+        description = "Return each image as a URL or a base64-encoded PNG. Omitted: a URL, or base64 when "
+        "model is one of OpenAI's GPT Image names or stream is set.",
     )
     output_format: Literal["png", "jpeg", "webp"] = Field(
         "png",
@@ -7877,9 +8005,14 @@ class ImageGenerationRequest(BaseModel):
         "100 when omitted. Ignored for png.",
     )
     user: Optional[str] = Field(None, description = "End-user identifier (accepted, unused).")
-    # gpt-image-only; declared so we can reject it clearly instead of returning JSON to a client that asked for an SSE stream.
     stream: Optional[bool] = Field(
-        None, description = "Streaming image generation is not supported; omit or set false."
+        None,
+        description = "Return the finished images as OpenAI's image_generation events instead of JSON.",
+    )
+    partial_images: Optional[int] = Field(
+        None,
+        description = "With stream: more than 0 also sends each finished image as one partial_image "
+        "event. There are no unfinished previews.",
     )
     width: Optional[int] = Field(
         None,
@@ -7922,6 +8055,16 @@ class ImageGenerationRequest(BaseModel):
         "per generation on a dense build), at their load weights; none for a load that named none, and "
         "none on the native sd.cpp and MLX engines. An empty list renders without any.",
     )
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _photos_go_to_the_edits_address(cls, data):
+        # Dropped without a word, the answer would be a new picture that has nothing to do with the photo.
+        if isinstance(data, dict) and any(data.get(name) for name in _PHOTO_FIELDS):
+            from core.inference.openai_image_edits import SEND_TO_EDITS_MSG, holds_photo
+            if any(holds_photo(data.get(name)) for name in _PHOTO_FIELDS):
+                raise PydanticCustomError("photo_not_supported", SEND_TO_EDITS_MSG)
+        return data
 
     @model_validator(mode = "before")
     @classmethod
@@ -8653,7 +8796,7 @@ class AudioCatalogModel(BaseModel):
     languages: Optional[List[str]] = None
     status: Optional[Literal["supported", "community", "experimental", "testing", "wip"]] = None
     size_bytes: Optional[int] = None
-    # GiB of GPU memory the load check requires for size_bytes; set per request (it reads the GPUs).
+    # GiB of GPU memory the load check requires for size_bytes; 0: another card than PyTorch's, not checked.
     estimated_resident_gb: Optional[float] = None
     # The smallest variant a GPU runs: a row fits a card when that variant does.
     smallest_size_bytes: Optional[int] = None
@@ -8702,8 +8845,9 @@ class VideoJobCreateRequest(BaseModel):
     )
     size: Optional[str] = Field(
         None,
-        description = "'<width>x<height>', a resolution preset of the loaded family. Left out, a clip "
-        "with a start or end picture takes a canvas near the picture's shape.",
+        description = "'<width>x<height>', a resolution preset of the loaded family (before a load: video_limits of "
+        "GET /api/inference/media/catalog). Left out, a clip with a start or end picture takes a canvas near the "
+        "picture's shape.",
     )
     # Unsloth Studio extensions; a plain OpenAI request leaves them all out.
     seed: MediaSeed = Field(
@@ -8777,7 +8921,6 @@ class VideoJobCreateRequest(BaseModel):
 
     @field_validator(
         "seed",
-        "negative_prompt",
         "steps",
         "guidance",
         "num_frames",
@@ -8862,10 +9005,24 @@ class VideoJobDeleteResponse(BaseModel):
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
-        "instead of downloading it. Applies to this video load only.",
+        "instead of downloading it. Applies to this video load only. Without it, a load with missing files unloads "
+        "the chat model first and downloads then. To keep that model until the files are here, send true: missing "
+        "files are a 409 before anything is unloaded, and POST /api/inference/video/download-plan names them.",
     )
 
     load_token: Optional[str] = Field(
@@ -9176,7 +9333,9 @@ class VideoGenerateRequest(BaseModel):
         None,
         ge = 32,
         le = 2048,
-        description = "Frame width in pixels (a multiple of the loaded family's resolution_multiple near its presets)",
+        description = "Frame width in pixels (a multiple of the loaded family's resolution_multiple near its presets; "
+        "status defaults list both). Before a load they are in video_limits of GET /api/inference/media/catalog and "
+        "POST /api/inference/video/download-plan.",
     )
     height: Optional[int] = Field(
         None,
@@ -9188,7 +9347,8 @@ class VideoGenerateRequest(BaseModel):
         None,
         ge = 1,
         le = MAX_VIDEO_NUM_FRAMES,
-        description = "Number of frames; must lie on the family's temporal lattice (k * frame_step + frame_offset)",
+        description = "Number of frames; must lie on the family's temporal lattice (k * frame_step + frame_offset; "
+        "for the values see width)",
     )
     fps: Optional[int] = Field(
         None, ge = 1, le = 120, description = "Playback frame rate (default per family)"
@@ -9286,6 +9446,12 @@ class VideoGenerateRequest(BaseModel):
         "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
         "null keeps the released value.",
     )
+    sampler: Optional[Literal["unipc", "euler"]] = Field(
+        None,
+        description = "Wan on the stable-diffusion.cpp engine: how the clip is sampled. null = UniPC, the sampler "
+        "the makers ship, where the engine has it and the clip runs with guidance; else Euler. An engine without "
+        "UniPC uses Euler, the other models and engines ignore this.",
+    )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
         description = "How reference images are sized: match (default) scales each down to the "
@@ -9371,6 +9537,11 @@ class GalleryVideo(BaseModel):
     )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
+    )
+    sampler: Optional[str] = Field(
+        None,
+        description = "Sampler of a Wan clip made by the stable-diffusion.cpp engine: unipc | euler. "
+        "Absent on clips saved before the choice existed (those used euler) and on clips made elsewhere.",
     )
     seed: Optional[int] = Field(
         None, description = "Seed used; null when a connection's model takes none"
@@ -9608,6 +9779,7 @@ class ConnectedVideoModelsResponse(BaseModel):
 class VideoFileSettings(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     source: Optional[Literal["unsloth", "comfyui"]] = None
+    notes: List[str] = Field(default_factory = list)
 
 
 class VideoLoadProgressResponse(BaseModel):
@@ -9635,20 +9807,9 @@ class VideoLoadProgressResponse(BaseModel):
     )
 
 
-class VideoGenerationDefaults(BaseModel):
-    """Per-family generation defaults + shape constraints for the loaded video model."""
+class VideoLimits(BaseModel):
+    """Sizes, lengths and frame rates a video model family takes."""
 
-    steps: int = Field(..., description = "Default denoising steps")
-    guidance: float = Field(..., description = "Default guidance scale")
-    negative_prompt: Optional[str] = Field(
-        None,
-        description = "The negative prompt a guided request gets when it names none, or null for no text",
-    )
-    fixed_recipe: bool = Field(
-        False,
-        description = "Whether every clip runs at these steps and guidance, whatever a request asks",
-    )
-    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     num_frames: int = Field(..., description = "Default frame count")
     fps: int = Field(..., description = "Default playback frame rate")
     fps_range: Optional[list[int]] = Field(
@@ -9686,6 +9847,22 @@ class VideoGenerationDefaults(BaseModel):
         None,
         description = "Widest long:short ratio accepted off the presets (see custom_size_min_pixels)",
     )
+
+
+class VideoGenerationDefaults(VideoLimits):
+    """Per-family generation defaults + shape constraints for the loaded video model."""
+
+    steps: int = Field(..., description = "Default denoising steps")
+    guidance: float = Field(..., description = "Default guidance scale")
+    negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
+    fixed_recipe: bool = Field(
+        False,
+        description = "Whether every clip runs at these steps and guidance, whatever a request asks",
+    )
+    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     canvas_short_edge: Optional[int] = Field(
         None,
         description = "Short edge a source-derived canvas aims for, or null when the family "
@@ -9988,6 +10165,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,

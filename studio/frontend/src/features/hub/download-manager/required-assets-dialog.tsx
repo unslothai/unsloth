@@ -27,6 +27,7 @@ import {
   assetLabel,
   downloadBytes,
   formatDownloadBytes,
+  sharedFilesNote,
 } from "./required-assets";
 
 export interface PendingAssetsDownload extends OfferPlan {
@@ -93,6 +94,7 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
     ? "Size unknown"
     : formatDownloadBytes(downloadBytes(assets));
   const total = includeAssets ? fullSize : modelSize;
+  const shared = sharedFilesNote(includeAssets ? entries : checkpoints);
   return (
     <>
       <AlertDialogHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 text-left sm:group-data-[size=default]/alert-dialog-content:place-items-center">
@@ -185,6 +187,7 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
               <span className="tabular-nums">{total}</span>
             </div>
           )}
+          {shared && <p className="text-xs text-muted-foreground">{shared}</p>}
           <p className="text-xs text-muted-foreground">
             Downloading will not load this model or switch your current model.
           </p>

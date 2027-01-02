@@ -24,6 +24,7 @@ from real_accelerator import has_real_cuda  # noqa: E402
 _PRELUDE = """
 import contextlib, json, logging, os, sys, types
 sys.path.insert(0, {backend!r})
+sys.path.append({root!r})  # the Radeon repair is in unsloth/, which need not be installed
 import torch
 import torch._dynamo
 records = []
@@ -73,7 +74,9 @@ healthy = types.SimpleNamespace(utils = types.SimpleNamespace(launch = 1))
 def _run(body: str, env: dict | None = None) -> dict:
     if importlib.util.find_spec("torch") is None:
         pytest.skip("the guard works on PyTorch, which is not installed")
-    code = _PRELUDE.format(backend = str(_BACKEND)) + textwrap.dedent(body)
+    code = _PRELUDE.format(backend = str(_BACKEND), root = str(_BACKEND.parents[1])) + textwrap.dedent(
+        body
+    )
     done = subprocess.run(
         [sys.executable, "-c", code],
         capture_output = True,

@@ -1082,6 +1082,127 @@ def test_a_lone_batched_row_holds_its_snapshots_from_the_cache_it_hands_back(rin
     assert len(store) == 2 and not row._skeletons
 
 
+def test_batched_qsa_holds_each_indexer_across_regeneration_and_extension():
+    mx = pytest.importorskip("mlx.core")
+    cache = pytest.importorskip("mlx_vlm.models.cache")
+    qsa = pytest.importorskip("mlx_vlm.models.qwen4_exp.language").QSAKVCache
+    make = lambda: [qsa(), cache.KVCache(), qsa(), cache.ArraysCache(size = 1)]
+    store = VLMPromptSnapshotStore(max_bytes = 64)
+
+    def advance(entries, start, end):
+        positions = mx.arange(start, end)[None]
+        for layer, entry in enumerate(entries[:-1]):
+            x = (positions + layer).astype(mx.float32)
+            kv = x[:, None, :, None]
+            entry.update_and_fetch(kv, -kv)
+            if isinstance(entry, qsa):
+                entry.update_indexer(x[..., None], positions)
+                if getattr(entry, "index_block_keys", None) is None:
+                    entry.index_block_keys = mx.zeros((1, 1, 1))
+                entry.index_block_keys[:] = end + layer
+                entry.index_block_ratio = end
+        entries[-1][0] = mx.array([end])
+
+    for n, reused, expected in (
+        (700, 0, [512, 699]),
+        (700, 699, [512, 699]),
+        (700, 699, [512, 699]),
+        (513, 512, [512]),
+        (900, 512, [768, 899]),
+        (950, 768, [768, 949]),
+    ):
+        row = VLMBatchRowCache(store, "m", make, step = STEP, alone = lambda: True)
+        entries, lengths = row.open(range(n))
+        assert cache_entries_offset(entries) == reused
+        for end in lengths:
+            advance(entries, cache_entries_offset(entries), end)
+            row.checkpoint(end, entries)
+        advance(entries, n - 1, n + 4)
+        assert [s for s, _, _ in row._skeletons] == expected
+        for _, skeleton, _ in row._skeletons:
+            assert all(e.keys is None and e.values is None for e in skeleton[:-1])
+        row.retire(lambda: entries)
+        held = store.held_entries("m")
+        assert [len(prefix) for prefix, _, _ in held] == expected
+        for prefix, saved, replay in held:
+            count = len(prefix)
+            assert replay == (count % STEP != 0)
+            assert saved[-1][0].item() == count
+            for layer, entry in enumerate(saved[:-1]):
+                positions = mx.arange(count)[None]
+                x = (positions + layer).astype(mx.float32)
+                assert entry.offset == count
+                assert mx.array_equal(entry.keys, x[:, None, :, None])
+                assert mx.array_equal(entry.values, -x[:, None, :, None])
+                if isinstance(entry, qsa):
+                    assert mx.array_equal(entry.index_keys, x[..., None])
+                    assert mx.array_equal(entry.index_position_ids, positions)
+                    assert entry.index_block_keys.item() == count + layer
+                    assert entry.index_block_ratio == count
+
+
+@pytest.mark.parametrize("media", (False, True))
+def test_batched_qsa_rebanks_only_ancestors_of_the_served_replay(media):
+    mx = pytest.importorskip("mlx.core")
+    qsa = pytest.importorskip("mlx_vlm.models.qwen4_exp.language").QSAKVCache
+    previous = VLMPromptSnapshotStore(max_bytes = 10**9)
+    ids = list(range(700))
+
+    def bank(tokens, replay = False):
+        entry = qsa()
+        x = mx.array([tokens], mx.float32)
+        entry.update_and_fetch(x[:, None, :, None], -x[:, None, :, None])
+        entry.update_indexer(x[..., None], mx.arange(len(tokens))[None])
+        assert previous.store("m", tokens, [entry], replay = replay)
+
+    bank(ids[:512])
+    bank(ids[:-1], replay = True)
+    for i in range(5):
+        bank(ids[:511] + [700 + i])
+    store = VLMPromptSnapshotStore(max_bytes = 64)
+    for key, tokens, entries, replay in previous.resume_entries():
+        assert store.store(key, tokens, entries, replay = replay)
+    assert len(store.held_entries("m")) == 2
+    row = VLMBatchRowCache(
+        store, "m", lambda: [qsa()], (9,) if media else (), media, step = STEP, alone = lambda: True
+    )
+    final, lengths = row.open(ids)
+    assert not lengths and final[0].offset == 699
+    row.retire(lambda: final)
+    assert [prefix for prefix, _, _ in store.held_entries("m")] == [tuple(ids[:-1])]
+
+
+def test_qsa_skeleton_requires_a_lone_row_and_complete_matching_sources():
+    cache = pytest.importorskip("mlx_vlm.models.cache")
+    qsa = pytest.importorskip("mlx_vlm.models.qwen4_exp.language").QSAKVCache
+
+    class Derived(qsa):
+        pass
+
+    for fault in ("keys", "values", "offset", "type", "derived", "missing", "alone"):
+        store = VLMPromptSnapshotStore(max_bytes = 64)
+        make = lambda: [qsa(), Derived() if fault == "derived" else qsa()]
+        row = VLMBatchRowCache(store, "m", make, step = 8, alone = lambda: fault != "alone")
+        entries, _ = row.open(range(9))
+        assert snapshots.kv_skeleton(entries, batched = True) is None
+        _write_positions(entries, 8)
+        assert snapshots.kv_skeleton(entries) is None
+        row.checkpoint(8, entries)
+        assert bool(row._skeletons) == (fault != "derived")
+        last = entries[-1]
+        if fault in ("keys", "values"):
+            setattr(last, fault, getattr(last, fault)[..., :7, :])
+        elif fault == "offset":
+            last.offset = 7
+        elif fault == "type":
+            entries[-1] = cache.KVCache()
+            _write_positions(entries[-1:], 8)
+        elif fault == "missing":
+            last.values = None
+        row.retire(lambda: entries)
+        assert not store.held_entries("m")
+
+
 @pytest.mark.parametrize("over_budget", (False, True))
 def test_a_batched_row_banks_a_boundary_without_waiting_on_the_gpu(monkeypatch, over_budget):
     mx = pytest.importorskip("mlx.core")

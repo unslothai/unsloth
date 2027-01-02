@@ -5,6 +5,7 @@ import ast
 import gc
 import importlib.util
 import os
+import sys
 import weakref
 
 import pytest
@@ -12,6 +13,13 @@ import pytest
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCOPE_PATH = os.path.join(_ROOT, "unsloth", "models", "_gc_train_scope.py")
 _UTILS_PATH = os.path.join(_ROOT, "unsloth", "models", "_utils.py")
+
+# Python 3.12 counts ~375 objects of its own as frozen after any full collection.
+_IMMORTAL = 2048 if sys.version_info[:2] == (3, 12) else 0
+
+
+def _heap_frozen():
+    return gc.get_freeze_count() > _IMMORTAL
 
 
 def _load_scope():
@@ -24,7 +32,7 @@ def _load_scope():
 @pytest.fixture
 def scope(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GC_FREEZE", raising = False)
-    was_frozen = gc.get_freeze_count() != 0
+    was_frozen = _heap_frozen()
     gc.unfreeze()
     module = _load_scope()
     yield module
@@ -55,8 +63,8 @@ def test_frozen_during_train_unfrozen_after(scope):
     Trainer = _make_trainer(scope)
     t = Trainer()
     assert t.train() == "done"
-    assert t.seen > 0
-    assert gc.get_freeze_count() == 0
+    assert t.seen > _IMMORTAL
+    assert not _heap_frozen()
 
 
 def test_frozen_after_an_earlier_collection(scope):
@@ -66,19 +74,19 @@ def test_frozen_after_an_earlier_collection(scope):
     t = Trainer()
     t.train()
     assert t.seen > 2048
-    assert gc.get_freeze_count() == 0
+    assert not _heap_frozen()
 
 
 @pytest.mark.parametrize("exc_type", [RuntimeError, KeyboardInterrupt])
 def test_unfrozen_after_exception(scope, exc_type):
     def body(self):
-        assert gc.get_freeze_count() > 0
+        assert _heap_frozen()
         raise exc_type("boom")
 
     Trainer = _make_trainer(scope, body)
     with pytest.raises(exc_type):
         Trainer().train()
-    assert gc.get_freeze_count() == 0
+    assert not _heap_frozen()
     assert scope._depth == 0
 
 
@@ -108,8 +116,8 @@ def test_nested_train_freezes_once(scope, monkeypatch):
     Trainer = _make_trainer(scope, body)
     Trainer().train()
     assert calls == {"freeze": 1, "unfreeze": 1}
-    assert inner_after[0] > 0 and inner_after[1] > 0
-    assert gc.get_freeze_count() == 0
+    assert inner_after[0] > _IMMORTAL and inner_after[1] > _IMMORTAL
+    assert not _heap_frozen()
 
 
 def test_wrapper_captured_after_install_freezes_once(scope, monkeypatch):
@@ -135,15 +143,15 @@ def test_wrapper_captured_after_install_freezes_once(scope, monkeypatch):
     Sub.train = guarded
     t = Sub()
     t.train()
-    assert t.seen > 0
+    assert t.seen > _IMMORTAL
     assert calls["freeze"] == 1
-    assert gc.get_freeze_count() == 0
+    assert not _heap_frozen()
 
 
 def test_external_freeze_is_left_alone(scope, monkeypatch):
     gc.collect()
     gc.freeze()
-    assert gc.get_freeze_count() > 0
+    assert _heap_frozen()
     calls = {"collect": 0, "freeze": 0, "unfreeze": 0}
     for name in calls:
 
@@ -162,12 +170,12 @@ def test_external_freeze_is_left_alone(scope, monkeypatch):
     t.train()
     # A frozen object freed by refcount lowers the count, so it is not compared.
     assert calls == {"collect": 0, "freeze": 0, "unfreeze": 0}
-    assert t.seen > 0
-    assert gc.get_freeze_count() > 0
+    assert t.seen > _IMMORTAL
+    assert _heap_frozen()
 
 
 def test_freeze_count_falls_when_a_frozen_object_is_freed():
-    was_frozen = gc.get_freeze_count() != 0
+    was_frozen = _heap_frozen()
     gc.unfreeze()
     try:
         gc.collect()
@@ -189,7 +197,7 @@ def test_gc_enabled_state_preserved(scope):
         Trainer = _make_trainer(scope)
         t = Trainer()
         t.train()
-        assert t.seen > 0
+        assert t.seen > _IMMORTAL
         assert not gc.isenabled()
     finally:
         if was:
@@ -204,7 +212,7 @@ def test_opt_out(scope, monkeypatch, value):
     Trainer = _make_trainer(scope)
     t = Trainer()
     t.train()
-    assert t.seen == 0
+    assert t.seen <= _IMMORTAL
 
 
 def test_install_is_idempotent(scope):
@@ -290,7 +298,7 @@ def test_heap_refrozen_after_first_step(scope):
     assert first >= t.freeze_at_start + 1000
     # Refcount frees shrink the frozen count.
     assert third <= second <= first
-    assert gc.get_freeze_count() == 0
+    assert not _heap_frozen()
     assert t.callbacks == []
 
 
@@ -302,7 +310,7 @@ def test_after_step_opt_out(scope, monkeypatch):
     t = Trainer()
     t.train()
     assert max(t.freeze_counts) <= t.freeze_at_start
-    assert gc.get_freeze_count() == 0
+    assert not _heap_frozen()
 
 
 def test_after_step_needs_an_owned_freeze(scope):
@@ -316,3 +324,70 @@ def test_after_step_needs_an_owned_freeze(scope):
         assert t.callbacks == [] and max(t.freeze_counts) <= t.freeze_at_start
     finally:
         gc.unfreeze()
+
+
+def _model_init_trainer(scope, scoped_forward = None):
+    pytest.importorskip("transformers")
+
+    class Trainer:
+        def __init__(self, model_init = None):
+            self.model_init, self.model, self.callbacks = model_init, _Cycle(), []
+            self.first = weakref.ref(self.model)
+            self._unsloth_running_stat_norms = (self.model, [])
+            self._unsloth_flops_params = (self.model, None, 1)
+
+        def add_callback(self, callback):
+            self.callbacks.append(callback)
+
+        def remove_callback(self, callback):
+            self.callbacks.remove(callback)
+
+        def train(self):
+            self.frozen_at_entry = _heap_frozen()
+            if self.model_init is not None:
+                self.model = self.model_init()
+            for event in ("on_train_begin", "on_step_end"):
+                for callback in self.callbacks:
+                    getattr(callback, event)(None, None, None)
+                self.frozen = _heap_frozen()
+                self.first_is_gone = self.first() is None
+
+    if scoped_forward is not None:
+        Trainer.train = scoped_forward(Trainer.train)
+    assert scope.patch_trainer_train_gc_scope(Trainer) is True
+    return Trainer
+
+
+def _amp_scope(method):
+    path = os.path.join(_ROOT, "unsloth", "_accelerate_amp_scope.py")
+    spec = importlib.util.spec_from_file_location("unsloth_amp_scope_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._scoped(method)
+
+
+@pytest.mark.parametrize("scoped_forward", [None, _amp_scope])
+def test_the_first_model_of_model_init_is_freed_before_the_steps(scope, scoped_forward):
+    trainer = _model_init_trainer(scope, scoped_forward)(_Cycle)
+    for _ in range(2):
+        trainer.train()
+        assert trainer.first_is_gone and trainer.frozen and not trainer.frozen_at_entry
+        assert not _heap_frozen() and trainer.callbacks == []
+        trainer.first = weakref.ref(trainer.model)
+        trainer._unsloth_running_stat_norms = (trainer.model, [])
+        trainer._unsloth_flops_params = (trainer.model, None, 1)
+
+
+def test_without_model_init_the_heap_is_frozen_at_the_start(scope):
+    trainer = _model_init_trainer(scope)()
+    trainer.train()
+    assert trainer.frozen_at_entry and trainer.frozen and not trainer.first_is_gone
+    assert trainer._unsloth_flops_params[0] is trainer.model
+
+
+def test_model_init_leaves_a_freeze_of_the_caller_alone(scope):
+    gc.freeze()
+    before = gc.get_freeze_count()
+    trainer = _model_init_trainer(scope)(_Cycle)
+    trainer.train()
+    assert _heap_frozen() and gc.get_freeze_count() <= before

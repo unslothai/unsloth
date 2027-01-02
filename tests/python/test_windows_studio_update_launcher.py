@@ -1065,7 +1065,9 @@ def real_venv(tmp_path_factory):
     site_packages = next(iter(root.glob("lib/python*/site-packages")), None) or (
         root / "Lib" / "site-packages"
     )
-    return python, site_packages
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("PYTHONPATH", raising = False)  # it may hold this checkout with its unsloth_cli
+        yield python, site_packages
 
 
 def test_orphaned_install_metadata_is_not_a_runnable_cli(monkeypatch, studio, real_venv):

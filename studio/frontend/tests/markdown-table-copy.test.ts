@@ -48,6 +48,7 @@ const { CitationRef, CitationsProvider } = loadWithStubs<typeof CitationChipModu
     "@/lib/file-icon": {},
     "@assistant-ui/react": {},
     "./citation-refs": { supportingSentence: () => null },
+    "./message-derived": { memoOnArray: (compute: unknown) => compute },
   },
   { relativePassthrough: true },
 );

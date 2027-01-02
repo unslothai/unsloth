@@ -834,6 +834,8 @@ def decode_batch_used(model):
 
 _OOM_WARNED = False
 EAGER_REDOS = 0
+# True: the caller runs an out-of-memory generate again with fewer experts on the card, and its graphs with it.
+MORE_ROOM = [False]
 HELD = "_unsloth_decode_held"
 KEEP_CASTS = "_unsloth_decode_keep_casts"
 
@@ -858,8 +860,9 @@ def generate_with_fallback(
     except out_of_memory_errors():
         graphed = graphs and graphable(model)
         if (
+            MORE_ROOM[0]
             # Eager: redone only to free kept int8 GGUF LoRA codes.
-            not (graphed or _holds_gguf_int8_codes(model))
+            or not (graphed or _holds_gguf_int8_codes(model))
             or kwargs.get("streamer", None) is not None
             or kwargs.get("past_key_values", None) is not None
             # transformers 5.24 spells the caller cache cache=.
@@ -1124,6 +1127,10 @@ def alloc_decode_buffers(
             (attn.paged_attention_K[:seq_len], K1),
             (attn.paged_attention_V[:seq_len], V1),
         ):
+            if src.device != dst.device:
+                # A split model gets the prefill back on its first card. A direct copy would run there, and only
+                # the card of `dst` may access it (cuMemSetAccess in _decode_vmm.py).
+                src = src.to(dst.device)
             src = src.permute(2, 0, 1, 3)
             if not (
                 src.data_ptr() == dst.data_ptr()

@@ -874,7 +874,7 @@ def _reasoning_fields(
 
 def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[dict], bool]:
     """The request fields that pick the task's model, and whether it must be loaded; raises RunFailed."""
-    from routes.inference import _connection_model_ref
+    from routes.inference import _connection_model_ref, _idle_unload_will_restore
     from storage import providers_db
     from utils.openai_auto_switch_settings import get_openai_auto_switch_enabled
 
@@ -904,7 +904,7 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
             config,
             False,
         )
-    if _model_is_loaded(model):
+    if _model_is_loaded(model) or _idle_unload_will_restore(model):
         return {"model": model}, None, False
     # Loading replaces Chat's model, so only with the user's yes; otherwise RunFailed asks for it.
     if may_load or get_openai_auto_switch_enabled():
@@ -1393,8 +1393,10 @@ def _tool_result(
     if name == "web_search":
         text, images = search_images.split_images_envelope(result)
         return {"text": text, "webImages": images} if images else result
-    if name.startswith(mcp_images.MCP_TOOL_PREFIX):
-        result, ui = _split_mcp_ui(result)
+    if mcp_images.is_image_tool(name):
+        ui = None
+        if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+            result, ui = _split_mcp_ui(result)
         text, images = mcp_images.split_images(result)
         shaped: dict = {"text": text, "images": images} if images else {"text": result}
         if ui is not None:

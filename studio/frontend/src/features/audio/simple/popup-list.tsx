@@ -10,6 +10,7 @@ import {
   useRef,
 } from "react";
 
+import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 
 export function PopupList({
@@ -61,7 +62,7 @@ export const PICK = { "data-pick": "" };
 
 export function popupKeys(event: KeyboardEvent<HTMLElement>) {
   const { key, target, currentTarget } = event;
-  if (event.nativeEvent.isComposing) return;
+  if (isImeKey(event.nativeEvent)) return;
   const typing = target instanceof HTMLInputElement;
   const enter = typing && key === "Enter";
   if (enter && (target.form || !target.value.trim())) return;

@@ -23,6 +23,7 @@ import {
   promptAfterStarter,
   starterCards,
 } from "../src/features/media-catalog/starter-choice.ts";
+import { leadingMediaGguf } from "../src/features/model-picker/components/model-selector/leading-gguf.ts";
 import {
   IMAGE_CATALOG,
   artifactForRepoId,
@@ -132,11 +133,11 @@ test("every starter names a listed model and only files of that model", () => {
 
 test("each computer is offered the versions it can load, with their real download size", () => {
   for (const [on, scope, id, repo, bytes] of [
-    [nvidia(8, 32), "image", "image-edit", "unsloth/flux-3-image-klein-GGUF", 3666908064 + 4616620366],
+    [nvidia(8, 32), "image", "image-edit", "unsloth/flux-3-image-klein-GGUF", 3929944992 + 4616620366],
     [nvidia(32, 64), "image", "image-best", "unsloth/Qwen-Image-2.1", 17820000000],
     [host("accelerated", 48, 64), "image", "image-best", "unsloth/Qwen-Image-2.1", 33130000000],
-    [mac(64), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 22218334940],
-    [torchFree(mac(64)), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 29076773396],
+    [mac(64), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 14000234880 + 22218334940],
+    [torchFree(mac(64)), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 14000234880 + 29076773396],
   ] as const) {
     const option = cardsOf(scope, on).find((c) => c.entry.id === id)?.option;
     assert.deepEqual([option?.id, option?.downloadBytes], [repo, bytes]);
@@ -145,6 +146,50 @@ test("each computer is offered the versions it can load, with their real downloa
     const cards = [...cardsOf("image", on), ...cardsOf("video", on)];
     assert.ok(cards.length > 1 && cards.every((c) => c.option.meta.isGguf && c.option.meta.ggufFilename));
   }
+});
+
+const REPOS: Record<string, { default: string; files: [quant: string, filename: string, mib: number][] }> = JSON.parse(
+  readFileSync(new URL("./fixtures/media-gguf-files.json", import.meta.url), "utf8"),
+);
+const vulkan = (cardGb: number, ram: number, own = cardGb > 0): StarterHost => {
+  const on = cpu(ram);
+  return { ...on, budget: { ...on.budget, vulkanCardGb: cardGb, vulkanCardHasOwnMemory: own } };
+};
+
+// Sizes in between are left out: the card knows the size of the text encoder, the list estimates it.
+test("a starter card orders the file that the model list recommends on the same computer", () => {
+  const seen = new Set<string>();
+  const computers: [string, StarterHost][] = [
+    ...[0, 4, 6, 8, 10, 12, 16].flatMap((gb) => [10, 20, 32, 64].map((ram) => [`${gb} GB with Vulkan, ${ram} GB of RAM`, vulkan(gb, ram)] as [string, StarterHost])),
+    ...[6, 8, 12, 16, 24].flatMap((gb) => [16, 32, 64].map((ram) => [`${gb} GB card, ${ram} GB of RAM`, torchFree(nvidia(gb, ram))] as [string, StarterHost])),
+    ...[32, 128].map((gb) => [`Mac with ${gb} GB`, mac(gb)] as [string, StarterHost]),
+  ];
+  for (const [name, on] of computers) {
+    for (const { entry, option } of [...cardsOf("image", on), ...cardsOf("video", on)]) {
+      if (!option.meta.isGguf) continue;
+      const repo = REPOS[option.id];
+      const files = repo.files.map(([quant, filename, mib]) => ({ quant, filename, size_bytes: mib * 1024 ** 2 }));
+      const { gpuGb, systemRamGb, hostPooledMemory = false, vulkanCardGb } = on.budget;
+      const listed = leadingMediaGguf(option.id, files, repo.default, entry.scope === "image", {
+        gpuGb, systemRamGb, hostPooledMemory, budgetKnown: true, isMac: on.isMac, vulkanCardGb,
+      });
+      assert.equal(option.meta.ggufFilename, listed?.filename, `${entry.id}, ${name}`);
+      seen.add(entry.id);
+    }
+  }
+  assert.deepEqual([...seen].sort(), ["image-best", "image-combine", "image-edit", "video-photo", "video-sound"]);
+});
+
+test("where only Vulkan reaches the card, a starter looks at that card", () => {
+  const best = (on: StarterHost) => cardsOf("image", on).find((c) => c.entry.id === "image-best")?.option;
+  assert.equal(best(cpu(32))?.meta.ggufVariant, "Q6_K");
+  for (const [gb, quant] of [[0, "Q4_K_M"], [6, "Q4_K_M"], [8, "Q4_K_M"], [12, "Q6_K"]] as const) {
+    assert.equal(best(vulkan(gb, 32))?.meta.ggufVariant, quant, `${gb} GB`);
+  }
+  assert.equal(best(vulkan(8, 32))?.downloadBytes, 4199565024 + 6983238480);
+  const ids = (on: StarterHost) => cardsOf("image", on).map((c) => c.entry.id);
+  assert.deepEqual([ids(cpu(10)), ids(vulkan(12, 10, false)), ids(vulkan(12, 10))], [[], [], ["image-edit", "image-best"]]);
+  assert.match(readSrc("features/media-catalog/use-starter-cards.ts"), /const vulkanCardGb = useVulkanMediaCardGb\(\);/);
 });
 
 test("a card that does not fit, or a computer not yet known, offers nothing", () => {
@@ -169,7 +214,10 @@ test("what is on disk leads and is loaded: a gated repo or another quant, but no
 
   const dev = sound(mac(64), have("unsloth/ltx-2.5-gguf", "Q4_K_M", "ltx-2.5-22b-dev-Q4_K_M.gguf"));
   assert.equal(dev?.downloaded, false);
-  assert.equal(dev?.meta.ggufFilename, "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf");
+  assert.equal(dev?.meta.ggufFilename, "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf");
+  const path = "distilled/ltx-2.5-22b-distilled-Q4_K_M";
+  const kept = sound(mac(64), have("unsloth/ltx-2.5-gguf", path, `${path}.gguf`));
+  assert.deepEqual([kept?.downloaded, kept?.meta.ggufVariant, kept?.meta.ggufFilename], [true, path, `${path}.gguf`]);
 });
 
 test("a card's example fills an empty box or another card's example, never the user's own words", () => {

@@ -73,6 +73,10 @@ export function inputImeHandlers(ime: InputImeState) {
       ime.endedAt = ime.commitKeydownSeen ? -Infinity : event.timeStamp;
       ime.commitKeydownSeen = false;
     },
+    // Safari, Japanese: the first Return picks the candidate, a second one ends the word.
+    onKeyUp: (event: { key: string }) => {
+      if (event.key === "Enter") ime.commitKeydownSeen = false;
+    },
   };
 }
 

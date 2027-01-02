@@ -1362,6 +1362,7 @@ def fit_checkpoint_context(
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
     turn_record: Optional["TurnRecord"] = None,
+    most_kept: Optional[int] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs but replays one in force; on_evict skips replays."""
     if context_length <= 1:
@@ -1390,7 +1391,7 @@ def fit_checkpoint_context(
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
     ratio = clamp_compaction_headroom_ratio(headroom_ratio)
-    hold_target = _with_headroom(prompt_target, ratio)
+    hold_target = min(_with_headroom(prompt_target, ratio), most_kept or prompt_target)
 
     # Adding or stripping a block would rewrite a pinned instruction.
     pinned_instruction = (
@@ -1685,6 +1686,33 @@ def fit_checkpoint_context(
     barely = not dropped and hold_target < current_tokens <= prompt_target
     barely = barely and initial_tokens > prompt_target + held and messages[-1].get("role") == "tool"
     over = current_tokens > _most() or force_reset or lost_tail or barely
+    if over and turn_record is not None and not force_reset and _resolved(can_reset):
+        finished = turn_record.cut_finished_run(
+            messages,
+            checkpoint_source,
+            prompt_target,
+            count_tokens,
+            lambda run, asked, count, most: fit_checkpoint_context(
+                run,
+                context_length = context_length,
+                max_tokens = max_tokens,
+                count_tokens = count,
+                protected_message_ids = protected_message_ids,
+                recalled_message_ids = recalled_message_ids,
+                can_reset = True,
+                searchable = searchable,
+                client_history = client_history,
+                estimate_message = estimate_message,
+                headroom_ratio = headroom_ratio,
+                checkpoint_source = asked,
+                retain_tool_receipts = retain_tool_receipts,
+                on_evict = on_evict,
+                turn_record = turn_record,
+                most_kept = most,
+            ),
+        )
+        if finished is not None:
+            return finished
     if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()

@@ -331,7 +331,10 @@ function matchVideo(
   const own = ids
     .map((id) => videoRow(id, family))
     .find((row) => row !== undefined);
-  const row = own ?? (family ? videoRow(family) : undefined);
+  const row =
+    own && own.fastGuidance === undefined
+      ? own
+      : ((family ? videoRow(family) : undefined) ?? own);
   const ltx23 = currentMediaCatalog().recipes?.video.ltx23;
   const match = withFastName(
     row?.match === "ltx" && ltx23 && ltxNamedMinor(ids) === 3

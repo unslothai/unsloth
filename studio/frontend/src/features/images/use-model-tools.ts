@@ -36,6 +36,7 @@ export function useModelTools(
     let stale = false;
     const ids = catalog.flatMap((group) => [
       group.canonicalId,
+      ...(group.aliases ?? []),
       ...group.artifacts.map(({ repoId }) => repoId),
     ]);
     getImageModelTools([...new Set(ids)]).then(

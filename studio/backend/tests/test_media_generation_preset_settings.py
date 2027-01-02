@@ -724,3 +724,31 @@ def test_save_copy_allocates_a_name_from_stored_presets(monkeypatch, kind):
     stale["params"]["steps"] = 31
     assert client.put(url + "/custom", json = stale).json() == {"saved": True}
     assert saved() == {"Default 1": 31, "Default 2": 21}
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "training"])
+def test_save_does_not_replace_a_preset_from_another_window(monkeypatch, kind):
+    client = _client(monkeypatch)
+    url = f"/api/settings/generation-presets/{kind}"
+    create = url + "/custom?create_only=true"
+    first = {"name": "Cover", "params": {"steps": 8}}
+    second = {"name": " Cover ", "params": {"steps": 20}}
+    assert client.put(create, json = first).status_code == 200
+    assert client.put(create, json = first).status_code == 200
+    assert client.put(create, json = second).status_code == 409
+    assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 8
+    assert client.put(url + "/custom", json = second).status_code == 200
+    assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 20
+
+
+def test_save_replaces_an_unreadable_preset_only_when_asked_again(monkeypatch):
+    newer = {"name": "Cover", "params": "from a later version"}
+    client = _client(monkeypatch, {"image_generation_presets": {"customPresets": [newer]}})
+    url = "/api/settings/generation-presets/image"
+    mine = {"name": "Cover", "params": {"steps": 20}}
+    refused = client.put(url + "/custom?create_only=true", json = mine)
+    assert refused.status_code == 409
+    assert "Save again to replace it" in refused.json()["detail"]
+    assert client.get(url).json()["customPresets"] == []
+    assert client.put(url + "/custom", json = mine).status_code == 200
+    assert [row["params"]["steps"] for row in client.get(url).json()["customPresets"]] == [20]

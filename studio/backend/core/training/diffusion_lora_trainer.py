@@ -572,6 +572,12 @@ def run_diffusion_lora_training(
                     torch.cuda.empty_cache()
         if sample_plan is not None and vae is not None:
             sample_vae = vae
+        if sample_plan is not None:
+            from core.inference.diffusion_families import detect_family, fast_build_steps
+            from core.inference.diffusion_file_recipe import apply_few_step_grid
+            apply_few_step_grid(
+                pipe, detect_family("sdxl"), fast_build_steps(cfg.base_model, family = "sdxl")
+            )
         # Separate RNG so the seeded loop draws match with or without the cache.
         variant_rng = random.Random(cfg.seed + 1)
 

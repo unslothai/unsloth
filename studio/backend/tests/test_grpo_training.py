@@ -533,10 +533,10 @@ def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong,
         assert _score(spec, [power, "0.123"], [equal] * 2) == [1, 0]
 
 
-def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_before():
+def test_numeric_match_powers_inside_expressions_units_and_limits():
     spec = {"type": "numeric_match"}
     replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999"]
-    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999"]) == [1] * 6
+    assert _score(spec, replies, ["14", "36", "7", "2", "512", "2^999999999"]) == [1] * 6
     assert _score(spec, [r"3^2\pi"] * 2, ["28.2743339", "2"]) == [1, 0]
     assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
     products = [
@@ -587,6 +587,114 @@ def test_numeric_match_tolerance_applies_to_the_value_of_a_power():
     spec = {"type": "numeric_match"}
     assert _score(spec, ["8.1", "8"], ["2^3"] * 2) == [0, 1]
     assert _score({**spec, "tolerance": 0.2}, ["8.1", "3"], ["2^3"] * 2) == [1, 0]
+
+
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"2^{\frac{1}{6}}", r"\sqrt[6]{2}", "1/6"),
+        (r"2^{\frac16}", "2^(1/6)", "3^(1/6)"),
+        (r"4^{2/3}", r"2^{4/3}", "2/3"),
+        (r"3^{\frac{3}{2}}", r"3\sqrt{3}", "3/2"),
+        (r"2^{\frac{11}{2}} \cdot 5^{\frac{11}{2}}", r"10^5 \sqrt{10}", "11/2"),
+        (r"\left(\frac{1}{4}\right)^{3/7}", r"2^{-\frac{6}{7}}", "3/7"),
+        (r"\left(\frac{1}{3}\right)^{10}", r"\frac{1}{59049}", "10"),
+        (r"\left(\frac{1}{3}\right)^{30}", "1/205891132094649", "0"),
+        ("(3/4)^2", "9/16", "2"),
+        ("1.5^2", "2.25", "2"),
+        (r"1 - \left(\frac{4}{5}\right)^6", "0.737856", "6"),
+        (r"4 \times 3^4", "324", "4"),
+        (r"\frac{126}{6^4}", r"\frac{7}{72}", "4"),
+        (r"\frac{4}{2018^2 + 1}", r"\frac{4}{4072325}", "0"),
+        (r"\frac{60 \cdot 10^{15} - 6}{17}", "3529411764705882", "17"),
+        (r"2^{99 \cdot 99}", "2^{9801}", "99"),
+        (r"\frac{\pi}{6} \left( 5^{3/2} - 1 \right)", r"\frac{\pi (5\sqrt{5} - 1)}{6}", "1"),
+    ],
+)
+def test_numeric_match_grades_the_value_of_an_expression_with_a_power(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    replies = [_chat(rf"\boxed{{{value}}}") for value in (answer, equal, wrong)]
+    assert _score(spec, replies, [rf"\({answer}\)"] * 3) == [1, 1, 0]
+    assert _score(spec, [_chat(rf"\boxed{{{answer}}}")], [equal]) == [1]
+
+
+@pytest.mark.parametrize(
+    "answer, reply",
+    [
+        (r"2^{1/6}", r"The value is \(2^{1/6}\) units."),
+        (r"45^\circ", "45"),
+        (r"x^2 + 1", r"x^{2} + 1"),
+        (r"\frac{10^{999} - 1}{3}", "333...333 with 999 digits of 3"),
+        ("5 cm^2", "5"),
+        (r"3 \cdot 10^{-3}", "0.003"),
+        ("(1/3)^{99999}", "(1/3)^{99999}"),
+        ("2^{1/0}", "2^{1/0} "),
+    ],
+)
+def test_numeric_match_still_accepts_answers_with_other_powers(answer, reply):
+    expected = 0 if "1/0" in answer else 1
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [expected]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "(9^{9999})^{9999}",
+        "2^{65535}" + r" \cdot 2^{65535}" * 20,
+        "2^{" * 200 + "2" + "}" * 200,
+        "(" * 2000 + "2" + ")" * 2000 + "^{1/2}",
+        "2^{99999999/3}",
+        "9" * 5000 + "^{1/2}",
+        "+".join(f"{n}^-9300" for n in range(101, 125)),
+        "/".join(["7^9000"] * 30),
+    ],
+)
+def test_numeric_match_gives_up_on_endless_powers(reply):
+    started = time.perf_counter()
+    assert (
+        _score({"type": "numeric_match"}, [_chat(rf"\boxed{{{reply}}}")] * 20, ["7"] * 20)
+        == [0] * 20
+    )
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "reply, last_number",
+    [
+        ("9^{9^9}", "9"),
+        ("9^9^9", "9"),
+        ("(-8)^{1/3}", "1/3"),
+        ("(1/0)^2", "2"),
+        (r"10^{300.5} \cdot 10^{300.5}", "300.5"),
+        (r"\frac{1}{10^{300.5} \cdot 10^{300.5}}", "0"),
+    ],
+)
+def test_numeric_match_power_without_a_value_gets_no_points_and_does_not_raise(reply, last_number):
+    spec = {"type": "numeric_match"}
+    answers = [last_number, "2^{2000}", "2^{-2000}", "2^{2000} + 1", "3^7", r"\sqrt{2}"]
+    replies = [_chat(rf"\boxed{{{reply}}}")] * len(answers)
+    assert _score(spec, replies, answers) == [0] * len(answers)
+    assert _score(spec, replies[:1], [reply]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply, answer",
+    [
+        ("**0.5** (1/2)", "0.5"),
+        ("**0.5**(1/2)", "0.5"),
+        ("**Answer:** **5** (5.0)", "5"),
+        ("**2^{1/6}**.", r"\sqrt[6]{2}"),
+        ("**0.25^{1/2}** (0.25^{1/2})", "1/2"),
+        ("**4**(1/2)**", "2"),
+        ("**3**0.5** (3**0.5)", "1/2"),
+        ("2^3^2", "512"),
+        (r"4^\frac12", "2"),
+        ("2^3/4", "2"),
+        ("1000(1.05)^3", "1157.625"),
+    ],
+)
+def test_numeric_match_reads_bold_answers_and_other_notations_of_a_power(reply, answer):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [1]
 
 
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
@@ -3281,7 +3389,7 @@ def test_nested_ground_truth_is_the_last_choice():
     row = {"context": "c", "question": "q", "ground_truth": "4"}
     rows = _dataset([{**row, "reward_model": {"ground_truth": "4"}}])
     mapped, _, column = build(rows, rewards = [{"type": "xml_format"}])
-    assert column is None and mapped[0] == {"prompt": [{"role": "user", "content": "q"}]}
+    assert column is None and mapped[0] == {"prompt": [{"role": "user", "content": "c\n\nq"}]}
 
 
 @pytest.mark.parametrize(
@@ -3921,6 +4029,68 @@ def test_prepare_grpo_dataset_keeps_alpaca_instructions():
     for column in ("input", "instruction"):
         explicit, _, _ = _grpo_module().build_prompt_dataset(train, prompt_column = column)
         assert explicit[0]["prompt"][-1]["content"] == train[0][column]
+
+
+@pytest.mark.parametrize("name", ["answer", "label", "target", "solution", "response"])
+def test_grpo_keeps_the_instruction_whatever_the_answer_column_is_called(name):
+    rows = _dataset(
+        [
+            {"instruction": "Double", "input": "7", "output": "7 + 7 is 14", name: "14"},
+            {"instruction": "What is 2 + 3?", "input": "", "output": "It is 5", name: "5"},
+        ]
+    )
+    for data in (rows, rows.remove_columns("output"), rows.select([1])):
+        g = _grpo_module()
+        train, selector, answer = g.build_prompt_dataset(data)
+        assert selector == ("instruction", "input")
+        prompts = [p[-1]["content"] for p in train["prompt"]]
+        assert prompts == ["Double\n\n7", "What is 2 + 3?"][-len(data) :]
+        assert g.build_prompt_dataset(data, selector, answer)[0][0] == train[0]
+    assert g.build_prompt_dataset(rows, "input")[0][0]["prompt"][-1]["content"] == "7"
+
+
+@pytest.mark.parametrize("asked", ["question", "query", "instruction"])
+@pytest.mark.parametrize("name", ["context", "passage", "document", "Context"])
+@pytest.mark.parametrize("answer", [{"answer": "A"}, {"response": "A"}])
+def test_grpo_shows_the_text_of_an_instruction_or_a_query(asked, name, answer):
+    g = _grpo_module()
+    rows = _dataset(
+        [
+            {asked: " Who won?", name: "A beat B.\n", **answer},
+            {asked: "A beat B.\nWho won?", name: "A beat B.", **answer},
+            {asked: "Who won?", name: None, **answer},
+        ]
+    )
+    train, selector, answer_col = g.build_prompt_dataset(rows)
+    assert selector == (name, asked)
+    prompts = [p[-1]["content"] for p in train["prompt"]]
+    assert prompts == ["A beat B.\n\nWho won?", "A beat B.\nWho won?", "Who won?"]
+    assert g.build_prompt_dataset(rows.select([0]), selector, answer_col)[0][0] == train[0]
+    told = rows.add_column("system", ["Read: A beat B."] * 3)
+    prompts = g.build_prompt_dataset(told)[0]["prompt"]
+    assert [p[-1]["content"] for p in prompts] == ["Who won?", "A beat B.\nWho won?", "Who won?"]
+
+
+@pytest.mark.parametrize(
+    "cells", [["family", "travel"], ["public health", "art"], ["a_1", "a_2"], ["http://a.b/c"]]
+)
+def test_grpo_leaves_ids_links_and_topics_out_of_the_prompt(cells):
+    rows = [{"context": cell, "question": "Who?", "answer": "A"} for cell in cells * 3]
+    train, selector, _ = _grpo_module().build_prompt_dataset(_dataset(rows))
+    assert selector == "question" and train[0]["prompt"][-1]["content"] == "Who?"
+    both = _dataset(rows).add_column("passage", ["A text to read."] * len(rows))
+    assert _grpo_module().build_prompt_dataset(both)[1] == ("passage", "question")
+    rows.append({"context": "A text to read.", "question": "Who?", "answer": "A"})
+    assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
+
+
+@pytest.mark.parametrize("head, shown", [(None, True), ("", True), ("family", False)])
+def test_grpo_finds_a_text_after_many_empty_rows(head, shown):
+    cells = [head] * 10_100 + ["A beat B."]
+    rows = {"question": ["Who won?"] * len(cells), "answer": ["A"] * len(cells), "context": cells}
+    dataset = pytest.importorskip("datasets").Dataset.from_dict(rows)
+    selector = _grpo_module().build_prompt_dataset(dataset, columns_only = True)[1]
+    assert selector == (("context", "question") if shown else "question")
 
 
 def test_prepare_grpo_dataset_maps_the_eval_split_like_train():

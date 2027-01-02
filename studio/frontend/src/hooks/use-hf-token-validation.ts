@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHfToken } from "@/features/hf-auth";
-import { isCompleteHfTokenShape } from "@/lib/hf-token-shape";
+import { useIsCustomHfEndpoint } from "@/lib/hf-endpoint";
+import { hfTokenError, isCompleteHfTokenShape } from "@/lib/hf-token-shape";
 import { useEffect, useRef, useState } from "react";
 import { useDebouncedValue } from "./use-debounced-value";
 
@@ -35,6 +36,7 @@ export function useHfTokenValidation(token: string): HfTokenValidationState {
     NO_COMPLETED_VALIDATION,
   );
   const versionRef = useRef(0);
+  const customEndpoint = useIsCustomHfEndpoint();
   const shouldValidate = isCompleteHfTokenShape(debouncedToken);
 
   useEffect(() => {
@@ -93,13 +95,8 @@ export function useHfTokenValidation(token: string): HfTokenValidationState {
     );
   }, [debouncedToken, shouldValidate]);
 
-  if (normalizedToken && !normalizedToken.startsWith("hf_")) {
-    return {
-      isValid: false,
-      error: "Token must start with hf_.",
-      isChecking: false,
-    };
-  }
+  const formatError = normalizedToken ? hfTokenError(normalizedToken, customEndpoint) : null;
+  if (formatError) return { isValid: false, error: formatError, isChecking: false };
   if (!isCompleteHfTokenShape(normalizedToken)) return INITIAL;
   if (completed.token !== normalizedToken) {
     return { isValid: null, error: null, isChecking: true };

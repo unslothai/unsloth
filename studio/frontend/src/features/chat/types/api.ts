@@ -391,6 +391,11 @@ export interface InferenceStatusResponse {
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
   gpu_memory_squeeze_cause?: "other" | "own" | "left_over" | null;
+  picture_memory?: {
+    missing_mib: number;
+    cause?: "other" | "own" | "no_room" | null;
+    server?: number | null;
+  } | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;

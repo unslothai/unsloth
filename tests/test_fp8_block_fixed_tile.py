@@ -275,6 +275,9 @@ def test_other_tiles_match_one_block_per_tile(monkeypatch, block, rows, n, k):
     ).t()
     rows_per_tile = 128 if rows >= 128 else 64
     one = run((rows_per_tile, block, {"num_warps": 8}))
-    torch.testing.assert_close(one, want, rtol = 1e-4, atol = 1e-4 * float(want.abs().max()))
+    # The FP8 sums of an RTX 4080 are up to 3.6e-4 of the largest output off. Rounding the activations to FP8 is off by
+    # 5e-3 on average and 2e-2 at most, and a bf16 output by 2e-3.
+    off = 5e-4 if torch.cuda.get_device_capability() == (8, 9) else 1e-4
+    torch.testing.assert_close(one, want, rtol = 1e-4, atol = off * float(want.abs().max()))
     for columns in (16, 128):
         assert torch.equal(one, run((rows_per_tile, columns, {"num_warps": 8, "num_stages": 4})))

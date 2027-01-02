@@ -707,7 +707,10 @@ export function useTauriBackend(shellReady = false) {
     setBackendStatus("not-installed");
   }, []);
 
+  const approvingElevationRef = useRef(false);
   const approveElevation = useCallback(async () => {
+    if (approvingElevationRef.current) return;
+    approvingElevationRef.current = true;
     const resume = elevationResumeRef.current ?? "install";
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -726,6 +729,8 @@ export function useTauriBackend(shellReady = false) {
       }
     } catch (e) {
       setBackendError(String(e), resume === "repair" ? "repair-error" : "install-error");
+    } finally {
+      approvingElevationRef.current = false;
     }
   }, [elevationPackages]);
 

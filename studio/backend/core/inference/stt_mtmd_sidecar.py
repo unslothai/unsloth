@@ -26,6 +26,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.windows_power import full_speed_without_window
 
@@ -55,6 +56,7 @@ from core.inference.stt_sidecar import (
     _write_revision_record,
     QWEN3_ASR_LANGUAGE_NAMES,
     normalize_whisper_language,
+    without_long_silence,
 )
 
 logger = get_logger(__name__)
@@ -919,14 +921,16 @@ class MtmdSttSidecar:
             # A file, never a pipe: an undrained pipe blocks llama-server once its output fills the buffer.
             log_handle = _open_server_log(port)
             try:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
-                    stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
-                    stdin = subprocess.DEVNULL,
-                    env = env,
-                    # Die with Unsloth, so a crash never orphans a server on the GPU.
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        cmd,
+                        stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
+                        stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        # Die with Unsloth, so a crash never orphans a server on the GPU.
+                        **child_popen_kwargs(),
+                    )
                 )
             finally:
                 if log_handle is not None:
@@ -1043,8 +1047,13 @@ class MtmdSttSidecar:
         # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
         if len(decoded_audio) < _TARGET_SAMPLE_RATE // 1000:
             raise SttAudioDecodeError("Audio is too short (min 1 ms).")
-        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         audio_seconds = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
+        duration = audio_seconds
+        decoded_audio = without_long_silence(decoded_audio)
+        if not len(decoded_audio):
+            return self._transcription("", language, duration, model_id)
+        audio_seconds = len(decoded_audio) / _TARGET_SAMPLE_RATE
+        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         start_context = 0 if context_length else _cold_start_context(model_id, audio_seconds)
         if not preloaded:
             self.load(
@@ -1116,7 +1125,7 @@ class MtmdSttSidecar:
             payload["max_tokens"] = min(payload["max_tokens"], available)
             if assistant_prefix and audio_seconds and audio_seconds <= _NO_SPEECH_CHECK_SECONDS:
                 if not self._hears_speech(port, payload, cancel_event, api_key):
-                    return self._transcription("", language, audio_seconds, model_id)
+                    return self._transcription("", language, duration, model_id)
             text = self._post_transcribe(
                 port,
                 model_id,
@@ -1138,7 +1147,7 @@ class MtmdSttSidecar:
             with self._lock:
                 self._active_requests -= 1
                 self._schedule_idle_unload_locked()
-        return self._transcription(text, language, audio_seconds, model_id)
+        return self._transcription(text, language, duration, model_id)
 
     @staticmethod
     def _transcription(
@@ -1201,7 +1210,8 @@ class MtmdSttSidecar:
             return None
         if len(decoded) < _TARGET_SAMPLE_RATE // 1000:
             return None
-        start_context = _cold_start_context(model_id, len(decoded) / _TARGET_SAMPLE_RATE)
+        seconds = len(without_long_silence(decoded)) / _TARGET_SAMPLE_RATE
+        start_context = _cold_start_context(model_id, seconds)
         return (start_context if start_context > _AUTO_CONTEXT_MIN else None), decoded
 
     def _check_request_server(self, model_id: str, generation: int) -> None:

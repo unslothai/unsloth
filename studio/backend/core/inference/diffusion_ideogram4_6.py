@@ -123,6 +123,12 @@ def transformer_class() -> Any:
     return getattr(_load_vendored("transformer_ideogram4_6"), IDEOGRAM46_TRANSFORMER_CLASS)
 
 
+def register_transformer_class() -> None:
+    import diffusers
+    if _diffusers_class(IDEOGRAM46_TRANSFORMER_CLASS) is None:
+        setattr(diffusers, IDEOGRAM46_TRANSFORMER_CLASS, transformer_class())
+
+
 def in_tree_class(name: str) -> Any:
     if name == IDEOGRAM46_PIPELINE_CLASS:
         return pipeline_class()
@@ -483,8 +489,8 @@ def load_ideogram46_pipeline(
     text_encoder: Any = None,
     fp8_storage: bool = False,
     local_files_only: bool = False,
+    transformer: Any = None,
 ) -> Any:
-    """``text_encoder``: a ready encoder; None loads the repo's own."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     import diffusers
@@ -510,14 +516,15 @@ def load_ideogram46_pipeline(
         local_files_only = local_files_only,
     )
     check_cancelled()
-    transformer = load_ideogram46_transformer(
-        repo_id,
-        dtype,
-        hf_token = token,
-        check_cancelled = check_cancelled,
-        fp8_storage = fp8_storage,
-        local_files_only = local_files_only,
-    )
+    if transformer is None:
+        transformer = load_ideogram46_transformer(
+            repo_id,
+            dtype,
+            hf_token = token,
+            check_cancelled = check_cancelled,
+            fp8_storage = fp8_storage,
+            local_files_only = local_files_only,
+        )
     check_cancelled()
     model_kwargs: dict[str, Any] = {"torch_dtype": dtype, **hub_kw}
     vae = diffusers.AutoencoderKLFlux2.from_pretrained(repo_id, subfolder = "vae", **model_kwargs)

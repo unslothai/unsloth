@@ -49,6 +49,7 @@ KEPT_SETTINGS = (
     "hugging_face_cache_home",
     "hugging_face_cache_history",
     "hugging_face_download_homes",
+    "media_model_folders",
     "custom_llama_cpp_path",
     "trusted_tool_folders",
     "network_settings",
@@ -455,6 +456,61 @@ def _chat_folder(chat: str) -> Path:
     return Path(os.path.realpath(folder))
 
 
+def _point_history_here(staged: Path, account_id: Optional[str]) -> None:
+    """Rebase only recorded managed folders with files in this account's staged restore."""
+    index = staged / "file_history" / "index.sqlite"
+    files = staged / contents.CHAT_FILES
+    if not index.is_file() or not files.is_dir():
+        return
+    with closing(sqlite3.connect(index)) as conn, conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "backup_chat_workdirs" not in tables:
+            return  # Older backups cannot distinguish a managed folder from a custom one.
+        related = (
+            "checkpoints",
+            "workdir_state",
+            "workdirs",
+            "chat_workdirs",
+            "attachment_writes",
+            "trimmed_changes",
+            "trimmed_writes",
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        saved = dict(conn.execute("SELECT chat_id, workdir FROM backup_chat_workdirs"))
+        for chat in files.iterdir():
+            thread = unquote(chat.name)
+            old = saved.get(thread)
+            if not old or not chat.is_dir():
+                continue
+            owners = conn.execute("SELECT chat_id FROM chat_workdirs WHERE workdir=?", (old,))
+            if owners.fetchall() != [(thread,)]:
+                continue
+            names = {
+                path.relative_to(chat).as_posix() for path in chat.rglob("*") if path.is_file()
+            }
+            tracked = conn.execute("SELECT rel_path FROM workdir_state WHERE workdir=?", (old,))
+            if not any(name in names for (name,) in tracked.fetchall()):
+                continue
+            try:
+                new = str(run_as(contents.account_context(account_id), _chat_folder, thread))
+            except (OSError, ValueError):
+                continue  # The file restore will report the unavailable destination.
+            if new == old or any(
+                conn.execute(f"SELECT 1 FROM {table} WHERE workdir=?", (new,)).fetchone()
+                for table in related
+                if table in tables
+            ):
+                continue  # Never merge two histories.
+            for table in related:
+                if table in tables:
+                    conn.execute(f"UPDATE {table} SET workdir=? WHERE workdir=?", (new, old))
+            # Another file can be there with the same time and size, so the next sync reads them all.
+            conn.execute(
+                "UPDATE workdir_state SET size=NULL WHERE workdir=? AND kind='blob'", (new,)
+            )
+        conn.execute("DROP TABLE backup_chat_workdirs")
+
+
 def _add_file(source: Path, target: Path) -> None:
     if not same_path(os.path.realpath(target.parent), target.parent):
         raise OSError(f"{target.parent} is a link")
@@ -539,6 +595,10 @@ class _Swap:
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     locations = _keep_current_settings(conn, current, media)
                 _fold_log(current)
+            try:
+                _point_history_here(self.staged / prefix, account_id)
+            except sqlite3.Error as exc:
+                logger.warning("restore.history_not_moved", error = str(exc))
             self._plan_pronunciations(prefix, names, media, locations)
             self._plan_skills(prefix, names)
         stamp = time.strftime("%Y%m%d-%H%M%S")

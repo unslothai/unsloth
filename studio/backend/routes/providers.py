@@ -61,6 +61,7 @@ from core.inference.providers import (
     validate_provider_base_url,
 )
 from core.inference.pricing import pricing_snapshot
+from core.inference.custom_engines import CustomEngineReader, with_unstated
 from core.inference.external_provider import (
     _CATALOG_WINDOW_PROVIDERS,
     _SERVED_WINDOW_PROVIDERS,
@@ -86,6 +87,7 @@ from core.inference.provider_model_capabilities import (
     trim_models_dev_catalog,
 )
 from models.providers import (
+    CustomEngineInfo,
     ModelCatalogResponse,
     ProviderCompactionMode,
     ProviderCreate,
@@ -1703,7 +1705,28 @@ async def list_provider_model_capabilities(
     return capabilities
 
 
-async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: bool):
+@router.post("/custom-engine", response_model = CustomEngineInfo)
+async def detect_custom_engine(
+    payload: ProviderModelsRequest,
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    payload = _bind_saved_provider_target(payload)
+    if payload.provider_type != "custom" or payload.api_type != "chat_completions":
+        return CustomEngineInfo()
+    engine, records = await _list_model_capabilities(payload, via_api_key, detect = True)
+    return CustomEngineInfo(
+        engine = engine and engine.name,
+        style = engine and engine.style,
+        reasoning = any(record["reasoning"] for record in records),
+    )
+
+
+async def _list_model_capabilities(
+    payload: ProviderModelsRequest,
+    via_api_key: bool,
+    detect: bool = False,
+):
     payload = _bind_saved_provider_target(payload)
     info = get_connectable_provider_info(payload.provider_type)
     if info is None:
@@ -1747,6 +1770,11 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     try:
         if payload.provider_type in ("llama_cpp", "vllm", "unsloth_studio"):
             return await client.served_model_capabilities()
+        if payload.provider_type == "custom" and payload.api_type != "responses":
+            # A self-hosted server can restart with other levels, so this answer is not kept.
+            models = await client.list_models()
+            engine, records = await CustomEngineReader(client).capabilities(models)
+            return (engine, records) if detect else with_unstated(engine, records, models)
         models = await client.list_models()
     except Exception as exc:
         raise log_and_http_error(
@@ -1759,7 +1787,6 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     finally:
         await client.close()
     capabilities = provider_model_capabilities(payload.provider_type, models)
-    # A self-hosted server can restart with other levels, so a Custom answer is not kept.
     if capabilities and payload.provider_type != "custom":
         now = time.monotonic()
         for key in [

@@ -133,6 +133,22 @@ def test_the_gguf_converter_gets_16bit_weights(loaded, merged, tmp_path, monkeyp
     assert seen
 
 
+@pytest.mark.parametrize("left", ["bin", "nothing"])
+def test_without_safetensors_the_loaded_weights_are_decoded(loaded, left, tmp_path):
+    from unsloth.models.quantized_base_export import write_base_checkpoint_16bit
+
+    model, want = loaded
+    source = tmp_path / "source" / "model.safetensors"
+    if left == "bin":
+        torch.save(load_file(source), source.with_name("pytorch_model.bin"))
+    os.remove(source)
+    out = str(tmp_path / "out")
+    assert not write_base_checkpoint_16bit(model, None, out, local_only = True)
+    if left == "bin":
+        save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+        _check(out, want)
+
+
 def test_a_4bit_checkpoint_is_decoded_for_the_gguf_converter(loaded, tmp_path):
     model, want = loaded
     folder = str(tmp_path / "quantized")

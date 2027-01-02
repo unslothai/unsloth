@@ -1665,11 +1665,15 @@ def _longest_row_tokens(
 
         if "input_ids" not in dataset.column_names or dataset.format.get("type") == "custom":
             return cap
-        lengths = pc.list_value_length(dataset.data.column("input_ids"))
-        if (
-            getattr(dataset, "_indices", None) is not None
-        ):  # filter() / select() keep the dropped rows
-            lengths = lengths.take(dataset._indices.column(0))
+        known = getattr(dataset, "_unsloth_token_lengths", None)
+        if known is not None:  # `data` would prepare every row
+            lengths = known()
+        else:
+            lengths = pc.list_value_length(dataset.data.column("input_ids"))
+            if (
+                getattr(dataset, "_indices", None) is not None
+            ):  # filter() / select() keep the dropped rows
+                lengths = lengths.take(dataset._indices.column(0))
         longest = pc.max(lengths).as_py()
         if not longest:
             return cap
@@ -2104,7 +2108,6 @@ def _fp8_linear_to_16bit(module, dtype):
         block = getattr(module, "block_size", None)
         if _is_float8_tensor(module.weight):
             dense = module.weight.dequantize().to(dtype)
-            module.__dict__.pop("_unsloth_lora_add", None)
             forward = module.__dict__.get("forward")
             if getattr(forward, "__func__", None) is _float8_tensor_linear_forward:
                 del module.__dict__["forward"]
@@ -2122,6 +2125,7 @@ def _fp8_linear_to_16bit(module, dtype):
             module._buffers.pop(name, None)
             module.__dict__.pop(name, None)
         module.weight = torch.nn.Parameter(dense.contiguous(), requires_grad = False)
+    module.__dict__.pop("_unsloth_lora_add", None)
     module.__class__ = torch.nn.Linear
     module._unsloth_int8_from_fp8 = True
     return module

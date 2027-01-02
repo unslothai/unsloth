@@ -492,6 +492,31 @@ def test_freed_cache_is_not_counted_as_activation_memory(monkeypatch):
     assert dc._TRANSIENT[None] == 6 * GiB and None not in dc._SHRINK_PEAK
 
 
+@pytest.mark.parametrize("fraction", [1.0, 0.5])
+def test_graph_pool_is_not_free_memory_under_a_memory_cap_either(monkeypatch, fraction):
+    monkeypatch.setattr(dc, "_free_bytes", lambda index: (9 * GiB, 16 * GiB))
+    monkeypatch.setattr(dc, "_fraction", lambda index: fraction)
+    stats = {"allocated_bytes.all.current": 2 * GiB, "reserved_bytes.all.current": 8 * GiB}
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda index = None: stats)
+    before = dc._usable(None)[0]
+    monkeypatch.setattr(
+        dc, "_idle_reserved", lambda index, reserved, allocated: reserved - allocated - 5 * GiB
+    )
+    assert dc._usable(None)[0] == before - 5 * GiB
+
+
+def test_oom_retry_does_not_refill_from_the_old_transient(monkeypatch):
+    fake = _fake_allocator(monkeypatch)
+    dc.clear_dequant_cache(oom = True)
+    fake["allocated"] = 3 * GiB
+    dc._on_optimizer_step(None, (), {})
+    assert dc._BUDGET[None] == 3 * GiB and dc.STATS["stale_peak_bound"] == 1
+    assert dc._TRANSIENT[None] == GiB and not dc._DISABLED
+    fake["peak"] = 7 * GiB
+    dc._on_optimizer_step(None, (), {})
+    assert dc._TRANSIENT[None] == 4 * GiB and None not in dc._SHRINK_UNSAFE
+
+
 def test_stale_peak_after_a_size_drop_stays_conservative(monkeypatch):
     fake = _fake_allocator(monkeypatch)
     fake["allocated"] = 3 * GiB

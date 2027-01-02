@@ -307,6 +307,57 @@ test("xlsx: closing a file stops its read", async () => {
   });
 });
 
+const deckOf = (slides: number, shapes: number) => {
+  const ns =
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+  const numbers = Array.from({ length: slides }, (_, i) => i + 1);
+  const shape = (i: number) => `<p:sp><p:txBody><a:p><a:r><a:t>shape ${i}</a:t></a:r></a:p></p:txBody></p:sp>`;
+  const tree = Array.from({ length: shapes }, (_, i) => shape(i)).join("");
+  return zipSync({
+    "ppt/presentation.xml": strToU8(
+      `<p:presentation ${ns} xmlns:r="${REL}"><p:sldIdLst>${numbers.map((n) => `<p:sldId id="${255 + n}" r:id="rId${n}"/>`).join("")}</p:sldIdLst></p:presentation>`,
+    ),
+    "ppt/_rels/presentation.xml.rels": rels(
+      numbers.map((n) => `<Relationship Id="rId${n}" Type="${REL}/slide" Target="slides/slide${n}.xml"/>`).join(""),
+    ),
+    ...Object.fromEntries(
+      numbers.map((n) => [`ppt/slides/slide${n}.xml`, strToU8(`<p:sld ${ns}><p:cSld><p:spTree>${tree}</p:spTree></p:cSld></p:sld>`)]),
+    ),
+  });
+};
+
+test("pptx: reading a long deck or a crowded slide lets the page run in between", async () => {
+  for (const [slides, shapes] of [[40, 1], [1, 40]] as const) {
+    const deck = deckOf(slides, shapes);
+    await withSlowClock(async () => {
+      let turns = 0;
+      let done = false;
+      const read = readPptx(deck).finally(() => (done = true));
+      while (!done) {
+        await new Promise((next) => setImmediate(next));
+        turns++;
+      }
+      assert.ok(turns > 10, `${turns} turns for ${slides} slides of ${shapes} shapes`);
+      assert.equal((await read).slides.length, slides);
+      assert.equal((await read).slides[0]!.boxes.length, shapes);
+    });
+  }
+});
+
+test("pptx: closing a file stops its read", async () => {
+  // Loaded first: the read would go on, and could end, while the test waits for this.
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  await withSlowClock(async () => {
+    const closed = new AbortController();
+    const deck = deckOf(40, 1);
+    const read = readPptx(deck, { signal: closed.signal });
+    const text = extractOfficeAttachmentText(new File([deck as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX", closed.signal);
+    closed.abort();
+    await assert.rejects(async () => read, { name: "AbortError" });
+    await assert.rejects(async () => text, { name: "AbortError" });
+  });
+});
+
 test("xlsx: sheet XML read as text", async () => {
   const [sheet] = await readXlsx(
     workbook(`<worksheet xmlns="${MAIN}"><cols><col min='2' max='2' hidden='1'/></cols><sheetData>
@@ -387,7 +438,7 @@ test("xlsx: a column is wide enough for its longest number", async () => {
   assert.deepEqual([percent, text, wide, short ?? 100], [73, 73, 215, 100]);
 });
 
-test("pptx: tables capped, SmartArt read, pictures as Blobs", () => {
+test("pptx: tables capped, SmartArt read, pictures as Blobs", async () => {
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
   const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
   const DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
@@ -414,7 +465,7 @@ test("pptx: tables capped, SmartArt read, pictures as Blobs", () => {
     "ppt/media/image1.png": new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]),
     "ppt/media/clip.mp4": new Uint8Array(8),
   });
-  const [table, diagram, image] = readPptx(declareHuge(zip, "ppt/media/clip.mp4")).slides[0]!.boxes;
+  const [table, diagram, image] = (await readPptx(declareHuge(zip, "ppt/media/clip.mp4"))).slides[0]!.boxes;
   assert.equal(image?.image?.type, "image/png");
   assert.deepEqual(image?.crop, { l: 0.25, t: 0, r: 0, b: -0.1 });
   assert.equal(table?.table?.length, 501);
@@ -535,7 +586,7 @@ test("xlsx: kept hidden sheets come after visible ones so they cannot use up the
   assert.deepEqual((await readXlsx(zip, undefined, { keepHidden: true })).map((sheet) => sheet.name), ["Sales", "Lookup"]);
 });
 
-test("pptx: maxSlides stops reading after that many slides", () => {
+test("pptx: maxSlides stops reading after that many slides", async () => {
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
   const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
   const ids = [1, 2, 3].map((n) => `<p:sldId id="${255 + n}" r:id="rId${n}"/>`).join("");
@@ -549,8 +600,8 @@ test("pptx: maxSlides stops reading after that many slides", () => {
     "ppt/slides/slide2.xml": slide("two"),
     "ppt/slides/slide3.xml": slide("three"),
   });
-  assert.equal(readPptx(zip).slides.length, 3);
-  const first = readPptx(zip, { maxSlides: 1 });
+  assert.equal((await readPptx(zip)).slides.length, 3);
+  const first = await readPptx(zip, { maxSlides: 1 });
   assert.equal(first.slides.length, 1);
   assert.equal(first.truncated, true);
   assert.equal(first.slides[0]!.boxes[0]?.paragraphs?.[0]?.text, "one");
@@ -587,7 +638,7 @@ test("pptx attachments keep speaker notes without the slide number", async () =>
     "Slide 1\nQuarterly plan\nNotes:\nBudget is 42 dollars\nAsk about Q3",
   );
   assert.deepEqual(
-    readPptx(zip).slides[0]?.boxes.flatMap((box) => box.paragraphs?.map((p) => p.text) ?? []),
+    (await readPptx(zip)).slides[0]?.boxes.flatMap((box) => box.paragraphs?.map((p) => p.text) ?? []),
     ["Quarterly plan"],
   );
 });
@@ -638,7 +689,7 @@ test("pptx: a box with an equation keeps its words and the equation", async () =
       await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX"),
       "Slide 1\nEnergy grows with v^{2} at all speeds\nv^{2}\nSpeed\tv^{2}\nold readers see this\nNotes:\nExplain v^{2}",
     );
-    const [box, alone, table] = readPptx(zip).slides[0]!.boxes;
+    const [box, alone, table] = (await readPptx(zip)).slides[0]!.boxes;
     assert.deepEqual(box!.frame, { x: 0, y: 0, w: 0.5, h: 1 });
     assert.equal(box!.paragraphs?.[0]?.text, "Energy grows with v^{2} at all speeds");
     assert.deepEqual([alone!.paragraphs?.[0]?.size, alone!.paragraphs?.[0]?.bold], [24, true]);
@@ -667,7 +718,7 @@ test("pptx attachments keep hidden slides and the deck's slide numbers", async (
     "Slide 1\nQ3 revenue 4.2M\n\nSlide 2\nAppendix: churn rose to 9 percent\n\nSlide 3\nNext steps",
   );
   assert.deepEqual(
-    readPptx(zip).slides.map((s) => s.boxes[0]?.paragraphs?.[0]?.text),
+    (await readPptx(zip)).slides.map((s) => s.boxes[0]?.paragraphs?.[0]?.text),
     ["Q3 revenue 4.2M", "Next steps"],
   );
 });
@@ -707,7 +758,7 @@ test("pptx: lists keep the numbers and letters PowerPoint draws", async () => {
       `<p:notes ${ns}><p:cSld><p:spTree>${box(p("say", auto("arabicParenR", 3)), p("then", auto("arabicParenR", 3)))}</p:spTree></p:cSld></p:notes>`,
     ),
   });
-  const boxes = readPptx(zip).slides[0]!.boxes;
+  const boxes = (await readPptx(zip)).slides[0]!.boxes;
   const numbers = boxes.slice(0, 4).map((b) => b.paragraphs!.map((q) => q.number));
   assert.deepEqual(numbers, [
     [undefined, "5.", "6."],
@@ -745,8 +796,8 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
       "ppt/slides/_rels/slide1.xml.rels": rels(`<Relationship Id="rId2" Type="${REL}/chart" Target="../charts/chart1.xml"/>`),
       "ppt/charts/chart1.xml": strToU8(`<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea>${plot}</c:plotArea></c:chart></c:chartSpace>`),
     });
-  const chart = (zip: Uint8Array) => readPptx(zip).slides[0]?.boxes[0];
-  const table = (zip: Uint8Array) => chart(zip)?.table;
+  const chart = async (zip: Uint8Array) => (await readPptx(zip)).slides[0]?.boxes[0];
+  const table = async (zip: Uint8Array) => (await chart(zip))?.table;
   const scatter = (pilotX: number[] | null, productionX: number[], productionY: number[]) =>
     deck(
       `<c:scatterChart>${ser("Pilot", pilotX && ["xVal", pilotX], ["yVal", [10, 20]])}` +
@@ -754,7 +805,7 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     );
 
   const own = scatter([1, 2], [100, 200], [50, 60]);
-  assert.deepEqual(table(own), [
+  assert.deepEqual(await table(own), [
     ["", "Pilot"],
     ["1", "10"],
     ["2", "20"],
@@ -762,35 +813,35 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     ["100", "50"],
     ["200", "60"],
   ]);
-  assert.deepEqual(chart(own)?.headerRows, [0, 3]);
+  assert.deepEqual((await chart(own))?.headerRows, [0, 3]);
   assert.equal(
     await extractOfficeAttachmentText(new File([own], "deck.pptx"), "PPTX"),
     "Slide 1\n\tPilot\n1\t10\n2\t20\n\tProduction\n100\t50\n200\t60",
   );
-  assert.deepEqual(table(scatter(null, [100, 200], [50, 60])), table(own));
+  assert.deepEqual(await table(scatter(null, [100, 200], [50, 60])), await table(own));
 
   const sharedRows = [
     ["", "Pilot", "Production"],
     ["1", "10", "50"],
     ["2", "20", "60"],
   ];
-  assert.deepEqual(table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
-  assert.equal(chart(scatter([1, 2], [1, 2], [50, 60]))?.headerRows, undefined);
-  assert.deepEqual(table(scatter(null, [1, 2], [50, 60])), sharedRows);
-  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70])), [
+  assert.deepEqual(await table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
+  assert.equal((await chart(scatter([1, 2], [1, 2], [50, 60])))?.headerRows, undefined);
+  assert.deepEqual(await table(scatter(null, [1, 2], [50, 60])), sharedRows);
+  assert.deepEqual(await table(scatter([5, 6], [5, 6, 7], [50, 60, 70])), [
     ["", "Pilot", "Production"],
     ["5", "10", "50"],
     ["6", "20", "60"],
     ["7", "", "70"],
   ]);
-  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60]))?.at(-1), ["7", "", ""]);
+  assert.deepEqual((await table(scatter([5, 6], [5, 6, 7], [50, 60])))?.at(-1), ["7", "", ""]);
   assert.deepEqual(
-    table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
+    await table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
     sharedRows,
   );
   const far = (values: number[], index: number) => Object.assign(values, { [index]: 9 });
   assert.deepEqual(
-    table(
+    await table(
       deck(
         `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 1700)], ["yVal", far([10, 20], 1700)])}` +
           `${ser("Production", ["xVal", far([1, 2], 1700)], ["yVal", far([50, 60], 1700)])}</c:scatterChart>`,
@@ -800,7 +851,7 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   );
   // A category chart keeps the table's row limit, so a point past it cannot supply the labels.
   assert.deepEqual(
-    table(
+    await table(
       deck(
         `<c:barChart>${ser("Bars", ["cat", ["Late"], 1700], ["val", [5], 1700])}</c:barChart>` +
           `<c:lineChart>${ser("Line", ["cat", ["Q1", "Q2"]], ["val", [10, 20]])}</c:lineChart>`,
@@ -810,45 +861,45 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   );
 
   const many = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => i + offset);
-  const blocks = (pilot: number, production: number) =>
-    table(
+  const blocks = async (pilot: number, production: number) =>
+    (await table(
       deck(
         `<c:scatterChart>${ser("Pilot", ["xVal", many(pilot)], ["yVal", many(pilot)])}` +
           `${ser("Production", ["xVal", many(production, 0.5)], ["yVal", many(production)])}</c:scatterChart>`,
       ),
-    )!;
-  const uneven = blocks(2000, 2);
+    ))!;
+  const uneven = await blocks(2000, 2);
   assert.equal(uneven.length, 2004);
   assert.deepEqual(uneven.at(-1), ["1.5", "1"]);
-  const cutLongest = blocks(3000, 2);
+  const cutLongest = await blocks(3000, 2);
   assert.equal(cutLongest.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutLongest.slice(-4), [["", "Production"], ["0.5", "0"], ["1.5", "1"], ["…"]]);
-  const cutSparse = table(
+  const cutSparse = (await table(
     deck(
       `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
         `${ser("Production", ["xVal", many(200, 0.5)], ["yVal", many(200)])}</c:scatterChart>`,
     ),
-  )!;
+  ))!;
   assert.deepEqual(cutSparse.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
   assert.equal(cutSparse.length, 205);
   // The rows that block gives up go to the other series: all 1500 Production points fit.
-  const freed = table(
+  const freed = (await table(
     deck(
       `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
         `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
     ),
-  )!;
+  ))!;
   assert.equal(freed.length, 1505);
   assert.deepEqual(freed.slice(-2), [["1499.5", "1499"], ["…"]]);
-  const blocked = table(
+  const blocked = (await table(
     deck(
       `<c:scatterChart>${ser("Pilot", ["xVal", far(far([1, 2], 1250), 2400)], ["yVal", far(far([10, 20], 1250), 2400)])}` +
         `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
     ),
-  )!;
+  ))!;
   assert.deepEqual(blocked.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
   assert.equal(blocked.length, 1505);
-  const cutBoth = blocks(3000, 3000);
+  const cutBoth = await blocks(3000, 3000);
   assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);
 });
@@ -881,19 +932,19 @@ test("pptx slides keep the deck's numbers in the viewer and in the text", async 
     });
   };
   const [shown, hidden] = ["", ' show="0"'];
-  const viewer = (zip: Uint8Array, options = {}) => readPptx(zip, options).slides.map(({ number }) => number);
+  const viewer = async (zip: Uint8Array, options = {}) => (await readPptx(zip, options)).slides.map(({ number }) => number);
   const text = async (zip: Uint8Array) =>
     (await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX")).split("\n\n");
 
   const second = deck([shown, hidden, shown, shown, shown]);
-  assert.deepEqual(viewer(second), [1, 3, 4, 5]);
+  assert.deepEqual(await viewer(second), [1, 3, 4, 5]);
   assert.deepEqual(await text(second), [1, 2, 3, 4, 5].map((n) => `Slide ${n}\ntext ${n}`));
-  assert.deepEqual(viewer(deck([hidden, shown, shown])), [2, 3]);
-  assert.deepEqual(viewer(deck([hidden, shown, shown]), { maxSlides: 1 }), [2]);
-  assert.deepEqual(viewer(deck([hidden, hidden, shown, hidden, shown])), [3, 5]);
-  assert.deepEqual(viewer(deck([shown, shown, shown])), [1, 2, 3]);
+  assert.deepEqual(await viewer(deck([hidden, shown, shown])), [2, 3]);
+  assert.deepEqual(await viewer(deck([hidden, shown, shown]), { maxSlides: 1 }), [2]);
+  assert.deepEqual(await viewer(deck([hidden, hidden, shown, hidden, shown])), [3, 5]);
+  assert.deepEqual(await viewer(deck([shown, shown, shown])), [1, 2, 3]);
   const damaged = deck([shown, null, shown]);
-  assert.deepEqual(viewer(damaged), [1, 3]);
+  assert.deepEqual(await viewer(damaged), [1, 3]);
   assert.deepEqual(await text(damaged), ["Slide 1\ntext 1", "Slide 3\ntext 3"]);
 });
 

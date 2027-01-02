@@ -659,3 +659,21 @@ def test_rtx_3090_4090_tables_cover_flux2_klein_4b_and_batch_4(name):
         assert pre._MARKERS[1] not in race[nk].values(), (name, nk)
     for nk in _SHARED:
         assert cut.decided_point(2048, race[nk]) == 2048, (name, nk)
+
+
+@pytest.mark.parametrize("gib, seeded", [(16, True), (8, False)])
+def test_only_the_16_gb_rtx_4060_ti_starts_klein_from_its_table(monkeypatch, card, gib, seeded):
+    name = "geforce_rtx_4060_ti_16g_572b34b08e.json"
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    f = doc["key"].split("|")
+    ckey = "|".join([*f[:2], "power_w=165", "driver=another", *f[3:]])
+    monkeypatch.setattr(pre, "_DIR", SHIPPED_DIR)
+    monkeypatch.setattr(pre, "_mem_gib", lambda index: gib)
+    pre.tables.cache_clear()
+    table: dict = {}
+    _env(monkeypatch, table)
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: ckey)
+    pre.seed(0, image_load = True)
+    got = {ast.literal_eval(s)[:2] for s in table.get(ckey, ())}
+    klein = {(3072, 3072), (18432, 3072), (27648, 3072), (3072, 9216)}
+    assert klein <= got if seeded else not got

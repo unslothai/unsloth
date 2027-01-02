@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import functools
 import importlib.util
 import json
 import sys
@@ -140,6 +141,62 @@ def test_a_d1_trains_on_json_text_as_written_and_counts_it(decision_mlx, monkeyp
     report = {"total": 0, "skipped": 0}
     assert decision_mlx._clef_items(pipeline, rows, None, 7, None, report, lambda *a: None) == []
     assert report["json_text_states"] == 3
+
+
+@pytest.mark.parametrize("clef", [True, False])
+def test_a_mac_keeps_soft_gold_and_says_what_it_cannot_use(
+    decision_mlx, monkeypatch, tmp_path, capsys, clef
+):
+    zoo, pipeline, _ = _d1_zoo(tmp_path)
+    zoo.clef_option_keys = lambda pipeline, question: ["outage", "billing"]
+
+    def fits(state, encoded):
+        if state == "too long":
+            raise ValueError(state)
+        return encoded
+
+    zoo.d1_training_item = lambda pipeline, state, *a: fits(
+        state, {"slots": [], "input_ids": [0] * 8}
+    )
+    monkeypatch.setattr(decision_mlx, "_decision_zoo", lambda: zoo)
+    common = types.SimpleNamespace(
+        build_sequence = lambda tokenizer, state, *a: fits(state, ([0] * 8, [1, 2])),
+        QTYPES = {"choice": 0},
+    )
+    monkeypatch.setattr(decision_mlx, "_laya", lambda: types.SimpleNamespace(common = common))
+    monkeypatch.setattr(
+        decision_mlx, "_internal", lambda question, name: {"t": "choice", "o": question["criteria"]}
+    )
+    monkeypatch.setitem(
+        decision_mlx._target.__globals__, "_option_keys", lambda internal: list(internal["o"])
+    )
+    question = {
+        "type": "choice",
+        "instructions": "Team?",
+        "criteria": {"outage": "Down", "billing": "Money"},
+    }
+
+    def build(*maps, state = "text"):
+        rows = [
+            {
+                "state": state,
+                "questions": {"team": question},
+                "gold": {"team": {"label": "billing", "probabilities": probabilities}},
+            }
+            for probabilities in maps
+        ]
+        builder = functools.partial(decision_mlx._clef_items, pipeline) if clef else None
+        items, _ = decision_mlx._decision_dataset(rows, object(), {"max_len": 64}, None, builder)
+        targets = [item["targets"][0] if clef else item["target"] for item in items]
+        return targets, capsys.readouterr().out
+
+    soft = {"outage": 3, "billing": 1, "login": None}
+    assert build(soft) == ([[0.75, 0.25]], "")
+    targets, said = build(soft, {"outage": "high"}, {"outage": 0, "billing": 0})
+    assert targets == [[0.75, 0.25], [0.0, 1.0], [0.0, 1.0]]
+    assert said.count("\n") == 1
+    assert 'probabilities of 2 decisions could not be used (row 2: "team")' in said
+    assert build({"outage": "high"}, state = "too long") == ([], "")
 
 
 @pytest.mark.parametrize("d1, apart", [(False, [1, 1, 0, 0, 0]), (True, [1, 1, 1, 0, 0])])

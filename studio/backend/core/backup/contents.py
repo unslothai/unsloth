@@ -68,6 +68,7 @@ class Source:
     database: bool = False
     executable: bool = False
     fingerprint: Optional[str] = None
+    chat_workdir: Optional[tuple[str, str]] = None
 
 
 def is_skill(name: str) -> bool:
@@ -290,10 +291,11 @@ def chat_file_filter(include_media: bool) -> Callable[[Path, str], bool]:
 
 def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
     from core import library
-    from core.inference.tools import managed_workdir
+    from core.inference import tools
 
     include = chat_file_filter(include_media)
     folders = {}
+    managed = {}
     for item in library._sandbox_items():
         _, chat, relative = item["id"].split(":", 2)
         if item["threadId"] is None:
@@ -303,7 +305,13 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
             continue
         try:
             if chat not in folders:
-                folders[chat] = Path(os.path.realpath(managed_workdir(item["threadId"])))
+                thread = item["threadId"]
+                workdir = os.path.realpath(tools.managed_workdir(thread))
+                folders[chat] = Path(workdir)
+                if tools._contained_in_root(
+                    workdir, tools.sandbox_root()
+                ) and tools._owned_by_session(workdir, thread):
+                    managed[chat] = (thread, workdir)
             path = folders[chat] / relative
             if not include(folders[chat], relative):
                 continue
@@ -317,6 +325,7 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
             info.st_mtime_ns,
             executable = is_executable(inner, info.st_mode),
             fingerprint = library._fingerprint(info),
+            chat_workdir = managed.get(chat),
         )
 
 

@@ -143,7 +143,10 @@ def test_voxtral_realtime_trains_with_input_require_grads():
 def test_voxtral_realtime_fix_is_idempotent():
     _realtime_model()
     fix_transformers_voxtral_realtime_inplace_audio_add()
-    cls = transformers.models.voxtral_realtime.modeling_voxtral_realtime.VoxtralRealtimeModel
+    modeling = transformers.models.voxtral_realtime.modeling_voxtral_realtime
+    cls = getattr(
+        modeling, "VoxtralRealtimeModel", modeling.VoxtralRealtimeForConditionalGeneration
+    )
     patched = cls.forward
     fix_transformers_voxtral_realtime_inplace_audio_add()
     assert cls.forward is patched

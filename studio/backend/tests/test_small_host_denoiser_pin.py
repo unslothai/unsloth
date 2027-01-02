@@ -211,6 +211,7 @@ def test_routing_a_plan_time_miss_off_the_small_host_route_defers_too(budget, mo
 
 
 def test_routing_whole_pins_video_and_torchao_denoisers_are_unchanged(budget, monkeypatch):
+    monkeypatch.setenv(dm.WHOLE_DENOISER_UNLOCKED_ENV, "0")
     pipe, _applied, deferred, _waits = _route(monkeypatch, small_host = False, plan = (True, True))
     assert pipe.transformer not in [m for m, _kw in deferred]
     # video loads pin the denoiser in their own background pinner

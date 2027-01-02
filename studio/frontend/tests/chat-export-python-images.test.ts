@@ -6,6 +6,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
 
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import * as sandboxFiles from "../src/components/assistant-ui/sandbox-files.ts";
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
 import * as conversationHtml from "../src/features/chat/utils/conversation-html.ts";
@@ -119,6 +120,8 @@ async function exportedBodies(turns: unknown[] = TURNS, pairId?: string) {
     replyModel,
     orderByParentChain,
     characterChatTranscript,
+    numberedSourceMarks,
+    withoutSourceMarks,
     unwrapPastedTextContent,
     toolResultModelText: (result: { text?: unknown }) => result?.text ?? result,
     contentBlocksToMarkdownBlocks,
