@@ -3938,6 +3938,15 @@ def _patch_sentence_transformer_trainer():
     patch_train_dataloader(SentenceTransformerTrainer)
 
 
+def _takes_state_of(module, fresh):
+    """Has weights, and they are all that can differ from `fresh`."""
+    shapes, settings = (
+        [{k: v.shape for k, v in m.state_dict().items()} for m in (module, fresh)],
+        [getattr(m, "get_config_dict", dict)() for m in (module, fresh)],
+    )
+    return bool(shapes[0]) and shapes[0] == shapes[1] and settings[0] == settings[1]
+
+
 def _patch_st_trainer_load_from_checkpoint():
     try:
         from sentence_transformers import SentenceTransformerTrainer
@@ -4048,6 +4057,11 @@ def _patch_st_trainer_load_from_checkpoint():
             fresh = module_cls.load(module_dir)
             if not isinstance(fresh, module_cls):
                 raise RuntimeError(f"Unsloth: Module {idx} reload returned wrong type.")
+            # A second train() keeps its optimizer, which holds the parameters of the module that is there.
+            if _takes_state_of(module, fresh):
+                module.load_state_dict(fresh.state_dict())
+                restored.add(idx)
+                continue
             # Parameterless modules (Pooling, Normalize) make next(module.parameters()) raise StopIteration.
             try:
                 fresh.to(self.model.device)
