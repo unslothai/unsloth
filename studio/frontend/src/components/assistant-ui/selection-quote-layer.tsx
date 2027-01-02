@@ -38,6 +38,7 @@ import {
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
+import { isBackendRouteUrl } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
 import { swapFormulas } from "./thread-fast-copy";
 
@@ -98,16 +99,36 @@ export function pickReplySelection(
   return text ? { text, range: range.cloneRange() } : null;
 }
 
-// Use the browser's rendered selection for offsets. Range.toString() also
-// includes hidden text and misses line breaks between paragraphs.
-function withLinkTargets(selection: Selection, text: string): string {
-  const range = selection.getRangeAt(0);
-  const links = new Set<Element>();
+const WEB_LINK = /^https?:\/\/\S+$/i;
+
+function selectedLinks(range: Range): Map<Element, string> {
+  const links = new Map<Element, string>();
   for (const node of selectedTextNodes(range)) {
     const link = node.parentElement?.closest("a[href]");
-    if (link && !node.parentElement?.closest(EDITABLE_SELECTOR)) {
-      links.add(link);
+    if (
+      !link ||
+      links.has(link) ||
+      node.parentElement?.closest(EDITABLE_SELECTOR)
+    ) {
+      continue;
     }
+    const href = link.getAttribute("href")?.trim();
+    if (href && WEB_LINK.test(href) && !isBackendRouteUrl(href)) {
+      links.set(link, href);
+    }
+  }
+  return links;
+}
+
+// Browser selection omits hidden text and keeps paragraph breaks.
+function withLinkTargets(selection: Selection, text: string): string {
+  if (selection.rangeCount === 0) {
+    return text;
+  }
+  const range = selection.getRangeAt(0);
+  const links = selectedLinks(range);
+  if (links.size === 0) {
+    return text;
   }
 
   const read = (part: Range) => {
@@ -115,24 +136,36 @@ function withLinkTargets(selection: Selection, text: string): string {
     selection.addRange(part);
     return normalizeQuoteText(selection.toString());
   };
-  // Each piece starts after the last link: rereading all of it froze long lists.
+  // Advance past each link so long link lists stay linear.
   const rest = range.cloneRange();
   let quote = "";
-  for (const link of links) {
-    const href = link.getAttribute("href")?.trim();
-    if (!href || !/^https?:\/\/\S+$/i.test(href)) continue;
+  let tail = text;
+  let remaining = links.size;
+  for (const [link, href] of links) {
+    remaining -= 1;
     const part = rest.cloneRange();
-    if (!link.contains(part.endContainer)) part.setEndAfter(link);
+    if (!link.contains(part.endContainer)) {
+      part.setEndAfter(link);
+    }
+    const startsInLink = link.contains(part.startContainer);
     const piece = read(part);
-    if (!link.contains(part.startContainer)) part.setStartBefore(link);
-    const label = read(part);
-    const at = text.length - text.trimStart().length;
-    if (!label || !piece.endsWith(label) || !text.startsWith(piece, at)) continue;
-    quote += text.slice(0, at + piece.length) + (label === href ? "" : ` (${href})`);
-    text = text.slice(at + piece.length);
-    rest.setStartAfter(link);
+    let label = piece;
+    if (!startsInLink) {
+      part.setStartBefore(link);
+      label = read(part);
+    }
+    const at = tail.length - tail.trimStart().length;
+    if (!label || !piece.endsWith(label) || !tail.startsWith(piece, at)) {
+      continue;
+    }
+    quote +=
+      tail.slice(0, at + piece.length) + (label === href ? "" : ` (${href})`);
+    tail = tail.slice(at + piece.length);
+    if (remaining > 0) {
+      rest.setStartAfter(link);
+    }
   }
-  return quote + text;
+  return quote + tail;
 }
 
 // Only when a button is pressed: swapping formulas moves the selection for a moment.

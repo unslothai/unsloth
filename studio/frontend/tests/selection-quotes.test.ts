@@ -11,6 +11,11 @@ import {
   annotationsContentText,
   parseAnnotationsContent,
 } from "../src/features/chat/utils/document-annotations.ts";
+import {
+  isBackendRouteUrl,
+  resetApiBase,
+  setApiBase,
+} from "../src/lib/api-base.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import {
   type StubElement,
@@ -124,8 +129,12 @@ type QuoteNode = { data: string; href?: string; hidden?: boolean; editable?: boo
 
 let charsRead = 0;
 
-// Each piece represents one text node, possibly nested inside a link.
-function pressQuoteButtons(pieces: QuoteNode[], endOffset?: number, formula = false) {
+function pressQuoteButtons(
+  pieces: QuoteNode[],
+  endOffset?: number,
+  formula = false,
+  rejectAdd = false,
+) {
   let swapped = false;
   const nodes = pieces.map(({ data, href, editable }, index) => {
     const link = href && {
@@ -194,10 +203,15 @@ function pressQuoteButtons(pieces: QuoteNode[], endOffset?: number, formula = fa
         return { nextNode: () => it.next().value };
       },
       getSelection: () => ({
-        rangeCount: selected ? 1 : 0,
-        getRangeAt: () => selected,
+        get rangeCount() {
+          return selected ? 1 : 0;
+        },
+        getRangeAt: () => {
+          if (!selected) throw new RangeError("IndexSizeError");
+          return selected;
+        },
         removeAllRanges() { selected = null; },
-        addRange(added: typeof range) { selected = added; },
+        addRange(added: typeof range) { selected = rejectAdd ? null : added; },
         toString: () => selected !== moved && swapped ? "Take 10 mg" : selected?.toString(),
       }),
     },
@@ -240,6 +254,7 @@ function pressQuoteButtons(pieces: QuoteNode[], endOffset?: number, formula = fa
       "@/features/settings/stores/voice-settings-store": { useVoiceSettingsStore: () => true },
       "@/i18n": { useT: () => (key: string) => key },
       "@/lib/action-bar-icons": {},
+      "@/lib/api-base": { isBackendRouteUrl },
       "@/lib/utils": { cn: () => "" },
       "./thread-fast-copy": {
         swapFormulas: () => {
@@ -312,6 +327,39 @@ test("quotes skip adjacent, invisible, editable, literal and non-web links", () 
     { data: " local", href: "/file" },
   ]);
   assert.deepEqual(controls, Array(3).fill(`${href} edit mail local`));
+});
+
+test("quotes skip Studio backend URLs and survive dropped selections", () => {
+  setApiBase(8888);
+  try {
+    const taken = pressQuoteButtons([
+      {
+        data: "Signed",
+        href: "http://127.0.0.1:8888/api/inference/images/gallery/1/file-signed?token=secret",
+      },
+      { data: " and " },
+      { data: "File", href: "http://127.0.0.1:8888/api/files/report" },
+      { data: " and " },
+      { data: "Models", href: "http://127.0.0.1:8888/v1/models" },
+      { data: " and " },
+      { data: "External", href: "https://example.test/api/doc" },
+    ]);
+    const expected = "Signed and File and Models and External (https://example.test/api/doc)";
+    assert.deepEqual(taken, [
+      expected,
+      expected,
+      "Signed and File and Models and External",
+    ]);
+  } finally {
+    resetApiBase();
+  }
+  const dropped = pressQuoteButtons(
+    [{ data: "Download", href: "https://example.test/guide" }],
+    undefined,
+    false,
+    true,
+  );
+  assert.deepEqual(dropped, ["Download", "Download", "Download"]);
 });
 
 test("selection drafts survive reload and clear when removed, staged or deleted", async () => {
