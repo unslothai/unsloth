@@ -1994,6 +1994,43 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
+def find_choices(dataset, answer_col: str, prompt_columns: tuple[str, ...]):
+    """Yields (columns with the options, how the answers name one: see _choice_labels), best first."""
+    from utils.datasets.format_detection import option_columns
+
+    columns = dataset.column_names
+    for name in _CHOICE_COLUMNS:
+        for column in columns:
+            if column.lower() == name and column not in (*prompt_columns, answer_col):
+                yield (column,), _choice_labels(dataset, (column,), answer_col, prompt_columns)
+    options = option_columns(columns)
+    if options and answer_col not in options:
+        kind = _choice_labels(dataset, options, answer_col, prompt_columns)
+        if not _are_references(dataset, options, answer_col):
+            yield options, kind
+
+
+def show_named_choice(prompt: str, row, columns, kind: Optional[str], answer: str) -> str:
+    """Adds the options when the answer is only the letter or number of one; without a kind, a letter counts."""
+    options = _options_cell(row, columns)
+    labels, texts = _choices(options)
+    name = _normalize_text(extract_answer(answer), False)
+    kind = kind or ("own" if labels else "letter")
+    names = _option_names(kind, labels, texts) or ()
+    if kind == "text" or name.strip("()") not in (label.casefold() for label in names):
+        return prompt
+    # Options "A", "B", ... stand in the picture.
+    if name.isalpha() and name in (_normalize_text(text, False) for text in texts):
+        return prompt
+    # "What color? A. red B. blue" on one line.
+    if all(
+        _re.search(rf"(?<!\w){_re.escape(label)}[.):]\s*{_re.escape(text)}(?!\w)", prompt)
+        for label, text in zip(names, texts)
+    ):
+        return prompt
+    return _with_choices(prompt, options, kind)
+
+
 def _first_prompt_row(dataset, column: str) -> Optional[dict]:
     def usable(value):
         if value is None or isinstance(value, str):
@@ -2075,22 +2112,16 @@ def build_prompt_dataset(
         and (pair == _ALPACA_PROMPT or isinstance((first_row or {}).get(prompt_col), str))
     ):
         prompt_columns = pair if pair == _ALPACA_PROMPT else (prompt_col,)
-        for name in _CHOICE_COLUMNS:
-            if name in columns and name not in (prompt_col, answer_col):
-                kind = _choice_labels(dataset, (name,), answer_col, prompt_columns)
-                if kind:
-                    choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
-                    choice.labels = kind
-                    break
-        if options and not choice and answer_col not in options:
-            kind = _choice_labels(dataset, options, answer_col, prompt_columns)
-            if kind and not _are_references(dataset, options, answer_col):
+        found = (c for c in find_choices(dataset, answer_col, prompt_columns) if c[1])
+        names, kind = next(found, ((), None))
+        if names:
+            if names == options:
                 context = [c for c in _OPTION_CONTEXTS[:4] if c in columns and c != answer_col]
                 if pair is None and prompt_col == "question" and len(context) == 1:
                     if isinstance((first_row or {}).get(context[0]), (str, type(None))):
                         pair = (context[0], prompt_col)
-                choice = _ChoicePrompt((*(pair or (prompt_col,)), *options))
-                choice.labels, choice.width = kind, len(options)
+            choice = _ChoicePrompt((*(pair or (prompt_col,)), *names))
+            choice.labels, choice.width = kind, len(names)
     if source and not prompt_column and not choice:
         # Without options a goal or a sentence is no prompt; this raises unless another column is.
         resolve_columns(columns, None, answer_column, rewards, first_row)
