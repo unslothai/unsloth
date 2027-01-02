@@ -518,7 +518,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             for model, guided in (("schnell", False), ("krea-dev", True), ("dev", True))
             for prefix in ("flux.1", "flux1", "flux-1", "flux")
         ),
-        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS + ("gfx1151",),
         cudnn_benchmark = False,
         pipeline_class = "FluxPipeline",
         uses_negative_prompt = False,
@@ -953,7 +953,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_static_skip = (("qwen/qwen-image", (("default", 2), ("max", 3), ("steps", 20))),),
             rdna_auto_w8a8 = _QWENIMAGE_RDNA_AUTO_W8A8,
         ),
-        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS + ("gfx1151",),
         comfy_flow_shift = 3.1,
         # Qwen-Image-Flash was distilled on its shipped static shift-3 grid.
         comfy_flow_shift_variants = (("qwen-image-flash", None),),
@@ -1279,6 +1279,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
         cudnn_benchmark = True,
+        filter_reduction_configs_archs = ((8, 9),),
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),
             ("hunyuanimage", ()),

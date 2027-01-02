@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -62,7 +63,6 @@ def is_anima_family(fam: Any) -> bool:
 
 
 def split_anima_checkpoint(checkpoint: dict) -> tuple[dict, dict]:
-    """``(transformer, text_conditioner)`` state dicts; a quantized file raises (codes would load as weights)."""
     from diffusers.loaders.single_file_utils import (
         convert_cosmos_transformer_checkpoint_to_diffusers,
     )
@@ -89,6 +89,25 @@ def split_anima_checkpoint(checkpoint: dict) -> tuple[dict, dict]:
             "not an Anima checkpoint: it has no llm_adapter (text conditioner) weights"
         )
     return convert_cosmos_transformer_checkpoint_to_diffusers(transformer), adapter
+
+
+def _widened_state(state: dict, path: str, dtype: Any) -> dict:
+    from .diffusion_comfy_quant import (
+        comfy_quant_error,
+        drop_quant_marks,
+        scan_comfy_quant,
+        widen_component,
+    )
+
+    scan = scan_comfy_quant(path)
+    problem = comfy_quant_error(scan, os.path.basename(path))
+    if problem:
+        raise ValueError(problem)
+    if scan is not None:
+        layers = widen_component(state, path, scan, lambda _key: True, dtype, logger)
+        drop_quant_marks(state, scan)
+        logger.info("diffusion.anima: %d quantized layers widened to %s", layers, dtype)
+    return state
 
 
 def _block_count(state: dict) -> int:
@@ -150,7 +169,7 @@ def load_anima_single_file(
     )
     budget.check(converted_host_bytes(path, dtype))
     with budget:
-        t_state, c_state = split_anima_checkpoint(load_file(path))
+        t_state, c_state = split_anima_checkpoint(_widened_state(load_file(path), path, dtype))
         blocks = _block_count(t_state)
         if blocks and blocks != config.get("num_layers"):
             logger.info(
