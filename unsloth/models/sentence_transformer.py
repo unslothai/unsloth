@@ -3151,6 +3151,8 @@ class FastSentenceTransformer(FastModel):
             keep_rope_out_of_ddp(st_model)
             return st_model
 
+        # For the SentenceTransformer, not the transformers loader.
+        truncate_dim = kwargs.pop("truncate_dim", None)
         if "auto_model" not in kwargs:
             kwargs["auto_model"] = AutoModel
 
@@ -3300,6 +3302,7 @@ class FastSentenceTransformer(FastModel):
                     model_kwargs = model_kwargs,
                     cache_folder = kwargs.get("cache_dir") or kwargs.get("cache_folder"),
                     **({"config_kwargs": config_kwargs} if config_kwargs else {}),
+                    **({} if truncate_dim is None else {"truncate_dim": truncate_dim}),
                 )
                 if _adapter:
                     _attach_adapter(st_model, model_name, **_adapter_kwargs)
@@ -3520,6 +3523,11 @@ class FastSentenceTransformer(FastModel):
             st_model.prompts.update(st_config.get("prompts") or {})
             st_model.default_prompt_name = st_config.get("default_prompt_name")
             st_model.similarity_fn_name = st_config.get("similarity_fn_name")
+            # sentence-transformers 6 saves and restores this, 5 never reads it.
+            if truncate_dim is None and hasattr(st_model, "_parse_model_config"):
+                truncate_dim = st_config.get("truncate_dim")
+        if truncate_dim is not None:
+            st_model.truncate_dim = truncate_dim
 
         @_one_process_writes
         def _save_pretrained_merged(
