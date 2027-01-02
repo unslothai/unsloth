@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { Slider } from "@/components/ui/slider";
 import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { useT, type TranslationKey } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { useHoverPreview } from "@/lib/hover-preview";
 import { MenuTickIcon } from "@/lib/tick-icon";
 // Shared settings primitives: avoid importing the settings barrel into this feature.
 // eslint-disable-next-line no-restricted-imports
@@ -40,15 +41,25 @@ import {
 	SCOPES,
 	type BackgroundScope,
 	type BackgroundEffect,
+	type BackgroundAdjustments,
 } from "./model";
 import {
+	commitBackgroundAdjustments,
+	endBackgroundPreview,
 	patchBackground,
+	previewBackgroundAdjustments,
 	resetChatBackground,
 	useChatBackground,
-} from "./storage";
-import { uploadBackgroundImage } from "./upload";
+} from "./storage";import { uploadBackgroundImage } from "./upload";
 import {
+	commitMaterialPreview,
+	endGlassMenusPreview,
+	endMaterialPreview,
+	endMaterialStylePreview,
 	nativeMaterialAvailable,
+	previewGlassMenus,
+	previewGlassStrength,
+	previewMaterial,
 	useGlassStrength,
 	useMaterialStore,
 } from "./material";
@@ -77,6 +88,10 @@ const sizingLabels: Record<ImageSizing, TranslationKey> = {
 function GlassStyleRow() {
 	const t = useT();
 	const { style, nativeFailed, setMaterial } = useMaterialStore();
+	const hover = useHoverPreview<WindowMaterial>({
+		apply: previewMaterial,
+		revert: endMaterialStylePreview,
+	});
 	const native = nativeMaterialAvailable();
 	const options = MATERIALS.filter(
 		(m) => m !== "solid" && (m !== "macos" || native),
@@ -94,7 +109,11 @@ function GlassStyleRow() {
 		>
 			<Select
 				value={shown}
-				onValueChange={(next) => setMaterial(next as WindowMaterial)}
+				onOpenChange={(open) => !open && hover.revert(true)}
+				onValueChange={(next) => {
+					hover.commit();
+					setMaterial(next as WindowMaterial);
+				}}
 			>
 				<SelectTrigger
 					aria-label={t("chatBackground.materialStyle")}
@@ -104,7 +123,7 @@ function GlassStyleRow() {
 				</SelectTrigger>
 				<SelectContent>
 					{options.map((m) => (
-						<SelectItem key={m} value={m}>
+						<SelectItem key={m} value={m} {...hover.handlers(m)}>
 							{t(MATERIAL_LABELS[m])}
 						</SelectItem>
 					))}
@@ -115,7 +134,11 @@ function GlassStyleRow() {
 }
 export function GlassControls() {
 	const t = useT();
-	const { material, setEnabled } = useMaterialStore();
+	const { material, style, setEnabled } = useMaterialStore();
+	const hover = useHoverPreview<WindowMaterial>({
+		apply: previewMaterial,
+		revert: endMaterialStylePreview,
+	});
 	const on = material !== "solid";
 	return (
 		<SettingsSection
@@ -124,7 +147,11 @@ export function GlassControls() {
 				<Switch
 					aria-label={t("chatBackground.glassTheme")}
 					checked={on}
-					onCheckedChange={setEnabled}
+					onCheckedChange={(next) => {
+						hover.commit();
+						setEnabled(next);
+					}}
+					{...hover.handlers(on ? "solid" : style)}
 				/>
 			}
 		>
@@ -166,6 +193,10 @@ function GlassScopeRow() {
 function MaterialMenusRow() {
 	const t = useT();
 	const { material, menus, setMenus } = useMaterialStore();
+	const hover = useHoverPreview<boolean>({
+		apply: previewGlassMenus,
+		revert: endGlassMenusPreview,
+	});
 	const off =
 		material === "solid" || (material === "macos" && !nativeMaterialAvailable());
 	return (
@@ -177,7 +208,11 @@ function MaterialMenusRow() {
 				aria-label={t("chatBackground.materialMenus")}
 				checked={menus && !off}
 				disabled={off}
-				onCheckedChange={setMenus}
+				onCheckedChange={(next) => {
+					hover.commit();
+					setMenus(next);
+				}}
+				{...hover.handlers(!menus)}
 			/>
 		</SettingsRow>
 	);
@@ -187,6 +222,10 @@ function MaterialStrengthRow() {
 	const { material, setStrength } = useMaterialStore();
 	const strength = useGlassStrength();
 	const { resolved } = useTheme();
+	const [draft, setDraft] = useState<number | null>(null);
+	// A drag previews through the document; only the release writes the setting.
+	useEffect(() => () => endMaterialPreview("strength"), []);
+	const shown = draft ?? strength;
 	const off =
 		material === "solid" || (material === "macos" && !nativeMaterialAvailable());
 	return (
@@ -198,11 +237,19 @@ function MaterialStrengthRow() {
 					min={0}
 					max={100}
 					step={1}
-					value={[strength]}
-					onValueChange={([v]) => setStrength(v, resolved)}
+					value={[shown]}
+					onValueChange={([v]) => {
+						setDraft(v);
+						previewGlassStrength(v);
+					}}
+					onValueCommit={([v]) => {
+						setDraft(null);
+						commitMaterialPreview("strength");
+						setStrength(v, resolved);
+					}}
 				/>
 				<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-					{strength}%
+					{shown}%
 				</span>
 			</div>
 		</SettingsRow>
@@ -305,6 +352,10 @@ export function ChatBackgroundControls() {
 	const { resolved } = useTheme();
 	const glass = useMaterialStore((s) => s.material !== "solid");
 	const [adjusting, setAdjusting] = useState(false);
+	const hover = useHoverPreview<Partial<BackgroundAdjustments>>({
+		apply: previewBackgroundAdjustments,
+		revert: endBackgroundPreview,
+	});
 	return (
 		<SettingsSection
 			title={t("chatBackground.title")}
@@ -424,9 +475,12 @@ export function ChatBackgroundControls() {
 						<Select
 							disabled={busy}
 							value={adjustments.scope}
-							onValueChange={(scope) =>
-								patchBackground({ scope: scope as BackgroundScope })
-							}
+							onOpenChange={(open) => !open && hover.revert(true)}
+							onValueChange={(scope) => {
+								commitBackgroundAdjustments({
+									scope: scope as BackgroundScope,
+								});
+							}}
 						>
 							<SelectTrigger
 								aria-label={t("chatBackground.scope")}
@@ -436,7 +490,11 @@ export function ChatBackgroundControls() {
 							</SelectTrigger>
 							<SelectContent>
 								{SCOPES.map((scope) => (
-									<SelectItem key={scope} value={scope}>
+									<SelectItem
+										key={scope}
+										value={scope}
+										{...hover.handlers({ scope })}
+									>
 										{t(scopeLabels[scope])}
 									</SelectItem>
 								))}
@@ -447,9 +505,12 @@ export function ChatBackgroundControls() {
 						<Select
 							disabled={!value || busy}
 							value={adjustments.effect}
-							onValueChange={(effect) =>
-								patchBackground({ effect: effect as BackgroundEffect })
-							}
+							onOpenChange={(open) => !open && hover.revert(true)}
+							onValueChange={(effect) => {
+								commitBackgroundAdjustments({
+									effect: effect as BackgroundEffect,
+								});
+							}}
 						>
 							<SelectTrigger
 								aria-label={t("chatBackground.effect")}
@@ -459,7 +520,11 @@ export function ChatBackgroundControls() {
 							</SelectTrigger>
 							<SelectContent>
 								{EFFECTS.map((effect) => (
-									<SelectItem key={effect} value={effect}>
+									<SelectItem
+										key={effect}
+										value={effect}
+										{...hover.handlers({ effect })}
+									>
 										{t(labels[effect])}
 									</SelectItem>
 								))}
@@ -467,7 +532,7 @@ export function ChatBackgroundControls() {
 						</Select>
 					</SettingsRow>
 					<SettingsRow label={t("chatBackground.sizing")} className="items-start">
-						<Popover>
+						<Popover onOpenChange={(open) => !open && hover.revert(true)}>
 							<PopoverTrigger asChild={true}>
 								<Button
 									variant="picker"
@@ -492,7 +557,10 @@ export function ChatBackgroundControls() {
 											role="radio"
 											aria-checked={adjustments.sizing === sizing}
 											className="relative flex w-full cursor-pointer items-center rounded-md py-2 pr-9 pl-3 text-left text-sm outline-hidden hover:bg-accent focus-visible:bg-accent"
-											onClick={() => patchBackground({ sizing })}
+											{...hover.handlers({ sizing })}
+											onClick={() => {
+												commitBackgroundAdjustments({ sizing });
+											}}
 										>
 											{t(sizingLabels[sizing])}
 											{adjustments.sizing === sizing && (

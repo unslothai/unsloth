@@ -7,6 +7,7 @@ import { isMacPlatform } from "@/features/settings/lib/keyboard-shortcuts";
 import { useTheme } from "@/features/settings/stores/theme-store";
 import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 import { isTauri } from "@/lib/api-base";
+import { applyDomPreview, type DomPreviewChange } from "@/lib/hover-preview";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import {
@@ -34,6 +35,78 @@ import { softwareCompositing } from "./software-compositing";
 import { useChatWelcomeShown } from "./welcome";
 
 export const MATERIAL_STORAGE_KEY = "unsloth_window_material";
+
+// Hover previews of glass values: document-only writes with an undo per kind, so the persisted
+// store is never touched and no React subtree re-renders just to show an effect.
+const previewUndo = new Map<string, () => void>();
+
+function previewDom(key: string, change: DomPreviewChange): void {
+  previewUndo.get(key)?.();
+  previewUndo.set(key, applyDomPreview(change));
+}
+
+export function endMaterialPreview(key?: string): void {
+  if (key !== undefined) {
+    previewUndo.get(key)?.();
+    previewUndo.delete(key);
+    return;
+  }
+  for (const undo of previewUndo.values()) undo();
+  previewUndo.clear();
+}
+
+/** Keep the previewed look and forget the undo; the real setter is applying the same value. */
+export function commitMaterialPreview(key: string): void {
+  previewUndo.delete(key);
+}
+
+/** Stable callbacks for the hover hook, which rebuilds its scheduler when one changes. */
+export function endMaterialStylePreview(): void {
+  endMaterialPreview("material");
+}
+
+export function endGlassMenusPreview(): void {
+  endMaterialPreview("menus");
+}
+
+export function previewMaterial(material: WindowMaterial): void {
+  const next = sanitizeMaterial(material);
+  const shown = next === "macos" && !nativeMaterialAvailable() ? "solid" : next;
+  previewDom("material", {
+    attributes: {
+      // Transparent is the plain theme with see-through fills; it takes no glass attribute.
+      "data-glass": shown === "solid" || shown === "transparent" ? null : shown,
+      "data-glass-clear": shown === "transparent" ? "" : null,
+    },
+  });
+}
+
+export function previewGlassStrength(strength: number): void {
+  const material = useMaterialStore.getState().material;
+  const { blur, opacity } = glassStrengthVars(strength);
+  const styles: Record<string, string | null> = {};
+  if (material === "solid" || strength === 50) {
+    styles["--glass-strength"] = null;
+    styles["--glass-opacity"] = null;
+    styles["--glass-level"] = null;
+  } else {
+    styles["--glass-strength"] = blur.toFixed(3);
+    styles["--glass-opacity"] = opacity.toFixed(3);
+    styles["--glass-level"] = (strength / 100).toFixed(2);
+  }
+  styles["--glass-fill-alpha"] =
+    material === "transparent" ? `${strength}%` : null;
+  previewDom("strength", { styles });
+}
+
+export function previewGlassMenus(menus: boolean): void {
+  const material = useMaterialStore.getState().material;
+  previewDom("menus", {
+    attributes: {
+      "data-glass-menus": menus && material !== "solid" ? "" : null,
+    },
+  });
+}
 
 const guardedLocalStorage: StateStorage = {
   getItem: (name) => {
