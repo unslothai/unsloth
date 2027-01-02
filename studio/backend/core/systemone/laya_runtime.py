@@ -532,10 +532,12 @@ def select(
     if reason is None:
         reason = request_gap(questions or {})
         if reason is None:
-            # Auto keeps a resident PyTorch Clef for text rather than reloading the model.
+            # Auto keeps a resident PyTorch Clef unless the device setting moved off the GPU.
+            from .catalog import clef_unavailable_reason
+
             resident = _loaded == checkpoint and _agent is not None
             if preference == "auto" and not images:
-                if resident:
+                if resident and clef_unavailable_reason(wait = False) is None:
                     return checkpoint, None
                 if (why := _auto_keeps_pytorch(checkpoint, native)) is not None:
                     return checkpoint, why
@@ -631,11 +633,11 @@ def _gpu_load_in_flight() -> bool:
 
 
 def _auto_keeps_pytorch(checkpoint: Checkpoint, native: Checkpoint) -> str | None:
-    from .catalog import clef_unsupported_reason
+    from .catalog import clef_unavailable_reason
 
     if _loaded == native and _agent is not None:
         return None
-    if clef_unsupported_reason(wait = False) is not None:
+    if clef_unavailable_reason(wait = False) is not None:
         return None
     if _native_gpu() and _gpu_taken():
         return "Another model is using the GPU."
@@ -672,13 +674,16 @@ def has_native_form(checkpoint) -> bool:
     return isinstance(checkpoint, Checkpoint) and _native_target(checkpoint) is not None
 
 
-def native_ready(checkpoint) -> bool:
+def native_ready(checkpoint, backend: str | None = None) -> bool:
     if not has_native_form(checkpoint):
         return False
     from utils.systemone_settings import get_backend
 
     native = _native_target(checkpoint)
-    return get_backend() in ("auto", LLAMA_CPP) and _native_unavailable(checkpoint, native) is None
+    return (backend or get_backend()) in (
+        "auto",
+        LLAMA_CPP,
+    ) and _native_unavailable(checkpoint, native) is None
 
 
 def input_modalities(checkpoint) -> list[str]:
@@ -1731,11 +1736,11 @@ def _misplaced() -> bool:
 def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
     if checkpoint.layout == "laya" and not _is_laya_export(checkpoint):
         return
-    from .catalog import clef_unsupported_reason
+    from .catalog import clef_unavailable_reason
 
     native = _arbitrated(checkpoint)
-    # llama.cpp and MLX serve Clef without CUDA or ROCm; the PyTorch worker needs one.
-    if not native and (reason := clef_unsupported_reason()) is not None:
+    # llama.cpp and MLX serve Clef without CUDA or ROCm; the PyTorch worker needs one and the GPU setting.
+    if not native and (reason := clef_unavailable_reason()) is not None:
         raise Unavailable(400, "api_usage_error", reason)
     if (_is_native(checkpoint) and not _native_gpu()) or not _training_active():
         return
@@ -2438,7 +2443,7 @@ def _route(
         return _decide(target, state, questions, images, audio)
     except NativeContextOverflow as exc:
         # Auto answers on PyTorch only what its longer window can hold, from a download already made.
-        from .catalog import clef_unsupported_reason
+        from .catalog import clef_unavailable_reason
 
         if (
             get_backend() != "auto"
@@ -2446,7 +2451,7 @@ def _route(
             or images
             or state_images
             or exc.limit >= MAX_LENGTH
-            or clef_unsupported_reason() is not None
+            or clef_unavailable_reason() is not None
             or not is_cached(checkpoint)
         ):
             raise Unavailable(422, "invalid_request_error", str(exc)) from None
