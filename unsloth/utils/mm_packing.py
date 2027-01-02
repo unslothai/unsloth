@@ -126,9 +126,10 @@ def pack_multimodal_documents(
     if "labels" in out:
         labels = out["labels"].clone()
         start = 0
-        for n in lengths[:-1]:
+        for n in lengths:
+            if start > 0 and n > 0:
+                labels[0, start] = ignore_index
             start += n
-            labels[0, start] = ignore_index
         out["labels"] = labels
 
     device = out["input_ids"].device
@@ -199,6 +200,9 @@ class _DocumentRopeIndex:
 
     def __call__(self, doc: dict) -> torch.Tensor:
         input_ids = doc["input_ids"]
+        n = int(input_ids.shape[1])
+        if n == 0:
+            return input_ids.new_empty((3, 1, 0), dtype = torch.long)
         kwargs = {}
         for key in ("image_grid_thw", "video_grid_thw", "second_per_grid_ts", "mm_token_type_ids"):
             if key in self.params and doc.get(key) is not None:
@@ -211,7 +215,6 @@ class _DocumentRopeIndex:
             positions = self.get_rope_index(input_ids, **kwargs)
         if isinstance(positions, (tuple, list)):
             positions = positions[0]
-        n = int(input_ids.shape[1])
         if not torch.is_tensor(positions) or tuple(positions.shape) != (3, 1, n):
             shape = (
                 tuple(positions.shape) if torch.is_tensor(positions) else type(positions).__name__
