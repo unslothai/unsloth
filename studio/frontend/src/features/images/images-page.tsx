@@ -2236,7 +2236,6 @@ export function ImagesPage({
     // A model without LoRAs empties the list; a selected LoRA still needs its steps on the way back.
     if (sortedLoras.length > 0) sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
-  // Every way a row leaves or is muted ends here: trash, weight 0, another id, a cleared selection.
   useEffect(() => followLoras(), [followLoras, loras]);
   const typedLoraId = useRef("");
   const applyLoraRecipe = (spec: { id: string }) => {
