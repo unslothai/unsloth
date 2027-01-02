@@ -164,6 +164,40 @@ def test_a_loaded_folder_reports_the_recipe_of_its_model(
     assert status["generation_defaults_from_header"] is True
 
 
+@pytest.mark.parametrize(
+    "filename, guided, steps",
+    [
+        ("flux-2-klein-base-4b.safetensors", True, 20),
+        ("someMix_Flux2Klein_v4_Base_fp8.safetensors", True, 20),
+        ("flux-2-klein-4b.safetensors", False, 4),
+    ],
+)
+def test_two_cards_plan_with_the_steps_and_guidance_of_the_file(
+    two_roots, monkeypatch, filename, guided, steps
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_compat
+    from core.inference.diffusion_multigpu import default_request
+
+    monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", lambda *a, **k: None)
+    source = _tiny_klein()
+    source.save_pretrained(_snapshot(two_roots[1], d.prefer_ungated_mirror(KLEIN, None), "a" * 40))
+    repo = _snapshot(two_roots[1], "someone/files", "b" * 40)
+    _write_model(source.transformer, repo / filename)
+    monkeypatch.setattr(d, "_hf_base_model", lambda *a, **k: KLEIN)
+    progress, pipe = _load_offline(
+        "someone/files",
+        "single_file",
+        gguf_filename = filename,
+        family_override = "flux.2-klein",
+        text_encoder_quant = "off",
+        speed_mode = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+    asked = default_request(pipe)
+    assert (asked.guided, asked.steps) == (guided, steps)
+
+
 def _scheduler(name):
     if name == "unipc":
         return diffusers.UniPCMultistepScheduler(

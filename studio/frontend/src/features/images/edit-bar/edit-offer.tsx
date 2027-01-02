@@ -18,6 +18,7 @@ import { useHostClass } from "@/hooks/use-host-class";
 import { useT } from "@/i18n";
 import { type MediaName, mediaModelName } from "@/lib/loaded-media-name";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
+import { planRefusal } from "@/lib/plan-refusal";
 import { type DiffusionDownloadPlan, type DiffusionLoadRequest, getDiffusionDownloadPlan } from "../api";
 import foxWatercolor from "../examples/fox-watercolor.webp";
 import fox from "../examples/fox.webp";
@@ -76,6 +77,11 @@ function BeforeAfter() {
 
 type Plan = DiffusionDownloadPlan | null;
 
+function refusedPlan(error: unknown): Plan {
+  const refusal = planRefusal(error);
+  return refusal && { entries: [], total_bytes: 0, ...refusal };
+}
+
 function useOfferPlans(cards: readonly StarterCard[]): ReadonlyMap<string, Plan> {
   const [plans, setPlans] = useState<ReadonlyMap<string, Plan>>(new Map());
   const asked = useRef(new Set<string>());
@@ -92,8 +98,10 @@ function useOfferPlans(cards: readonly StarterCard[]): ReadonlyMap<string, Plan>
       if (asked.current.has(key)) continue;
       asked.current.add(key);
       void getDiffusionDownloadPlan(loadBody(option))
-        .catch(() => null)
-        .then((plan) => live.current && setPlans((known) => new Map(known).set(key, plan?.plan_failed ? null : plan)));
+        .catch(refusedPlan)
+        .then((plan) =>
+          live.current && setPlans((known) => new Map(known).set(key, plan?.plan_failed && !plan.incompatible_reason ? null : plan)),
+        );
     }
   }, [cards]);
   return plans;
@@ -116,16 +124,16 @@ function describeOffer({ entry, option }: StarterCard, plan: Plan | undefined, t
     name: mediaModelName(option.id, option.meta.ggufFilename, option.meta.ggufVariant),
     about: {
       text: offer ? `${size} · ${t(option.usesSystemMemory ? "imageEdit.fitsWithMemory" : "imageEdit.fits")}` : size,
-      refused: Boolean(plan?.incompatible_reason),
+      wraps: offer === null && plan !== undefined,
       note: entry.note,
     },
   };
 }
 
-function About({ about: { text, refused, note } }: { about: { text: string; refused: boolean; note?: string } }) {
+function About({ about: { text, wraps, note } }: { about: { text: string; wraps: boolean; note?: string } }) {
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <span title={refused ? undefined : text} className={refused ? "text-balance" : "min-w-0 truncate"}>{text}</span>
+      <span title={wraps ? undefined : text} className={wraps ? "text-balance" : "min-w-0 truncate"}>{text}</span>
       {note && (
         <span className="inline-flex shrink-0 [&_[data-slot=info-hint]]:pointer-events-auto! [&_[data-slot=info-hint]]:opacity-100!">
           <InfoHint>{note}</InfoHint>

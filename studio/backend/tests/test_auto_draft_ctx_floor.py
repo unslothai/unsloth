@@ -220,3 +220,94 @@ def test_real_plan_drops_only_autos_drafter_and_is_reused(tmp_path):
     assert on[auto][0]["started"]["context_length"] >= lc._DRAFTER_TRIM_CTX_FLOOR
     assert "spec=ngram-mod" in on[auto][1], on[auto][1]
     assert on[typed][1] == off[typed][1] and "spec=mtp" in on[typed][1]
+
+
+@pytest.mark.parametrize(
+    "change, hit",
+    [
+        ({}, True),
+        ({"ctx": 8192}, True),
+        ({"ctx": 8192, "architecture": "qwen4exp"}, True),
+        ({"ctx": 0}, False),
+        ({"typed": True}, False),
+        ({"typed": True, "ctx": 8192}, True),
+        ({"backend": "vulkan"}, False),
+        ({"backend": "vulkan", "ctx": 8192}, True),
+        # Timed down to 4,900 MiB.
+        ({"detected_gpus": [(0, 4900)]}, True),
+        ({"detected_gpus": [(0, 4800)]}, False),
+        # More memory free: a little more context.
+        ({"ctx": 36864}, True),
+        ({"ctx": 49152}, False),
+        ({"architecture": "qwen4exp"}, False),
+        # UD-Q4_K_XL was not timed.
+        ({"file_bytes": 49 * 1024**3}, False),
+        ({"detected_gpus": [(0, 5900), (1, 5900)]}, False),
+        ({"total_by_idx": {0: 6141}}, True),
+        ({"total_by_idx": {0: 4096}}, False),
+        # An 8 GB card writes new text faster with its drafter.
+        ({"total_by_idx": {0: 8192}}, False),
+        ({"total_by_idx": {}}, False),
+    ],
+)
+def test_nemochonk_on_a_small_card_counts_32768_tokens_as_short(monkeypatch, change, hit):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    card = {
+        "ctx": 32768,
+        "architecture": "nemochonk",
+        "file_bytes": 26_760_020_512,
+        "detected_gpus": [(0, 5900)],
+        "total_by_idx": {0: 6144},
+    }
+    assert lc._draft_ctx_floor_hit(**{**card, **change}) is hit
+
+
+@pytest.mark.parametrize(
+    "marked, plain, want", [(True, 165120, "ngram"), (True, 40960, "keep"), (False, 165120, "keep")]
+)
+def test_a_marked_launch_is_planned_without_its_drafter(switch, monkeypatch, marked, plain, want):
+    monkeypatch.setattr(lc, "_draft_ctx_is_auto", lambda intent, env: True)
+    backend = SimpleNamespace(
+        _serial_load_lock = threading.RLock(),
+        _cancel_event = threading.Event(),
+        _cpu_fallback_reason = None,
+    )
+
+    @lc._plan_again_as_auto
+    def load(self, intent, load_cancel_event):
+        state = lc._AS_AUTO_PLAN
+        if state.plan is None:
+            own = _launch(32768, "mtp", 1)._replace(draft_floor = marked)
+            plan = state.compare(lc._AsAutoPlan(own, ()))
+            if plan is not None:
+                raise plan
+            return "keep"
+        if state.silent:
+            raise lc._AsAutoFacts(_launch(plain, "", 1))
+        return state.plan.now.floor_spec
+
+    assert load(backend, AUTO) == want
+
+
+@pytest.mark.parametrize(
+    "change, want",
+    [
+        ({}, "544"),
+        ({"spec": "draft-mtp"}, None),
+        ({"ctx": "32768"}, None),
+        ({"target": "768"}, None),
+        ({"cache": ["--moe-cache-mib", "auto"]}, None),
+        ({"total": [8192]}, None),
+        ({"arch": "qwen4exp"}, None),
+    ],
+)
+def test_the_long_context_of_a_small_card_leaves_room_for_a_picture(monkeypatch, change, want):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    now = {"spec": "ngram-mod", "ctx": "165120", "target": "512", "cache": [], "total": [6144]}
+    now |= {"arch": "nemochonk", **change}
+    cmd = ["llama-server", "-c", now["ctx"], "--fit", "on", "--fit-target", now["target"]]
+    cmd += ["--spec-type", now["spec"], *now["cache"]]
+    out = lc._nemochonk_small_card_fit_target_argv(cmd, {}, now["arch"], now["total"])
+    assert (out and out[out.index("--fit-target") + 1]) == want

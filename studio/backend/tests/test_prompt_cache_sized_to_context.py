@@ -267,10 +267,10 @@ def test_the_cpu_fallback_drops_the_sized_prompt_cache():
 
 def test_every_retry_that_drops_the_fits_load_mode_drops_the_sized_cache():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    assert src.count("_without_subsequence(fa_cmd, self._retry_dropped_cache_ram_flags())") == 1
-    assert src.count("_without_subsequence(_run, self._retry_dropped_cache_ram_flags())") == 1
-    assert src.count("_without_subsequence(cmd, _dropped_cache_ram)") == 1
-    assert src.count("_cpu_projector_cmd, self._retry_dropped_cache_ram_flags()") == 1
+    for cmd in ("fa_cmd", "_run", "run_cmd", "cmd", "_cpu_projector_cmd"):
+        assert src.count(f"self._without_raised_cache_ram({cmd})") == 1, cmd
+    # Not past the saved states that this cache paid for.
+    assert "_without_subsequence(cmd, _dropped_cache_ram)" not in src
     # No retry strips the raw record: a lowered cache has to survive it.
     assert "_without_subsequence(fa_cmd, self._sized_cache_ram_flags)" not in src
     assert "_without_subsequence(_run, self._sized_cache_ram_flags)" not in src

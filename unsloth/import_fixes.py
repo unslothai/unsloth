@@ -3984,10 +3984,23 @@ def _converter_matches(conversion, names):
     return False
 
 
-def _packed_4bit(value):
-    """bitsandbytes stores a packed 4-bit stack as [n, 1] bytes."""
+def _packed_4bit(value, has_quant_state = False):
     shape = getattr(value, "shape", None)
-    return shape is not None and len(shape) == 2 and shape[1] == 1
+    if shape is None or not shape or shape[-1] != 1:
+        return False
+    return len(shape) == 2 or (len(shape) == 3 and has_quant_state)
+
+
+def _flat_float_stacks(state_dict):
+    """Flatten joined float-storage experts to [n, 1]: unsloth_zoo loads a 3-D float stack as dense."""
+    return {
+        name: value.reshape(-1, 1)
+        if len(getattr(value, "shape", ())) == 3
+        and value.is_floating_point()
+        and _packed_4bit(value, f"{name}.absmax" in state_dict)
+        else value
+        for name, value in state_dict.items()
+    }
 
 
 def _dense_param_names(
@@ -4002,7 +4015,7 @@ def _dense_param_names(
             if not isinstance(name, str):
                 continue
             if name in skip:
-                if not _packed_4bit(value):
+                if not _packed_4bit(value, f"{name}.absmax" in state_dict):
                     names.add(name)
             elif not any(name.startswith(f"{s}.") for s in skip):
                 names.add(name)
@@ -4070,6 +4083,12 @@ def fix_transformers_bnb_prequantized_save():
         skipped = _skipped(model, conversions, state_dict)
         if not skipped:
             return original(model, *args, **kwargs)
+        if isinstance(state_dict, dict):
+            state_dict = _flat_float_stacks(state_dict)
+            if "state_dict" in kwargs:
+                kwargs["state_dict"] = state_dict
+            else:
+                args = (state_dict, *args[1:])
         # An empty list, never None: None makes transformers rebuild the default mapping.
         model._weight_conversions = [c for c in conversions if not any(c is x for x in skipped)]
         try:
@@ -4969,9 +4988,12 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
-            elif _is_int8(input_dict[key]):
-                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
-                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
+            elif _is_int8(input_dict[key]) or _scaled_in_blocks(
+                input_dict[key], input_dict[f"{stem}weight_scale"]
+            ):
+                # transformers up to 5.27 joins experts in packed 4 bits or in FP8 with a scale per row. INT8 ones are
+                # dropped and FP8 ones with a scale per block are multiplied as if it was one per row: both stop.
+                plain[key] = _scaled_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -5001,6 +5023,13 @@ def _is_int8(value):
     import torch
     first = value[0] if isinstance(value, (list, tuple)) and value else value
     return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _scaled_in_blocks(weight, scale):
+    weight, scale = (x[0] if isinstance(x, (list, tuple)) and x else x for x in (weight, scale))
+    if getattr(weight, "ndim", 0) != 2 or getattr(scale, "ndim", 0) != 2:
+        return False
+    return any(n not in (1, size) for n, size in zip(scale.shape, weight.shape))
 
 
 def _with_the_experts_scheme(op, input_dict, args, kwargs):
@@ -5077,9 +5106,7 @@ def _belongs_to_decoded(key, plain, input_dict):
     weight = f"{stem}.weight"
     if not kind.startswith("weight_"):
         return False
-    return f"{stem}.weight_packed" in plain or (
-        weight in plain and _is_int8(input_dict.get(weight))
-    )
+    return f"{stem}.weight_packed" in plain or (weight in plain and f"{weight}_scale" in input_dict)
 
 
 def _first_dtype(value):
@@ -5132,8 +5159,8 @@ def _unpacked_experts(op, input_dict, stem, kwargs):
     return out
 
 
-def _int8_experts(op, input_dict, stem, kwargs):
-    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+def _scaled_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored as INT8 or FP8 codes with scales, in the dtype of the stack they are joined into."""
     from compressed_tensors.compressors import BaseCompressor
     from transformers.integrations.compressed_tensors import get_experts_scheme
 
@@ -6886,7 +6913,13 @@ _VOXTRAL_REALTIME_MODULE = "transformers.models.voxtral_realtime.modeling_voxtra
 
 def fix_transformers_voxtral_realtime_inplace_audio_add():
     """`inputs_embeds += audio_embeds` raises on a leaf requiring grad (#3013, transformers <= 5.19)."""
-    cls = getattr(sys.modules.get(_VOXTRAL_REALTIME_MODULE), "VoxtralRealtimeModel", None)
+    module = sys.modules.get(_VOXTRAL_REALTIME_MODULE)
+    # Transformers 5.5 has no inner model; its sum is in the class with the head.
+    for name in ("VoxtralRealtimeModel", "VoxtralRealtimeForConditionalGeneration"):
+        _fix_inplace_audio_add(getattr(module, name, None))
+
+
+def _fix_inplace_audio_add(cls):
     if cls is None or getattr(cls.forward, "_unsloth_inplace_audio_fix", False):
         return
     try:
@@ -17517,8 +17550,8 @@ def _ct_wrapper_module_names(model):
     ]
 
 
-def _ct_formats_in_file(names, checkpoint_files):
-    """{layer name: stored format} from safetensors headers; omits unknown formats and missing or duplicate names."""
+def _ct_layers_in_file(names, checkpoint_files):
+    """{layer name: {part: (dtype, shape)}} from safetensors headers; omits missing or duplicate names."""
     from safetensors import safe_open
 
     stems = {}
@@ -17528,21 +17561,41 @@ def _ct_formats_in_file(names, checkpoint_files):
         with safe_open(str(path), framework = "pt") as file:
             for key in file.keys():
                 stem, _, part = key.rpartition(".")
-                if part in ("weight_packed", "weight_global_scale", "weight_scale"):
-                    stems.setdefault(stem, set()).add(part)
-                elif part == "weight" and file.get_slice(key).get_dtype() == "F8_E4M3":
-                    stems.setdefault(stem, set()).add("fp8")
-    formats = {}
+                if part in ("weight", "weight_packed", "weight_global_scale", "weight_scale"):
+                    tensor = file.get_slice(key)
+                    stems.setdefault(stem, {})[part] = (tensor.get_dtype(), tensor.get_shape())
+    stems = {stem: parts for stem, parts in stems.items() if "weight_scale" in parts}
+    layers = {}
     for name in names:
         # A text-only class drops a prefix the file has.
         tail = name.removeprefix("model.")
         stem = [name] if name in stems else [s for s in stems if s.endswith("." + tail)]
-        parts = stems[stem[0]] if len(stem) == 1 else ()
-        if "weight_packed" in parts and "weight_global_scale" in parts:
-            formats[name] = "nvfp4-pack-quantized"
-        elif "fp8" in parts and "weight_scale" in parts:
-            formats[name] = "float-quantized"
-    return formats
+        if len(stem) == 1:
+            layers[name] = stems[stem[0]]
+    return layers
+
+
+def _ct_stored_as(parts, scheme, scheme_format):
+    """True when a layer's tensors in the file are those that `scheme` makes."""
+    kind, shape = parts.get("weight", (None, None))
+    if "weight_packed" in parts:
+        return "weight_global_scale" in parts and scheme_format == "nvfp4-pack-quantized"
+    if kind == "F8_E4M3":
+        return scheme_format == "float-quantized"
+    if scheme.weights is None or not (kind or "").startswith(("F", "BF")) or len(shape) != 2:
+        return False
+    # A model saved after it was unpacked: 16-bit weights beside the scales of their old format.
+    weights, (rows, columns) = scheme.weights, shape
+    strategy = str(getattr(weights.strategy, "value", weights.strategy))
+    scales = {
+        "tensor": [1],
+        "channel": [rows, 1],
+        "group": [rows, columns // (weights.group_size or columns)],
+    }
+    scales["tensor_group"] = scales["group"]
+    return (strategy == "tensor_group") == ("weight_global_scale" in parts) and list(
+        parts["weight_scale"][1]
+    ) == scales.get(strategy)
 
 
 def _ct_layers_in_another_group(model, config, checkpoint_files):
@@ -17575,9 +17628,11 @@ def _ct_layers_in_another_group(model, config, checkpoint_files):
     if not shared:
         return {}
     moved = {}
-    for name, stored in _ct_formats_in_file(shared, checkpoint_files).items():
+    for name, parts in _ct_layers_in_file(shared, checkpoint_files).items():
         matches, chosen = shared[name]
-        fitting = [group for group in matches if format_of(group) == stored]
+        fitting = [
+            group for group in matches if _ct_stored_as(parts, groups[group], format_of(group))
+        ]
         if fitting and chosen not in fitting:
             moved.setdefault(fitting[0], []).append(name)
 
@@ -17591,6 +17646,38 @@ def _ct_layers_in_another_group(model, config, checkpoint_files):
         return {target for target, matched in found.items() if matched and matched <= names}
 
     return {group: (names, spent(group, names)) for group, names in moved.items()}
+
+
+def _ct_name_layers_once(model, config, moved):
+    """Other groups skip the layers that belong to `moved`'s, so that a saved copy reads the same everywhere."""
+    import torch
+    from compressed_tensors.utils.match import is_match
+
+    layers = [
+        (name, module)
+        for name, module in model.named_modules()
+        if isinstance(module, (torch.nn.Linear, torch.nn.Embedding))
+    ]
+    for group, (names, _) in moved.items():
+        own = [t for t in config.config_groups[group].targets if t.startswith("re:")]
+        for other, scheme in config.config_groups.items():
+            if other == group:
+                continue
+            for index, target in enumerate(scheme.targets):
+                if not target.startswith("re:"):
+                    continue
+                matched = {name for name, module in layers if is_match(name, module, target)}
+                taken = matched.intersection(names)
+                if not taken:
+                    continue
+                owned = {t: {name for name in matched if re.match(t[3:], name)} for t in own}
+                owned = {t: found for t, found in owned.items() if found and found <= taken}
+                if set().union(*owned.values()) == taken:
+                    skipped = [t[3:] for t in owned]
+                else:
+                    skipped = [re.escape(name) + "$" for name in sorted(taken)]
+                # The group: in `a|b` the lookahead would belong to `a` alone.
+                scheme.targets[index] = f"re:(?!{'|'.join(skipped)})(?:{target[3:]})"
 
 
 def _ct_ignored_under_another_name(model, config):
@@ -17620,7 +17707,9 @@ def _ct_config_for_unsloth(
     model,
     config,
     checkpoint_files = None,
+    stored = None,
 ):
+    """`stored` is the config that is saved with the model."""
     skipped = _ct_wrapper_module_names(model) + _ct_ignored_under_another_name(model, config)
     drop_cache = getattr(
         config, "kv_cache_scheme", None
@@ -17632,6 +17721,8 @@ def _ct_config_for_unsloth(
     for group, (names, spent) in moved.items():
         scheme = config.config_groups[group]
         scheme.targets = names + [target for target in scheme.targets if target not in spent]
+    if moved and stored is not None:
+        _ct_name_layers_once(model, stored, moved)
     if skipped:
         config.ignore = list(config.ignore or []) + skipped
     if drop_cache:
@@ -17704,7 +17795,8 @@ def fix_compressed_tensors_model_setup():
         apply = ct_quantization.apply_quantization_config
 
         def apply_quantization_config(target, config, *a, **k):
-            config = _ct_config_for_unsloth(target, config, kwargs.get("checkpoint_files"))
+            stored = getattr(getattr(self, "compressor", None), "quantization_config", None)
+            config = _ct_config_for_unsloth(target, config, kwargs.get("checkpoint_files"), stored)
             return apply(target, config, *a, **k)
 
         buffers = {

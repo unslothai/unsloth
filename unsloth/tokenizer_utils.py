@@ -20,6 +20,7 @@ from peft import PeftModelForCausalLM
 import torch
 import collections
 import contextlib
+import contextvars
 import numpy as np
 import gc
 import subprocess
@@ -592,13 +593,31 @@ def _fix_mistral_tools_chat_template(tokenizer):
     return tokenizer
 
 
+_LOADS_A_LORA = contextvars.ContextVar("unsloth_loads_a_lora", default = False)
+
+
+@contextlib.contextmanager
+def _loads_a_lora(lora):
+    """The tokenizer of a LoRA does not tell: it can be the one of its base, or of a Hub repo."""
+    token = _LOADS_A_LORA.set(lora)
+    try:
+        yield
+    finally:
+        _LOADS_A_LORA.reset(token)
+
+
 def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
     from ._chat_template_repairs import repaired_model_template
+
+    # A processor has no name of its own.
+    name = getattr(getattr(tokenizer, "tokenizer", tokenizer), "name_or_path", None)
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if isinstance(template, str):
-            new = repaired_model_template(template, getattr(obj, "name_or_path", None))
+            new = repaired_model_template(
+                template, getattr(obj, "name_or_path", None) or name, lora = _LOADS_A_LORA.get()
+            )
             if new != template:
                 obj.chat_template = new
     return tokenizer

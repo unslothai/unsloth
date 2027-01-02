@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Needs the network but no weights; UNSLOTH_TEST_HUB_HEADERS=1 runs it."""
+"""Every tensor of our checkpoints has a place. The Hub part needs the network but no weights: UNSLOTH_TEST_HUB_HEADERS=1."""
 
 import collections
 import json
@@ -8,16 +8,12 @@ import os
 import re
 import shutil
 import struct
+import sys
 
 import pytest
 import torch
 
-if os.environ.get("UNSLOTH_TEST_HUB_HEADERS") != "1":
-    pytest.skip(
-        "reads headers from the Hub: set UNSLOTH_TEST_HUB_HEADERS=1", allow_module_level = True
-    )
-
-import unsloth  # noqa: E402, F401
+import unsloth  # noqa: F401
 
 transformers = pytest.importorskip("transformers")
 pytest.importorskip("compressed_tensors")
@@ -76,7 +72,7 @@ def shapes_only(monkeypatch):
 
     filled = []
 
-    def fill(item, shards):
+    def fill(item, *where):
         module, entries = item["module"], item["entries"]
         code = "weight_packed" if item["fmt"] == "nvfp4" else "weight"
         for stack, projections in item["order"].items():
@@ -103,6 +99,21 @@ def shapes_only(monkeypatch):
     return filled
 
 
+def test_the_expert_shapes_of_a_local_checkpoint(tmp_path, shapes_only):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_packed_expert_loader import _write_checkpoint
+
+    _write_checkpoint(str(tmp_path), "nvfp4")
+    transformers.AutoModelForCausalLM.from_pretrained(
+        str(tmp_path), device_map = {"": "meta"}, dtype = torch.bfloat16
+    )
+    assert [name.split(".")[2] for name in shapes_only] == ["0", "1"]
+
+
+@pytest.mark.skipif(
+    os.environ.get("UNSLOTH_TEST_HUB_HEADERS") != "1",
+    reason = "reads headers from the Hub: set UNSLOTH_TEST_HUB_HEADERS=1",
+)
 @pytest.mark.parametrize("repo", REPOS)
 def test_every_tensor_has_a_place(repo, tmp_path, shapes_only, monkeypatch):
     from transformers.quantizers.auto import AUTO_QUANTIZER_MAPPING

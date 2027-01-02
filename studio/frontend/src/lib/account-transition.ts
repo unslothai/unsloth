@@ -269,6 +269,12 @@ export async function transitionBrowserAccount(
   if (changed) {
     // First: if it fails, this account's data must stay intact.
     await clearSiteData();
+    await Promise.all(
+      ACCOUNT_DATABASES.map((name) =>
+        deleteAccountDatabase(browser.indexedDB, name),
+      ),
+    );
+    // No await from here to the marker: another tab could store its drafts again.
     const keys = Array.from({ length: storage.length }, (_, index) =>
       storage.key(index),
     );
@@ -289,11 +295,6 @@ export async function transitionBrowserAccount(
     }
     purgeImportedFonts(storage);
     clearAccountSessionStorage(browser);
-    await Promise.all(
-      ACCOUNT_DATABASES.map((name) =>
-        deleteAccountDatabase(browser.indexedDB, name),
-      ),
-    );
   }
   // Fence before tokens so peers send nothing under new credentials.
   if (changed) storage.setItem(BROWSER_ACCOUNT_FENCE_KEY, marker);
