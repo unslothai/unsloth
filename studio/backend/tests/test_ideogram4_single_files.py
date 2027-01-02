@@ -136,8 +136,9 @@ def test_the_download_counts_both_models_and_names_the_second(
         f"transformer/{weights}" not in files
         and "ideogram-4-text_encoder-FP8.safetensors" not in files
     )
-    first = repos[repo][picked] / GB
-    assert plan["checkpoint_bytes"] == pytest.approx((first + (second or 0)) * GB)
+    # The model card shows the picked file plus the rest of required_bytes.
+    assert plan["checkpoint_bytes"] == repos[repo][picked]
+    assert plan["required_bytes"] == plan["total_bytes"]
     assert plan["total_bytes"] / GB == pytest.approx(total, abs = 0.1)
     assert (Path(name).name if name else "the one of") in plan["memory_notice"]
 

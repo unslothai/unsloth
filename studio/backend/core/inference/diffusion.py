@@ -13198,7 +13198,7 @@ class DiffusionBackend:
             second_file = _second_file(gguf_filename, file_sizes.get(repo_id))
             checkpoint_bytes = int(
                 file_sizes.get(repo_id, {}).get(gguf_filename, sizes.get(repo_id, 0))
-            ) + int(file_sizes.get(repo_id, {}).get(second_file, 0))
+            )
             if fam is not None and fam.name == IDEOGRAM4_FAMILY_NAME:
                 memory_notices.append(
                     _second_file_notice(repo_id, gguf_filename, second_file, fetch_base)
