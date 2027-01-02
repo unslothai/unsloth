@@ -17,15 +17,13 @@ import { promptBox } from "./composer";
 import { useCreateView } from "./create-store";
 import { withSpoken } from "./spoken-text";
 
-export function DictateButton({
-  active,
-  className,
-}: { active: boolean; className?: string }) {
-  const t = useT();
-  const button = useRef<HTMLButtonElement>(null);
+export function usePromptDictation(
+  getBox: () => HTMLTextAreaElement | null,
+  active = true,
+) {
   const { dictating, finalizing, start, stop } = useDictation((transcript) => {
-    const box = promptBox(button.current);
-    if (!box || box.readOnly) return;
+    const box = getBox();
+    if (!box || box.readOnly || box.disabled) return;
     Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
       "value",
@@ -43,6 +41,22 @@ export function DictateButton({
     if (!active && dictating && !finalizing) stop();
   }, [active, dictating, finalizing, stop]);
   useShortcut("startDictation", dictating ? stop : start, { enabled: active });
+  return { dictating, finalizing, start, stop };
+}
+
+export function DictateButton({
+  active,
+  className,
+}: { active: boolean; className?: string }) {
+  const t = useT();
+  const button = useRef<HTMLButtonElement>(null);
+  const covered = useCreateView(
+    (s) => Boolean(s.favorites && s.favoriteKind === null),
+  ) === true;
+  const { dictating, finalizing, start, stop } = usePromptDictation(
+    () => promptBox(button.current),
+    active && !covered,
+  );
   const label = t(
     finalizing
       ? "chatComposer.cancelTranscription"
