@@ -151,7 +151,6 @@ def _apply_user_mapping(
 
 
 def _alpaca_text_as_input(dataset, train_dataset = None):
-    """Alpaca rows can name the text of an instruction `context` or `passage` instead of `input`."""
     columns = resolve_column_names(dataset)
     if not columns or "input" in columns:
         return dataset

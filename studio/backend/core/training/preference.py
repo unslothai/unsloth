@@ -556,7 +556,6 @@ def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]
 
 
 def _text_goes_first(cols: dict) -> bool:
-    """An Alpaca input follows its instruction; a passage comes before the question."""
     return str(cols.get("context")).lower() != "input"
 
 

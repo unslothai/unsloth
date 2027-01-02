@@ -1804,7 +1804,6 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _READING_COLUMNS = ("passage", "article", "paragraph")
-# The prompts that can be about a text in a column of its own; a `prompt` column is already whole.
 READING_PROMPTS = ("question", "query", "instruction")
 _OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", *_READING_COLUMNS)
 _PROMPT_PREFIXES = ("instruction", *_OPTION_CONTEXTS, "document")
@@ -1812,7 +1811,6 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 
 def _holds_texts(dataset, column: str) -> bool:
-    """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
     topics, rows, seen = set(), 0, 0
     streams = not hasattr(dataset, "__len__")
     for batch in dataset.select_columns([column]).iter(100):
@@ -1842,7 +1840,6 @@ def reading_column(
     used: Iterable[Optional[str]],
     columns: Optional[Iterable[str]] = None,
 ) -> Optional[str]:
-    """The text that the prompt of a row is about, or None if no column or more than one may be it."""
     by_name = {c.lower(): c for c in columns or dataset.column_names}
     context = by_name.get("context")
     if context is not None and context in used:
@@ -1852,7 +1849,6 @@ def reading_column(
     names = {name for name in by_name if by_name[name] not in used and name != "context"}
     found = [by_name[name] for name in ("passage", "article") if name in names]
     if not any(c in by_name for c in _OPTION_CONTEXTS if c not in ("context", "paragraph")):
-        # These count only when no other name for the text is there.
         found = [by_name[name] for name in ("paragraph", "document") if name in names][:1]
     return found[0] if len(found) == 1 and _holds_texts(dataset, found[0]) else None
 
