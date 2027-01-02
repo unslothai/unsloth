@@ -931,6 +931,28 @@ _MISTRAL_THINKING_SPECS = (
         style = "reasoning_effort",
         efforts = ("none", "high"),
     ),
+    # https://docs.mistral.ai/inference/conversations/reasoning: these always reason and 400 on "none".
+    _MistralThinkingSpec(
+        models = ("mistral-large-latest", "mistral-large-4", "mistral-large-4-0"),
+        style = "reasoning_effort",
+        efforts = ("low", "medium", "high"),
+    ),
+    _MistralThinkingSpec(
+        models = (
+            "mistral-5-nano",
+            "mistral-5-flash",
+            "zai-glm-5-3",
+            "zai-glm-5-3-flash",
+            "zai-glm-5-4",
+        ),
+        style = "reasoning_effort",
+        efforts = ("low", "high", "max"),
+    ),
+    _MistralThinkingSpec(
+        models = ("deepseek-v4-1-flash-1017",),
+        style = "reasoning_effort",
+        efforts = ("none", "low", "high", "max"),
+    ),
 )
 
 _OPENROUTER_MISTRAL_5 = re.compile(r"^~?mistralai/mistral-5-(?:nano|flash)(?:-[0-9]{8})?(?::|$)")
@@ -990,12 +1012,12 @@ def _apply_mistral_reasoning_controls(
         return
 
     if spec.style == "reasoning_effort":
-        # Two documented values: intermediate UI levels collapse to "high"; only opt-out sends "none".
+        # Levels a model lacks collapse to "high"; only opt-out sends "none".
         if reasoning_effort in spec.efforts:
             body["reasoning_effort"] = reasoning_effort
         elif reasoning_effort in _REASONING_EFFORT_LEVELS or enable_thinking is True:
             body["reasoning_effort"] = "high"
-        elif enable_thinking is False:
+        elif enable_thinking is False and "none" in spec.efforts:
             body["reasoning_effort"] = "none"
         return
 

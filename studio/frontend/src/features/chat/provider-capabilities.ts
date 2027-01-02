@@ -1332,7 +1332,7 @@ const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
   openai_codex: { levels: null, off: "none-level" },
   anthropic: { levels: null, off: "unified" },
   gemini: { levels: ["minimal", "low", "medium", "high", "xhigh", "max"], off: "unified" },
-  mistral: { levels: ["high"], off: "unified" },
+  mistral: { levels: ["low", "medium", "high", "max"], off: "unified" },
   kimi: { levels: [], off: "unified" },
   deepseek: { levels: ["low", "high", "max"], aliases: { minimal: "low", medium: "high", xhigh: "high" }, off: "unified" },
   qwen: { levels: [], off: "unified" },
@@ -1474,8 +1474,11 @@ export function getExternalReasoningCapabilities(
 
   if (normalizedProvider === "openrouter" && !normalizedModel.startsWith("openrouter/")) {
     const catalog = catalogCapabilities(normalizedProvider, normalizedModel);
-    if (catalog) return catalog;
-    if (OPENROUTER_MISTRAL_5.test(normalizedModel)) {
+    const mistral5 = OPENROUTER_MISTRAL_5.test(normalizedModel);
+    if (catalog) {
+      return mistral5 ? { ...catalog, defaultEffort: catalog.defaultEffort ?? "high" } : catalog;
+    }
+    if (mistral5) {
       return {
         supportsReasoning: true,
         reasoningStyle: "reasoning_effort",

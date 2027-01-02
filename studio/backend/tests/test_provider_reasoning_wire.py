@@ -179,6 +179,13 @@ def test_mistral_medium_3_5_takes_the_documented_two_value_form():
     assert "reasoning_effort" not in _body("mistral", "mistral-large-latest")
 
 
+def test_a_mistral_model_that_always_reasons_is_never_sent_none():
+    for model, kept in (("mistral-large-latest", "medium"), ("mistral-5-flash", "max")):
+        assert _body("mistral", model, reasoning_effort = kept)["reasoning_effort"] == kept
+        assert "reasoning_effort" not in _body("mistral", model, enable_thinking = False)
+        assert "reasoning_effort" not in _body("mistral", model, reasoning_effort = "none")
+
+
 def test_mistral_known_specs_are_unchanged():
     assert (
         _body("mistral", "magistral-medium-latest", reasoning_effort = "high")["prompt_mode"]
@@ -310,9 +317,9 @@ def test_the_4_6_xhigh_remap_reads_the_id_the_same_way_the_spec_lookup_does(mode
     assert body["output_config"] == {"effort": "max"}
 
 
-# mistral-large, codestral and older mistral-medium reject reasoning effort.
+# mistral-large-3, codestral and older mistral-medium reject reasoning effort.
 @pytest.mark.parametrize(
-    "model", ["mistral-large-latest", "codestral-latest", "mistral-medium-2505"]
+    "model", ["mistral-large-2512", "codestral-latest", "mistral-medium-2505"]
 )
 @pytest.mark.parametrize(
     "controls",
@@ -353,6 +360,9 @@ def test_every_mistral_model_the_snapshot_gives_an_effort_ladder_is_on_the_wire_
     ), "the snapshot's mistral bucket has no reasoning entries, so this proves nothing"
     for model, efforts in sorted(snapshot.items()):
         spec = ep_mod._mistral_thinking_spec(model)
+        if spec.style == "prompt_mode":
+            assert _body("mistral", model, reasoning_effort = "high")["prompt_mode"] == "reasoning"
+            continue
         assert spec.style == "reasoning_effort", f"{model} is offered a ladder but sends nothing"
         # Only the overlap with CATALOG_REASONING_WIRE.mistral is selectable.
         for effort in set(efforts) & set(spec.efforts):
