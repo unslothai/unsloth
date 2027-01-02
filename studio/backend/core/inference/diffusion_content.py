@@ -64,6 +64,9 @@ class CheckpointInfo:
     hint: str = ""
 
 
+CHROMA_RADIANCE = "a Chroma1-Radiance (pixel-space) diffusion transformer (not supported)"
+FLUX1_FILL = "a FLUX.1 Fill/Depth/Canny-style diffusion transformer (not supported)"
+WAN_OF_ANOTHER_SIZE = "a Wan diffusion transformer of an unsupported size"
 TELA_FILE = "a model file made for the program tela, in a format of its own"
 TELA_HINT = "Pick an INT8, FP8, W4A8 or W4A4 ConvRot file of this model instead."
 
@@ -214,7 +217,7 @@ def _dit(family: Optional[str], what: str, layout: str) -> CheckpointInfo:
     return CheckpointInfo(ROLE_DIT, family, family_page(family), what, layout)
 
 
-def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
+def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[CheckpointInfo]:
     """Most specific signature first."""
     keys = s.keys()
     tops = _tops(keys)
@@ -240,21 +243,17 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     ):
         layout = "diffusers" if "transformer_blocks" in tops else "comfy"
         if any(t.startswith("nerf") for t in tops):
-            return _dit(
-                None,
-                "a Chroma1-Radiance (pixel-space) diffusion transformer (not supported)",
-                layout,
-            )
+            return _dit(None, CHROMA_RADIANCE, layout)
         return _dit("chroma", "a Chroma diffusion transformer", layout)
 
     if "double_blocks" in tops and "single_blocks" in tops and "vector_in" in tops:
+        if "img_in.proj.weight" in s:
+            return _dit(
+                None, "a HunyuanVideo 1.0 video diffusion transformer (not supported)", "comfy"
+            )
         in_ch = _dim(s, "img_in.weight", 1)
         if in_ch not in (None, 64):
-            return _dit(
-                None,
-                "a FLUX.1 Fill/Depth/Canny-style diffusion transformer (not supported)",
-                "comfy",
-            )
+            return _dit(None, FLUX1_FILL, "comfy")
         info = _dit("flux.1", "a FLUX.1 diffusion transformer", "comfy")
         # schnell is the only FLUX.1 without guidance_in
         return CheckpointInfo(
@@ -264,16 +263,31 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
             }
         )
 
+    if {"double_blocks", "single_blocks"} <= tops and _dim(s, "img_in.proj.weight", 1) == 128:
+        return _dit(None, "a HunyuanImage-2.1 refiner (not supported)", "comfy")
+
     if "byt5_in" in tops and "double_blocks" in tops:
         if "single_blocks" in tops:
             return _dit("hunyuanimage-2.1", "a HunyuanImage-2.1 diffusion transformer", "comfy")
+        if _dim(s, "img_in.proj.weight", 1) == 98:
+            return _dit(None, "a HunyuanVideo-1.5 upscaler (not supported)", "comfy")
+        if "cond_special_token_embedding" in tops:
+            return _dit(None, "a Capybara video diffusion transformer (not supported)", "comfy")
         return _dit("hunyuanvideo-1.5", "a HunyuanVideo-1.5 diffusion transformer", "comfy")
+
+    if tops == {"redux_down", "redux_up"}:
+        return _dit(None, "a FLUX.1 Redux adapter (not supported)", "comfy")
 
     if "double_stream_blocks" in tops and "single_stream_blocks" in tops:
         return _dit("hidream-i1", "a HiDream-I1 diffusion transformer", "comfy")
 
     if "noise_refiner" in tops and "context_refiner" in tops and "layers" in tops:
         if "cap_pad_token" in tops or "all_x_embedder" in tops or "x_pad_token" in tops:
+            # stable-diffusion.cpp draws with a TwinFlow GGUF as with any Z-Image one.
+            if "t_embedder_2" in tops and not gguf:
+                return _dit(
+                    None, "a TwinFlow Z-Image diffusion transformer (not supported)", "diffusers"
+                )
             return _dit(
                 "z-image",
                 "a Z-Image diffusion transformer",
@@ -303,6 +317,8 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         )
 
     if {"blocks", "llm_adapter", "x_embedder", "t_embedder", "final_layer"} <= tops:
+        if "anima_v2_connector" in tops:
+            return _dit(None, "an Anima v2 diffusion transformer (not supported)", "comfy")
         return _dit("anima", "an Anima diffusion transformer", "comfy")
 
     if {"txtfusion", "tmlp", "first"} <= tops:
@@ -313,6 +329,11 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     if "token_refiner" in tops and (
         {"video_patch_proj", "audio_patch_proj"} <= tops or "audio_proj_in" in tops
     ):
+        if "endpoint_time_embedder" in tops:
+            return _dit(None, "a HyperFlow-H3-Flash diffusion transformer (not supported)", "comfy")
+        # MiniMax-H3 has 50 blocks, this one 42.
+        if "blocks.41.norm1.weight" in s and "blocks.42.norm1.weight" not in s:
+            return _dit(None, "a MiniMax-H3-Tiny diffusion transformer (not supported)", "comfy")
         return _dit(
             "minimax-h3",
             "a MiniMax-H3 audio-video diffusion transformer",
@@ -356,6 +377,12 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         if len(pe) == 4 and len(bias) == 1 and bias[0] and pe[0] % bias[0] == 0:
             # sd.cpp's converter folds the five dimensions into ggml's four: [width * channels, t, h, w].
             width, in_ch = bias[0], pe[0] // bias[0]
+        if "spark_ref_proj" in tops:
+            return _dit(None, "a TaoMate-FVSR diffusion transformer (not supported)", layout)
+        if tops & {"casual_audio_encoder", "audio_injector"}:
+            return _dit(
+                None, "a Wan S2V (speech-to-video) diffusion transformer (not supported)", layout
+            )
         if any(k.startswith(("vace_", "motion_encoder", "face_")) for k in tops):
             return _dit(None, "a Wan VACE/Animate diffusion transformer (not supported)", layout)
         if in_ch == 48 and width == 3072:
@@ -374,7 +401,7 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
                 "a Wan image-to-video diffusion transformer (not supported yet: image-to-video is coming)",
                 layout,
             )
-        return _dit(None, "a Wan diffusion transformer of an unsupported size", layout)
+        return _dit(None, WAN_OF_ANOTHER_SIZE, layout)
 
     if (
         "transformer_blocks" in tops
@@ -410,13 +437,13 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         "x_embedder",
         "context_embedder",
     } <= tops and ("time_text_embed" in tops):
+        if "x_embedder.proj.weight" in s:
+            return _dit(
+                None, "a HunyuanVideo 1.0 video diffusion transformer (not supported)", "diffusers"
+            )
         in_ch = _dim(s, "x_embedder.weight", 1)
         if in_ch not in (None, 64):
-            return _dit(
-                None,
-                "a FLUX.1 Fill/Depth/Canny-style diffusion transformer (not supported)",
-                "diffusers",
-            )
+            return _dit(None, FLUX1_FILL, "diffusers")
         info = _dit("flux.1", "a FLUX.1 diffusion transformer", "diffusers")
         guided = _any(keys, r"^time_text_embed\.guidance_embedder\.")
         return CheckpointInfo(
@@ -512,14 +539,31 @@ _TE_GGUF_ARCHS = frozenset(
 )
 
 
-def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) -> CheckpointInfo:
+def _is_tela_file(meta: Optional[dict]) -> bool:
+    meta = meta or {}
+    if str(meta.get("format") or "").startswith("tela_"):
+        return True
+    return str(meta.get("self_contained")).lower() == "true" and "svd_rank" in meta
+
+
+def _whole_model_with_low_rank_parts(meta: Optional[dict]) -> bool:
+    return "svdquant" in str((meta or {}).get("quantization_config") or "").lower()
+
+
+def classify_tensors(
+    shapes: dict[str, list[int]],
+    meta: Optional[dict] = None,
+    gguf: bool = False,
+) -> CheckpointInfo:
     if not shapes:
         return CheckpointInfo(ROLE_UNKNOWN, what = "an empty or unreadable checkpoint")
-    if str((meta or {}).get("format") or "").startswith("tela_"):
+    if _is_tela_file(meta):
         info = classify_tensors({k: v for k, v in shapes.items() if not _LORA_RE.search(k)})
         if info.role in NON_DIT_ROLES:
             return info
         return CheckpointInfo(ROLE_DIT, what = TELA_FILE, hint = TELA_HINT)
+    if _whole_model_with_low_rank_parts(meta):
+        shapes = {k: v for k, v in shapes.items() if not _LORA_RE.search(k)}
     keys = list(shapes)
     if any(_LORA_RE.search(k) for k in keys):
         return CheckpointInfo(ROLE_LORA, what = "a LoRA adapter")
@@ -548,7 +592,7 @@ def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) 
         sub = _strip(shapes, prefix)
         if not sub:
             continue
-        info = _match_dit(sub)
+        info = _match_dit(sub, gguf)
         if info is not None:
             layout = "gguf" if arch else ("checkpoint" if bundled else info.layout)
             return CheckpointInfo(
@@ -624,7 +668,7 @@ def inspect_checkpoint(path: str) -> CheckpointInfo:
         ):
             parsed = None
         info = (
-            classify_tensors(*parsed)
+            classify_tensors(*parsed, gguf = reader is _read_gguf_header)
             if parsed
             else CheckpointInfo(ROLE_UNKNOWN, what = "an unreadable checkpoint header")
         )
@@ -673,6 +717,12 @@ def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional
     return None
 
 
+def unsupported_model_refusal(info: CheckpointInfo, name: str) -> Optional[str]:
+    if info.role != ROLE_DIT or info.family:
+        return None
+    return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
+
+
 def refusal_for(path: str, page: str) -> Optional[str]:
     """Why ``path`` cannot be this page's diffusion model (non-DiT, or other page's DiT), else None."""
     info = inspect_checkpoint(path)
@@ -689,9 +739,10 @@ def refusal_for(path: str, page: str) -> Optional[str]:
             f"model. In a ComfyUI layout it belongs in {kind}; pick the diffusion model file "
             f"(diffusion_models/, unet/ or checkpoints/) instead."
         )
-    if info.role == ROLE_DIT and not info.family:
-        return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
-    if info.role == ROLE_DIT and info.family and info.page and info.page != page:
+    unsupported = unsupported_model_refusal(info, name)
+    if unsupported:
+        return unsupported
+    if info.role == ROLE_DIT and info.page and info.page != page:
         other = "Video" if info.page == PAGE_VIDEO else "Image"
         return f"'{name}' is {info.what} ({info.family}); load it from the {other} page."
     return None

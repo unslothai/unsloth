@@ -63,7 +63,7 @@ def read_facts(f: Any) -> Optional[GgufHeaderFacts]:
     shapes = {
         name: list(reversed(dims)) for name, dims in zip(stored, drop_padded_dims(stored.values()))
     }
-    info = classify_tensors(shapes, meta)
+    info = classify_tensors(shapes, meta, gguf = True)
     return GgufHeaderFacts(
         family = info.family if info.role == ROLE_DIT else None,
         reshaped = sum(
