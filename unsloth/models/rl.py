@@ -5697,8 +5697,7 @@ def _patch_base_reference_resume(cls):
         if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
             before = _reference_digest(self.model)
         # The old ref's token tables would overwrite the model's, and another LoRA rank would stop the load.
-        # Transformers loads any folder with weights, also one whose save stopped before its config.
-        # Without the marker such a folder may be the real reference: the load must not pass over it.
+        # Transformers loads any folder with weights: skip it only when marked, else it may be the real reference.
         self._unsloth_skip_old_ref = marked and os.path.isdir(folder)
         try:
             result = load(self, resume_from_checkpoint, model = model, **kwargs)

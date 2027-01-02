@@ -1031,7 +1031,7 @@ def _inkling2_model(model) -> bool:
     )
 
 
-# Loss -> how many arguments it takes by position before size_average, reduction or the count.
+# Loss -> positional args it takes before size_average, reduction or the count.
 _MEAN_LOSSES = {"CrossEntropyLoss": 1, "cross_entropy": 3, "loss_function": 3}
 _MEAN_LOSS_KEYWORDS = frozenset(
     "input target logits labels shift_labels vocab_size weight ignore_index label_smoothing".split()
@@ -1039,7 +1039,6 @@ _MEAN_LOSS_KEYWORDS = frozenset(
 
 
 def _takes_own_mean(source) -> bool:
-    """True only if certain: the one loss is PyTorch's mean over this GPU's shift_labels, returned as it is."""
     import ast
     import textwrap
 
@@ -1077,7 +1076,6 @@ def _takes_own_mean(source) -> bool:
         return [n for n in nodes if getattr(n, "id", None) == variable.id and n is not variable]
 
     def kept_in(call):
-        """The variable of `variable = call`."""
         up = parent[call]
         target = up.targets[0] if isinstance(up, ast.Assign) and len(up.targets) == 1 else None
         return target if isinstance(target, ast.Name) else None
@@ -1092,15 +1090,14 @@ def _takes_own_mean(source) -> bool:
 
     def harmless(use):
         up = parent[use]
-        if isinstance(up, ast.Assign):  # loss = None
+        if isinstance(up, ast.Assign):
             return isinstance(up.value, ast.Constant)
-        if isinstance(up, ast.AugAssign):  # loss += aux
+        if isinstance(up, ast.AugAssign):
             return isinstance(up.op, ast.Add)
-        if isinstance(up, ast.Attribute):  # aux.to(loss.device)
+        if isinstance(up, ast.Attribute):
             return up.attr in ("device", "dtype")
-        if isinstance(
-            up, ast.keyword
-        ):  # CausalLMOutput(loss = loss), not a helper that may rescale it
+        # CausalLMOutput(loss = loss) is harmless; a helper that may rescale it is not
+        if isinstance(up, ast.keyword):
             return (name(getattr(parent[up], "func", None)) or "")[:1].isupper()
         return isinstance(use.ctx, ast.Load) and isinstance(
             up, (ast.Tuple, ast.Return, ast.Compare)
@@ -1145,7 +1142,7 @@ def _wrapper_reads_count(head) -> bool:
         "peft",
         "unsloth",
         "unsloth_zoo",
-    )  # they only hand it on
+    )
     return any(
         "num_items_in_batch"
         in fn.__code__.co_consts + fn.__code__.co_names + fn.__code__.co_varnames

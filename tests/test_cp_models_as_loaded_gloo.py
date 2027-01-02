@@ -334,7 +334,7 @@ def test_a_model_with_its_own_loss(tmp_path, monkeypatch, form):
     )
     monkeypatch.setattr(shared, "RUN", shared.RUN.replace(anchor, put + anchor))
     path = shared.checkpoint("llama", str(tmp_path / "model"))
-    if form != "cut":  # each GPU would take its own mean: the sum of them is not the loss
+    if form != "cut":
         with pytest.raises(AssertionError, match = "divides by num_items_in_batch"):
             shared.train(str(tmp_path), "two", path, "cp=2", 2, trainer = "sft")
         return

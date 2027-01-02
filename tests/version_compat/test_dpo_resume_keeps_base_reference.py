@@ -268,7 +268,7 @@ def test_the_token_tables_of_an_older_run_stay_out_of_the_model(
     checkpoint = tmp_path / "run" / "checkpoint-2"
     old = load_file(str(checkpoint / "ref" / "adapter_model.safetensors"))
     assert any("embed_tokens" in k for k in old) and (checkpoint / MARKER).is_file()
-    if not ref_config:  # PEFT writes the weights first, so a save that was stopped has no config
+    if not ref_config:
         (checkpoint / "ref" / "adapter_config.json").unlink()
     again, resumed = _run(
         trainer_name,
@@ -296,7 +296,7 @@ def test_a_real_reference_without_its_config_is_not_skipped(trainer_name, restar
     assert not (checkpoint / MARKER).exists()
     (checkpoint / "ref" / "adapter_config.json").unlink()
     resume = dict(resume = str(checkpoint))
-    if restart == "new_lora":  # the base model must not silently take the place of the reference
+    if restart == "new_lora":
         with pytest.raises(ValueError, match = "adapter_config.json"):
             _run(trainer_name, tmp_path / "again", **resume)
         return
