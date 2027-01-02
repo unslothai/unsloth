@@ -12070,6 +12070,17 @@ def _mark_whole_denoisers(modules: Iterable[Any], resident_mib: Optional[int], d
     return True
 
 
+def _lock_when_rebuilt(module: Any) -> None:
+    """A LoRA without room makes diffusers build the groups again from this config, and then every block streams."""
+    from diffusers.hooks import group_offloading as go
+
+    find = getattr(go, "_get_top_level_group_offload_hook", None)
+    config = getattr(find(module) if callable(find) else None, "config", None)
+    budget = _pin_budget_mib()
+    if config is not None and budget is not None and _module_pin_mib(module) <= budget:
+        config.low_cpu_mem_usage = False
+
+
 def _keep_denoiser_resident(module: Any, room_mib: int, onload: Any, logger: Any) -> int:
     last = _cond_blocks_last(module, onload)
     if not getattr(module, _LOCK_WHEN_MOVED_ATTR, False):
@@ -12079,6 +12090,7 @@ def _keep_denoiser_resident(module: Any, room_mib: int, onload: Any, logger: Any
     from .mapped_file_read import mapped_file_read_enabled
     from .video_minimax_h3_residency import _HostCopies
 
+    _lock_when_rebuilt(module)
     hosts: dict = {}
     if not resident_cast_targets(module):
         for group in _offload_groups(module):

@@ -136,6 +136,11 @@ class _Host:
         monkeypatch.setattr(dm, "_PARTIAL_PIN_MIN_MIB", 1)
 
 
+def _config(net):
+    from diffusers.hooks import group_offloading as go
+    return go._get_top_level_group_offload_hook(net).config
+
+
 def _place(monkeypatch, net, resident_mib, path):
     hooks = pytest.importorskip("diffusers.hooks")
     pipe = types.SimpleNamespace(components = {"transformer": net}, transformer = net)
@@ -152,6 +157,7 @@ def _place(monkeypatch, net, resident_mib, path):
             offload_type = kwargs["offload_type"],
             num_blocks_per_group = kwargs["num_blocks_per_group"],
         )
+        _config(module).low_cpu_mem_usage = kwargs["low_cpu_mem_usage"]
         for group in dm._offload_groups(module):
             if getattr(group, "offload_leader", None) is module:
                 continue
@@ -254,6 +260,17 @@ def test_the_top_level_weights_are_locked_when_all_leaves(monkeypatch):
     assert not asked
     dm.release_resident_groups(pipe, 100, None)
     assert asked == [1]
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("budget_mib, locks", ((1 << 20, True), (1, False)))
+def test_groups_built_again_for_a_lora_are_locked_where_ram_allows(
+    monkeypatch, path, budget_mib, locks
+):
+    _Host(monkeypatch, budget_mib = budget_mib)
+    net = _Net()
+    _place(monkeypatch, net, 100, path)
+    assert _config(net).low_cpu_mem_usage is not locks
 
 
 def test_short_ram_leaves_the_moved_blocks_unlocked(monkeypatch):
