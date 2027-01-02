@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import sys
 from types import SimpleNamespace
 
@@ -214,9 +215,17 @@ def test_a_radeon_in_a_32_gb_pc_reads_its_blocks_from_the_file(
     assert res.pin_streamed_block_groups(net) == (pinned, 4)
 
 
+_after_a_tool_ran = pytest.mark.parametrize(
+    "readable_pagemap", [True, False], ids = ["pagemap", "smaps"], indirect = True
+)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
+@_after_a_tool_ran
 @pytest.mark.parametrize("applies", [True, False])
-def test_before_the_decode_only_the_blocks_pages_may_go_first(tmp_path, monkeypatch, applies):
+def test_before_the_decode_only_the_blocks_pages_may_go_first(
+    tmp_path, monkeypatch, applies, readable_pagemap
+):
     monkeypatch.setattr(res, "_small_radeon_pc", lambda: applies)
     path = tmp_path / "blocks.bin"
     want = torch.randint(-128, 128, (3 << 20,), dtype = torch.int8)
@@ -232,7 +241,10 @@ def test_before_the_decode_only_the_blocks_pages_may_go_first(tmp_path, monkeypa
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
-def test_a_block_with_a_merged_lora_is_not_sent_to_swap_first(tmp_path, monkeypatch):
+@_after_a_tool_ran
+def test_a_block_with_a_merged_lora_is_not_sent_to_swap_first(
+    tmp_path, monkeypatch, readable_pagemap
+):
     """The merge writes into the mapping, so its pages are private RAM and no longer the file's."""
     monkeypatch.setattr(res, "_small_radeon_pc", lambda: True)
     path = tmp_path / "blocks.bin"
@@ -243,7 +255,13 @@ def test_a_block_with_a_merged_lora_is_not_sent_to_swap_first(tmp_path, monkeypa
     merged[5000] = 7
     groups = [SimpleNamespace(cpu_param_dict = {0: part}) for part in (stock, merged)]
     monkeypatch.setattr(res, "h3_offload_groups", lambda _net: (None, groups))
-    assert res.cool_mapped_blocks(torch.nn.Module()) == 1 << 20
-    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
-        assert res._unchanged_pages(pagemap, stock) and not res._unchanged_pages(pagemap, merged)
+    cooled = res.cool_mapped_blocks(torch.nn.Module())
+    if readable_pagemap or os.geteuid() == 0:
+        assert cooled == 1 << 20
+        with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
+            assert res._unchanged_pages(pagemap, stock) and not res._unchanged_pages(
+                pagemap, merged
+            )
+    else:
+        assert cooled == 0  # smaps only knows that something in this mapping was written
     assert int(merged[5000]) == 7

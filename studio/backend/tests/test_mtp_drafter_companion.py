@@ -644,6 +644,25 @@ def test_already_in_target_state_bounces_on_new_drafter(tmp_path):
     assert not b.adopt_load_intent_if_matched(GgufLoadIntent(**intent))
 
 
+def test_a_built_head_does_not_reload_the_model_at_every_apply(tmp_path, monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent
+
+    monkeypatch.setattr("utils.paths.storage_roots.cache_root", lambda: tmp_path / "cache")
+    weight = tmp_path / "Qwen3.5-9B-UD-Q4_K_XL.gguf"
+    head = tmp_path / "cache" / "mtp-heads" / "mtp-Qwen3.5-9B-UD-Q4_K_XL-0.gguf"
+    head.parent.mkdir(parents = True)
+    for path in (weight, head):
+        path.write_bytes(b"x")
+    intent = dict(model_identifier = "local-gemma", n_ctx = 4096, compare_mtp_draft = True)
+    assert _loaded_backend(weight, str(head)).adopt_load_intent_if_matched(GgufLoadIntent(**intent))
+    assert _loaded_backend(weight, None).adopt_load_intent_if_matched(GgufLoadIntent(**intent))
+    other = tmp_path / "mtp-Qwen3.5-9B.gguf"
+    other.write_bytes(b"x")
+    assert not _loaded_backend(weight, str(other)).adopt_load_intent_if_matched(
+        GgufLoadIntent(**intent)
+    )
+
+
 def test_detect_gguf_model_rejects_mtp_subdir_copy(tmp_path):
     sub = tmp_path / "MTP"
     sub.mkdir()

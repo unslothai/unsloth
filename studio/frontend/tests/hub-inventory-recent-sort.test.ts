@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { registerStoreStubResolver } from "./helpers/kit.ts";
+import { readSrc, registerStoreStubResolver } from "./helpers/kit.ts";
 
 registerStoreStubResolver();
 
 const { setAuthFetchHandler } = await import("./helpers/store-stubs/auth.ts");
 
-const { compareInventoryItemsByRecent } = await import(
+const { compareInventoryItemsByRecent, orderInventoryItems } = await import(
   "../src/features/hub/catalog/inventory-sort.ts"
 );
 const { buildCachedInventoryRow, buildLocalInventoryRows } = await import(
@@ -430,4 +430,28 @@ test("variant deletion clears its hint and permits a peer completion", async () 
 test("picker dto timestamps stay in epoch seconds", () => {
   assert.equal(epochMillisecondsToSeconds(1_900_000_000_500), 1_900_000_000.5);
   assert.equal(epochMillisecondsToSeconds(null), undefined);
+});
+
+test("the On Device list is ordered by pin, then search score, then the chosen sort", () => {
+  const rows = [cached("org/b-GGUF", 30), cached("org/a-GGUF", 10)];
+  const found = local("c", 20);
+  const names = (over: Partial<Parameters<typeof orderInventoryItems>[0]> = {}) =>
+    orderInventoryItems({
+      cachedRows: rows.map(({ row }) => row),
+      localRows: [found.row],
+      pinRank: () => 1,
+      tokens: [],
+      sort: "recent",
+      ...over,
+    }).map(({ row }) => (row.kind === "local" ? row.title : row.repo));
+  assert.deepEqual(names(), ["b-GGUF", "c", "a-GGUF"]);
+  assert.deepEqual(names({ sort: "name" }), ["a-GGUF", "b-GGUF", "c"]);
+  assert.equal(names({ pinRank: ({ row }) => (row === found.row ? 0 : 1) })[0], "c");
+  assert.equal(names({ tokens: ["agguf"] })[0], "a-GGUF");
+});
+
+test("the split view preselects the top row, once every list is in", () => {
+  const src = readSrc("features/hub/hub-page.tsx");
+  assert.match(src, /if \(isDiscoverTab \|\| !inventorySettled\) return undefined;/);
+  assert.match(src, /listRows\[0\]\?\.id\s*: firstInventoryId;/);
 });

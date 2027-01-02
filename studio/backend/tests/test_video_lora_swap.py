@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import types
@@ -16,7 +17,7 @@ pytest.importorskip("peft")
 pytest.importorskip("diffusers")
 from safetensors.torch import save_file  # noqa: E402
 
-from core.inference import diffusion_memory, video_lora  # noqa: E402
+from core.inference import diffusion_memory, rocm_card_room, video_lora  # noqa: E402
 from core.inference import video as vid  # noqa: E402
 from test_video_lora_side_branch import D, H3, _net  # noqa: E402
 from test_video_lora_strength_in_place import (  # noqa: E402
@@ -101,12 +102,34 @@ def _same(net, files):
     return all(torch.equal(a, b) for a, b in zip(_out(net), _out(want)))
 
 
+def test_a_model_on_the_second_card_is_changed_there(lora, loaded, monkeypatch):
+    """The load thread starts on the first card, and its free memory decided whether a larger LoRA fits."""
+    from core.inference import video as v
+
+    backend, _pipe, ask = loaded([(lora("one", 4), 1.0)])
+    backend._state.gpu_ordinal = backend._state.placed_ordinal = 1
+    on, used = [0], []
+
+    @contextlib.contextmanager
+    def card(ordinal):
+        before, on[0] = on[0], on[0] if ordinal is None else ordinal
+        yield
+        on[0] = before
+
+    monkeypatch.setattr(v, "diffusion_device_scope", card)
+    monkeypatch.setattr(v, "_h3_lora_fits", lambda *a: used.append(on[0]) or True)
+    assert ask([(lora("two", 9), 1.0)])
+    assert used and set(used) == {1} and on == [0]
+
+
 @pytest.mark.parametrize("rank", [2, 4, 9])
 def test_another_lora_is_what_a_load_with_it_gives(lora, loaded, rank):
     _backend_, pipe, ask = loaded([(lora("one", 4), 1.0)])
     params = _b(pipe.transformer)
+    vars(pipe)[rocm_card_room._DONE_ATTR] = {"renders": 9, "loras": (), "whole": False}
     new = [(lora("two", rank), 0.7)]
     assert ask(new)
+    assert vars(pipe)[rocm_card_room._DONE_ATTR]["loras"] is None
     assert _same(pipe.transformer, new)
     assert all(a is b for a, b in zip(_b(pipe.transformer), params))
     assert video_lora.baked_lora_names(pipe) == ["two"]

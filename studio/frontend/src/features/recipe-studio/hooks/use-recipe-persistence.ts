@@ -48,6 +48,7 @@ type UseRecipePersistenceParams = {
 
 type UseRecipePersistenceResult = {
   initialRecipeReady: boolean;
+  loadError: string | null;
   workflowName: string;
   setWorkflowName: (value: string) => void;
   saveLoading: boolean;
@@ -110,6 +111,7 @@ export function useRecipePersistence({
   getCurrentPayloadFromStore,
 }: UseRecipePersistenceParams): UseRecipePersistenceResult {
   const [initialRecipeReady, setInitialRecipeReady] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [workflowName, setWorkflowName] = useState("Unnamed");
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [savedSignature, setSavedSignature] = useState("");
@@ -145,11 +147,17 @@ export function useRecipePersistence({
       preserveUnstructuredUploads: true,
       saved: true,
     });
-    if (parsed.snapshot) {
-      loadRecipe(parsed.snapshot);
-    } else {
+    if (!parsed.snapshot) {
+      // Not ready, so nothing is saved over a recipe that did not open.
+      const message = parsed.errors[0] ?? "Invalid payload.";
       console.error("Failed to load recipe payload.", parsed.errors);
+      setSavedSignature("");
+      setLoadError(message);
+      toastError("Could not open recipe", message);
+      return;
     }
+    setLoadError(null);
+    loadRecipe(parsed.snapshot);
 
     const payload = getCurrentPayloadFromStore();
     setSavedSignature(buildSignature(nextName, payload));
@@ -257,7 +265,7 @@ export function useRecipePersistence({
   );
 
   const persistRecipe = useCallback(async (): Promise<void> => {
-    if (inFlight.current) {
+    if (!initialRecipeReady || inFlight.current) {
       return;
     }
     const nextName = normalizeNonEmptyName(workflowName, "Unnamed");
@@ -270,7 +278,7 @@ export function useRecipePersistence({
       buildSignature(nextName, currentPayload),
       false,
     );
-  }, [currentPayload, runSave, workflowName]);
+  }, [currentPayload, initialRecipeReady, runSave, workflowName]);
 
   useEffect(() => {
     if (!isDirty || saveLoading || failedSignature === currentSignature) {
@@ -358,6 +366,7 @@ export function useRecipePersistence({
 
   return {
     initialRecipeReady,
+    loadError,
     workflowName,
     setWorkflowName,
     saveLoading,

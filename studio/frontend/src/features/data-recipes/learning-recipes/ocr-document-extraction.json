@@ -33,7 +33,7 @@
     "columns": [
       {
         "column_type": "llm-text",
-        "name": "ocr_text",
+        "name": "text",
         "drop": false,
         "model_alias": "provider_column",
         "prompt": "Transcribe all text from this document image.",
@@ -61,7 +61,7 @@
         "width": 400,
         "node_type": "markdown_note",
         "name": "note_1",
-        "markdown": "This recipe uses **Gemini 2.0 Flash** via OpenRouter to transcribe document images into clean text.\n\nThe Seed block is prefilled with `ylecun/mnist` so you can run immediately. You can swap to any Hugging Face dataset that includes an `image` column.\n\nOutput: `ocr_text` column with the raw transcribed text per image.",
+        "markdown": "This recipe uses **Gemini 2.0 Flash** via OpenRouter to transcribe document images into clean text.\n\nThe Seed block is prefilled with `ylecun/mnist` so you can run immediately. You can swap to any Hugging Face dataset that includes an `image` column.\n\nOutput: `text` column with the raw transcribed text per image.",
         "note_color": "#DCFCE7",
         "note_opacity": "35"
       },
@@ -106,7 +106,7 @@
         "width": 400
       },
       {
-        "id": "ocr_text",
+        "id": "text",
         "x": 960,
         "y": 108,
         "width": 400
@@ -115,7 +115,7 @@
     "edges": [
       {
         "from": "seed",
-        "to": "ocr_text",
+        "to": "text",
         "type": "canvas",
         "source_handle": "data-out",
         "target_handle": "data-in"
@@ -129,7 +129,7 @@
       },
       {
         "from": "provider_column",
-        "to": "ocr_text",
+        "to": "text",
         "type": "semantic",
         "source_handle": "semantic-out-bottom",
         "target_handle": "data-in-top"

@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+from pydantic import ConfigDict, StrictInt, StrictStr
 
 from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -10,6 +10,7 @@ from loggers import get_logger
 from routes.provider_credentials import require_ui_session
 from utils import web_search_settings
 from utils.account_context import current_account
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 

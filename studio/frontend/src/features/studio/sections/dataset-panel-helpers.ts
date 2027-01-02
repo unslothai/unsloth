@@ -48,6 +48,7 @@ export function getDatasetStreamingBlockers({
   isVisionModel,
   maxSteps,
   trainOnCompletions,
+  uploadedEvalFile,
 }: {
   datasetEvalSplit: string | null;
   datasetSource: DatasetSource;
@@ -60,9 +61,10 @@ export function getDatasetStreamingBlockers({
   isVisionModel: boolean;
   maxSteps: number;
   trainOnCompletions: boolean;
+  uploadedEvalFile: string | null;
 }): DatasetStreamingBlocker[] {
   const blockers: DatasetStreamingBlocker[] = [];
-  if (datasetSource !== "huggingface") {
+  if (datasetSource === "s3") {
     blockers.push("source");
   }
   if (maxSteps <= 0) {
@@ -74,8 +76,10 @@ export function getDatasetStreamingBlockers({
   if (
     !hasSeparateStreamingEvalSplit({
       evalSteps,
+      datasetSource,
       datasetSplit,
       datasetEvalSplit,
+      uploadedEvalFile,
     })
   ) {
     blockers.push("evalSplit");

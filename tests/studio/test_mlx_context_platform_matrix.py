@@ -21,6 +21,8 @@ if str(STUDIO_BACKEND) not in sys.path:
     sys.path.insert(0, str(STUDIO_BACKEND))
 
 pytest.importorskip("torch", reason = "the studio backend imports torch at module scope")
+for _needed in ("unsloth_zoo", "trl"):
+    pytest.importorskip(_needed, reason = "importing the inference backend imports unsloth")
 
 # Import before any fake torch, or the test measures the spoof.
 from core.inference.inference import runtime_context_length  # noqa: E402
@@ -368,7 +370,7 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
     # Only size memory: an RTX Spark, which no row here has, and what other programs hold on a card.
     known = {
         "hardware.py": {"_integrated_dedicated_gb", "linux_staying_bytes"},
-        "nvidia.py": {"wddm_free_bytes"},
+        "nvidia.py": {"wddm_hides_others"},
     }
     sizes = {}
     for name, functions in known.items():

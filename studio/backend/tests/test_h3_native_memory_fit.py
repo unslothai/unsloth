@@ -47,9 +47,11 @@ def _fit(
     swap = 0,
     spill = 0,
     uma = False,
+    references = False,
 ):
     return h3_native_memory_fit(
         flags,
+        references = references,
         accelerator = accelerator,
         memory_mode = mode,
         pinned_free_bytes = gtt,
@@ -108,8 +110,7 @@ def test_a_resident_render_is_not_judged():
 def test_a_host_without_room_for_the_weights_is_refused_naming_q2():
     fit = _fit(AUTO, "auto", accelerator = "cuda", host = 30 * GIB)
     assert "system RAM" in fit.refusal and "Q2_K" in fit.refusal
-    # Auto keeps the quality floor: it names Q2_K but does not step down to it.
-    assert "choose Q2_K in the model's quant list" in fit.refusal
+    assert "choose UD-Q2_K_XL in the model's quant list" in fit.refusal
 
 
 # 12 GiB pinned with the encoder on the CPU, 15 with sd-cli's overhead.
@@ -393,6 +394,20 @@ def test_the_radv_failure_reads_as_memory_with_the_settings_that_help():
     detail = video_failure_detail(RuntimeError(_RADV_TAIL))
     assert "ran out of GPU or system memory" in detail
     assert "Low VRAM" in detail and "864x480" in detail and "quant" in detail
+
+
+@pytest.mark.parametrize("code", ["ErrorOutOfDeviceMemory", "ErrorOutOfHostMemory"])
+def test_vulkan_submit_short_of_memory_is_not_an_unexplained_crash(code):
+    from core.inference.video_sd_cpp import _clip_error
+
+    tail = (
+        "sd-server connection lost during vid_gen poll (process exited, code 3221226505)\n"
+        "Last output:\n[E] wan_vae graph execution failed on Vulkan0: "
+        f"vk::Queue::submit: {code} --- execution_engine.cpp:1194"
+    )
+    assert "ran out of graphics or system memory" in str(_clip_error(tail))
+    assert "ran out of GPU or system memory" in video_failure_detail(RuntimeError(tail))
+    assert not sd_cpp_backend.output_shows_accelerator_failure(tail)
 
 
 def test_sd_cpps_segment_capacity_failure_reads_as_memory():
@@ -926,3 +941,28 @@ def test_the_fallback_reason_without_missing_libraries_points_at_the_card(monkey
     monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")
     monkeypatch.setattr(sd_cpp_backend, "rocm_runtime_missing_sonames", lambda: [])
     assert "gfx target" in sd_cpp_backend.accelerator_fallback_reason("rocm")
+
+
+@pytest.mark.parametrize(
+    "flags, room",
+    [
+        (LOW_VRAM, {"gtt": 16 * GIB}),
+        (LOW_VRAM, {"host": 17 * GIB}),
+        (AUTO, {"accelerator": "cuda", "host": 30 * GIB}),
+    ],
+)
+def test_a_references_file_that_does_not_fit_names_no_q2_k(flags, room):
+    mode = "auto" if flags is AUTO else "low_vram"
+    text, references = (
+        _fit(flags, mode, references = value, **room).refusal for value in (False, True)
+    )
+    assert "Q2_K" in text and references and "Q2_K" not in references
+
+
+@pytest.mark.parametrize("accelerator", ["cuda", "vulkan"])
+def test_a_refused_ud_q2_k_xl_does_not_suggest_itself(accelerator):
+    sizes = {"dit_bytes": 8_063_029_344, "te_bytes": 13_102_161_024, "vae_bytes": Q4["vae_bytes"]}
+    room = {"accelerator": accelerator, "gtt": 64 * GIB, "host": 24 * GIB}
+    assert "UD-Q2_K_XL" in _fit(AUTO, "auto", **room).refusal
+    refusal = _fit(AUTO, "auto", sizes = sizes, **room).refusal
+    assert "for this quant" in refusal and "Q2_K" not in refusal

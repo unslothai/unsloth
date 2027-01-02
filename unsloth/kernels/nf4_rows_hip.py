@@ -4,11 +4,13 @@
 
 import ctypes
 import os
+import threading
 
 import torch
 
 from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["applies", "nf4_linear", "nf4_rows", "supported", "MAX_ROWS"]
 
@@ -201,6 +203,44 @@ def _config(
 
 _FORCED = None
 _ARGUMENTS = [ctypes.c_void_p] * 9 + [ctypes.c_int] * 4
+_LAUNCHING = threading.Lock()  # setting X and out, then launching, is more than one step of Python
+
+
+def _address(t):
+    return None if t is None else t.data_ptr()
+
+
+class _Launch:
+    __slots__ = ("slots", "pointers", "before", "launch")
+
+    def __init__(self, index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, bias):
+        gfx = 12 if H.arch(index).startswith("gfx12") else 11
+        config = _config(M, N, K, gfx, bf16)
+        defines = {"BF16": bf16, **dict(zip(("WM", "WN", "SPLIT"), config))}
+        function = H.function(
+            _KERNELS, (index, bf16, config), index, "nf4_rows", H.MATRIX_OPS + _BODY, defines
+        )
+        values = (None, W, absmax, code2, absmax2, offset, levels, bias, None)
+        values += (M, N, K, int(code2 is not None))
+        self.slots = [kind(value) for kind, value in zip(_ARGUMENTS, values)]
+        self.pointers = (ctypes.c_void_p * len(values))(
+            *(ctypes.cast(ctypes.byref(slot), ctypes.c_void_p) for slot in self.slots)
+        )
+        rows = (8 if gfx == 11 else 16) * config[0]
+        blocks = -(M // -rows), -(N // -(16 * config[1])), 1
+        self.before = (function, *blocks, 32 * config[2], 1, 1, 0)
+        self.launch = H.library("amdhip64").hipModuleLaunchKernel
+        self.launch.argtypes = [ctypes.c_void_p, *([ctypes.c_uint] * 7), *([ctypes.c_void_p] * 3)]
+
+    def __call__(self, x, out, *same):
+        from .nf4_lora_rows_cuda import _stream
+
+        stream = _stream()
+        with _LAUNCHING:
+            self.slots[0].value, self.slots[8].value = x, out
+            code = self.launch(*self.before, stream, self.pointers, None)
+        H.check(code, "hipModuleLaunchKernel")
+        STATS["calls"] += 1
 
 
 def nf4_rows(
@@ -219,57 +259,21 @@ def nf4_rows(
     index = X.device.index
     if not 0 < M <= most_rows(index) or K % 64 or N < 1:
         return None
-    gfx = 12 if H.arch(index).startswith("gfx12") else 11
-    config = _config(M, N, K, gfx, X.dtype is torch.bfloat16)
     with torch.cuda.device(index):
-        bf16 = X.dtype is torch.bfloat16
-        defines = {"BF16": bf16, **dict(zip(("WM", "WN", "SPLIT"), config))}
-        function = H.function(
-            _KERNELS, (index, bf16, config), index, "nf4_rows", H.MATRIX_OPS + _BODY, defines
-        )
+        addresses = map(_address, (W, absmax, code2, absmax2, offset, levels, bias))
+        launch = _Launch(index, X.dtype is torch.bfloat16, M, N, K, *addresses)
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
-        nested = code2 is not None
-        pointer = lambda t: None if t is None else t.data_ptr()
-        values = (
-            pointer(X),
-            pointer(W),
-            pointer(absmax),
-            pointer(code2),
-            pointer(absmax2),
-            pointer(offset),
-            pointer(levels),
-            pointer(bias),
-            pointer(out),
-            M,
-            N,
-            K,
-            int(nested),
-        )
-        arguments = [kind(value) for kind, value in zip(_ARGUMENTS, values)]
-        pointers = (ctypes.c_void_p * len(arguments))(
-            *(ctypes.cast(ctypes.byref(a), ctypes.c_void_p) for a in arguments)
-        )
-        rows = (8 if gfx == 11 else 16) * config[0]
-        launch = H.library("amdhip64").hipModuleLaunchKernel
-        launch.argtypes = [ctypes.c_void_p, *([ctypes.c_uint] * 7), *([ctypes.c_void_p] * 3)]
-        H.check(
-            launch(
-                function,
-                -(M // -rows),
-                -(N // -(16 * config[1])),
-                1,
-                32 * config[2],
-                1,
-                1,
-                0,
-                torch.cuda.current_stream().cuda_stream,
-                pointers,
-                None,
-            ),
-            "hipModuleLaunchKernel",
-        )
-    STATS["calls"] += 1
+        launch(X.data_ptr(), out.data_ptr())
     return out
+
+
+def base_plan(M, quant_state, device, dtype, address, bias_address, tensors):
+    N, K = (int(n) for n in quant_state.shape)
+    addresses = map(_address, tensors)
+    launch = _Launch(
+        device.index, dtype is torch.bfloat16, M, N, K, address, *addresses, bias_address
+    )
+    return launch, M, None
 
 
 def applies(X, quant_state):
@@ -324,15 +328,19 @@ def nf4_linear(
             int(quant_state.shape[0]),
             bias,
         )
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
-        _FAILED.append(error)
-        print(
-            f"Unsloth: the one pass 4-bit kernel for Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
-            "4-bit layers decode the whole weight instead, which is slower for small batches."
-        )
+        _failed(error)
         return None
+
+
+def _failed(error):
+    _FAILED.append(error)
+    print(
+        f"Unsloth: the one pass 4-bit kernel for Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
+        "4-bit layers decode the whole weight instead, which is slower for small batches."
+    )
 
 
 _FAILED = []

@@ -203,6 +203,7 @@ def test_an_install_without_pytorch_is_not_sent_to_diffusers(host, monkeypatch, 
         r.refuse_diffusers_without_torch(fam, "gguf", r.predict_engine(fam, model_kind = "gguf"))
     text = str(refusal.value)
     assert "no package for Windows ARM64" in text and "upgrade to the full install" in text
+    assert "needs PyTorch, which this install does not have" in text
     assert "Diffusers" not in text
 
 

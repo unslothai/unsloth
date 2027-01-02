@@ -242,6 +242,58 @@ def test_modelopt_nvfp4_loads_packed(ckpt, arm):
     assert torch.isfinite(out).all()
 
 
+@pytest.fixture(params = ["0.31", "0.33"])
+def old_ckpt(ckpt, tmp_path, request):
+    """As NVFP4/Polaris-4B-Preview-FP4 (ModelOpt 0.31) and NVFP4/Qwen3-0.6B-FP4 (0.33): no quant_method."""
+    import shutil
+
+    path, ref = ckpt
+    old = str(tmp_path / "old")
+    shutil.copytree(path, old)
+    with open(os.path.join(old, "config.json")) as f:
+        cfg = json.load(f)
+    quant = cfg["quantization_config"]
+    del quant["quant_method"], quant["config_groups"]["group_0"]["targets"]
+    quant["kv_cache_scheme"] = "FP8"
+    if request.param == "0.31":
+        del quant["config_groups"]
+    with open(os.path.join(old, "config.json"), "w") as f:
+        json.dump(cfg, f)
+    return old, ref
+
+
+@pytest.mark.parametrize("arm", ["rewrite", "unsloth"])
+def test_checkpoints_of_older_modelopt_load_packed(old_ckpt, arm):
+    path, ref = old_ckpt
+    _check(*_load(path, arm), ref)
+
+
+def test_merged_save_is_refused_for_older_modelopt(old_ckpt):
+    import unsloth_zoo.saving_utils as zoo_saving
+    mo.refuse_modelopt_nvfp4_merged_save()
+    with pytest.raises(RuntimeError, match = "ModelOpt NVFP4"):
+        zoo_saving.determine_base_model_source(old_ckpt[0], None, "merged_16bit")
+
+
+def test_only_modelopt_configs_get_the_name():
+    from types import SimpleNamespace
+
+    for quant in (
+        None,
+        {},
+        {"bits": 4, "group_size": 64},
+        {"quant_method": "gptq", "quant_algo": "x"},
+    ):
+        config = SimpleNamespace(quantization_config = quant)
+        assert not mo.name_modelopt_config(config)
+        assert config.quantization_config is quant
+    quant = {"quant_algo": "FP8", "kv_cache_quant_algo": None}
+    config = SimpleNamespace(quantization_config = quant)
+    assert mo.name_modelopt_config(config)
+    assert config.quantization_config == {**quant, "quant_method": "modelopt"}
+    assert "quant_method" not in quant
+
+
 def test_fp8_linears_of_a_mixed_repo_load_scaled(ckpt, tmp_path):
     """Both transformers majors: per-expert Linears (4) and stacks (5) stay NVFP4 beside FP8 Linears."""
     from safetensors.torch import load_file, save_file
@@ -380,7 +432,10 @@ def test_save_pretrained_writes_a_reloadable_checkpoint(ckpt, tmp_path):
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]
     x = torch.tensor([[1, 2, 3, 4]])
-    assert torch.equal(model(x).logits, reloaded(x).logits)
+    live, again = model(x).logits.detach(), reloaded(x).logits.detach()
+    # Transformers 5.5 adds the bf16 products of packed and of plain experts in another order.
+    limit = 2**-7 * live.abs().max().item() if transformers.__version__.startswith("5.5.") else 0
+    torch.testing.assert_close(again, live, rtol = 0, atol = limit)
 
 
 def test_rewritten_config_reaches_the_fast_language_model_load(ckpt):

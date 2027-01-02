@@ -172,10 +172,56 @@ def copy_project(source_id, project_id):
         conn.close()
 
 
+def import_project(project_id, entries, map_thread):
+    if not isinstance(entries, dict):
+        raise ValueError("Invalid memory")
+    if not entries:
+        return
+    conn = _connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        threads = {
+            row[0]
+            for row in conn.execute("SELECT id FROM chat_threads WHERE project_id=?", (project_id,))
+        }
+        copied = {}
+        for key, entry in entries.items():
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid memory")
+            value = entry.get("value")
+            stamp = entry.get("updated_at")
+            _validate_fact(key, value)
+            if value is None or type(stamp) is not int or not 0 <= stamp < 2**63:
+                raise ValueError("Invalid memory")
+            old = entry.get("source_thread_id")
+            thread = map_thread(old) if isinstance(old, str) and old else None
+            copied[key] = dict(
+                value = value,
+                updated_at = stamp,
+                source_thread_id = thread if thread in threads else None,
+            )
+        if size(copied) > max_bytes():
+            raise ValueError("Memory is full.")
+        conn.execute(
+            "INSERT INTO learned_memory VALUES (?,?,1,?) ON CONFLICT(scope) DO NOTHING",
+            ("project:" + project_id, project_id, json.dumps(copied)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def size(entries):
     return sum(
         len((key + ": " + entry["value"] + "\n").encode("utf-8")) for key, entry in entries.items()
     )
+
+
+def _validate_fact(key, value):
+    if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key):
+        raise ValueError("Use a short lowercase key with underscores.")
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise ValueError("Provide a fact, or null to forget it.")
 
 
 def update(
@@ -185,10 +231,7 @@ def update(
     revision,
     thread_id = None,
 ):
-    if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key):
-        raise ValueError("Use a short lowercase key with underscores.")
-    if value is not None and (not isinstance(value, str) or not value.strip()):
-        raise ValueError("Provide a fact, or null to forget it.")
+    _validate_fact(key, value)
     conn = _connection()
     scope = "project:" + project_id if project_id else "personal"
     try:

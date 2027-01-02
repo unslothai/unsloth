@@ -154,6 +154,8 @@ def test_multimodal_families_match_one_process(work, family, mode):
     if "qlora" in mode:
         pytest.importorskip("bitsandbytes")
     _wrapper_fixture(work, family, wide = True)
+    if family == "gemma4" and "qlora" in mode:
+        mode += "-fp32"  # in bfloat16 rounding alone moves the losses of the small Gemma 4 by up to 1e-2
     kwargs = dict(mode = mode, family = family)
     if "qlora" in mode:
         one = _run(work, f"{family}-fsdp-{mode}", 2, "fsdp=1", **kwargs)[0]
@@ -161,11 +163,9 @@ def test_multimodal_families_match_one_process(work, family, mode):
         one = _run(work, f"{family}-one-{mode}", 1, accumulate = 2, **kwargs)[0]
     ranks = _run(work, f"{family}-{mode}", 4, "ep=2,tp=2", **kwargs)
     assert all(r["experts"] or r["frozen"] for r in ranks)
-    # 4-bit experts compute in bfloat16: rounding moves the later losses of the small Gemma 4.
-    rounding = family == "gemma4" and "qlora" in mode
     for r in ranks:
-        assert r["loss"][0] == pytest.approx(one["loss"][0], abs = 5e-4 if rounding else 1e-4)
-        assert r["loss"] == pytest.approx(one["loss"], abs = 1e-2 if rounding else 2e-4)
+        assert r["loss"][0] == pytest.approx(one["loss"][0], abs = 1e-4)
+        assert r["loss"] == pytest.approx(one["loss"], abs = 2e-4)
     if "qlora" not in mode:
         assert all(r["norm"][0] == pytest.approx(one["norm"][0], rel = 1e-3) for r in ranks)
         _same_adapter(work, f"{family}-one-{mode}", f"{family}-{mode}")

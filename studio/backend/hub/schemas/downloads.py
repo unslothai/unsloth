@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import List, Literal, Optional
+
+from utils.lazy_model import BaseModel
 
 
 DownloadJobState = Literal["idle", "running", "cancelling", "cancelled", "complete", "error"]
+
+
+class DownloadFolderRequest(BaseModel):
+    download_dir: str = Field(..., min_length = 1, max_length = 4096)
 
 
 class DownloadModelRequest(BaseModel):

@@ -364,7 +364,7 @@ def test_a_plain_thinking_reply_streams_with_a_stop_string(monkeypatch, batched,
 
 
 def test_a_constrained_thinking_reply_preserves_spaces_in_json_strings(monkeypatch):
-    pytest.importorskip("llguidance")
+    pytest.importorskip("llguidance.mlx")  # needs mlx
     tokenizer = _byte_level(cleanup = True)
     tokenizer.add_special_tokens({"sep_token": "</think>"})
     prefix = "<think>\n"

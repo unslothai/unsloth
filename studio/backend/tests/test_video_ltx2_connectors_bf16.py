@@ -163,10 +163,10 @@ def test_unpinned_layers_stay_in_ram(monkeypatch, fails):
         else:
             assert torch.equal(pipe.connectors(x), want)
     if not fails:
-        # the bias too, the group no longer brings it; only the norm (no layer of its own to offload) is copied back
+        # the bias too, the group no longer brings it; nothing is copied back, not even the norm
         assert widened == [(8, 16), (8,), (8, 8)] * 2
-        assert moved == [[], []]
-    for name in ("proj.weight", "proj.bias", "out.weight"):
+        assert moved == []
+    for name in kept:
         assert pipe.connectors.get_parameter(name).data_ptr() == kept[name]
     assert pipe.connectors.proj.weight.dtype == pipe.connectors.out.weight.dtype == torch.bfloat16
 
@@ -210,7 +210,7 @@ def test_a_weight_a_lora_changed_keeps_its_offload():
     lr.keep_connectors_bf16_(pipe)
     assert dm._stream_companion_unpinned(pipe.connectors, "cpu")
     assert lr.widen_from_host_(pipe) == 1
-    assert "onload_" not in vars(_group(pipe.connectors.out))
+    assert pipe.connectors.out not in lr.widened_layers(pipe.connectors)
     assert torch.equal(pipe.connectors(x), want)
 
 

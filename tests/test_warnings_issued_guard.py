@@ -35,6 +35,7 @@ def _load(*names):
     except Exception:  # pragma: no cover - only used by the integration tests
         pass
     _bind_relative_imports(tree, wanted, ns)
+    ns["config_for_trainer"] = lambda args, model = None: args
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(SRC_PATH), "exec"), ns)
     return ns
 

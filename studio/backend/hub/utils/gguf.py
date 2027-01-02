@@ -156,14 +156,9 @@ def is_h3_bundle_repo(repo_id: str) -> bool:
     return repo_id.strip().lower() in _H3_BUNDLE_REPOS
 
 
-# Keep in step with validate_h3_transformer_filename in core/inference/video_minimax_h3.py.
-_H3_DENOISER_PARTITIONS = ("minimax_h3_fl2va", "minimax_h3_ref2va")
-
-
 def _is_selectable_repo_gguf(repo_id: str, filename: str) -> bool:
     if is_h3_bundle_repo(repo_id):
-        name = Path(filename).name.lower()
-        return name.startswith(_H3_DENOISER_PARTITIONS) and name.endswith(".gguf")
+        return _gguf_names.is_h3_gguf(filename)
     return True
 
 
@@ -894,8 +889,7 @@ def is_qualified_gguf_variant_key(key: str) -> bool:
 
 def is_h3_denoiser_variant_key(key: str) -> bool:
     normalized = (key or "").strip().replace("\\", "/")
-    basename = normalized.rsplit("/", 1)[-1].lower()
-    return basename.startswith(_H3_DENOISER_PARTITIONS) and is_qualified_gguf_variant_key(
+    return _gguf_names.h3_partition(normalized) is not None and is_qualified_gguf_variant_key(
         normalized
     )
 
@@ -911,7 +905,7 @@ def gguf_variant_key(filename: str) -> str:
     if quant is None:
         return _unknown_gguf_variant_key(path)
     # H3 has two partitions, maybe full and pruned at one quant, so the bare quant is ambiguous.
-    if path.rsplit("/", 1)[-1].lower().startswith(_H3_DENOISER_PARTITIONS):
+    if _gguf_names.h3_partition(path) is not None:
         return _unknown_gguf_variant_key(path)
     parents = path.rpartition("/")[0]
     if any(segment and not _is_quant_directory(segment) for segment in parents.split("/")):
@@ -970,14 +964,10 @@ def _apply_gguf_display_labels(
         scopes[scope] = scopes.get(scope, 0) + 1
     for variant in variants:
         token = extract_quant_token(variant.filename)
-        h3_name = Path(variant.filename).name.lower()
-        h3_partition = next(
-            (partition for partition in _H3_DENOISER_PARTITIONS if h3_name.startswith(partition)),
-            None,
-        )
-        if h3_partition is not None:
-            task = "References" if h3_partition.endswith("ref2va") else "Text & frames"
-            build = "Pruned" if "_pruned-" in h3_name else "Full"
+        h3_task = _gguf_names.h3_partition(variant.filename)
+        if h3_task is not None:
+            task = "References" if h3_task == "ref2va" else "Text & frames"
+            build = "Pruned" if _gguf_names.h3_name_is_pruned(variant.filename) else "Full"
             variant.display_label = f"{task} · {token or 'GGUF'} · {build}"
             continue
         if token is None:

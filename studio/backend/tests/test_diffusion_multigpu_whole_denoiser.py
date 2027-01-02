@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import types
 import sys
 from pathlib import Path
 
@@ -30,6 +31,11 @@ KLEIN3 = {
     "vae": (160, "other"),
 }
 
+MOSS = {
+    "transformer": (4932, "dit"),
+    "text_encoder": (10950, "text_encoder"),
+    "vae": (287, "other"),
+}
 QWEN21 = {
     "transformer": (6922, "dit"),
     "text_encoder": (8917, "text_encoder"),
@@ -54,6 +60,10 @@ class MOSSImageTransformer(torch.nn.Linear):
 
 
 class Flux2Transformer2DModel(torch.nn.Linear):
+    pass
+
+
+class Krea2Transformer2DModel(torch.nn.Linear):
     pass
 
 
@@ -110,7 +120,9 @@ def _place(
     pipe.components = {"transformer": pipe.transformer}
     if set_up_for_cut is not None:
         pipe.__dict__[mg.SET_UP_FOR_CUT_ATTR] = set_up_for_cut
-    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", cards[0].free_mib, cards[0].total_mib)
+    memory = dm.DeviceMemory(
+        "cuda", "cuda", "discrete_vram", cards[0].torch_free_mib, cards[0].torch_total_mib
+    )
     encoders = sizes["text_encoder"][0]
     other = sizes["vae"][0]
     plan = dm.plan_diffusion_memory(
@@ -141,7 +153,7 @@ def _place(
         monkeypatch.setattr(
             lsp, "refine_plan_for_layer_split", lambda *a, **k: seen.append(1) or real(*a, **k)
         )
-    with mg.selection_scope(mg.make_selection(0, [0, 1], automatic = automatic)):
+    with mg.selection_scope(mg.make_selection(0, range(len(cards)), automatic = automatic)):
         two = mg.refine_plan_for_multigpu(pipe, one, card_reserve_mib = reserve)
         return one, two, mg.placement_decision(pipe)
 
@@ -206,11 +218,163 @@ def test_the_encoder_leaves_the_card_that_the_copy_would_nearly_fill(monkeypatch
 
 
 @pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
-@pytest.mark.parametrize("model", [MOSSImageTransformer, Flux2Transformer2DModel])
+@pytest.mark.parametrize("model", [Krea2Transformer2DModel, Flux2Transformer2DModel])
 def test_a_model_no_pair_has_run_whole_keeps_its_placement(monkeypatch, model, policy):
     one, two, decision = _place(monkeypatch, _pair(12288), policy = policy, model = model)
     assert one.resident_transformer_mib == Z_IMAGE["transformer"][0]
     assert two.layer_split is not None and decision.chosen == "layer_split"
+
+
+SMALL_PAIRS = pytest.mark.parametrize(
+    "cards",
+    [
+        _pair(12288),
+        _pair(12288, used0 = 1000),
+        _pair(12282, name = "NVIDIA GeForce RTX 5070", cap = (12, 0)),
+    ],
+    ids = ["2x12GB", "display-on-card-0", "2x5070"],
+)
+NEW_MODELS = pytest.mark.parametrize(
+    "model, sizes, peak",
+    [(MOSSImageTransformer, MOSS, 2560)],
+    ids = ["moss-image"],
+)
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize("lora_mib", [0, 300], ids = ["plain", "lora"])
+@SMALL_PAIRS
+@NEW_MODELS
+def test_moss_image_stays_whole(monkeypatch, model, sizes, peak, cards, lora_mib, policy):
+    one, two, decision = _place(monkeypatch, cards, sizes, policy, lora_mib, model = model, peak = peak)
+    assert one.resident_transformer_mib == sizes["transformer"][0]
+    assert two.layer_split is None and two.resident_transformer_mib == one.resident_transformer_mib
+    assert decision.chosen == "offload"
+    assert any(r.kind == "layer_split" and "whole denoiser" in r.reason for r in decision.rejected)
+
+
+@pytest.mark.parametrize("guided", [False, True], ids = ["one-pass", "guided"])
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize(
+    "cards",
+    [
+        [_card(0, 12288), _card(1, 12288, name = "NVIDIA GeForce RTX 4070", cap = (8, 9))],
+        [_card(0, 12288), _card(1, 8192)],
+        [_card(0, 8192, cap = (8, 6)), _card(1, 12288)],
+        [_card(0, 12288), _card(1, 12288), _card(2, 12288)],
+        _pair(10240, name = "NVIDIA GeForce RTX 3080", cap = (8, 6)),
+        _pair(8192, name = "NVIDIA GeForce RTX 3070", cap = (8, 6)),
+        _pair(15360, name = "Tesla T4", cap = (7, 5)),
+        _pair(16376, used0 = 5000, name = "NVIDIA GeForce RTX 4080", cap = (8, 9)),
+        _pair(24576, name = "NVIDIA GeForce RTX 3090", cap = (8, 6)),
+    ],
+    ids = [
+        "other-model",
+        "other-size",
+        "small-card-first",
+        "three-cards",
+        "2x10GB",
+        "2x8GB",
+        "2xT4",
+        "2x16GB-chat-on-card-0",
+        "2x24GB",
+    ],
+)
+@NEW_MODELS
+def test_cards_that_are_not_two_equal_ones_of_12gb_keep_their_plan(
+    monkeypatch, model, sizes, peak, cards, policy, guided
+):
+    def place():
+        if guided:
+            _note_guided(monkeypatch)
+        _, two, decision = _place(monkeypatch, cards, sizes, policy, model = model, peak = peak)
+        return two, decision
+
+    two, decision = place()
+    with monkeypatch.context() as patch:
+        patch.setattr(mg, "_WHOLE_FIRST_ON_EQUAL_CARDS", ())
+        expected, before = place()
+    assert two.offload_policy == expected.offload_policy
+    assert two.stream_text_encoders == expected.stream_text_encoders
+    assert (two.layer_split is None) == (expected.layer_split is None)
+    assert (decision.chosen, decision.summary) == (before.chosen, before.summary)
+    assert decision.rejected == before.rejected
+
+
+@pytest.mark.parametrize(
+    "names, totals, equal",
+    [
+        (("A", "A"), (12288, 12288), True),
+        (("A", "A"), (12288, 12282), True),
+        (("A", "A"), (11909, 11909), True),
+        (("A", "A"), (11264, 11264), False),
+        (("A", "A"), (14909, 14909), False),
+        (("A", "A"), (24125, 24125), False),
+        (("A", "A"), (16380, 8188), False),
+        (("A", "B"), (12288, 12288), False),
+        ((None, None), (12288, 12288), False),
+    ],
+)
+def test_only_two_12gb_cards_of_one_model_are_equal(monkeypatch, names, totals, equal):
+    def properties(ordinal):
+        if names[ordinal] is None:
+            raise RuntimeError("no such card")
+        return types.SimpleNamespace(name = names[ordinal], total_memory = totals[ordinal] << 20)
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    assert mg._two_equal_12gb_cards(mg.MultiGpuSelection(0, (1,))) is equal
+
+
+def test_two_equal_amd_cards_keep_their_plan(monkeypatch):
+    card = types.SimpleNamespace(name = "AMD Radeon RX 7700 XT", total_memory = 12272 << 20)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda ordinal: card)
+    pair = mg.MultiGpuSelection(0, (1,))
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
+    assert mg._two_equal_12gb_cards(pair)
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: True)
+    assert not mg._two_equal_12gb_cards(pair)
+
+
+def _note_guided(monkeypatch):
+    monkeypatch.setattr(
+        mg,
+        "default_request",
+        lambda _pipe: mg.DefaultRequest(guided = True, steps = 25, tokens = 4096, why = "guidance 4"),
+    )
+    monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: 5900)
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+def test_moss_image_gets_a_copy_for_its_second_guidance_pass(monkeypatch, policy):
+    _note_guided(monkeypatch)
+    _, two, decision = _place(
+        monkeypatch, _pair(12288), MOSS, policy, model = MOSSImageTransformer, peak = 3584
+    )
+    assert decision.chosen == "cfg_replica" and "cuda:1" in decision.summary
+    assert two.layer_split is None and two.offload_policy == dm.OFFLOAD_GROUP
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize(
+    "used, chosen", [(1000, "cfg_replica"), (1600, "cfg_replica"), (3000, "layer_split")]
+)
+def test_moss_image_follows_the_free_memory_of_the_first_card(monkeypatch, used, chosen, policy):
+    _note_guided(monkeypatch)
+    cards = _pair(12288, used0 = used)
+    _, two, decision = _place(
+        monkeypatch, cards, MOSS, policy, model = MOSSImageTransformer, peak = 3584
+    )
+    assert decision.chosen == chosen and (two.layer_split is not None) == (chosen == "layer_split")
+
+
+def test_a_second_card_that_a_chat_model_fills_gives_moss_image_the_one_card_plan(monkeypatch):
+    _note_guided(monkeypatch)
+    cards = [_card(0, 12288), _card(1, 12288, 8000)]
+    one, two, decision = _place(
+        monkeypatch, cards, MOSS, dm.OFFLOAD_STREAMING, model = MOSSImageTransformer, peak = 3584
+    )
+    assert decision.chosen == "offload"
+    assert two is one
 
 
 def test_cards_the_user_picked_are_not_cut_either(monkeypatch):

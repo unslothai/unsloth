@@ -173,7 +173,7 @@ def test_transformers_progress_uses_existing_audio_windows(monkeypatch):
     monkeypatch.setattr(sidecar, "load", lambda model: worker)
     updates = []
     result = sidecar._transcribe_decoded(
-        "tiny", np.zeros(35 * 16000), {}, on_progress = updates.append
+        "tiny", np.full(35 * 16000, 0.1), {}, on_progress = updates.append
     )
     assert result == "part 1 part 2"
     assert [event["processed_seconds"] for event in updates] == [30, 35]

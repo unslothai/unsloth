@@ -6,8 +6,11 @@ import test from "node:test";
 
 import { NVFP4_DISABLED_HINT, withNvfp4Option, type SelectOption } from "../src/lib/nvfp4-options.ts";
 import {
+  activeEncoderDenials,
   activePrecisionDenials,
   deniedSelectionFallback,
+  setAsideSelection,
+  encoderChoiceHints,
   gpuSelectionKey,
   precisionResidentKey,
   withPrecisionDenials,
@@ -88,10 +91,10 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
       src,
       /const precisionDenials = activePrecisionDenials\(\s*status,\s*plannedPrecisionOptions,\s*selectedGpu !== "auto" && gpuChoices\.some/,
     );
-    assert.match(src, /setTransformerQuant\(\(v\) => deniedSelectionFallback\(v, precisionDenials\)\);/);
+    assert.match(src, /useOfferedPrecision\("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials\);/);
     assert.match(
       src,
-      /setPlannedPrecisionOptions\(\{\s*gpu: gpuSelectionKey\(advanced\.gpu_ids\),\s*options: plan\.precision_options \?\? null,\s*repos: \[repoId, opts\.displayRepoId\],\s*\}\);/,
+      /setPlannedPrecisionOptions\(\{\s*gpu: gpuSelectionKey\(advanced\.gpu_ids\),\s*options: plan\.precision_options \?\? null,\s*encoderOptions: plan\.text_encoder_options \?\? null,\s*repos: \[repoId, opts\.displayRepoId\],\s*\}\);/,
     );
     assert.match(src, /useEffect\(\(\) => \{\s*if \(failedLoadReseed > 0\) setPlannedPrecisionOptions\(null\);\s*\}, \[failedLoadReseed\]\);/);
   });
@@ -145,4 +148,66 @@ test("canceling a staged download drops the plan its pick made, on both pages", 
   }
   const flux = { loaded: true, repo_id: "black-forest-labs/FLUX.1-dev", precision_options: { mxfp8: null } };
   assert.equal(activePrecisionDenials(flux, null, "auto"), flux.precision_options);
+});
+
+const H3_ENCODER = {
+  fp8: "MiniMax-H3 has no FP8 (storage) text encoder, only INT8",
+  fp8_dynamic: "MiniMax-H3 has no FP8 (compute) text encoder, only INT8",
+  int8: null,
+  nvfp4: "MiniMax-H3 has no NVFP4 text encoder, only INT8",
+};
+
+test("the text encoder follows its own list, for the loaded model and for a picked one", () => {
+  const h3 = { loaded: true, repo_id: "MiniMaxAI/MiniMax-H3", precision_options: { fp8: null }, text_encoder_options: H3_ENCODER };
+  assert.equal(activeEncoderDenials(h3, null), H3_ENCODER);
+  assert.equal(activePrecisionDenials(h3, null), h3.precision_options);
+  const planned = { gpu: "auto", options: { fp8: null }, encoderOptions: H3_ENCODER, repos: ["MiniMaxAI/MiniMax-H3"] };
+  const wan = { loaded: true, repo_id: "Wan-AI/Wan2.2-TI2V-5B-Diffusers", text_encoder_options: { fp8: null } };
+  assert.equal(activeEncoderDenials(wan, planned), H3_ENCODER);
+  assert.equal(activeEncoderDenials(wan, null), wan.text_encoder_options);
+  assert.equal(activeEncoderDenials({ loaded: true, repo_id: "a/b" }, null), null);
+  assert.equal(activeEncoderDenials(null, null), null);
+});
+
+test("the loaded model does not judge a precision restored for another model", () => {
+  const h3 = { loaded: true, repo_id: "MiniMaxAI/MiniMax-H3", precision_options: { nvfp4: "no" }, text_encoder_options: H3_ENCODER };
+  const wan = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
+  assert.equal(deniedSelectionFallback("fp8", activeEncoderDenials(h3, null, "auto", wan)), "fp8");
+  assert.equal(deniedSelectionFallback("nvfp4", activePrecisionDenials(h3, null, "auto", wan)), "nvfp4");
+  assert.equal(deniedSelectionFallback("fp8", activeEncoderDenials(h3, null, "auto", null)), "auto");
+  const planned = { gpu: "auto", options: null, encoderOptions: { fp8: "no bf16" }, repos: [wan.toLowerCase()] };
+  assert.equal(activeEncoderDenials(h3, planned, "auto", wan), planned.encoderOptions);
+  assert.equal(activeEncoderDenials(h3, { ...planned, repos: [h3.repo_id] }, "auto", wan), null);
+});
+
+test("the hint names only the encoder choices this model has", () => {
+  assert.equal(encoderChoiceHints(H3_ENCODER, true), "");
+  assert.match(encoderChoiceHints({ ...H3_ENCODER, fp8: null }, true), /^ FP8 \(storage\) works with CPU offload\.$/);
+  assert.match(encoderChoiceHints(null, true), /FP8 \(storage\).*FP8 \(compute\).*NVFP4/);
+  assert.doesNotMatch(encoderChoiceHints(null, false), /NVFP4/);
+});
+
+for (const path of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+  test(`${path}: Text encoder precision offers what the server lists and lets go of what it does not`, () => {
+    const src = readSrc(path);
+    const select = src.slice(src.indexOf('label="Text encoder precision"'));
+    const block = select.slice(0, select.indexOf("\n      />"));
+    assert.match(block, /withPrecisionDenials\(\s*withNvfp4Option\([\s\S]*encoderDenials,\s*\)/);
+    assert.match(block, /encoderChoiceHints\(encoderDenials, nvfp4Diffusion\)/);
+    assert.doesNotMatch(block, /safe pick/);
+    assert.match(src, /useOfferedPrecision\("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials(?:, asideFor)?\);/);
+    assert.equal(src.match(/\? selectedGpu : "auto",\s*restoredModel,\s*\);/g)?.length, 2);
+  });
+}
+
+test("a choice put back to Auto returns with the engine, not on another model", () => {
+  const native = { sage: "unused" };
+  const aside = { value: "sage", resident: "a" } as const;
+  assert.deepEqual(setAsideSelection(aside, "auto", native, "a"), { aside, restore: null });
+  assert.deepEqual(setAsideSelection(aside, "auto", null, "a"), { aside: null, restore: "sage" });
+  assert.deepEqual(setAsideSelection(aside, "auto", null, "b"), { aside: null, restore: null });
+  // The native model was loaded meanwhile: Diffusers for that model brings it back.
+  const moved = setAsideSelection(aside, "auto", native, "b").aside;
+  assert.equal(setAsideSelection(moved, "auto", null, "b").restore, "sage");
+  assert.deepEqual(setAsideSelection<string>(aside, "flash3", null, "a"), { aside: null, restore: null });
 });

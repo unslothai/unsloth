@@ -22,20 +22,49 @@ ARCHS = {
 }
 
 
-def _has_fused(arch):
-    """transformers 5.25 dropped FalconMambaMixer's fused training branch."""
+def _fused_name(arch):
     modeling = importlib.import_module(f"transformers.models.{arch}.modeling_{arch}")
     mixer_cls = getattr(modeling, ARCHS[arch][2])
     forward = getattr(mixer_cls, "cuda_kernels_forward", None) or mixer_cls.forward
-    return "mamba_inner_fn" in inspect.unwrap(forward).__code__.co_names
+    used = inspect.unwrap(forward).__code__.co_names
+    return next(
+        (name for name in ("mamba_inner_fn", "falcon_mamba_inner_fn") if name in used), None
+    )
+
+
+def _has_fused(arch):
+    return _fused_name(arch) is not None
 
 
 def _kernel_slot(modeling):
     """kernels 0.19 Func copies unpickle as type(<global>)(), so stub its forward and keep its type."""
-    entry = modeling.mamba_inner_fn
+    name = _fused_name(modeling.__name__.rpartition(".modeling_")[2])
+    entry = getattr(modeling, name, None)
     if isinstance(entry, torch.nn.Module):
         return entry, "forward"
-    return modeling, "mamba_inner_fn"
+    return modeling, name
+
+
+def force_kernel_path(
+    monkeypatch,
+    mixer_cls,
+    fused = True,
+    forward_kwargs = False,
+):
+    path = "cuda_kernels_forward" if fused else "slow_forward"
+    signature = inspect.signature(mixer_cls.slow_forward)
+    taken = set(signature.parameters)
+
+    def forward(self, hidden_states, *args, **kwargs):
+        if forward_kwargs:
+            kwargs = {key: value for key, value in kwargs.items() if key in taken}
+        return getattr(self, path)(hidden_states, *args, **kwargs)
+
+    if forward_kwargs:
+        extra = inspect.Parameter("kwargs", inspect.Parameter.VAR_KEYWORD)
+        signature = signature.replace(parameters = [*signature.parameters.values(), extra])
+    forward.__signature__ = signature
+    monkeypatch.setattr(mixer_cls, "forward", forward)
 
 
 FUSED_ARCHS = [arch for arch in ARCHS if _has_fused(arch)]
@@ -154,36 +183,10 @@ def _build(
             **k,
         )
 
-    if _has_fused(arch):
-        monkeypatch.setattr(*_kernel_slot(modeling), mamba_inner_fn)
     monkeypatch.setattr(mixer_cls, "forward", mixer_cls.forward)
     monkeypatch.setattr(mixer_cls, "__setattr__", mixer_cls.__setattr__)
     if hasattr(mixer_cls, "cuda_kernels_forward"):
-        # Force cuda_kernels_forward, which transformers 4.x uses only on CUDA with mamba_ssm.
-        def forward(
-            self,
-            hidden_states,
-            cache_params = None,
-            cache_position = None,
-            attention_mask = None,
-        ):
-            impl = self.cuda_kernels_forward if fused else self.slow_forward
-            return impl(hidden_states, cache_params, cache_position, attention_mask)
-
-        if forward_kwargs:
-            # transformers 5.5 / 5.10: the dispatching forward takes **kwargs, slow_forward does not.
-            def forward(
-                self,
-                hidden_states,
-                cache_params = None,
-                cache_position = None,
-                attention_mask = None,
-                **kwargs,
-            ):
-                impl = self.cuda_kernels_forward if fused else self.slow_forward
-                return impl(hidden_states, cache_params, cache_position, attention_mask)
-
-        monkeypatch.setattr(mixer_cls, "forward", forward)
+        force_kernel_path(monkeypatch, mixer_cls, fused, forward_kwargs)
 
     config = getattr(transformers, config_name)(
         vocab_size = 64,
@@ -197,6 +200,9 @@ def _build(
     )
     torch.manual_seed(0)
     model = getattr(transformers, model_name)(config)
+    if _has_fused(arch):
+        # After the model: transformers 5.5 / 5.10 MambaMixer.__init__ assigns this global.
+        monkeypatch.setattr(*_kernel_slot(modeling), mamba_inner_fn, raising = False)
     if patch:
         _patch_fn()(model)
     model = peft.get_peft_model(

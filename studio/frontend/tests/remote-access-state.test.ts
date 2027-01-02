@@ -16,6 +16,7 @@ import {
   remoteAccessPollDelay,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
+  remoteAccessWaitMessage,
   remoteApiOrigin,
 } from "../src/features/settings/api/remote-access-state.ts";
 
@@ -54,6 +55,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       block_reason: null,
       password_pending: true,
       streaming_supported: true,
+      waiting_for_address: true,
     }),
   );
   assert.deepEqual(s, {
@@ -72,6 +74,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     blockReason: null,
     passwordPending: true,
     streamingSupported: true,
+    waitingForAddress: true,
   });
   for (const [k, v] of Object.entries(s)) {
     assert.notEqual(v, undefined, `${k} normalized to undefined`);
@@ -398,4 +401,18 @@ test("the permissions default to off when the server does not report them", () =
   assert.equal(s.allowTools, false);
   assert.equal(s.allowMcp, false);
   assert.equal(s.toolCallsPaused, false);
+});
+
+test("the wait for Cloudflare's address is explained only while it lasts", () => {
+  const status = (over: Partial<ApiRemoteAccessStatus>) =>
+    normalizeRemoteAccessStatus(apiStatus(over));
+  const waiting = status({ state: "starting", waiting_for_address: true });
+  assert.match(remoteAccessWaitMessage(waiting) ?? "", /Keep Unsloth open/);
+  assert.equal(remoteAccessAction(waiting), "stop");
+  assert.equal(remoteAccessWaitMessage(status({ state: "starting" })), null);
+  assert.equal(
+    remoteAccessWaitMessage(status({ state: "online", waiting_for_address: true })),
+    null,
+  );
+  assert.equal(remoteAccessWaitMessage(null), null);
 });

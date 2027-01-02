@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Edit03Icon, FlimSlateIcon } from "@hugeicons/core-free-icons";
+import {
+  Edit03Icon,
+  FlimSlateIcon,
+  InformationCircleIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 
 import { GalleryItemMenu } from "@/components/gallery-item-menu";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { madeByHand } from "@/features/images/workflows";
 import {
   downloadLibraryItems,
   editLibraryImage,
@@ -18,12 +23,14 @@ import { setFavorites } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 
+import { useCreateView } from "./create-store";
 import { SavePromptMenuItem } from "./save-prompt";
 import {
-  addWallItemToProject,
+  addWallItemsToProject,
   archiveFromWall,
   deleteFromWall,
 } from "./wall-actions";
+import { WallDownload } from "./wall-download";
 import { tileMembers, wallMedia } from "./wall-items";
 
 export function WallTileMenu({
@@ -50,6 +57,7 @@ export function WallTileMenu({
   onGone?: () => void;
 }) {
   const navigate = useNavigate();
+  const download = useContext(WallDownload);
   const media = wallMedia(item.id);
   const members = () =>
     alone ? [item] : tileMembers(item, useLibraryStore.getState().items);
@@ -58,6 +66,23 @@ export function WallTileMenu({
     onGone?.();
     return gone;
   };
+  const recipe = (media === "video" ||
+    (media === "image" && !madeByHand(item.media ?? {}))) && (
+    <DropdownMenuItem
+      onClick={() =>
+        void navigate({ to: media === "video" ? "/video" : "/images" }).then(
+          () => useCreateView.getState().viewRecipe(item.id),
+        )
+      }
+    >
+      <HugeiconsIcon
+        icon={InformationCircleIcon}
+        strokeWidth={1.75}
+        className="size-icon"
+      />
+      Recipe
+    </DropdownMenuItem>
+  );
   return (
     <GalleryItemMenu
       variant="overlay"
@@ -82,8 +107,8 @@ export function WallTileMenu({
         )
       }
       onDelete={() => void deleteFromWall(leaving())}
-      onDownload={() => void downloadLibraryItems(members())}
-      onAddToProject={(projectId) => addWallItemToProject(item.id, projectId)}
+      onDownload={() => void (download ?? downloadLibraryItems)(members())}
+      onAddToProject={(projectId) => addWallItemsToProject(members(), projectId)}
       leadingItems={
         media === "image" ? (
           <>
@@ -97,6 +122,7 @@ export function WallTileMenu({
               />
               Edit image
             </DropdownMenuItem>
+            {recipe}
             {leadingItems}
             <DropdownMenuItem
               onClick={() => void makeVideoFromLibraryImage(navigate, item)}
@@ -113,6 +139,7 @@ export function WallTileMenu({
         ) : (
           <>
             {leadingItems}
+            {recipe}
             {media !== "audio" && <SavePromptMenuItem item={item} />}
           </>
         )

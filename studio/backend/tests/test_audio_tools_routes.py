@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import wave
 from pathlib import Path
@@ -21,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core import library
-from core.inference import audio_gallery, audio_inputs, audio_voices
+from core.inference import audio_gallery, audio_inputs, audio_process, audio_voices
 from routes import audio_tools, inference
 from storage import library_db
 from utils.account_context import OWNER, bind_account, reset_account, run_as
@@ -119,6 +120,31 @@ def client():
         yield made
 
 
+def test_a_clip_that_starts_silent_is_saved_as_aac(tmp_path):
+    source, saved = tmp_path / "in.wav", []
+    tone = np.sin(np.arange(24000) / 24000 * 2 * np.pi * 440) * 4000
+
+    def save():
+        for extra in range(0, 1024, 128):
+            samples = np.concatenate([np.zeros(24000 + extra), tone]).astype("<i2")
+            with wave.open(str(source), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", None))
+                out.writeframes(samples.tobytes())
+            data = io.BytesIO()
+            audio_inputs.encode_file(str(source), data, "aac", to_keep = True)
+            saved.append(data.getvalue())
+
+    saving = threading.Thread(target = save, daemon = True)
+    saving.start()
+    saving.join(60)
+    assert len(saved) == 8
+    for data in saved:
+        with av.open(io.BytesIO(data), format = "aac") as clip:
+            decoded = np.concatenate([f.to_ndarray() for f in clip.decode(audio = 0)], 1)[0]
+        assert not decoded[6000:18000].any()
+        assert abs(decoded[30000:42000]).max() > 0.1
+
+
 def test_a_kept_mp3_is_not_the_encoders_32_kbit_default(tmp_path):
     rng = np.random.default_rng(1)
     noise = (rng.normal(0, 3000, 24000 * 2)).astype("<i2")
@@ -173,7 +199,7 @@ def test_work_nobody_waits_for_stops_and_leaves_nothing(client, monkeypatch, ask
         got = client.get(f"{AUDIO}/gallery/{clip}/download?format=mp3")
     else:
         monkeypatch.setattr(
-            audio_tools.audio_process,
+            audio_process,
             "process",
             lambda src, dst, _spec, check: forever(src, dst, check = check),
         )
@@ -659,13 +685,13 @@ def test_a_join_under_way_keeps_its_old_parts(client, monkeypatch):
     parts = [_clip(0.1, role = "part") for _ in range(2)]
     for part in parts:
         _age(part, 7.1)
-    real = audio_tools.audio_process.join
+    real = audio_process.join
 
     def join(*args):
         _clip(0.1)
         return real(*args)
 
-    monkeypatch.setattr(audio_tools.audio_process, "join", join)
+    monkeypatch.setattr(audio_process, "join", join)
     body = {"lines": [{"clip_id": p, "text": "x"} for p in parts], "prompt": "x", "kind": "story"}
     got = client.post(f"{AUDIO}/gallery/join", json = body)
     assert got.status_code == 200, got.text

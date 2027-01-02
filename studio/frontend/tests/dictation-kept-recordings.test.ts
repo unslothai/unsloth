@@ -64,6 +64,7 @@ const stubs: Record<string, unknown> = {
     withModelLoadNotice: (_k: string, _m: string, run: () => unknown) => run(),
   },
   "../../audio/audio-cpp-catalog": { isAudioCppFolderId: () => false },
+  "@/config/env": { usePlatformStore: { getState: () => ({ wavDictation: false }) } },
   "@/features/auth": {
     authFetch: async (url: string, { body, headers }: Record<string, never>) => {
       if (url.includes("/stt/load")) return load();

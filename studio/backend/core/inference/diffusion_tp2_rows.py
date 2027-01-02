@@ -303,6 +303,7 @@ def _ensure(stack: Any, logger: Any = None) -> Optional[list]:
         built = shards = None
         exc.__traceback__ = None  # its frames hold the half-built blocks
         state.failed = f"whole blocks not built ({type(exc).__name__})"
+        media_load_ids.forget_key("diffusion")
         _drop(stack)
         if logger is not None:
             logger.warning("diffusion.tp2: %s; images render tensor parallel", state.failed)

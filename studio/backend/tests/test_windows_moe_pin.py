@@ -498,3 +498,30 @@ def test_windows_rocm_48gb_load_mode_and_cache_cap(
         None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
     )
     assert got_cap == expected_cap
+
+
+@pytest.mark.parametrize(
+    "platform, commit_mib, growth_mib, keeps",
+    [
+        ("win32", 34000, 100000, True),
+        ("win32", 60000, 0, True),
+        ("win32", 34000, 0, False),
+        ("win32", None, 0, False),
+        ("linux", 60000, 0, False),
+    ],
+)
+def test_the_rocm_load_margin_goes_where_windows_has_the_commit(
+    monkeypatch, tmp_path, platform, commit_mib, growth_mib, keeps
+):
+    """#28293: 48 GB of RAM, 35 GB free, 27.5 GB needed: 7.5 GB stay free, the 15% floor is 7.2 GB."""
+    build = _windows_build if platform == "win32" else _linux_build
+    build(monkeypatch, tmp_path, _WIN_ROCM if platform == "win32" else _ROCM)
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit_mib)
+    monkeypatch.setattr(
+        lc, "_windows_pagefile_state", lambda: lc._WindowsPagefile("system", growth_mib)
+    )
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    b._rocm_pin_past_share = False
+    kept = _guarded(b, monkeypatch, avail_mib = 35840, total_mib = 49049, need_mib = 28160)
+    assert kept is keeps

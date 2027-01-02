@@ -10,7 +10,9 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
+import { readLastPrompt } from "@/lib/last-prompt";
 import { getHfToken, hfApiToken } from "@/features/hub";
 import {
   cancelVideoRestyle,
@@ -76,7 +78,8 @@ export interface RestyleRecipe {
 export function VideoRestylePanel({ active, restore }: { active: boolean; restore: RestyleRecipe | null }) {
   const [video, setVideo] = useState<File | null>(null);
   const [frames, setFrames] = useState<File[]>([]);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => readLastPrompt("video:restyle"));
+  useKeptPrompts("video:", useMemo(() => ({ restyle: prompt }), [prompt]));
   const [seed, setSeed] = useState("");
   const [progress, setProgress] = useState<VideoRestyleProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +103,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   const loadedFor = useRef<string | null>(null);
   // Newest job named by progress; a clip chosen after it marks that job's result discarded.
   const lastJob = useRef<string | null>(null);
+  const failedBefore = useRef<string | null | undefined>(undefined);
   const previewFor = useRef(0);
   // Bumped whenever the shown clips are cleared, so an older download cannot repopulate them.
   const clipsFor = useRef(0);
@@ -120,7 +124,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
       const next = await fetchVideoRestyleProgress();
       if (next.id) lastJob.current = next.id;
       setProgress(next);
-      if (next.phase === "error") {
+      if (next.phase === "error" && next.id !== failedBefore.current) {
         setError(next.error ?? "Restyle failed.");
       }
       if (ticket !== clipsFor.current) {
@@ -260,6 +264,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
     setSubmitting(true);
     setOutcomeStale(false);
     setError(null);
+    failedBefore.current = lastJob.current ?? undefined;
     setPreviewError(null);
     clipsFor.current += 1;
     setInputClip(null);

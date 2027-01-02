@@ -191,19 +191,22 @@ function PdfPage({
     if (!readable) return;
     let live = true;
     let reader: ReadableStreamDefaultReader<{ items: unknown[] }> | undefined;
+    // PDF.js ignores a cancel without an Error: its worker would keep sending text.
+    const stop = (reason: string) => void reader?.cancel(new Error(reason)).catch(() => {});
     void (async () => {
-      reader = (await pdf.getPage(index + 1)).streamTextContent().getReader();
+      const page = await pdf.getPage(index + 1);
+      if (!live) return;
+      reader = page.streamTextContent().getReader();
       let items = 0;
-      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      for (let chunk = await reader.read(); live; chunk = await reader.read()) {
+        if (chunk.done) return setSelectable(index);
         items += chunk.value.items.length;
-        if (!live || items > MAX_TEXT_ITEMS) return;
+        if (items > MAX_TEXT_ITEMS) return stop("Page exceeds the text layer limit");
       }
-      if (live) setSelectable(index);
-    })()
-      .catch(() => {})
-      .finally(() => void reader?.cancel().catch(() => {}));
+    })().catch(() => {});
     return () => {
       live = false;
+      stop("Page left the viewer");
     };
   }, [pdf, index, readable]);
   const [tooLong, setTooLong] = useState<number | null>(null);

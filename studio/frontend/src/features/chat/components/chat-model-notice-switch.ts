@@ -116,7 +116,20 @@ export function chatModelAutoSwitchTarget(
   return chatModelLoadedTarget(createdModel, loadedModels);
 }
 
-export type ChatModelAutoSwitch = { threadId?: string; settled: boolean };
+/** Leaves before the lists are read, or a question sent meanwhile goes out. */
+export function stepConnectedModelInLocalChat(input: {
+  checkpoint: string;
+  left: string;
+  onDevice: boolean;
+  listed: boolean;
+}): { checkpoint: string; left: string } {
+  const { checkpoint, left, onDevice, listed } = input;
+  if (listed && !onDevice) return { checkpoint: isExternalModelId(checkpoint) ? checkpoint : left || checkpoint, left: "" };
+  if (!isExternalModelId(checkpoint)) return { checkpoint, left };
+  return { checkpoint: "", left: checkpoint };
+}
+
+export type ChatModelAutoSwitch = { threadId?: string; settled: boolean; loadsEnded?: number };
 
 export function stepChatModelAutoSwitch(
   previous: ChatModelAutoSwitch,
@@ -127,15 +140,16 @@ export function stepChatModelAutoSwitch(
     writePending: boolean;
     loadedTarget: ChatModelSwitchTarget | null;
     modelLoading: boolean;
+    loadsEnded: number;
   },
 ): { state: ChatModelAutoSwitch; switchTo: ChatModelSwitchTarget | null } {
   if (!(input.active && input.threadId)) {
     return { state: { threadId: undefined, settled: false }, switchTo: null };
   }
   const state =
-    previous.threadId === input.threadId
+    previous.threadId === input.threadId && previous.loadsEnded === input.loadsEnded
       ? previous
-      : { threadId: input.threadId, settled: false };
+      : { threadId: input.threadId, settled: false, loadsEnded: input.loadsEnded };
   if (state.settled) {
     return { state, switchTo: null };
   }
@@ -144,13 +158,11 @@ export function stepChatModelAutoSwitch(
       ? { state, switchTo: null }
       : { state: { ...state, settled: true }, switchTo: null };
   }
-  if (!input.loadedTarget) {
+  // A connected model can be selected beside a load, a local one would displace it.
+  if (!input.loadedTarget || (input.modelLoading && !isExternalModelId(input.loadedTarget.modelId))) {
     return { state, switchTo: null };
   }
-  return {
-    state: { ...state, settled: true },
-    switchTo: input.modelLoading ? null : input.loadedTarget,
-  };
+  return { state: { ...state, settled: true }, switchTo: input.loadedTarget };
 }
 
 export function chatModelSelectableId(

@@ -54,6 +54,7 @@ import {
   useGitAction,
 } from "./git-common";
 import { GitSignIn } from "./git-sign-in";
+import { isImeKey } from "@/lib/ime-key";
 
 const WRITE_MESSAGE = [
   "You write Git commit messages from a diff. Reply with the commit message only, in plain text.",
@@ -141,8 +142,8 @@ function CommitBox({
   const message = useCommitDrafts((drafts) => drafts[projectId] ?? "");
   const setMessage = (text: string) =>
     useCommitDrafts.setState({ [projectId]: text });
-  const hasModel = useChatRuntimeStore((store) =>
-    Boolean(store.params.checkpoint),
+  const hasModel = useChatRuntimeStore(
+    (store) => Boolean(store.params.checkpoint) && !store.modelLoading,
   );
   const { busy, act } = useGitAction();
   const [writing, setWriting] = useState<AbortController | null>(null);
@@ -163,7 +164,15 @@ function CommitBox({
     const before = message;
     setWriting(controller);
     try {
+      const { activeThreadId, params, activeGgufVariant } = useChatRuntimeStore.getState();
       const { text } = await gitDraft(projectId, choice.listed, signal);
+      const chat = useChatRuntimeStore.getState();
+      if (
+        signal.aborted || chat.modelLoading ||
+        chat.activeThreadId !== activeThreadId ||
+        chat.params.checkpoint !== params.checkpoint ||
+        chat.activeGgufVariant !== activeGgufVariant
+      ) return;
       const reply = await askChatModel(
         WRITE_MESSAGE,
         `<diff>\n${text}\n</diff>\n\n${MESSAGE_ASK}`,
@@ -255,7 +264,7 @@ function CommitBox({
           if (
             event.key === "Enter" &&
             (event.metaKey || event.ctrlKey) &&
-            !event.nativeEvent.isComposing
+            !isImeKey(event.nativeEvent)
           ) {
             event.preventDefault();
             submit(false);
@@ -264,7 +273,7 @@ function CommitBox({
         className="field-sizing-content mt-2.5 me-1.5 block max-h-37.5 min-h-9.5 w-[calc(100%-var(--spacing)*1.5)] resize-none bg-transparent ps-3 pe-1.5 text-ui-13 outline-none placeholder:text-muted-foreground"
       />
       <div className="flex items-center gap-1.5 p-1.5">
-        {hasModel ? (
+        {hasModel || writing ? (
           <RowAction
             icon={writing ? StopIcon : SparklesIcon}
             label={t(

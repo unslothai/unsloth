@@ -3,6 +3,8 @@
 
 import { useState } from "react";
 
+import { type LoadedMedia, loadedMediaId } from "../../../../lib/loaded-media-name.ts";
+
 export type FamilyOverrideArtifactKind = "diffusers_pipeline" | "diffusers_modular_pipeline";
 
 const LABELS: Readonly<Record<string, string>> = {
@@ -41,12 +43,16 @@ const LABELS: Readonly<Record<string, string>> = {
   "cosmos3-edge": "Cosmos3-Edge",
 };
 
+export function familyLabel(family: string): string {
+  return LABELS[family] ?? family;
+}
+
 export const FAMILY_OVERRIDE_HINT =
   "Architecture family. Auto detects it from the repository or pipeline metadata. Choose one only for a custom Diffusers pipeline whose metadata does not identify a supported family.";
 
 export function familyOverrideOptions(supported: readonly string[] | null | undefined): [string, string][] {
   const names = [...new Set(supported ?? [])].filter(Boolean);
-  return [["auto", "Auto (detect)"], ...names.map((n): [string, string] => [n, LABELS[n] ?? n])];
+  return [["auto", "Auto (detect)"], ...names.map((n): [string, string] => [n, familyLabel(n)])];
 }
 
 export function explicitFamily(value: unknown): string | undefined {
@@ -90,7 +96,7 @@ export function familyOverrideArtifactKind(
 }
 
 export function useFamilyOverride(
-  status: { loaded: boolean; repo_id: string | null; display_repo_id?: string | null; modular_families?: string[] } | null,
+  status: (LoadedMedia & { modular_families?: string[] }) | null,
   supportedFamilies?: readonly string[],
 ) {
   const [familyOverride, setFamilyOverride] = useState("auto");
@@ -105,6 +111,6 @@ export function useFamilyOverride(
       options: familyOverrideOptions(supportedFamilies),
     },
     opaqueKind: familyOverrideArtifactKind(familyOverride, status?.modular_families),
-    selectorModelId: status?.loaded && status.repo_id ? (status.display_repo_id ?? status.repo_id) : undefined,
+    selectorModelId: loadedMediaId(status),
   };
 }

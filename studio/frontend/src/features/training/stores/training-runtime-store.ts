@@ -162,6 +162,9 @@ export function upsertRlPoint(
   points: RlMetricPoint[],
   point: RlMetricPoint,
 ): RlMetricPoint[] {
+  if (!points.length || points[points.length - 1].step < point.step) {
+    return points.concat(point);
+  }
   // An evaluation record at a trained step adds eval_* numbers to that step's point.
   const existing = points.find((candidate) => candidate.step === point.step);
   const next = points.filter((candidate) => candidate.step !== point.step);
@@ -197,8 +200,12 @@ export function mergeRlHistory(
   incoming: RlMetricPoint[] | undefined,
 ): RlMetricPoint[] {
   if (!incoming?.length) return current;
+  let first = Number.POSITIVE_INFINITY;
+  for (const point of incoming) if (point?.step < first) first = point.step;
+  let kept = current.length;
+  while (kept > 0 && current[kept - 1].step >= first) kept -= 1;
   const byStep = new Map<number, RlMetricPoint>();
-  for (const point of current) byStep.set(point.step, point);
+  for (const point of current.slice(kept)) byStep.set(point.step, point);
   let changed = false;
   for (const point of incoming) {
     if (typeof point?.step === "number" && Number.isFinite(point.step)) {
@@ -209,7 +216,9 @@ export function mergeRlHistory(
     }
   }
   if (!changed) return current;
-  return Array.from(byStep.values()).sort((a, b) => a.step - b.step);
+  return current
+    .slice(0, kept)
+    .concat(Array.from(byStep.values()).sort((a, b) => a.step - b.step));
 }
 
 function upsertPoint(
@@ -217,6 +226,9 @@ function upsertPoint(
   step: number,
   value: number,
 ): TrainingSeriesPoint[] {
+  if (!points.length || points[points.length - 1].step < step) {
+    return points.concat({ step, value });
+  }
   const next = points.slice();
   const index = next.findIndex((point) => point.step === step);
   if (index >= 0) {

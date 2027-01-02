@@ -4,12 +4,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { recommendedQuantByGroup } from "../src/features/model-picker/components/model-selector/variant-order.ts";
 import {
   ggufQuantChipLabel,
   ggufQuantDetailLabel,
   ggufVariantPickerLabel,
   groupGgufVariantsForPicker,
   h3PickerHasOnlyPrunedBuilds,
+  h3TaskOfFile,
   preferredGgufVariantByGroup,
   quantDisplayCase,
 } from "../src/features/model-picker/components/model-selector/variant-presentation.ts";
@@ -56,7 +58,7 @@ test("MiniMax H3 variants are grouped by generation workflow", () => {
       {
         key: "reference-media",
         title: "Reference media",
-        description: "Generate using reference images, video, or audio.",
+        description: "Add a reference picture or video. Sound is optional.",
         files: [referenceQ8.filename, referenceQ4.filename],
       },
     ],
@@ -81,6 +83,30 @@ test("MiniMax H3 rows show only their quantization", () => {
     }),
     "Q4_K_M · Full",
   );
+});
+
+test("MiniMax H3 files named the way other publishers do are read alike", () => {
+  const names = {
+    "MiniMax-H3-FL2VA-Pruned-Q4_K_M.gguf": ["fl2va", "Q4_K_M · Pruned"],
+    "minimax-h3-ref2va-Q8_0.gguf": ["ref2va", "Q8_0 · Full"],
+    "Name-MiniMax-H3-Ref2VA-Pruned-Q6_K.gguf": ["ref2va", "Q6_K · Pruned"],
+    "minimax_h3_ref2va_pruned-Q4_K.gguf": ["ref2va", "Q4_K · Pruned"],
+  };
+  for (const [name, [task, label]] of Object.entries(names)) {
+    assert.equal(h3TaskOfFile(name), task);
+    assert.equal(
+      ggufVariantPickerLabel(variant(name, 9), {
+        h3Grouped: true,
+        hideH3PrunedBuild: false,
+      }),
+      label,
+    );
+  }
+  assert.equal(
+    h3TaskOfFile("MiniMax-H3-Prompt-Rewriter-Qwen3.8-27B-FL2VA-Q4_K_M.gguf"),
+    undefined,
+  );
+  assert.equal(h3TaskOfFile("MiniMax-H3-FL2VA-Ref2VA-merged-Q4_0.gguf"), undefined);
 });
 
 test("MiniMax H3 rows omit shard suffixes from quantization labels", () => {
@@ -138,39 +164,47 @@ test("generic and mixed repositories retain their existing presentation", () => 
   ]);
 });
 
-test("each workflow prefers the same quantization and build as the default", () => {
-  const textRecommended = variant("minimax_h3_fl2va-Q4_K_M.gguf", 20_000);
-  const referenceMatching = variant("minimax_h3_ref2va-Q4_K_M.gguf", 30_000);
-  const referenceCloser = variant("minimax_h3_ref2va_pruned-Q6_K.gguf", 20_001);
-  const groups = groupGgufVariantsForPicker([
-    referenceCloser,
-    textRecommended,
-    referenceMatching,
-  ]);
+test("each workflow prefers the file the server marked for its task", () => {
+  const text = variant("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", 9_559);
+  const referenceQ3 = {
+    ...variant("minimax_h3_ref2va_pruned-Q3_K.gguf", 8_716),
+    task_default: true,
+  };
+  const referenceQ4 = variant("minimax_h3_ref2va_pruned-Q4_K.gguf", 11_381);
+  const groups = groupGgufVariantsForPicker([referenceQ4, text, referenceQ3]);
 
-  const preferred = preferredGgufVariantByGroup(groups, textRecommended.quant);
+  const preferred = preferredGgufVariantByGroup(groups, text.quant);
 
-  assert.equal(preferred.get("text-frames"), textRecommended);
-  assert.equal(preferred.get("reference-media"), referenceMatching);
+  assert.equal(preferred.get("text-frames"), text);
+  assert.equal(preferred.get("reference-media"), referenceQ3);
 });
 
-test("each workflow uses the nearest-size fallback for different quant names", () => {
-  const textRecommended = variant(
-    "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf",
-    9_559,
+test("plain Q2_K of MiniMax-H3 is never marked, and its group says why", () => {
+  const files = ["Q2_K", "UD-Q2_K_XL", "Q3_K", "Q4_K"].flatMap((quant, step) =>
+    ["fl2va", "ref2va"]
+      .filter((task) => task === "fl2va" || quant !== "UD-Q2_K_XL")
+      .map((task) => ({
+        ...variant(`minimax_h3_${task}_pruned-${quant}.gguf`, (7 + step) * 1e9),
+        task_default: quant === "Q3_K",
+      })),
   );
-  const referenceQ3 = variant("minimax_h3_ref2va_pruned-Q3_K.gguf", 8_716);
-  const referenceQ4 = variant("minimax_h3_ref2va_pruned-Q4_K.gguf", 11_381);
-  const groups = groupGgufVariantsForPicker([
-    referenceQ4,
-    textRecommended,
-    referenceQ3,
-  ]);
-
-  const preferred = preferredGgufVariantByGroup(groups, textRecommended.quant);
-
-  assert.equal(preferred.get("text-frames"), textRecommended);
-  assert.equal(preferred.get("reference-media"), referenceQ3);
+  const marked = (variants: typeof files, fits: "fits" | "oom", anyBudget = true) =>
+    recommendedQuantByGroup(groupGgufVariantsForPicker(variants), null, {
+      fitOf: () => fits,
+      anyBudget,
+      budgetKnown: anyBudget,
+      cardGb: 0,
+    });
+  assert.equal(marked(files, "oom").get("reference-media"), "minimax_h3_ref2va_pruned-Q3_K");
+  assert.equal(marked(files, "oom").get("text-frames"), "minimax_h3_fl2va_pruned-UD-Q2_K_XL");
+  const onDisk = files.map((entry) => ({ ...entry, task_default: entry.quant.endsWith("-Q2_K") }));
+  for (const known of [true, false]) {
+    for (const quant of marked(onDisk, "fits", known).values()) assert.doesNotMatch(quant, /-Q2_K$/);
+  }
+  assert.equal(marked(files.slice(0, 2), "oom").size, 0);
+  const notes = (variants: typeof files) => groupGgufVariantsForPicker(variants).map((group) => /Q2_K gives/.test(group.description ?? ""));
+  assert.deepEqual(notes(files), [true, true]);
+  assert.deepEqual(notes(files.slice(2)), [false, false]);
 });
 
 test("an H3 quant chip is the quant alone, because the column is capped", () => {

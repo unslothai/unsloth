@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -11,9 +12,15 @@ from hub.utils import download_manifest
 
 REPO_ID = "Org/Text-Model"
 REV = "a" * 40
+BLOBS_FROM_SNAPSHOT = Path("../../blobs")
 
 
-def _repo(cache_dir, *, direct_files = False):
+def _repo(
+    cache_dir,
+    *,
+    direct_files = False,
+    filename = "tokenizer.json",
+):
     repo = cache_dir / "models--Org--Text-Model"
     snapshot = repo / "snapshots" / REV
     snapshot.mkdir(parents = True)
@@ -21,12 +28,12 @@ def _repo(cache_dir, *, direct_files = False):
     refs.mkdir()
     (refs / "main").write_text(REV, encoding = "utf-8")
     if direct_files:
-        (snapshot / "tokenizer.json").write_text("{}", encoding = "utf-8")
+        (snapshot / filename).write_text("{}", encoding = "utf-8")
     else:
         blobs = repo / "blobs"
         blobs.mkdir()
-        (blobs / "tokenizer-blob").write_text("{}", encoding = "utf-8")
-        (snapshot / "tokenizer.json").symlink_to("../../blobs/tokenizer-blob")
+        (blobs / "metadata-blob").write_text("{}", encoding = "utf-8")
+        (snapshot / filename).symlink_to(BLOBS_FROM_SNAPSHOT / "metadata-blob")
     return repo, snapshot
 
 
@@ -45,6 +52,43 @@ def test_hf_inventory_omits_metadata_only_cache(tmp_path, direct_files, extra):
     assert local_inventory._scan_hf_cache(tmp_path) == []
     assert (snapshot / "tokenizer.json").is_file()
     assert repo.is_dir()
+
+
+@pytest.mark.parametrize("direct_files", [False, True], ids = ["linked", "direct"])
+@pytest.mark.parametrize(
+    "filename", ["modules.json", "model_index.json", "modular_model_index.json"]
+)
+def test_hf_inventory_omits_model_metadata_probes(tmp_path, direct_files, filename):
+    _, snapshot = _repo(tmp_path, direct_files = direct_files, filename = filename)
+    if filename == "modules.json":
+        (snapshot / filename).write_text(
+            '[{"type":"sentence_transformers.models.Transformer","path":""}]', encoding = "utf-8"
+        )
+        (snapshot / "config.json").write_text('{"model_type":"bert"}', encoding = "utf-8")
+    else:
+        (snapshot / filename).write_text(
+            '{"transformer":["diffusers","Transformer2DModel"]}', encoding = "utf-8"
+        )
+
+    assert local_inventory._scan_hf_cache(tmp_path) == []
+    assert (snapshot / filename).is_file()
+
+
+def test_embedding_probe_becomes_visible_when_download_starts(tmp_path):
+    repo, snapshot = _repo(tmp_path, filename = "modules.json")
+    (snapshot / "modules.json").write_text("[]", encoding = "utf-8")
+    (snapshot / "config.json").write_text('{"model_type":"bert"}', encoding = "utf-8")
+    assert local_inventory._scan_hf_cache(tmp_path) == []
+
+    blob = repo / "blobs" / "model-blob.incomplete"
+    blob.write_bytes(b"partial")
+    (row,) = local_inventory._scan_hf_cache(tmp_path)
+    assert row.model_id == REPO_ID and row.partial and not row.companion_prefetch
+
+    blob.rename(repo / "blobs" / "model-blob")
+    (snapshot / "model.safetensors").symlink_to(BLOBS_FROM_SNAPSHOT / "model-blob")
+    (row,) = local_inventory._scan_hf_cache(tmp_path)
+    assert row.model_id == REPO_ID and not row.partial
 
 
 @pytest.mark.parametrize(
@@ -86,7 +130,7 @@ def test_hf_inventory_preserves_metadata_with_possible_model_download(tmp_path, 
     elif evidence == "shard":
         (snapshot / "model-00001-of-00002.safetensors").write_bytes(b"weights")
     elif evidence == "broken-link":
-        (snapshot / "model.safetensors").symlink_to("../../blobs/missing")
+        (snapshot / "model.safetensors").symlink_to(BLOBS_FROM_SNAPSHOT / "missing")
     elif evidence == "unknown-file":
         (snapshot / "future-weights.blob").write_bytes(b"weights")
     elif evidence == "older-weights":

@@ -174,7 +174,7 @@ test("while its text loads a note keeps the focus off the toolbar, where a space
   const { MediaViewer } = loadWithStubs<any>(
     new URL("../src/components/media-viewer.tsx", import.meta.url),
     new Proxy({
-      react: { ...react, lazy: () => names },
+      react: { ...react, lazy: () => names, useContext: () => null },
       "react/jsx-runtime": jsxRuntime,
       "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
       "@/lib/utils": { cn: () => "" },

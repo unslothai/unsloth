@@ -227,6 +227,21 @@ def test_two_waiting_requests_render_on_both_cards_at_once(monkeypatch, tmp_path
     assert [c["dispatched"] for c in status["cards"]] == [1, 1]
 
 
+def test_two_servers_on_equal_cards_never_share_one_card(monkeypatch, tmp_path):
+    b, rig = _auto_load(monkeypatch, tmp_path, cards = {0: (T4[0] - 210, T4[1]), 1: T4})
+    first = _start(b, "a")
+    rig.wait(lambda: len(rig.entered) == 1)
+    second = _start(b, "b")
+    rig.wait(lambda: len(rig.entered) == 2)
+    primary, replica = rig.servers
+    assert [s.env["CUDA_VISIBLE_DEVICES"] for s in (primary, replica)] == ["0", "1"]
+    assert primary.started["offload"] == replica.started["offload"] == []
+    assert b._state.physical_gpu_id == 0 and b._state.placed_ordinal == 0
+    rig.gate.release(2)
+    first.join(5), second.join(5)
+    assert first.error is None and second.error is None
+
+
 def test_waiting_requests_start_in_arrival_order(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
     calls = [_start(b, "r0")]
@@ -268,7 +283,8 @@ def test_a_single_request_keeps_main_path_and_argv(monkeypatch, tmp_path):
         return {k: v for k, v in server.started.items() if k != "files"}
 
     assert _argv(rig.servers[0]) == _argv(ref_rig.servers[0])
-    assert rig.servers[0].env == ref_rig.servers[0].env
+    assert (ref_rig.servers[0].env or {}).get("CUDA_VISIBLE_DEVICES") is None
+    assert rig.servers[0].env == {**(ref_rig.servers[0].env or {}), "CUDA_VISIBLE_DEVICES": "0"}
     assert rig.servers[0].payloads == ref_rig.servers[0].payloads
     replicas = b.status()["replicas"]
     assert replicas["servers"] == 1 and replicas["cards"][1]["status"] == "planned"
@@ -472,7 +488,7 @@ def test_unload_stops_every_replica_and_ends_their_renders(monkeypatch, tmp_path
     assert "replicas" not in b.status()
 
 
-def test_a_dead_primary_takes_its_replicas_with_the_load(monkeypatch, tmp_path):
+def test_a_primary_that_dies_twice_takes_its_replicas_with_the_load(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
     first = _start(b, "a")
     rig.wait(lambda: len(rig.entered) == 1)
@@ -480,7 +496,15 @@ def test_a_dead_primary_takes_its_replicas_with_the_load(monkeypatch, tmp_path):
     rig.wait(lambda: len(rig.entered) == 2)
     rig.gate.release(2)
     first.join(5), second.join(5)
+    pool = b._replicas
     rig.servers[0].alive = False
+    assert b.status()["loaded"] is True and not rig.servers[1].stopped
+    third = _start(b, "c")
+    rig.wait(lambda: len(rig.entered) == 3)
+    rig.gate.release(1)
+    third.join(5)
+    assert third.error is None and b._replicas is pool and b._state.server is rig.servers[2]
+    rig.servers[2].alive = False
     assert b.status()["loaded"] is False
     rig.wait(lambda: rig.servers[1].stopped)
     rig.wait(lambda: b._stopping_servers == 0)

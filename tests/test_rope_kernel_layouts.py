@@ -143,6 +143,53 @@ def test_rope_float32_tables_with_half_inputs():
             _assert_rounding_close(got, ref, scale, BF16)
 
 
+def _strided_table(t, layout):
+    if layout == "transposed":
+        return t.t().contiguous().t()
+    if layout == "column_slice":
+        return torch.stack((t, torch.zeros_like(t)), -1).flatten(-2)[:, ::2]
+    # Column stride 0 repeats column 0, so the oracle reads the same view.
+    return t[:, :1].expand(t.shape)
+
+
+@pytest.mark.parametrize("with_ids", [False, True], ids = ["positions", "position_ids"])
+@pytest.mark.parametrize(
+    "layout, compiled",
+    [("transposed", False), ("column_slice", False), ("expanded", False), ("transposed", True)],
+    ids = ["transposed", "column_slice", "expanded", "transposed-compiled"],
+)
+def test_rope_cos_sin_with_strided_last_dim(layout, compiled, with_ids, request):
+    from unsloth.kernels.rope_embedding import fast_rope_embedding
+
+    if compiled:
+        if not hasattr(torch.library, "triton_op"):
+            pytest.skip("needs torch.library.triton_op")
+        torch._dynamo.reset()
+        request.addfinalizer(torch._dynamo.reset)
+    shape = (2, 19, 8, 2, 64)
+    b, s, h, kv, d = shape
+    g = torch.Generator(device = "cuda").manual_seed(7)
+    cos, sin = _cos_sin(s + 11, d, torch.float32)
+    cos, sin = _strided_table(cos, layout), _strided_table(sin, layout)
+    assert cos.stride(-1) != 1 and sin.stride(-1) != 1
+    ids = _packed_ids(b, s) if with_ids else None
+    q_lin, k_lin, Q, K, to_bhsd = _inputs(shape, torch.float32, "projection", g)
+    q_in, k_in = Q.detach().clone(), K.detach().clone()
+
+    fn = torch.compile(fast_rope_embedding, fullgraph = True) if compiled else fast_rope_embedding
+    q, k = fn(Q, K, cos, sin, ids)
+    for got, x in ((q, q_in), (k, k_in)):
+        ref, scale = _oracle(x, cos, sin, ids)
+        _assert_rounding_close(got, ref, scale, torch.float32)
+
+    dq = torch.randn(q.shape, device = "cuda", generator = g)
+    dk = torch.randn(k.shape, device = "cuda", generator = g)
+    torch.autograd.backward((q, k), (dq, dk))
+    for grad, n, up in ((q_lin.grad, h, dq), (k_lin.grad, kv, dk)):
+        ref, scale = _oracle(up, cos, sin, ids, backward = True)
+        _assert_rounding_close(to_bhsd(grad, n), ref, scale, torch.float32)
+
+
 @pytest.mark.parametrize("with_ids", [False, True], ids = ["positions", "position_ids"])
 def test_rope_output_layout_and_aliasing(with_ids):
     from unsloth.kernels.rope_embedding import fast_rope_embedding
@@ -243,3 +290,71 @@ def test_rope_broadcasts_one_row_position_ids(compiled):
         Q.clone(), K.clone(), cos, sin, one_row.expand(bsz, seq).contiguous()
     )
     assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
+
+
+@pytest.mark.parametrize("seq", [1, 2])
+def test_rope_rejects_per_sequence_tables(seq):
+    from unsloth.kernels.rope_embedding import fast_rope_embedding
+
+    b, h, kv, d = 3, 4, 2, 64
+    g = torch.Generator(device = "cuda").manual_seed(13)
+    cos, sin = _cos_sin(32, d, torch.float32)
+    pos = torch.arange(seq, device = "cuda") + torch.tensor([[5], [9], [13]], device = "cuda")
+    Q = torch.randn(b, h, seq, d, device = "cuda", generator = g)
+    K = torch.randn(b, kv, seq, d, device = "cuda", generator = g)
+    with pytest.raises(ValueError, match = "shared by the batch"):
+        fast_rope_embedding(Q.clone(), K.clone(), cos[pos], sin[pos])
+
+    q, k = fast_rope_embedding(Q.clone(), K.clone(), cos, sin, pos)
+    for got, x in ((q, Q), (k, K)):
+        ref, scale = _oracle(x, cos, sin, pos)
+        _assert_rounding_close(got, ref, scale, torch.float32)
+
+    # A shared table keeps working with singleton dims: only [batch, 1, head_dim] at decode is ambiguous.
+    for table in ((cos[None], sin[None]), (cos[:, None], sin[:, None])):
+        q, k = fast_rope_embedding(Q.clone(), K.clone(), *table, pos)
+        for got, x in ((q, Q), (k, K)):
+            ref, scale = _oracle(x, cos, sin, pos)
+            _assert_rounding_close(got, ref, scale, torch.float32)
+
+
+@pytest.mark.parametrize("strided", [False, True], ids = ["contiguous", "strided"])
+def test_sequence_rope_tables_rotate_each_row(strided):
+    from unsloth.kernels.rope_embedding import fast_rope_embedding, sequence_rope_tables
+
+    b, h, kv, d, seq = 3, 4, 2, 64, 5
+    g = torch.Generator(device = "cuda").manual_seed(13)
+    cos, sin = _cos_sin(32, d, torch.float32)
+    pos = torch.arange(seq, device = "cuda") + torch.tensor([[5], [9], [13]], device = "cuda")
+    tables = (cos[pos], sin[pos])
+    if strided:
+        tables = tuple(
+            torch.stack((t, torch.zeros_like(t)), -1).flatten(-2)[..., ::2] for t in tables
+        )
+    Q = torch.randn(b, h, seq, d, device = "cuda", generator = g)
+    K = torch.randn(b, kv, seq, d, device = "cuda", generator = g)
+    got = fast_rope_embedding(Q.clone(), K.clone(), *sequence_rope_tables(tables, b, seq))
+    for out, x in zip(got, (Q, K)):
+        ref, scale = _oracle(x, cos, sin, pos)
+        _assert_rounding_close(out, ref, scale, torch.float32)
+
+
+def test_fused_and_decode_rope_reject_per_sequence_tables():
+    from types import SimpleNamespace
+
+    from unsloth.kernels.qk_norm_rope import decode_qk_norm_rope, fast_qk_norm_rope
+    from unsloth.kernels.rope_embedding import decode_rope_inplace
+
+    b, h, kv, d = 3, 4, 2, 64
+    cos, sin = _cos_sin(32, d, torch.float32)
+    pos = torch.tensor([[5], [9], [13]], device = "cuda")
+    Q, K = torch.randn(b, h, 1, d, device = "cuda"), torch.randn(b, kv, 1, d, device = "cuda")
+    norm = SimpleNamespace(weight = torch.ones(d, device = "cuda"), variance_epsilon = 1e-6)
+    rows = (Q.transpose(1, 2), K.transpose(1, 2))
+    for call in (
+        lambda: decode_rope_inplace(Q, K, cos[pos], sin[pos], pos),
+        lambda: decode_qk_norm_rope(norm, norm, *rows, cos[pos], sin[pos], pos),
+        lambda: fast_qk_norm_rope(norm, norm, *rows, cos[pos], sin[pos]),
+    ):
+        with pytest.raises(ValueError, match = "shared by the batch"):
+            call()

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
 from real_accelerator import has_real_cuda
+from transformers5_loading import require_core_model_loading
 import torch
 
 import unsloth  # noqa: F401
@@ -1258,7 +1259,7 @@ def test_chained_expert_ops_all_see_the_original_sources(stack_only_merge):
 
 def test_wrapped_converter_op_survives_the_loaders_deepcopy():
     # transformers' loader deep-copies every WeightConverter per target key.
-    pytest.importorskip("transformers.core_model_loading")
+    require_core_model_loading()
     import copy
 
     from transformers.core_model_loading import MergeModulelist, WeightConverter

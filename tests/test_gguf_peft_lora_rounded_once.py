@@ -104,6 +104,44 @@ def test_int8_codes(monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("after_eval", [False, True])
+def test_a_tensor_parallel_shard(after_eval):
+    from peft import LoraConfig, inject_adapter_in_model
+    from unsloth.models import tp_native as tp
+
+    model = torch.nn.Sequential(_gguf("Q4_K"))
+    layer = inject_adapter_in_model(LoraConfig(r = 8, target_modules = ["0"]), model)[0].train()
+    base = layer.base_layer
+
+    def build(base, shard):
+        return gp.UnslothGGUFLinear.from_packed(shard, base.ggml_type, K, N, compute_dtype = BF16)
+
+    tp._set_local_base(base, "weight_packed", build)
+    layer._unsloth_tp_style = tp.COLWISE
+    w, x, _, exact, dy = _tensors(base)
+    A, B = (lora["default"].weight for lora in (layer.lora_A, layer.lora_B))
+    with torch.no_grad():
+        for p in (A, B):
+            p.data = p.data.to(BF16)
+        g = torch.Generator().manual_seed(5)
+        A.normal_(generator = g)
+        B.normal_(generator = g)
+        # Under half a bf16 step of the base output.
+        B.mul_(
+            4e-4 * exact.abs().mean() / ((x.float() @ A.float().t()) @ B.float().t()).abs().mean()
+        )
+        if after_eval:
+            tp._tp_projection_compute(layer.eval(), x)
+            layer.train()
+    term = ((x.float() @ A.float().t()) @ B.float().t() * layer.scaling["default"]).detach()
+    x = x.clone().requires_grad_(True)
+    y = tp._tp_projection_compute(layer, x)
+    assert 0.8 < _kept(y.detach(), exact, term) < 1.2
+    assert _kept(exact.to(BF16) + term.to(BF16), exact, term) < 0.6
+    dx = torch.autograd.grad(y, x, dy)[0]
+    assert (dx.float() - dy.float() @ w.float()).norm() < 0.02 * dx.float().norm()
+
+
 def test_declines_what_it_cannot_do():
     layer = _gguf("Q4_K")
     assert layer._unsloth_lora_add(torch.zeros(4, K // 2, dtype = BF16)) is None

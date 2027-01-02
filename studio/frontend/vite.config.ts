@@ -11,6 +11,7 @@ import { childSelectorOrder } from "./vite-plugin-child-selectors";
 import { englishSplit } from "./vite-plugin-english-split";
 import { groupStateKeys } from "./vite-plugin-group-state";
 import { hasAnchorOrder } from "./vite-plugin-has-anchor";
+import { hasSelectorsApart, indexedSelectors } from "./vite-plugin-indexed-selectors";
 import { katexWoff2Only } from "./vite-plugin-katex-woff2";
 import { localeCatalogPreload } from "./vite-plugin-locale-preload";
 import { pdfData } from "./vite-plugin-pdf-data";
@@ -61,7 +62,7 @@ function smokeModuleDelay(): Plugin {
 export default defineConfig({
   cacheDir: process.env.VITE_TEST_CACHE_DIR || "node_modules/.vite",
   worker: { format: "es" },
-  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), selectViewportStyle(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), plainTreeWalk(), katexWoff2Only(), preloadNonceInHead()],
+  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), indexedSelectors(), viewportMediaGate(), hasSelectorsApart(), groupStateKeys(), selectViewportStyle(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), plainTreeWalk(), katexWoff2Only(), preloadNonceInHead()],
   // Blocks ancestor PostCSS configs.
   css: {
     postcss: {

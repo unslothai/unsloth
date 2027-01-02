@@ -38,7 +38,9 @@ import {
   ArtifactHtmlFrame,
   attachmentAudioSrc,
   attachmentTextLanguage,
+  composerPhoto,
   countAttachmentTextLines,
+  isMcpToolOnly,
   parseAttachmentText,
   readAttachmentText,
   truncateAttachmentPreviewText,
@@ -125,14 +127,17 @@ const ComposerImage: FC<PropsWithChildren<{ source: AttachmentSource; src: strin
   const t = useT();
   const aui = useAui();
   const id = useAuiState(({ attachment }) => attachment.id);
+  const toolOnly = useAuiState(({ attachment }) => isMcpToolOnly(attachment));
   const { file } = source;
+  const image = attachmentImage(source, src);
   return (
     <SessionImage
       image={{
-        ...attachmentImage(source, src),
+        ...image,
         key: `composer:${id}`,
         unsent: true,
         libraryId: file ? () => saveComposerImage(file) : undefined,
+        ...composerPhoto(() => aui.composer(), id, source.name, image.load, toolOnly),
         remove: {
           label: t("imageViewer.removeFromMessage"),
           run: () => void aui.composer().attachment({ id }).remove(),

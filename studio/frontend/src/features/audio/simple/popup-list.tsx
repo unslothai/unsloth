@@ -10,6 +10,7 @@ import {
   useRef,
 } from "react";
 
+import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 
 export function PopupList({
@@ -41,7 +42,7 @@ export function PopupList({
         tabIndex={-1}
         className="min-h-0 overscroll-contain pr-2.5 outline-none [&>div]:block!"
       >
-        <div className={cn("grid gap-0.5", between && "py-2")} {...list}>
+        <div className={cn("grid grid-cols-1 gap-0.5", between && "py-2")} {...list}>
           {children}
         </div>
       </ScrollArea.Viewport>
@@ -61,14 +62,15 @@ export const PICK = { "data-pick": "" };
 
 export function popupKeys(event: KeyboardEvent<HTMLElement>) {
   const { key, target, currentTarget } = event;
-  if (event.nativeEvent.isComposing) return;
+  if (isImeKey(event.nativeEvent)) return;
   const typing = target instanceof HTMLInputElement;
+  const enter = typing && key === "Enter";
+  if (enter && (target.form || !target.value.trim())) return;
   const rows = [
     ...currentTarget.querySelectorAll<HTMLElement>("[data-pick]:not(:disabled)"),
   ];
   if (rows.length === 0) return;
-  if (typing && key === "Enter") {
-    if (!target.value.trim()) return;
+  if (enter) {
     event.preventDefault();
     rows[0].click();
     return;

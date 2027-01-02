@@ -12,7 +12,7 @@ import {
   resolvedFamilyOverrideSelection,
   taskOpaqueArtifactSupportsFamilyOverride,
 } from "../src/features/model-picker/components/model-selector/family-override.ts";
-import { diffusionPipelineLoadTarget, diffusionStagingEntries } from "../src/lib/diffusion-pipeline-load-target.ts";
+import { diffusionPipelineLoadTarget, diffusionStagingEntries, pinnedPipelinePath } from "../src/lib/diffusion-pipeline-load-target.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 test("an explicit family selects exactly one structurally loadable artifact kind", () => {
@@ -111,6 +111,11 @@ test("a pinned cache snapshot loads by path, plans by its Hub id, and stages onl
     diffusionStagingEntries(withDenoiser, pinned.repoId, { displayRepoId: pinned.displayRepoId }).map((e) => [e.repoId, e.checkpoint]),
     [["unsloth/fp8", true]],
   );
+
+  const { repoId, displayRepoId } = pinned;
+  assert.equal(pinnedPipelinePath(repoId, { kind: "pipeline", displayRepoId }), repoId);
+  assert.equal(pinnedPipelinePath(repoId, { kind: "gguf", displayRepoId }), undefined);
+  assert.equal(pinnedPipelinePath("Org/Name", { kind: "pipeline" }), undefined);
 });
 
 for (const page of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
@@ -123,6 +128,7 @@ for (const page of ["features/images/images-page.tsx", "features/video/video-pag
       "opaqueKind={opaqueKind}",
       "loadedModelIdOverride={selectorModelId}",
       "diffusionStagingEntries(plan.entries, repoId, opts)",
+      "pinnedPipelinePath(repoId, opts)",
       "!pipelineTarget.onDevice",
     ]) {
       assert.ok(text.includes(needle), needle);

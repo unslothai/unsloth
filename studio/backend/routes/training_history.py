@@ -284,6 +284,7 @@ async def list_training_runs(
 @router.get("/runs/{run_id}", response_model = TrainingRunDetailResponse)
 async def get_training_run_detail(
     run_id: str,
+    include_metrics: bool = Query(True, description = "False leaves the metric histories empty"),
     current_subject: str = Depends(get_current_subject),
     no_credential: bool = Depends(authenticated_without_credential),
     via_api_key: bool = Depends(authenticated_via_api_key),
@@ -300,7 +301,7 @@ async def get_training_run_detail(
         logger.debug("Failed to parse config_json for run %s", run_id)
         config = {}
 
-    metrics_data = await asyncio.to_thread(get_run_metrics, run_id)
+    metrics_data = await asyncio.to_thread(get_run_metrics, run_id) if include_metrics else {}
     sharing_on = await asyncio.to_thread(get_preview_sharing_enabled) and not no_credential
 
     summary = await asyncio.to_thread(_summary_from_row, run, sharing_on)

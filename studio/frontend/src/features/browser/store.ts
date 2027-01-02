@@ -43,6 +43,7 @@ export type BrowserEntry =
       openKey?: string;
       chatPage?: boolean;
       diff?: string;
+      deleted?: boolean;
       pasteTitle?: string;
     }
   | SurfaceEntry;
@@ -122,7 +123,9 @@ export type OpenFileInput = {
   /** 1-based PDF page. */
   page?: number;
   quote?: string;
-  diff?: string;
+  /** null: known to have no changes. Left out: not known, so an open tab keeps its diff. */
+  diff?: string | null;
+  deleted?: boolean;
   pasteTitle?: string;
 };
 
@@ -355,7 +358,7 @@ type BrowserState = {
   closePanel: () => void;
   togglePanel: () => void;
   newTab: () => void;
-  openBrowser: () => void;
+  openBrowser: (another?: boolean) => void;
   newTabAfter: (tabId: string) => void;
   duplicateTab: (tabId: string, chat?: string, temporary?: boolean) => void;
   openPinned: (pinnedId: string, url: string, title: string) => void;
@@ -712,9 +715,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       openTab(createTab({ kind: "newtab" }));
       get().focusAddress();
     },
-    openBrowser: () => {
+    openBrowser: (another = false) => {
       const tabs = chatTabs(get());
-      const page = [...tabs].reverse().find((tab) => currentEntry(tab).kind === "web" || isWebStart(currentEntry(tab)));
+      const onPage = tabs.some((tab) => tab.id === get().activeTabId && currentEntry(tab).kind === "web");
+      const page = !(another && onPage) && [...tabs].reverse().find((tab) => currentEntry(tab).kind === "web" || isWebStart(currentEntry(tab)));
       if (page) {
         get().activateTab(page.id);
         get().openPanel();
@@ -794,7 +798,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, quote, diff, pasteTitle }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, quote, diff, deleted, pasteTitle }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -809,6 +813,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         ...(openKey ? { openKey } : {}),
         ...(key?.startsWith("html:") ? { chatPage: true } : {}),
         ...(diff ? { diff } : {}),
+        ...(deleted ? { deleted } : {}),
         ...(pasteTitle ? { pasteTitle } : {}),
       };
       if (entry.chatPage) takeBack((tab) => tab.openKey === openKey && tab.keptFor === get().chat);
@@ -828,8 +833,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            if (entry.diff && shown.diff !== entry.diff) {
-              const withDiff = { ...shown, diff: entry.diff };
+            const nextDiff = diff === undefined ? shown.diff : entry.diff;
+            if (shown.diff !== nextDiff || shown.deleted !== entry.deleted) {
+              const withDiff = { ...shown, diff: nextDiff, deleted: entry.deleted };
               set({
                 tabs: patchTab(get().tabs, tab.id, (current) => ({
                   ...current,
@@ -873,7 +879,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.
       const { openKey: _, ...rest } = shown;
-      set((state) => ({ tabs: patchTab(state.tabs, tabId, (current) => pushEntry(current, { ...rest, fileId })) }));
+      set((state) => ({ tabs: patchTab(state.tabs, tabId, (current) => pushEntry(current, { ...rest, fileId, deleted: undefined })) }));
     },
     navigate: (tabId, request, options) => {
       if (!isWeb(request.url)) return;

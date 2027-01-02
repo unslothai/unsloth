@@ -174,9 +174,13 @@ def _latent_cache_salt() -> str:
     """Keys ROCm setups that miscomputed wide VAE attention apart, so their old wrong latents are not reused."""
     try:
         from core.inference import diffusion_vae_attn_chunked as chunked
+
         if chunked.windows_rocm():
             return "w"
-        return "g" if chunked.linux_wide_heads_untrusted() else ""
+        from core._rocm_wide_head_sdpa import linux_host_may_have_gfx11
+
+        # by the PC, not by today's PyTorch: a repaired one would find the wrong latents of the one before
+        return "g" if linux_host_may_have_gfx11() else ""
     except Exception:  # noqa: BLE001 -- unknown keeps the shared key
         return ""
 

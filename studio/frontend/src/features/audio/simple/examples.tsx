@@ -108,7 +108,7 @@ const pair = (group: string, one: Take, two: Take): Example[] =>
     ),
   );
 
-const SONG_LINE = "Slow synths, dusty drums, a warm bass";
+const SONG_LINE = "Uplifting big band swing, bright brass";
 const song = (id: string, line: string, use?: string) =>
   example(
     id,

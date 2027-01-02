@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 
+import { formatDownloadBytes } from "../src/features/hub/download-manager/required-assets.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 
 const source = ts.createSourceFile(
@@ -39,7 +40,7 @@ function declaration(name: string): string {
 }
 
 const compiled = ts.transpileModule(
-  `${declaration("compactBytes")}\n${declaration("SoleQuantGgufDeviceRow")}`,
+  ["compactBytes", "bytesHere", "sizeHere", "SoleQuantGgufDeviceRow"].map(declaration).join("\n"),
   {
     compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
   },
@@ -84,6 +85,7 @@ const names = [
   "ejectMenuItemsFor",
   "ModelLoadSettingsAction",
   "formatBytes",
+  "formatDownloadBytes",
 ];
 const modelRow = Symbol("ModelRow");
 const values = [
@@ -111,17 +113,19 @@ const values = [
   () => [],
   "settings",
   formatBytes,
+  formatDownloadBytes,
 ];
 const renderRow = new Function(
   ...names,
   `${compiled}\nreturn SoleQuantGgufDeviceRow;`,
 )(...values) as (props: unknown) => Node;
 
-function modelProperties(cachedBytes: number, filename = "model.gguf", isTable = false): Record<string, unknown> {
+function modelProperties(cachedBytes: number, filename = "model.gguf", isTable = false, total?: number): Record<string, unknown> {
   const tree = renderRow({
     repo: {
       repo_id: "example/model-GGUF",
       size_bytes: cachedBytes,
+      total_size_bytes: total,
       cache_path: "/cache",
       load_id: "/cache/model",
     },
@@ -162,6 +166,10 @@ test("single quant row displays the same cached inventory size as the Hub, retai
     (props.memory as { sizeBytes: number }).sizeBytes,
     1_000_000_000,
   );
+});
+
+test("a picture model's row shows the size with its text encoder and VAE", () => {
+  assert.equal(modelProperties(3.85e9, "model.gguf", false, 12.08e9).meta, "GGUF · 12.1GB");
 });
 
 test("missing inventory size falls back to the known GGUF size", () => {

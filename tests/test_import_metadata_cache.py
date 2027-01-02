@@ -78,6 +78,69 @@ def test_repeat_call_reuses_the_scan_and_matches_it(cache_module, counted):
     assert list(first) == list(second) == list(reference)
 
 
+def test_the_cheap_scan_answers_as_python_does(cache_module, tmp_path, monkeypatch):
+    if not hasattr(metadata, "_top_level_inferred"):
+        pytest.skip(reason = "Python 3.10 reads top_level.txt only, so nothing is inferred")
+    site = tmp_path / "site"
+    site.mkdir()
+    _write_dist(site, "declared", "declared_a\ndeclared_b")
+
+    def inferred(
+        name,
+        files,
+        on_disk,
+        header = "Name: {}\n",
+    ):
+        info = f"{name}-1.0.dist-info"
+        for file in [*on_disk, f"{info}/METADATA"]:
+            (site / file).parent.mkdir(parents = True, exist_ok = True)
+            (site / file).write_text("")
+        (site / info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\n{header.format(name)}Version: 1.0\n\nName: body\n"
+        )
+        if files is not None:
+            (site / info / "RECORD").write_text(
+                "".join(f"{x},,\n" for x in [*files, f"{info}/METADATA"])
+            )
+
+    many = [f"many/m{index}.py" for index in range(200)]
+    inferred("many", many, many)
+    inferred(
+        "single", ["single_file.py", "ext.cpython-313-x86_64-linux-gnu.so"], ["single_file.py"]
+    )
+    inferred("missing", ["gone/a.py", "gone/b.py", "half/a.py", "half/b.py"], ["half/b.py"])
+    inferred(
+        "odd",
+        [
+            "odd/data.json",
+            "../../bin/odd",
+            '"with,comma/x.py"',
+            "a.b/c.py",
+            "./dot_a/x.py",
+            "./dot_b/x.py",
+        ],
+        ["odd/data.json", "with,comma/x.py", "a.b/c.py", "dot_a/x.py", "dot_b/x.py"],
+    )
+    inferred("no-record", None, ["no_record/a.py"])
+    inferred("shouting", ["shout/a.py"], ["shout/a.py"], header = "NAME:   {}\n")
+    inferred("folded", ["folded/a.py"], ["folded/a.py"], header = "Name:\n {}\n")
+    monkeypatch.setattr(sys, "path", [str(site)])
+    metadata.MetadataPathFinder.invalidate_caches()
+    stock = metadata.packages_distributions()
+    looked = []
+    real = pathlib.Path.exists
+    monkeypatch.setattr(
+        pathlib.Path, "exists", lambda path, **k: looked.append(path) or real(path, **k)
+    )
+    token = cache_module.install()
+    assert metadata.packages_distributions() == stock
+    cache_module.uninstall(token)
+    assert {"declared_a", "many", "single_file", "half", "shout", "dot_a", "dot_b"} <= set(stock)
+    skips = sys.version_info >= (3, 12)
+    assert ("gone" in stock) is not skips
+    assert sum("many" in x.parts for x in looked) == skips, "one file stands for its folder"
+
+
 def test_callers_get_independent_copies(cache_module, counted):
     cache_module.install()
     first = metadata.packages_distributions()

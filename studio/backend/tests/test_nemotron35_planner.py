@@ -319,6 +319,22 @@ def test_auto_keeps_a_fast_mla_head_engaged(monkeypatch, arch, engages):
     assert ri._embedded_mtp_engages(probe, config, "auto", []) is engages
 
 
+@pytest.mark.parametrize("engages", [True, False])
+def test_the_estimate_counts_a_small_models_head_where_auto_runs_it(monkeypatch, engages):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    back = ri.LlamaCppBackend
+    caps = {"found": True, "mtp_token": True}
+    monkeypatch.setattr(back, "probe_server_capabilities", classmethod(lambda cls, *a, **k: caps))
+    probe = SimpleNamespace(_nextn_predict_layers = 1, _kv_lora_rank = None, _architecture = "qwen35")
+    config = SimpleNamespace(identifier = "unsloth/Qwen3.5-2B-MTP-GGUF")
+    assert not ri._embedded_mtp_engages(probe, config, "auto", [])
+    keeps = lambda: engages
+    assert ri._embedded_mtp_engages(probe, config, "auto", [], small_mtp_keeps = keeps) is engages
+
+
 @pytest.mark.parametrize(
     "identifier, kv_lora_rank",
     [("unsloth/Qwen3.5-0.8B-GGUF", None), ("unsloth/GLM-4.7-Flash-GGUF", 512)],

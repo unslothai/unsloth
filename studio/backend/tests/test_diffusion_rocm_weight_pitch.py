@@ -17,6 +17,9 @@ from core.inference import diffusion_families as fams  # noqa: E402
 from core.inference import diffusion_rocm_tunableop as tunableop  # noqa: E402
 from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
 from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 TABLE_ROWS = [
     (

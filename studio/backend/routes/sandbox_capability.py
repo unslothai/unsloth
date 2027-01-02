@@ -6,9 +6,9 @@ import sys
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 

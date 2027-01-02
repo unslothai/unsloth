@@ -200,8 +200,9 @@ def single_file_packed_gb(
         if size and getattr(fam, "is_moe", False):
             # A dual-expert pick loads its partner too; count this file twice if the partner is unread.
             from .video_moe_pair import moe_partner_filename
+            from .video_release_files import local_partner
 
-            partner = moe_partner_filename(filename)
+            partner = local_partner(str(repo or ""), filename) or moe_partner_filename(filename)
             partner_size = _checkpoint_size(repo, partner)[0] if partner else 0
             size += partner_size or size
         if size:
@@ -392,10 +393,10 @@ def cpu_video_host_shortfall(
             return None
         label = getattr(fam, "label", None) or getattr(fam, "name", None) or "This model"
         if need.native:
-            how = "runs on the CPU through the native engine and"
+            how = "it renders on the processor here and"
             parts = f"its working set at the default size, measured: {need.working_gb:.1f}"
         else:
-            how = "runs on the CPU in float32 and"
+            how = "it has no GPU PyTorch can use, so the model runs on the CPU in float32 and"
             if need.denoiser_mapped:
                 denoiser = "denoiser read from its GGUF file"
             elif need.denoiser_gguf_copy:
@@ -422,7 +423,7 @@ def cpu_video_host_shortfall(
     except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
         return None
     return (
-        f"Not enough system RAM to load {label} on this device: it has no GPU PyTorch can use, so the model {how} "
+        f"Not enough system RAM to load {label} on this device: {how} "
         f"needs about {need.total_gb:.1f} GB of system RAM ({parts}), but about {capacity_gb:.1f} GB is available. "
         f"{advice} {scope} Set {HOST_RAM_CHECK_ENV}=0 to try anyway."
     )

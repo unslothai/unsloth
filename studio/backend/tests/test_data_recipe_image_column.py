@@ -394,3 +394,33 @@ def test_a_preview_counts_image_columns_and_shows_thumbnails_but_downloads_origi
     finally:
         path.unlink()
     assert rows == [{"photo": cell, "subject": "mug"}]
+
+
+def test_a_running_job_decodes_each_generated_picture_once(tmp_path, monkeypatch):
+    from core.data_recipe import jsonable
+
+    images = tmp_path / "images"
+    images.mkdir()
+    for i in range(3):
+        (images / f"{i}.png").write_bytes(base64.b64decode(_png(color = (i, 0, 0), size = (600, 500))))
+    rows = [{"photo": [f"images/{i}.png"], "id": i} for i in range(3)]
+    decoded = []
+    real = jsonable._open_pil_image_from_bytes
+    monkeypatch.setattr(
+        jsonable, "_open_pil_image_from_bytes", lambda raw: decoded.append(1) or real(raw)
+    )
+
+    first = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
+    assert [row["photo"]["width"] for row in first] == [384] * 3
+    assert len(decoded) == 3
+    first[0]["photo"]["count"] = 9
+    again = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
+    assert len(decoded) == 3
+    assert "count" not in again[0]["photo"]
+    assert again[1:] == first[1:]
+
+    (images / "1.png").write_bytes(base64.b64decode(_png(color = (9, 9, 9), size = (500, 600))))
+    (images / "2.png").unlink()
+    last = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
+    assert last[1]["photo"]["height"] == 384
+    assert last[2] == rows[2]

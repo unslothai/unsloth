@@ -302,3 +302,157 @@ def test_discovery_does_not_reload_an_evicted_model_or_cache_a_miss_for_chat():
 
         _run(go)
     assert queries == [{"model": ["a"], "autoload": ["false"]}, {"model": ["a"]}]
+
+
+BASALT_TEMPLATE = "qwen4 encoder (serve/models/qwen4_encoding.py)"
+BASALT_ROW = {
+    "id": "qwen4-35b-a3b.basalt",
+    "status": {"value": "loaded"},
+    "reasoning": {"supported_efforts": ["max", "high", "low", "none"], "default_effort": "high"},
+}
+
+
+def _basalt(
+    kind,
+    picked,
+    template = BASALT_TEMPLATE,
+    row = BASALT_ROW,
+) -> tuple:
+    asked = []
+
+    class Handler(_Handler):
+        def do_GET(self) -> None:  # noqa: N802
+            path = urlsplit(self.path).path
+            asked.append(path)
+            answers = {"/props": {"chat_template": template}, "/v1/models": {"data": [row]}}
+            body = json.dumps(answers.get(path, {})).encode()
+            self.send_response(200 if path in answers else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    for cache in (ep_mod._served_templates, ep_mod._published_efforts, ep_mod._served_versions):
+        cache.clear()
+    with _Server(handler = Handler) as server:
+        client = ExternalProviderClient(kind, server.base_url.removesuffix("/v1") + "/v1", "")
+
+        async def go() -> None:
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = BASALT_ROW["id"],
+                enable_thinking = True,
+                reasoning_effort = picked,
+            ):
+                pass
+
+        _run(go)
+        return server.bodies[-1].get("reasoning_effort"), asked
+
+
+@pytest.mark.parametrize("kind", ["llama_cpp", "vllm"])
+@pytest.mark.parametrize("top", ["xhigh", "max"])
+@pytest.mark.parametrize("picked", ["xhigh", "max"])
+def test_the_top_level_a_server_lists_reaches_it(kind, top, picked):
+    row = {**BASALT_ROW, "reasoning": {"supported_efforts": [top, "high", "low", "none"]}}
+    assert _basalt(kind, picked, row = row)[0] == top
+
+
+@pytest.mark.parametrize("kind", ["llama_cpp", "vllm"])
+@pytest.mark.parametrize("picked", ["low", "medium", "high"])
+def test_a_common_level_is_sent_as_is_without_reading_the_list(kind, picked):
+    sent, asked = _basalt(kind, picked)
+    assert sent == picked
+    assert "/v1/models" not in asked
+
+
+def test_levels_of_a_real_template_win_over_the_list():
+    sent, asked = _basalt("llama_cpp", "max", template = QWEN4_TEMPLATE)
+    assert sent == "xhigh"
+    assert "/v1/models" not in asked
+
+
+@pytest.mark.parametrize("kind,sent", [("llama_cpp", "high"), ("vllm", None)])
+def test_a_server_that_lists_no_level_is_sent_what_it_was_before(kind, sent):
+    for reasoning in (None, {}, {"supported_efforts": ["none"]}):
+        assert _basalt(kind, "xhigh", row = {**BASALT_ROW, "reasoning": reasoning})[0] == sent
+
+
+@pytest.mark.parametrize("template", [BASALT_TEMPLATE, PLAIN_TEMPLATE, None])
+def test_the_listed_levels_are_reported_when_the_template_names_none(template):
+    [entry], _ = _capabilities([BASALT_ROW], {BASALT_ROW["id"]: template})
+    assert entry["reasoning"]["supported_efforts"] == ["low", "high", "max"]
+    assert entry["reasoning"]["default_effort"] == "high"
+    assert entry["reasoning"]["mandatory"] is False
+
+
+def test_a_real_template_is_reported_over_the_listed_levels():
+    [entry], _ = _capabilities([BASALT_ROW], {BASALT_ROW["id"]: QWEN4_TEMPLATE})
+    assert entry["reasoning"]["supported_efforts"] == ["low", "high", "xhigh"]
+
+
+@pytest.mark.parametrize("template", [EFFORT_ONLY_TEMPLATE, ALWAYS_THINKS_TEMPLATE])
+def test_listed_levels_do_not_give_an_always_on_template_an_off_switch(template):
+    row = {**BASALT_ROW, "reasoning": {"supported_efforts": ["max", "high", "low", "none"]}}
+    [entry], _ = _capabilities([row], {row["id"]: template})
+    assert entry["reasoning"]["supported_efforts"] == ["low", "high", "max"]
+    assert entry["reasoning"]["mandatory"] is True
+
+
+@pytest.mark.parametrize(
+    "listed,template,default",
+    [
+        ("high", EFFORT_ONLY_TEMPLATE, "high"),
+        ("none", BASALT_TEMPLATE, "none"),
+        ("none", EFFORT_ONLY_TEMPLATE, "medium"),
+        (None, EFFORT_ONLY_TEMPLATE, "medium"),
+        (None, EFFORT_ONLY_TEMPLATE.replace("medium", "minimal"), None),
+    ],
+)
+def test_the_reported_default_is_one_the_model_offers(listed, template, default):
+    reasoning = {"supported_efforts": ["max", "high", "medium"], "default_effort": listed}
+    row = {**BASALT_ROW, "reasoning": reasoning}
+    [entry], _ = _capabilities([row], {row["id"]: template})
+    assert entry["reasoning"]["default_effort"] == default
+
+
+@pytest.mark.parametrize("statuses,sent", [((503, 200), "high"), ((200, 503), "max")])
+def test_the_dated_prompt_and_the_request_use_one_reading_of_the_list(statuses, sent):
+    template, answers = EFFORT_ONLY_TEMPLATE, list(statuses)
+
+    class Handler(_Handler):
+        def do_GET(self) -> None:  # noqa: N802
+            listing = urlsplit(self.path).path == "/v1/models"
+            status = answers.pop(0) if listing else 200
+            payload = {"data": [BASALT_ROW]} if listing else {"chat_template": template}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ep_mod._served_templates.clear()
+    ep_mod._published_efforts.clear()
+    model, shown = BASALT_ROW["id"], {}
+    with _Server(handler = Handler) as server:
+        base_url = server.base_url.removesuffix("/v1") + "/v1"
+
+        async def go() -> None:
+            client = ExternalProviderClient("llama_cpp", base_url, "")
+            published = await ep_mod.efforts_beyond_template(client, "xhigh", template, model)
+            shown.update(
+                llama_cpp_template_controls(
+                    True, "xhigh", None, served_template = template, model = model, published = published
+                )
+            )
+            ep_mod._published_efforts.clear()
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = model,
+                enable_thinking = True,
+                reasoning_effort = "xhigh",
+            ):
+                pass
+
+        _run(go)
+        assert server.bodies[-1]["reasoning_effort"] == shown["reasoning_effort"] == sent
+    assert len(answers) == 1

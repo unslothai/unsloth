@@ -27,6 +27,7 @@ const withDefaults = (stubs: Record<string, unknown>) =>
 
 const react = {
   lazy: () => null,
+  useContext: () => null,
   useEffect: () => undefined,
   useRef: (current: unknown) => ({ current }),
   useState: (value: unknown) => [typeof value === "function" ? value() : value, () => undefined],

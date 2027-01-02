@@ -9,6 +9,7 @@ import torch
 pytest.importorskip("sentence_transformers")
 pytest.importorskip("peft")
 
+import peft  # noqa: E402
 import transformers  # noqa: E402
 from packaging.version import Version  # noqa: E402
 from sentence_transformers import SentenceTransformer  # noqa: E402
@@ -88,6 +89,12 @@ def _trained(base_dir):
 
 def _encode(model):
     return model.encode(TEXTS, convert_to_tensor = True).float().cpu()
+
+
+def _forward(model):
+    # encode() moves the model inside inference mode, which torchao's tensors refuse.
+    with torch.no_grad():
+        return model(model.tokenize(TEXTS))["sentence_embedding"].float().cpu()
 
 
 def _saved(base_dir, tmp_path):
@@ -276,6 +283,79 @@ def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dty
         torch.testing.assert_close(after[name], before[name], atol = 0, rtol = 0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("spare_rows", [0, 4])
+def test_a_trained_new_token_loads_again(base_dir, tmp_path, monkeypatch, dtype, spare_rows):
+    from unsloth import add_new_tokens
+    from unsloth.models import sentence_transformer
+
+    # Without it bfloat16 loads as float16 on a CPU runner.
+    monkeypatch.setattr(sentence_transformer, "is_bfloat16_supported", lambda: True)
+
+    def load(path):
+        return FastSentenceTransformer.from_pretrained(path, dtype = dtype, device_map = "cpu")
+
+    model = load(base_dir)
+    encoder = model[0].auto_model
+    encoder.resize_token_embeddings(len(model.tokenizer) + spare_rows)
+    encoder.save_pretrained(base_dir)
+    model = load(base_dir)
+    add_new_tokens(model[0].auto_model, model.tokenizer, ["blue"])
+    model = _fill(_add_lora(model))
+    table = model[0].auto_model.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and table.requires_grad
+    with torch.no_grad():
+        table[model.tokenizer.convert_tokens_to_ids("blue")] += 1
+
+    folder = str(tmp_path / "lora")
+    model.save_pretrained(folder)
+    text = ["a blue square"]
+    want = model.encode(text)
+    served = FastSentenceTransformer.from_pretrained(
+        folder, dtype = torch.float32, device_map = "cpu", for_inference = True
+    )
+    # bfloat16 against float32 arithmetic; a lost row is 0.2 away.
+    assert abs(served.encode(text) - want).max() < (1e-2 if dtype == torch.float16 else 1e-1)
+    served = FastSentenceTransformer.from_pretrained(
+        folder, dtype = dtype, device_map = "cpu", for_inference = True
+    )
+    assert {p.dtype for p in served[0].auto_model.parameters()} == {dtype}
+
+    again = load(folder)
+    for _ in range(2):
+        embedding = again[0].auto_model.get_input_embeddings()
+        assert embedding.original_module.weight.dtype == dtype
+        assert embedding.weight.dtype == torch.float32 and embedding.weight.requires_grad
+        assert torch.equal(embedding.weight, table)
+        assert abs(again.encode(text) - want).max() < 1e-3
+        again = _add_lora(again)
+
+    with torch.no_grad():
+        again[0].auto_model.get_input_embeddings().weight[-1 - spare_rows] += 1
+    want = again.encode(text)
+    again.save_pretrained(str(tmp_path / "second"))
+    assert abs(load(str(tmp_path / "second")).encode(text) - want).max() < 1e-3
+    # Plain loads add no rows to the base, and Transformers 5 loses modules_to_save with PEFT < 0.20.
+    if spare_rows and (TRANSFORMERS.major < 5 or Version(peft.__version__) >= Version("0.20.0")):
+        plain = SentenceTransformer(
+            str(tmp_path / "second"), device = "cpu", model_kwargs = {"torch_dtype": dtype}
+        )
+        assert abs(plain.encode(text) - want).max() < 1e-2
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_a_named_embedding_without_new_tokens(base_dir, dtype):
+    model = _load(base_dir)
+    model[0].auto_model.to(dtype)
+    model = FastSentenceTransformer.get_peft_model(
+        model, target_modules = ["query"], modules_to_save = ["word_embeddings"]
+    )
+    # float16 always trains in float32 (GradScaler).
+    want = torch.float32 if dtype == torch.float16 else dtype
+    assert model[0].auto_model.get_input_embeddings().weight.dtype == want
+    assert _encode(model).isfinite().all()
+
+
 def test_get_peft_model_refuses_several_adapters(base_dir):
     model = _trained(base_dir)
     encoder = model[0].auto_model
@@ -438,3 +518,188 @@ def test_a_missing_hub_normalize_folder_keeps_the_module(base_dir, monkeypatch):
     )
     modules, _ = FastSentenceTransformer._load_modules("me/repo", None, None, None, 32, "mean")
     assert type(modules["2"]).__name__ == "Normalize"
+
+
+@pytest.mark.parametrize("name", ["cache_dir", "cache_folder"])
+def test_a_decoder_loads_offline_from_its_own_cache(tmp_path, monkeypatch, name):
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from unsloth.models import sentence_transformer as module
+
+    words = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1, "red": 2, "square": 3}, "[UNK]"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = words, unk_token = "[UNK]", pad_token = "[UNK]"
+    )
+    config = Qwen3Config(
+        vocab_size = 4,
+        hidden_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        intermediate_size = 32,
+        architectures = ["Qwen3Model"],
+    )
+    repo = tmp_path / "filled" / "models--someone--tiny-decoder"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text("0" * 40)
+    config.save_pretrained(repo / "snapshots" / ("0" * 40))
+    tokenizer.save_pretrained(repo / "snapshots" / ("0" * 40))
+    given = {}
+
+    def load(**kwargs):
+        given.update(kwargs)
+        return Qwen3Model(config), tokenizer
+
+    monkeypatch.setattr(module.FastModel, "from_pretrained", staticmethod(load))
+    model = _load("someone/tiny-decoder", local_files_only = True, **{name: str(tmp_path / "filled")})
+    assert "cache_folder" not in given
+    assert given["cache_dir"] == str(tmp_path / "filled")
+    assert _encode(model).shape == (3, 16)
+
+
+@pytest.mark.parametrize("same_folder", [False, True])
+def test_a_quantized_export_holds_the_lora_once(base_dir, tmp_path, same_folder):
+    quantization = pytest.importorskip("torchao.quantization")
+    config = quantization.Int8WeightOnlyConfig
+    config = config(version = 2) if "version" in config.__dataclass_fields__ else config()
+    folder, _ = _saved(base_dir, tmp_path)
+    model = _load(folder)
+    out = folder if same_folder else str(tmp_path / "int8")
+    batch = model.tokenize(TEXTS)
+    with torch.no_grad():
+        want = model(dict(batch))["sentence_embedding"].float()
+    model.save_pretrained_torchao(out, tokenizer = model.tokenizer, torchao_config = config)
+    assert not [name for name in os.listdir(tmp_path) if name.startswith(".unsloth-torchao-")]
+    assert not [name for name in os.listdir(out) if name.startswith("adapter_")]
+    assert os.path.isdir(os.path.join(out, "lora_adapter_before_merge")) == same_folder
+    reloaded = SentenceTransformer(out, device = "cpu")
+    assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
+    assert type(reloaded[0].auto_model.encoder.layer[0].attention.self.query.weight) not in (
+        torch.Tensor,
+        torch.nn.Parameter,
+    )
+    with torch.no_grad():
+        got = reloaded(dict(batch))["sentence_embedding"].float()
+    torch.testing.assert_close(got, want, atol = 2e-2, rtol = 2e-2)
+
+
+def test_a_merged_export_into_the_lora_folder_holds_the_lora_once(base_dir, tmp_path):
+    folder, want = _saved(base_dir, tmp_path)
+    model = _load(folder)
+    model.save_pretrained_merged(folder, tokenizer = model.tokenizer)
+    reloaded = SentenceTransformer(folder, device = "cpu")
+    assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
+    torch.testing.assert_close(_encode(reloaded), want, atol = 1e-5, rtol = 1e-5)
+    kept = os.path.join(folder, "lora_adapter_before_merge")
+    assert os.path.isfile(os.path.join(kept, "adapter_model.safetensors"))
+    assert [name for name, _ in model.named_parameters() if "lora_" in name]
+
+
+def test_a_quantized_export_leaves_other_exports_alone(base_dir, tmp_path):
+    quantization = pytest.importorskip("torchao.quantization")
+    model = _trained(base_dir)
+    want = _encode(model)
+    out, beside = tmp_path / "out", tmp_path / "out-torchao"
+    for folder, name in ((out, "adapter_model.bin"), (beside, "model.safetensors")):
+        folder.mkdir()
+        (folder / name).write_bytes(b"mine")
+    torch.save(SentenceTransformer(base_dir)[0].auto_model.state_dict(), out / "pytorch_model.bin")
+    model.save_pretrained_torchao(
+        str(out),
+        tokenizer = model.tokenizer,
+        torchao_config = quantization.Int8WeightOnlyConfig(),
+    )
+    assert [path.name for path in beside.iterdir()] == ["model.safetensors"]
+    assert (beside / "model.safetensors").read_bytes() == b"mine"
+    torch.testing.assert_close(
+        _forward(SentenceTransformer(str(out), device = "cpu")), want, atol = 2e-2, rtol = 2e-2
+    )
+
+
+def test_a_full_model_export_keeps_adapter_weights_it_did_not_write(base_dir, tmp_path):
+    quantization = pytest.importorskip("torchao.quantization")
+    (tmp_path / "out").mkdir()
+    mine = tmp_path / "out" / "adapter_model.safetensors"
+    mine.write_bytes(b"mine")
+    model = _load(base_dir)
+    model.save_pretrained_torchao(
+        str(tmp_path / "out"),
+        tokenizer = model.tokenizer,
+        torchao_config = quantization.Int8WeightOnlyConfig(),
+    )
+    assert mine.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_an_encoder_in_its_own_folder_is_exported_there(base_dir, tmp_path, quantized):
+    model = _trained(base_dir)
+    model[0].save_in_root = False
+    want, out = _encode(model), str(tmp_path / "out")
+    if quantized:
+        config = pytest.importorskip("torchao.quantization").Int8WeightOnlyConfig()
+        model.save_pretrained_torchao(out, tokenizer = model.tokenizer, torchao_config = config)
+    else:
+        model.save_pretrained_merged(out, tokenizer = model.tokenizer)
+    files = os.listdir(os.path.join(out, "0_Transformer"))
+    assert not [name for name in files if name.startswith("adapter_")]
+    reloaded = SentenceTransformer(out, device = "cpu")
+    assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
+    torch.testing.assert_close(_forward(reloaded), want, atol = 2e-2, rtol = 2e-2)
+
+
+def _with_projection(
+    base_dir,
+    tmp_path,
+    frozen = False,
+):
+    """EmbeddingGemma has trainable Dense layers after the pooling, outside of the LoRA."""
+    from sentence_transformers import (
+        SentenceTransformerTrainer,
+        SentenceTransformerTrainingArguments,
+    )
+    from sentence_transformers.models import Dense
+
+    model = _add_lora(_load(base_dir))
+    dense = Dense(16, 8, bias = False, activation_function = torch.nn.Identity())
+    dense.requires_grad_(not frozen)
+    model.add_module(str(len(model)), dense)
+    args = SentenceTransformerTrainingArguments(
+        output_dir = str(tmp_path / "run"), use_cpu = True, report_to = "none"
+    )
+    trainer = SentenceTransformerTrainer(model = model, args = args)
+    trainer.create_optimizer()
+    folder = str(tmp_path / "checkpoint")
+    trainer.save_model(folder)
+    return trainer, dense, folder
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_resuming_keeps_the_projection_the_optimizer_trains(base_dir, tmp_path, frozen):
+    trainer, dense, folder = _with_projection(base_dir, tmp_path, frozen)
+    weight = dense.linear.weight
+    saved = weight.detach().clone()
+    with torch.no_grad():
+        weight.zero_()
+    trainer._load_from_checkpoint(folder)
+    assert trainer.model[-1] is dense and dense.linear.weight is weight
+    torch.testing.assert_close(weight, saved, check_stride = False)
+    assert weight.requires_grad is not frozen
+    held = any(weight is p for group in trainer.optimizer.param_groups for p in group["params"])
+    assert held is not frozen
+
+
+@pytest.mark.parametrize("change", ["shape", "activation"])
+def test_resuming_takes_another_projection_from_the_checkpoint(base_dir, tmp_path, change):
+    from sentence_transformers.models import Dense
+
+    trainer, dense, folder = _with_projection(base_dir, tmp_path)
+    saved = dense.linear.weight.detach().clone()
+    act = torch.nn.Tanh() if change == "activation" else torch.nn.Identity()
+    other = Dense(16, 4 if change == "shape" else 8, bias = False, activation_function = act)
+    trainer.model[len(trainer.model) - 1] = other
+    trainer._load_from_checkpoint(folder)
+    now = trainer.model[-1]
+    assert now is not other and isinstance(now.activation_function, torch.nn.Identity)
+    torch.testing.assert_close(now.linear.weight, saved)

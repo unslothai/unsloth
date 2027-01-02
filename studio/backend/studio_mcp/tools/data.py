@@ -16,7 +16,7 @@ from pydantic import Field
 
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.gate import MAX_REQUEST_BYTES
-from studio_mcp.inputs import ImageInput, decode_base64, resolve_image
+from studio_mcp.inputs import SKIP_BLANK_IMAGES, ImageInput, decode_base64, resolve_image
 from studio_mcp.outputs import (
     CachedDataset,
     DatasetDownload,
@@ -98,6 +98,7 @@ async def datasets(
     images: Annotated[
         Optional[list[ImageInput]],
         Field(max_length = 64, description = "upload_images: PNG, JPEG or WebP images to add."),
+        SKIP_BLANK_IMAGES,
     ] = None,
     captions: Annotated[
         Optional[list[str]],

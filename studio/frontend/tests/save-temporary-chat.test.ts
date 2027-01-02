@@ -62,7 +62,7 @@ test("messages are written in one batch, so a failure cannot leave a truncated c
   assert.ok(body.indexOf("await ensureThreadRecord(") < body.indexOf("await syncStoredChatMessages("));
 });
 
-test("the saved chat keeps the model it started on, not the one loaded at save time", () => {
+test("a saved chat that recorded no other model keeps the one it started on, not the one loaded at save time", () => {
   const ensure = provider.slice(
     provider.indexOf("export async function ensureThreadRecord({"),
     provider.indexOf("/** Parents before children"),

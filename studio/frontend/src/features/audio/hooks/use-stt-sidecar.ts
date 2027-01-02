@@ -28,12 +28,12 @@ import {
 } from "../audio-page-policy";
 import {
   type AudioSttEngine,
-  sttEngineForRepoId,
   sttRepoIdForSidecarKey,
   sttSidecarKeyFor,
 } from "../catalog";
 import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
+import { sttEngineOf } from "./use-audio-catalog";
 import { useSimpleMode } from "../stores/simple-mode";
 
 const MISSED_READS = 5;
@@ -84,7 +84,7 @@ export function useSttSidecar({
   );
   const sttEngineFor = useCallback(
     (repo: string): AudioSttEngine =>
-      sttEngines.current.get(repo.toLowerCase()) ?? sttEngineForRepoId(repo),
+      sttEngines.current.get(repo.toLowerCase()) ?? sttEngineOf(repo),
     [],
   );
   const setLastSttRepo = useCallback(

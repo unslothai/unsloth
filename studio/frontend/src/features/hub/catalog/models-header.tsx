@@ -5,7 +5,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
 import {
   CloudDownloadIcon,
@@ -38,7 +38,7 @@ function StatPill({
   );
 }
 
-export function ModelsHeader({
+export const ModelsHeader = memo(function ModelsHeader({
   cachedCount,
   localCount,
   isDataset,
@@ -124,4 +124,4 @@ export function ModelsHeader({
       </div>
     </header>
   );
-}
+});

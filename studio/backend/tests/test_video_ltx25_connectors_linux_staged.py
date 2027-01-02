@@ -355,6 +355,20 @@ def test_rocm_copies_them_from_a_shared_mapping(monkeypatch, tmp_path):
     assert all(torch.equal(a, b) for a, b in zip(_run(connectors), expected))
 
 
+def test_prompt_device_is_where_the_staged_connectors_run(tmp_path):
+    connectors = _connectors(tmp_path)
+    pipe = _pipeline(connectors)
+    pipeline = sys.modules[type(pipe).__module__]
+    if not hasattr(pipeline, "get_module_execution_device"):
+        pytest.skip("this LTX pipeline passes the prompt through unchanged")
+    # Device discovery runs before any weights are copied. This test needs no card.
+    target = torch.device("cuda:0")
+    with v25.connectors_off_the_card(pipe, target):
+        pass
+    assert next(connectors.parameters()).device.type == "cpu"
+    assert pipeline.get_module_execution_device(pipe.connectors) == target
+
+
 def test_the_layer_copies_are_given_back_before_the_clip(monkeypatch, tmp_path):
     connectors = _connectors(tmp_path)
     with v25.connectors_off_the_card(_pipeline(connectors), "cuda:0"):

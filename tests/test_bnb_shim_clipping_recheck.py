@@ -153,6 +153,9 @@ def _run():
     return json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
 
 
+pytestmark = pytest.mark.xdist_group("test_bnb_shim_clipping_recheck")
+
+
 @pytest.fixture(scope = "module")
 def out():
     return _run()

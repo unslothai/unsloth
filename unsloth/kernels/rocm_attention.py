@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from ..rocm_build import is_rocm_torch
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["rocm_tiled_attention", "packed_rows_ready", "ROCM_TILED_STATS"]
 
@@ -170,7 +171,7 @@ def _self_check(device, dtype, head_dim):
         )
         if not passed:
             lh._warn_once("Unsloth: the Radeon attention kernel failed its check; using torch's.")
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return False  # says nothing about the kernel: check again on a later call
     except Exception as exc:
         lh._warn_once(f"Unsloth: the Radeon attention kernel is off ({exc}); using torch's.")
@@ -249,7 +250,7 @@ def _tiled(Q, K, V, cu_seqlens, attention_mask, sliding_window, scale):
         out = lh.large_head_attention(Q, K, V, lo, hi, scale)
         ROCM_TILED_STATS["calls"] += 1
         return out
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         ROCM_TILED_STATS["fallback"] += 1
     except Exception as exc:
         # Non-reentrant checkpointing ends a recompute by raising through the forward.

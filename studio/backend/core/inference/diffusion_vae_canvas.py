@@ -561,9 +561,12 @@ def graph_pool_cap(device: Any) -> int:
 
 
 def _weights_print(vae: Any) -> tuple:
-    """A recorded graph reads these weight addresses."""
-    return tuple(p.data_ptr() for p in vae.decoder.parameters()) + tuple(
-        p.data_ptr() for p in vae.post_quant_conv.parameters()
+    """A recorded graph reads both parameter and buffer addresses."""
+    return tuple(
+        tensor.data_ptr()
+        for module in (vae.decoder, vae.post_quant_conv)
+        for tensors in (module.parameters(), module.buffers())
+        for tensor in tensors
     )
 
 
@@ -627,13 +630,7 @@ def canvas_decode(
         if race.prints is None:
             race.prints = prints
         elif race.prints != prints:
-            # Weights moved: graphs go stale; recording per render costs more, so decode eager.
-            vae._unsloth_canvas_graphs = False
-            for r in races.values():
-                if r.graphs is not None:
-                    r.graphs.drop()
-            races.clear()
-            stats["graph_off"] = "weights moved between decodes"
+            forget_moved(vae)
             race = None
     canvas = None
     ready = None
@@ -881,6 +878,15 @@ def release_graphs(vae: Any) -> None:
             r.graphs.drop()
             r.graphs = None
         r.reference = None
+
+
+def forget_moved(vae: Any) -> None:
+    """Weights that move once move at every render; recording per render costs more, so decode eager from here."""
+    if "_unsloth_canvas_races" not in vae.__dict__:
+        return
+    release_graphs(vae)
+    vae._unsloth_canvas_graphs = False
+    _stats(vae)["graph_off"] = "weights moved between decodes"
 
 
 def uninstall(vae: Any) -> None:

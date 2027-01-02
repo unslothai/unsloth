@@ -11,13 +11,14 @@ import {
   Undo02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ComponentProps, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSteadyActions } from "@/hooks/use-steady-actions";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -46,6 +47,8 @@ import { bringIntoView } from "./clip-details";
 import { CARD, CARD_TITLE, IconTile, PlayDot, SOFT, SmallButton } from "./look";
 import { useKeepsFocus } from "./use-keeps-focus";
 import { Wave } from "./wave";
+
+const NO_PAUSES: readonly (readonly [number, number])[] = [];
 
 export function TranscriptDetails({
   seed,
@@ -96,9 +99,12 @@ export function TranscriptDetails({
   const [fixing, setFixing] = useState(false);
   const [ignored, setIgnored] = useState<readonly string[]>([]);
   const timed = segments.length > 0;
+  const pauses = sound?.pauses.length ? sound.pauses : NO_PAUSES;
+  // The sound knows the length better, and only words without times need it.
+  const guessed = timed ? duration : length;
   const spoken = useMemo(
-    () => spokenOf(text, { ...details, duration: length }, sound?.pauses ?? []),
-    [text, details, length, sound],
+    () => spokenOf(text, { ...details, duration: guessed }, pauses),
+    [text, details, guessed, pauses],
   );
   const named = hasSpeakers(details);
   const colorOf = useMemo(() => {
@@ -116,6 +122,19 @@ export function TranscriptDetails({
         ({ speaker, name }) => !ignored.includes(`${speaker}:${name}`),
       ),
     [named, segments, speakers, names, ignored],
+  );
+  const { rename } = useSteadyActions({ rename: onRename });
+  const nameOf = useCallback(
+    (id: string) => (
+      <SpeakerName
+        label={speakerLabel(id, speakers, names)}
+        name={names[id] ?? ""}
+        standIn={speakerLabel(id, speakers, {})}
+        color={colorOf(id)}
+        onRename={(name) => rename(id, name)}
+      />
+    ),
+    [speakers, names, colorOf, rename],
   );
   const heading = transcriptTitle(title);
   const box = useRef<HTMLElement>(null);
@@ -248,19 +267,7 @@ export function TranscriptDetails({
           fixing={fixing}
           canPlay={toggle !== null}
           colorOf={colorOf}
-          nameOf={
-            named
-              ? (id) => (
-                  <SpeakerName
-                    label={speakerLabel(id, speakers, names)}
-                    name={names[id] ?? ""}
-                    standIn={speakerLabel(id, speakers, {})}
-                    color={colorOf(id)}
-                    onRename={(name) => onRename(id, name)}
-                  />
-                )
-              : null
-          }
+          nameOf={named ? nameOf : null}
           onJump={jump}
           onFix={(index, typed) => onFix(spoken, index, typed)}
         />

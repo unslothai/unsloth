@@ -20,6 +20,7 @@ _RAW_WEIGHT_LEAVES = ("x_proj", "dt_proj", "out_proj")
 # Fused entry points; transformers 5 falls back to its torch path when one returns None.
 _FUSED_FNS = (
     "mamba_inner_fn",
+    "falcon_mamba_inner_fn",  # the name in transformers 5.0 to 5.14
     "mamba_split_conv1d_scan_combined",
     "mamba2_split_conv1d_scan_combined",
 )

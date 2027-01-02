@@ -213,3 +213,14 @@ def test_deleting_a_gguf_variant_drops_its_library_entry(client, forgotten, monk
     assert response.status_code == 200, response.text
     assert not q4.exists() and q8.exists()
     assert forgotten == [f"model:exported:{q4}"]
+
+
+def test_refuses_a_folder_that_holds_a_file_the_engine_reads(client, monkeypatch):
+    c, outputs = client
+    target = _model_dir(outputs)
+    engine = _Backend(loaded = "unsloth/Z-Image-Turbo-GGUF")
+    engine.loaded_files = lambda: (str(target / "style.safetensors"),)
+    monkeypatch.setattr(models_module, "_active_diffusion_backend", lambda: engine)
+    monkeypatch.setattr(models_module, "_active_video_backend", lambda: None)
+    assert _delete(c, target).status_code == 400
+    assert target.exists()

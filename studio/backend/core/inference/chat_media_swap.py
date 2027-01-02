@@ -46,6 +46,7 @@ _last_image_model: dict[str, str] = {}
 
 # The CLI can select a generator for this request without changing the owner's preferences.
 request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", default = None)
+request_image_build: ContextVar[Optional[str]] = ContextVar("chat_image_build", default = None)
 attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
 # The file name of the chat's newest picture, when Studio made it after the last one the user attached.
 last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
@@ -350,8 +351,12 @@ class RoundTrip:
             "".join(f" {k}={v}" for k, v in info.items()),
         )
 
+    def _stopped(self) -> bool:
+        # The tool thread passes a stop on up to 0.25 s late, or later on a busy computer.
+        return self.cancel.is_set() or (self.picture is not None and self.picture.cancelled())
+
     def _check(self) -> None:
-        if self.cancel.is_set():
+        if self._stopped():
             raise SwapStopped()
 
     def accept(self, picture: Picture) -> bool:
@@ -399,7 +404,7 @@ class RoundTrip:
                 "Error: the chat model cannot be swapped out for the image model "
                 "(load a single GGUF, MLX or Transformers chat model)."
             )
-        if self.cancel.is_set():
+        if self._stopped():
             return ERR_STOPPED
         prepare = getattr(self.media, "prepare", None)
         if prepare is not None:
@@ -425,6 +430,8 @@ class RoundTrip:
                 raise SwapUnavailable(ERR_MEDIA_BUSY)
             if not await self.chat.is_resident(snap):
                 raise SwapUnavailable("Error: the chat model changed before the image swap.")
+            if self._stopped():
+                return ERR_STOPPED
             return await self._run_held(snap, gate, total)
         finally:
             await gate.aclose()
@@ -435,7 +442,7 @@ class RoundTrip:
         except Exception as exc:  # noqa: BLE001 - without it the follow-up reprocesses the prompt
             logger.info("chat image swap: KV save failed: %s", exc)
             kv = None
-        if self.cancel.is_set():
+        if self._stopped():
             await self.chat.discard_kv(kv)
             return ERR_STOPPED
         unloaded = False
@@ -732,19 +739,49 @@ def resolve_swap_pick(name: str):
     return None if pick is None else _retired_copy_as_base(pick)
 
 
-def _downloaded_build(pick) -> dict:
-    """Load settings of a build that is on disk; a load by repo id would otherwise download the rest unasked."""
+_FULL_BUILD = {"transformer_quant": "none", "text_encoder_quant": "none"}
+
+
+def build_on_disk(pick, loras: Optional[list[dict]] = None) -> tuple[Optional[int], dict]:
     from core.inference.gpu_arbiter import DIFFUSION
-    from core.inference.media_locality import cached_build, snapshot_load_repo
+    from core.inference.media_locality import (
+        cached_build,
+        missing_download_bytes,
+        snapshot_load_repo,
+    )
+
+    build = request_image_build.get()
+    if pick.gguf_filename:
+        return 0, {"engine": build} if build in ("diffusers", "sd_cpp") else {}
+    if os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None:
+        return 0, dict(_FULL_BUILD) if build == "full" else {}
+    adapters = {"loras": loras} if loras else {}
+    if build == "full" and not missing_download_bytes(DIFFUSION, pick, **_FULL_BUILD, **adapters):
+        return 0, dict(_FULL_BUILD)
+    return cached_build(DIFFUSION, pick, **adapters)
+
+
+def lora_needs_download(
+    model: str,
+    missing: Optional[int],
+    part: str = "transformer",
+) -> str:
+    size = f" ({missing / 1e9:.1f} GB)" if missing and missing > 0 else ""
+    return (
+        f"with this LoRA, '{model}' needs its full-size {part} here, which is not downloaded{size}. "
+        "Load the model with the LoRA once on the Images page, which downloads it, or omit loras."
+    )
+
+
+def _downloaded_build(pick, loras: Optional[list[dict]] = None) -> dict:
+    """Load settings of a build that is on disk; a load by repo id would otherwise download the rest unasked."""
     from core.inference.media_switch_errors import UNSIZED_MISSING
 
-    if pick.gguf_filename or (
-        os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None
-    ):
-        return {}
-    missing, overrides = cached_build(DIFFUSION, pick)
+    missing, overrides = build_on_disk(pick, loras)
     # None is no answer, as offline: that load cannot download either.
     if missing:
+        if loras and not build_on_disk(pick)[0]:
+            raise SwapUnavailable(f"Error: {lora_needs_download(pick.model_id, missing)}")
         size = "" if missing == UNSIZED_MISSING else f" About {missing / 1e9:.1f} GB is missing."
         raise SwapUnavailable(
             f"Error: '{pick.model_id}' is not fully downloaded.{size} Load it once on the Images page."
@@ -775,7 +812,7 @@ class StudioImage:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
         if await asyncio.to_thread(is_edit_only, pick):
             raise SwapUnavailable(f"Error: '{pick.model_id}' only edits images.")
-        self._prepared = (name, pick, await asyncio.to_thread(_downloaded_build, pick))
+        self._prepared = (name, pick, await asyncio.to_thread(_downloaded_build, pick, self.loras))
 
     async def load(self, name: str, should_abort) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -969,6 +1006,9 @@ def run_in_tool(
         beside_first = policy in ("fit", "always") or not on_gpu,
         picture = picture,
     )
+
+    if cancel_event is not None and cancel_event.is_set():
+        return ERR_STOPPED
 
     async def _go():
         try:

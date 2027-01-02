@@ -273,6 +273,11 @@ def embed_gguf_variant(repo: str | None = None) -> str:
     return EMBED_GGUF_VARIANT
 
 
+def embed_gguf_variant_is_strict(repo: str | None = None) -> bool:
+    """Set by env, or chosen because F16 breaks the model."""
+    return "RAG_EMBED_GGUF_VARIANT" in os.environ or embed_gguf_variant(repo) != EMBED_GGUF_VARIANT
+
+
 # Under "auto", sentence-transformers stays on CPU to avoid a CUDA context's cost.
 EMBED_DEVICE = os.environ.get("RAG_EMBED_DEVICE", "auto")
 

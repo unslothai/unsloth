@@ -28,12 +28,15 @@ from hub.schemas.downloads import (
     CancelDownloadRequest,
     DownloadProgressResponse,
     DownloadJobStatus,
+    DownloadFolderRequest,
     DownloadModelRequest,
     DownloadStartResponse,
     TransportStatusResponse,
 )
 from hub.services.models import account_access
 from hub.utils.hf_tokens import HfTokenArg
+from hub.utils.paths import is_valid_repo_id
+from hub.utils.shared_files import shared_repo_bytes
 from hub.schemas.inventory import (
     AddScanFolderRequest,
     CachedGgufResponse,
@@ -42,6 +45,7 @@ from hub.schemas.inventory import (
     CheckpointUpdateResponse,
     ConfirmedCopy,
     DeleteCachedModelResponse,
+    LocalDeletePlanResponse,
     DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
@@ -215,6 +219,19 @@ async def get_gguf_variants(
     )
 
 
+@router.get("/shared-bytes")
+async def get_shared_bytes(
+    repo_id: str = Query(..., description = "Hugging Face model to download whole"),
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, int]:
+    """How much of this download another model on this PC already has."""
+    if not is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
+    shared, fetched = await asyncio.to_thread(shared_repo_bytes, repo_id, hf_token)
+    return {"shared_bytes": shared, "download_bytes": fetched}
+
+
 _LOCAL_VARIANTS_CONCURRENCY = 4
 # A stalled folder (a dead network mount) must not hold back the listings that are ready.
 _LOCAL_VARIANTS_TIMEOUT_S = 5.0
@@ -284,6 +301,16 @@ async def download_model(
         hf_token,
         allow_ambient_token = allow_ambient_token,
     )
+
+
+@router.post("/download-folder")
+async def register_download_folder(
+    body: DownloadFolderRequest, current_subject: str = Depends(get_current_subject)
+) -> dict:
+    if not body.download_dir.strip():
+        raise HTTPException(status_code = 400, detail = "Choose a folder.")
+    await asyncio.to_thread(downloads._download_cache_paths, body.download_dir)
+    return {"status": "added"}
 
 
 @router.post("/download/cancel", response_model = CancelDownloadResponse, status_code = 202)
@@ -476,6 +503,22 @@ async def reveal_local_model(
     )
 
 
+@router.post("/local/delete-plan", response_model = LocalDeletePlanResponse)
+async def local_delete_plan(
+    path: str = Body(...),
+    id: Optional[str] = Body(None),
+    trained: bool = Body(False, description = "A training output or export, which goes as a whole"),
+    current_subject: str = Depends(get_current_subject),
+):
+    """What /local/delete with the same body would remove, and what it would leave."""
+    path = resolve_host_path_reference(path) or path
+    if trained is True:  # Called without FastAPI, the default is a Body object.
+        return await local_model_actions.trained_delete_plan_response(path)
+    return await local_model_actions.local_delete_plan_response(
+        path, resolve_host_path_reference(id) or id
+    )
+
+
 @router.delete("/local/delete")
 async def delete_local_model(
     path: str = Body(...),
@@ -505,7 +548,7 @@ async def delete_cached_model(
     current_subject: str = Depends(get_current_subject),
 ):
     # `cache_ref` is an API-key caller's only id for a copy; omitting it hits the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id,
         variant,
         hf_token,

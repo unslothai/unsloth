@@ -172,7 +172,6 @@ test("resetting Hub sampling hands a model loaded in Chat its recommendation bac
 
 test("the panel shows each model's own defaults and leaves Chat's live Min P numeric", () => {
   const panel = read("features/model-picker/components/model-generation-defaults.tsx");
-  assert.match(panel, /Object\.assign\(\{\}, \.\.\.\[\.\.\.present\]\.reverse\(\)\)/);
   assert.match(panel, /sampling\[key\] \?\? saved\?\.\[key\] \?\? recommended\[key\]/);
   // The resident model's status, or else the edited model's own config: never another model's numbers.
   assert.match(

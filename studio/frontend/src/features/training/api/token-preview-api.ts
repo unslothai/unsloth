@@ -46,7 +46,7 @@ type TokenPreviewArgs = {
   alpacaSerialization?: TokenPreviewResponse["alpaca_serialization"];
   seed?: number;
   numSamples?: number;
-  /** Ask for the longest row over the whole pool and a context length covering it. */
+  /** Measure the longest row over the pool and recommend a context covering it, capped by the model limit. */
   measurePool?: boolean;
   signal?: AbortSignal;
 };

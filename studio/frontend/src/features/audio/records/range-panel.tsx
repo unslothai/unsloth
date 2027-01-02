@@ -98,7 +98,7 @@ export function RangePanel({
   const from = pick[0] * length;
   const to = pick[1] * length;
   const id = item.id.slice("audio:".length);
-  const trimmed = pick[0] > 0.001 || pick[1] < 0.999;
+  const trimmed = from > 0.05 || length - to > 0.05;
   const changed = trimmed || effect !== null || background !== null || fade;
   const change = (): SoundChange => ({
     ...(trimmed ? { start_s: from, end_s: to } : {}),

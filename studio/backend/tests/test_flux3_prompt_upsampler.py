@@ -271,7 +271,7 @@ class _FakeSidecar:
             raise self.error
         return self.reply(payload) if callable(self.reply) else self.reply
 
-    def release_if_tight(self):
+    def release_if_tight(self, pixels = None):
         return False
 
 
@@ -340,7 +340,9 @@ def test_empty_caption_falls_back(runnable):
 
 def test_a_stopped_enhancement_still_releases_a_tight_server(runnable, monkeypatch):
     released = []
-    monkeypatch.setattr(runnable, "release_if_tight", lambda: released.append(True) or True)
+    monkeypatch.setattr(
+        runnable, "release_if_tight", lambda _pixels = None: released.append(True) or True
+    )
     runnable.error = pup.UpsamplerCancelledError("Cancelled.")
     with pytest.raises(pup.UpsamplerCancelledError):
         pup.enhance_for_generation(["a"], family_name = "flux.3-klein", enhance_prompt = None)

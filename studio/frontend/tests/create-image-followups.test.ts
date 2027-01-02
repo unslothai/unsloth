@@ -61,7 +61,7 @@ test("the download dialog uses the Images page's pick and load toasts, and a sup
   assert.match(dialog, /if \(loadOnSend\) \{[\s\S]{0,140}?return noLoad\(\);/);
   assert.match(dialog, /if \(pickToastId !== undefined\) toast\.dismiss\(pickToastId\);/);
   assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\);/);
-  assert.match(dialog, /if \(superseded\(\)\) return close\(\);\s*useCreateImageStore\.getState\(\)\.setGenerator/);
+  assert.match(dialog, /if \(superseded\(\)\) return close\(\);\s*keepGenerator\(\);/);
   // Load progress is one per server, so a newer pick's load owns the toast.
   assert.match(dialog, /if \(loadToastPick !== pick\) return;/);
   assert.match(dialog, /setTimeout\(resolve, LOAD_POLL_MS\)\);[\s\S]{0,140}?if \(superseded\(\)\) return close\(\);/);

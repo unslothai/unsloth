@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
@@ -19,6 +19,13 @@ import {
 import { inOrder, sizeOf } from "./wall-sort";
 
 const NONE: WallStack[] = [];
+
+/** True while a page that has its own files is out of sight. Its list is empty then, but not for want of files: no examples. */
+export function useRests(active: boolean, hasOwn: boolean): boolean {
+  const [had, setHad] = useState(false);
+  if (active && had !== hasOwn) setHad(hasOwn);
+  return !active && had;
+}
 
 export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   const items = useLibraryStore((s) => s.items);

@@ -217,7 +217,7 @@ async function loadResumePayload(
   runId: string,
   attempt: ResumeTrainingStartAttempt,
 ): Promise<TrainingStartRequest | null> {
-  const detail = await getTrainingRun(runId);
+  const detail = await getTrainingRun(runId, undefined, { metrics: false });
   if (!attempt.isPreflightActive()) {
     return null;
   }

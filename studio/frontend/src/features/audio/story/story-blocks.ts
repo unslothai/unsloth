@@ -7,6 +7,7 @@ import { NOT_LABELS, NOT_NAMES } from "./story-lexicon.ts";
 export interface Block {
   kind: "text" | "heading" | "break";
   text: string;
+  line?: number;
   label?: string;
   name?: string;
   runsOn?: true;
@@ -62,6 +63,12 @@ function labelOf(line: string): { label: string; name: string; alone: boolean } 
   if (NOT_LABELS.has(first) || (words.length === 1 && NOT_NAMES.has(first) && first !== "narrator" && first !== "a")) return null;
   if (alone && !/\p{Lu}{2}/u.test(name)) return null;
   return { label: found[0], name, alone: alone !== null };
+}
+
+/** labelOf must read the new label back, so a name it rejects ("Alice smith") gets its words capitalized. */
+export function relabel(label: string, from: string, to: string): string {
+  const name = labelOf(`${to}: `) ? to : to.replace(/(?<!\S)\p{Ll}/gu, (letter) => letter.toUpperCase());
+  return label ? label.replace(from, () => name).replace(/(?<!：.*)[.:]?((?:\*\*|__)?)\s*$/, ":$1 ") : `${name}: `;
 }
 
 const ALL_BOLD = /^\s*(\*\*|__)(?!.*\1\s*\S).*[^\s:：]\1\s*$/;
@@ -137,21 +144,24 @@ export function blocksOf(
       if (name && own.has(name)) names.add(name);
     }
   const groups: string[][] = [];
+  const starts: number[] = [];
   let group: string[] = [];
-  for (const line of [...lines, ""]) {
+  for (const [i, line] of [...lines, ""].entries()) {
     if (line.trim() !== "") group.push(line.trim());
     else if (group.length > 0) {
+      starts.push(i - group.length);
       groups.push(group);
       group = [];
     }
   }
   const wrapped = isWrapped(groups);
   const blocks: (Block & { head?: Head })[] = [];
-  for (const own of groups) {
+  for (const [index, own] of groups.entries()) {
     let said: Block | null = null;
     let after: Block | null = null;
     let joins = false;
-    for (const line of own) {
+    for (const [offset, line] of own.entries()) {
+      const row = starts[index] + offset;
       const found = names.size > 0 ? labelled(line) : null;
       if (found && names.has(found.name.toLowerCase())) {
         after = null;
@@ -160,6 +170,7 @@ export function blocksOf(
           text: found.alone ? `${line} ` : line,
           label: found.alone ? `${line} ` : found.label,
           name: found.name,
+          line: row,
         };
         blocks.push(said);
         continue;
@@ -179,7 +190,7 @@ export function blocksOf(
         continue;
       }
       if (after) {
-        said = { kind: "text", text: line, label: "", name: after.name, runsOn: true };
+        said = { kind: "text", text: line, line: row, label: "", name: after.name, runsOn: true };
         after = null;
         blocks.push(said);
         continue;

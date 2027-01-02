@@ -144,11 +144,10 @@ test("a page that navigates away during the read is not read again", async () =>
   assert.equal(reads, 1);
 });
 
-test("the installation's blocked sites survive a chat that blocks 100 sites", () => {
-  const chat = Array.from({ length: 100 }, (_, i) => `chat${i}.example`);
-  const owner = Array.from({ length: 200 }, (_, i) => `owner${i}.example`);
-  const action = parseBrowserAction({ id: "a1", op: "click", allowed_domains: [], blocked_domains: [...chat, ...owner] });
-  assert.deepEqual(action?.policy.blockedDomains, [...chat, ...owner]);
+test("no blocked site is cut off, however many the server sends", () => {
+  const sites = Array.from({ length: 5000 }, (_, i) => `site${i}.example`);
+  const action = parseBrowserAction({ id: "a1", op: "click", allowed_domains: [], blocked_domains: sites });
+  assert.deepEqual(action?.policy.blockedDomains, sites);
 });
 
 test("Stop pressed while a field takes focus types nothing", async () => {

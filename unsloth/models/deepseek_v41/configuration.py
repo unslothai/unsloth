@@ -25,6 +25,7 @@ def _read_yarn(rope_scaling, rope_parameters):
 
 class DeepseekV41TextConfig(PretrainedConfig):
     model_type = "deepseek_v41_text"
+    auto_map = {}  # no remote code; TRL reads this for a class that transformers lacks
     keys_to_ignore_at_inference = ["past_key_values"]
     # TRL / MoE helpers read num_experts; transformers' MoE code reads num_local_experts.
     attribute_map = {"num_experts": "n_routed_experts", "num_local_experts": "n_routed_experts"}
@@ -228,6 +229,7 @@ class DeepseekV41Config(PretrainedConfig):
     """vision_config stays a plain dict: the text CausalLM does not build the vision tower."""
 
     model_type = "deepseek_v41"
+    auto_map = {}  # no remote code; TRL reads this for a class that transformers lacks
     sub_configs = {"text_config": DeepseekV41TextConfig}
     keys_to_ignore_at_inference = ["past_key_values"]
 

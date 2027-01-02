@@ -59,8 +59,13 @@ def _cli(env_path: Path) -> list[Path]:
     return [current / "python" / "python.exe", current / "strata.py"]
 
 
-_QWEN4_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS")
+_QWEN4_BUILDS = {
+    "UD-Q4_K_XL": 24_719_106_144,
+    "UD-IQ4_XS": 20_516_282_464,
+    "UD-IQ3_XXS": 17_214_963_808,
+}
 _TABLE = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+_TABLE_BYTES = 11_520_258_240
 _READER = "mmproj-BF16.gguf"
 _FAMILY = "qwen4-35b-a3b"
 STRATA_CACHE_DIR = ".unsloth-strata"
@@ -142,15 +147,47 @@ def _auto_drafts(gpu_ids: list) -> bool:
     return True
 
 
-def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
+def _prepared_model_dir(
+    data: Path,
+    env_path: Path,
+    build: str,
+    *,
+    complete = False,
+) -> Path | None:
     # A prepared profile can outlive its download.
     profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
     try:
-        args = json.loads(profile.read_text(encoding = "utf-8")).get("args")
+        if complete and platform.system() == "Windows" and not profile.is_file():
+            profile = env_path / "install" / profile.name
+        config = json.loads(profile.read_text(encoding = "utf-8"))
+        args = config["args"]
         native = Path(args[args.index("--native") + 1])
-        return native.is_absolute() and native.is_relative_to(data) and native.is_file()
-    except (AttributeError, IndexError, OSError, TypeError, ValueError):
-        return False
+        if not (native.is_absolute() and native.is_relative_to(data) and native.is_file()):
+            return None
+        if not complete:
+            return native.parent
+        table = Path(args[args.index("--ple-gguf") + 1])
+        pack = Path(args[args.index("--pack") + 1])
+        experts = Path(args[args.index("--expert-profile") + 1])
+        tokenizer = Path(config["tokenizer"])
+        draft = config.get("qwen4_mtp")
+        vision = (config.get("vision") or {}).get("mmproj")
+        if (
+            native.stat().st_size > 0
+            and table.is_relative_to(data)
+            and native.is_relative_to(table.parent)
+            and _finished_shard(table, _TABLE_BYTES)
+            and pack.parent == data / "packs"
+            and (pack / "native_experts.txt").is_file()
+            and (tokenizer / "vocab.json").is_file()
+            and experts.is_file()
+            and (not draft or (Path(draft) / "dense.bin").is_file())
+            and (not vision or Path(vision).is_file())
+        ):
+            return table.parent
+    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
 
 
 def _has_legacy_model(
@@ -171,10 +208,85 @@ def _has_legacy_model(
             suffixes = ("", ".part") if partial else ("",)
             if any((folder / (n + s)).is_file() for n in names for s in suffixes):
                 return True
-            return any(_prepared_in(data, env_path, b) for b in builds)
+            return any(_prepared_model_dir(data, env_path, b) for b in builds)
         return _has_model_data(data)
     except OSError:
         return False
+
+
+def _data_roots(
+    env_path: Path, library: Path | None, windows: bool, *, catalog: bool
+) -> tuple[Path, list[tuple[Path, Path]]]:
+    saved = _saved_data_dir(env_path)
+    original = _original_data_dir(env_path, windows)
+    # Older Linux launches passed no --data-dir, so Strata used its saved setting.
+    legacy = original if windows else saved or original
+    current = (legacy, saved, original, library) if catalog else (legacy, library)
+    roots = [(d, env_path) for d in current if d]
+    if env_path.name.startswith("env-"):
+        for prior in sorted(env_path.parent.glob("env-*")):
+            if prior == env_path or prior.is_symlink() or not (prior / INSTALLED_MARKER).is_file():
+                continue
+            for d in (_saved_data_dir(prior), _original_data_dir(prior, windows)):
+                if d:
+                    roots.append((d, prior))
+    return legacy, list(dict.fromkeys(roots))
+
+
+def _preferred_data_dir(roots: list[tuple[Path, Path]], build: str | None) -> Path | None:
+    return next(
+        (
+            data
+            for shared, partial in ((False, False), (False, True), (True, True))
+            for data, owner in roots
+            if _has_legacy_model(data, build, owner, shared, partial)
+        ),
+        None,
+    )
+
+
+def _finished_shard(path: Path, size: int) -> bool:
+    try:
+        return (
+            path.is_file()
+            and path.stat().st_size == size
+            and not path.with_name(path.name + ".part").exists()
+        )
+    except OSError:
+        return False
+
+
+def _local_catalog_copy(
+    roots: list[tuple[Path, Path]], env_path: Path, build: str
+) -> tuple[Path, Path] | None:
+    for data in dict.fromkeys(d for d, _ in roots):
+        folder = data / "models" / _FAMILY
+        first = folder / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+        if _finished_shard(first, _QWEN4_BUILDS[build]) and _finished_shard(
+            folder / _TABLE, _TABLE_BYTES
+        ):
+            return data, folder
+        prepared = _prepared_model_dir(data, env_path, build, complete = True)
+        if prepared is not None:
+            return data, prepared
+    return None
+
+
+def cached_catalog_models() -> list[dict[str, str]]:
+    from utils.hf_cache_settings import get_hf_cache_paths
+    from .engine_install import installed
+
+    info = installed("strata")
+    if info is None:
+        return []
+    env_path = Path(info["path"])
+    library = get_hf_cache_paths().hub_cache / STRATA_CACHE_DIR
+    _, roots = _data_roots(env_path, library, platform.system() == "Windows", catalog = True)
+    return [
+        {"repo_id": QWEN4_REPO, "quant": build}
+        for build in _QWEN4_BUILDS
+        if _local_catalog_copy(roots, env_path, build)
+    ]
 
 
 def _complete_copy(snapshot: Path, gguf_file: str, build: str) -> bool:
@@ -392,7 +504,7 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
             return folder
     except OSError as exc:
         logging.getLogger(__name__).warning(
-            "Unable to link the cached Strata files (%s). Strata downloads the build.",
+            "Unable to link the cached Strata files (%s).",
             type(exc).__name__,
         )
         return None
@@ -432,8 +544,8 @@ def _count_message(message: dict) -> dict:
 
 
 FULL_INSTALL_REQUIRED = (
-    "Strata needs the full Unsloth install. In the desktop app, open "
-    "Settings > General > Install type > Upgrade to full install."
+    "Strata needs PyTorch, which this install does not have. To use it, upgrade to the full install: in the "
+    "desktop app, open Settings > General > Install type > Upgrade to full install."
 )
 
 
@@ -557,49 +669,35 @@ class Strata(ServerEngine):
             env[LISTENER_ENV] = str(launch.workdir / _LISTENER_FILE)
         gguf_file = launch.options.get("gguf_file")
         build = qwen4_catalog_build(launch.served_name, gguf_file)
-        saved = _saved_data_dir(launch.env_path)
-        original = _original_data_dir(launch.env_path, windows)
-        # Older Linux launches passed no --data-dir, so Strata used its saved setting.
-        legacy = original if windows else saved or original
         catalog = build and not launch.model_path
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
-        current_roots = (
-            (legacy, saved, original, linked) if catalog else (legacy, launch.model_data_dir)
+        legacy, roots = _data_roots(
+            launch.env_path,
+            linked if catalog else launch.model_data_dir,
+            windows,
+            catalog = bool(catalog),
         )
-        roots = [(d, launch.env_path) for d in current_roots if d]
-        # Older env-* installs may own weights; finished downloads beat partial, ties go to this install.
-        if launch.env_path.name.startswith("env-"):
-            for prior in sorted(launch.env_path.parent.glob("env-*")):
-                if (
-                    prior == launch.env_path
-                    or prior.is_symlink()
-                    or not (prior / INSTALLED_MARKER).is_file()
-                ):
-                    continue
-                for d in (_saved_data_dir(prior), _original_data_dir(prior, windows)):
-                    if d:
-                        roots.append((d, prior))
-        roots = list(dict.fromkeys(roots))
-        keep = next(
-            (
-                d
-                for shared, partial in ((False, False), (False, True), (True, True))
-                for d, owner in roots
-                if _has_legacy_model(d, build if catalog else None, owner, shared, partial)
-            ),
-            None,
-        )
+        local_only = catalog and launch.options.get("strata_local_only")
+        keep = None if local_only else _preferred_data_dir(roots, build if catalog else None)
         data = keep or launch.model_data_dir or legacy
         mtp = launch.options.get("mtp")
         if catalog:
             model_args = ["--family", _FAMILY, "--model", build]
+            local = _local_catalog_copy(roots, launch.env_path, build) if local_only else None
             shard = Path("models") / _FAMILY / Path(gguf_file).name
-            has_build = any(
+            has_build = not local_only and any(
                 (d / shard).is_file() or (d / f"{shard}.part").is_file() for d, _ in roots
             )
             cached = (
-                None if has_build or linked is None else _cached_build(launch, gguf_file, build)
+                None
+                if local or linked is None or has_build
+                else _cached_build(launch, gguf_file, build)
             )
+            if local is not None:
+                data, folder = local
+                model_args += ["--model-path", folder]
+            elif local_only and cached is None:
+                raise ValueError("The cached Strata model files are no longer available.")
             if linked is not None:
                 # Off the load path: a source on a stalled network mount blocks its probe.
                 threading.Thread(
@@ -612,7 +710,7 @@ class Strata(ServerEngine):
                 data = keep or linked
                 # Strata's auto skips a prepared draft layer; Studio resolves auto only while it is missing.
                 layer = data / "models" / _FAMILY / "prepared" / build / "mtp-rt" / "dense.bin"
-                if mtp == "auto" and not layer.is_file():
+                if not local_only and mtp == "auto" and not layer.is_file():
                     mtp = "on" if _auto_drafts(launch.gpu_ids) else mtp
         else:
             model_args = ["--model-path", launch.model_path]
@@ -625,7 +723,7 @@ class Strata(ServerEngine):
                 ),
                 *cli,
                 *(["--"] if windows else []),
-                *(["--data-dir", data] if windows or data != legacy else []),
+                *(["--data-dir", data] if local_only or windows or data != legacy else []),
                 "--feed",
                 f"{_RELEASES}/v{self.version}/strata-feed.json",
                 *model_args,

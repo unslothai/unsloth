@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type PanelOption, PanelSelect } from "@/features/create";
-import { audioVoiceLabel } from "../audio-options";
+import { optionVoiceLabel } from "../audio-options";
 import { AudioOptionFields } from "../audio-options-fields";
 import { VoiceList } from "../components/voice-list";
 import { readyMade } from "../records/voice-cards";
@@ -29,7 +29,7 @@ const speakVoicePanel: AudioToolPanel<SpeakVoiceValue> = {
     const voice = value.builtin ?? spec?.default;
     return typeof voice === "string" && voice
       ? spec?.name === "voice"
-        ? readyMade(voice, audioVoiceLabel(voice, ctx.audioFamily)).name
+        ? readyMade(voice, optionVoiceLabel(spec, voice, ctx.audioFamily)).name
         : voice
       : null;
   },
@@ -39,7 +39,7 @@ const speakVoicePanel: AudioToolPanel<SpeakVoiceValue> = {
       readyMade(
         String(id),
         spec?.name === "voice"
-          ? audioVoiceLabel(String(id), ctx.audioFamily)
+          ? optionVoiceLabel(spec, String(id), ctx.audioFamily)
           : String(id),
       ),
     );

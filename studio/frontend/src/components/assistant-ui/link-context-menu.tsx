@@ -120,7 +120,7 @@ export const noteLaterVersion = (name: string) =>
 
 export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
   return authFetch(sandboxFilePath(sessionId, file)).then((response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`, { cause: response.status });
     if (isLaterVersion(response)) noteLaterVersion(file);
     return response.blob();
   });

@@ -20,6 +20,7 @@ import type {
   TrainingMethodProvenance,
 } from "../types/config";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
 import {
   createHfBrowseDatasetSelection,
   createUploadBrowseDatasetSelection,
@@ -471,12 +472,31 @@ export function mergeTrainingConfig(
       trainingToggleChoices[key] = persistedState[key];
     }
   }
+  const { targetModules } = persistedState;
+  const presetTargets = advancedSettingsBaseline?.targetModules;
   const merged: TrainingConfigStore = {
     ...current,
     ...persistedState,
+    // Saved before this mark was: all-linear that the preset does not set is the user's.
+    targetModulesTyped:
+      persistedState.targetModulesTyped ??
+      (persistedState.trainingMethod !== "cpt" &&
+        targetModules?.length === 1 &&
+        targetModules[0] === "all-linear" &&
+        Array.isArray(presetTargets) &&
+        !presetTargets.includes("all-linear")),
     wandbToken: current.wandbToken,
     trainOnCompletions,
     trainingToggleChoices,
+    // Saved before the ratio was: steps unlike the preset's are the user's.
+    warmupRatio:
+      persistedState.warmupRatio !== undefined
+        ? persistedState.warmupRatio
+        : advancedSettingsBaseline?.warmupSteps !== undefined &&
+            persistedState.warmupSteps !== undefined &&
+            persistedState.warmupSteps !== advancedSettingsBaseline.warmupSteps
+          ? null
+          : EMBEDDING_WARMUP_RATIO,
     modelDefaultsAppliedFor,
     advancedSettingsBaseline,
     trainOnCompletionsDefaultPendingFor,

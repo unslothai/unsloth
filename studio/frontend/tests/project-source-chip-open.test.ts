@@ -121,5 +121,6 @@ test("the project Sources tab renders openable chips", () => {
     "utf8",
   );
   // Each file is openable; a linked folder stays one summary chip.
-  assert.match(panel, /groups\.loose\.map\(\(doc\) => \(\s*<ProjectSourceChip\s+key=\{doc\.id\}\s+doc=\{doc\}/);
+  assert.match(panel, /groups\.loose\.map\(\(doc\) => sourceChip\(doc\)\)/);
+  assert.match(panel, /const sourceChip = [^<]*<ProjectSourceChip\s+key=\{doc\.id\}\s+doc=\{doc\}/);
 });

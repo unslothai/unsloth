@@ -575,6 +575,62 @@ def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model,
 
 
 @pytest.mark.parametrize(
+    "file, build, native, edits",
+    [
+        ("flux-2-klein-4b-Q4_K_M.gguf", None, True, False),
+        ("flux-2-klein-4b-Q4_K_M.gguf", None, False, True),
+        ("flux-2-klein-4b-Q4_K_M.gguf", "diffusers", True, True),
+        ("flux-2-klein-4b-Q4_K_M.gguf", "sd_cpp", False, False),
+        ("flux-3-image-klein-Q4_K_M.gguf", None, True, True),
+        ("z-image-turbo-Q4_K_M.gguf", None, True, False),
+    ],
+)
+def test_a_swap_is_not_made_for_an_edit_its_engine_cannot_do(
+    monkeypatch, file, build, native, edits
+):
+    from core.inference import diffusion_engine_router, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    pick = MediaModelPick(file, file, file, "gguf")
+    monkeypatch.setattr(swap, "named_image_model", lambda: file)
+    monkeypatch.setattr(swap, "resolve_swap_pick", lambda name: pick)
+    monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_: True)
+    predicted = "sd_cpp" if native else "diffusers"
+    monkeypatch.setattr(
+        media_locality, "predicted_engine", lambda *a, engine = None, **k: engine or predicted
+    )
+    chosen = swap.request_image_build.set(build)
+    try:
+        assert media_chat_tools.edits_after_swap() is edits
+        monkeypatch.setattr(swap, "named_image_model", lambda: None)
+        monkeypatch.setattr(swap, "default_image_model", lambda: file)
+        assert media_chat_tools.edits_after_swap() is edits
+    finally:
+        swap.request_image_build.reset(chosen)
+
+
+def test_an_engine_chosen_by_hand_does_not_speak_for_a_file_it_cannot_open(monkeypatch):
+    from core.inference import diffusion_engine_router
+    from core.inference.media_model_index import MediaModelPick
+
+    repo = "black-forest-labs/FLUX.2-klein-4B"
+    picks = {
+        "pipeline": MediaModelPick(repo, repo, None, "pipeline"),
+        "file": MediaModelPick(repo, repo, "flux-2-klein-4b.safetensors", "single_file"),
+    }
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+    monkeypatch.setattr(swap, "resolve_swap_pick", picks.get)
+    monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_: True)
+    chosen = swap.request_image_build.set("sd_cpp")
+    try:
+        for name in picks:
+            monkeypatch.setattr(swap, "named_image_model", lambda: name)
+            assert media_chat_tools.edits_after_swap() is True
+    finally:
+        swap.request_image_build.reset(chosen)
+
+
+@pytest.mark.parametrize(
     "workflows", [["edit"], ["txt2img"], ["txt2img", "edit"], ["txt2img", "reference"]]
 )
 def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatch, workflows):
@@ -1031,7 +1087,8 @@ def test_network_path_is_never_probed(monkeypatch):
     image = swap.StudioImage("unsloth", render = None)
     with pytest.raises(swap.SwapUnavailable):
         asyncio.run(image.prepare("\\\\host\\share\\model"))
-    assert probed == []
+    # The search for a downloaded model also reads the model cache of this PC.
+    assert not [p for p in probed if str(p).startswith("\\\\")]
 
 
 @pytest.mark.parametrize("stopped", [False, True])
@@ -1395,6 +1452,67 @@ def test_the_swap_loads_the_build_that_is_on_disk(monkeypatch, missing):
     with pytest.raises(RuntimeError, match = "stop here"):
         asyncio.run(swap.StudioImage("unsloth", None).load(pick.model_id, lambda: False))
     assert named == build
+
+
+_FULL = {"transformer_quant": "none", "text_encoder_quant": "none"}
+_AUTO = {"transformer_quant": "int8"}
+
+
+@pytest.mark.parametrize(
+    "gguf, build, full_missing, loaded",
+    [
+        (None, "full", 0, _FULL),
+        (None, "full", 9, _AUTO),
+        (None, None, 0, _AUTO),
+        ("m-Q4_K_M.gguf", "sd_cpp", 0, {"engine": "sd_cpp"}),
+        ("m-Q4_K_M.gguf", None, 0, {}),
+    ],
+)
+def test_the_swap_loads_the_build_that_was_chosen(monkeypatch, gguf, build, full_missing, loaded):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    def missing(_owner, _pick, **asked):
+        assert asked == _FULL
+        return full_missing
+
+    monkeypatch.setattr(media_locality, "missing_download_bytes", missing)
+    monkeypatch.setattr(media_locality, "cached_build", lambda *_args: (0, _AUTO))
+    token = swap.request_image_build.set(build)
+    try:
+        assert swap._downloaded_build(MediaModelPick("org/m", "org/m", gguf, None)) == loaded
+    finally:
+        swap.request_image_build.reset(token)
+
+
+@pytest.mark.parametrize("build, loaded", [("full", swap._FULL_BUILD), (None, {})])
+def test_a_complete_pipeline_folder_keeps_the_chosen_build(monkeypatch, tmp_path, build, loaded):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    monkeypatch.setattr(media_locality, "snapshot_load_repo", lambda *_args: None)
+    token = swap.request_image_build.set(build)
+    try:
+        assert swap._downloaded_build(MediaModelPick("org/m", str(tmp_path), None, None)) == loaded
+    finally:
+        swap.request_image_build.reset(token)
+
+
+def test_the_swap_load_names_its_engine(monkeypatch):
+    from core.inference import media_auto_switch
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_model_index import MediaModelPick
+    from routes import inference
+
+    requests = []
+
+    async def load(request, _subject, **_kwargs):
+        requests.append(request.engine)
+
+    monkeypatch.setattr(inference, "load_diffusion_model_gated", load)
+    pick = MediaModelPick("org/m", "org/m", "m-Q4_K_M.gguf", "gguf")
+    asyncio.run(media_auto_switch._start_load(DIFFUSION, pick, "unsloth", engine = "sd_cpp"))
+    assert requests == ["sd_cpp"]
 
 
 def test_a_beside_load_with_adapters_is_not_kept():

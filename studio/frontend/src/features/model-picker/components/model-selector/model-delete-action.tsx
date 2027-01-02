@@ -32,6 +32,10 @@ export function ModelDeleteAction({
   onDeleted,
 }: ModelDeleteActionProps) {
   const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState(false);
+  if (open && !asked) {
+    setAsked(true);
+  }
   const [deleting, setDeleting] = useState(false);
 
   const handleConfirm = useCallback(async () => {
@@ -75,17 +79,19 @@ export function ModelDeleteAction({
         />
       </button>
 
-      <DeleteConfirmDialog
-        open={open}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen && deleting) return;
-          setOpen(nextOpen);
-        }}
-        title={title}
-        description={description}
-        deleting={deleting}
-        onConfirm={() => void handleConfirm()}
-      />
+      {asked && (
+        <DeleteConfirmDialog
+          open={open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && deleting) return;
+            setOpen(nextOpen);
+          }}
+          title={title}
+          description={description}
+          deleting={deleting}
+          onConfirm={() => void handleConfirm()}
+        />
+      )}
     </>
   );
 }

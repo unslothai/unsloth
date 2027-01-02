@@ -55,8 +55,8 @@ class TestPinnedGate:
         _smi(monkeypatch)
         binary = _binary(tmp_path)
         error = LlamaCppBackend._cuda_sm_gate_error(binary, [0, 1])
-        assert error is not None and "GPU 1 is sm_61" in error
-        assert "GPU 0" not in error
+        assert error is not None and "GPU 1 is too old" in error
+        assert "which runs on GPU 0" in error
         assert LlamaCppBackend._cuda_sm_gate_error(binary, [1]) is not None
 
     def test_a_pin_on_the_new_card_proceeds_and_unpinned_keeps_any_visible(

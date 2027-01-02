@@ -439,12 +439,14 @@ async def get_decision_export_info(
     except Exception as e:
         logger.warning(f"Could not inspect {checkpoint_path} for decision export: {e}")
         decision = None
+    from core.export.embedding import embedding_export_limits
     from utils.models.diffusion_lm import diffusion_lm_export_limits
 
     diffusion_lm = (
         None
         if decision is not None
-        else await asyncio.to_thread(
+        else await asyncio.to_thread(embedding_export_limits, checkpoint_path)
+        or await asyncio.to_thread(
             diffusion_lm_export_limits,
             checkpoint_path,
             hf_token_arg(None, allow_ambient_token = allow_ambient),

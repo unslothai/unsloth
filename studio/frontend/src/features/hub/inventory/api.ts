@@ -17,6 +17,7 @@ import {
   discardDeletedInventoryHints,
   discardDeletedModelInventoryHints,
 } from "../download-manager/download-manager-state";
+import type { SharedFiles } from "../lib/freed-bytes";
 import type { ScanFolderStatus } from "../lib/scan-folder-status";
 import type { LocalSource } from "./constants";
 import { bumpGgufVariantsCacheVersion } from "./gguf-variants-cache-events";
@@ -54,6 +55,8 @@ export interface CachedGgufRepo {
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;
@@ -64,7 +67,9 @@ export interface CachedGgufRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   umbrella_folder?: boolean;
+  has_unfinished_variant?: boolean;
   tags?: string[];
   library_name?: string | null;
 }
@@ -79,6 +84,8 @@ export interface CachedModelRepo {
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;
@@ -89,6 +96,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -107,6 +115,9 @@ export interface LocalModelInfo {
   display_name: string;
   path: string;
   size_bytes?: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
+  one_file_ready?: boolean;
   model_format?: ModelInventoryFormat | null;
   artifact_kind?: LocalArtifactKind | null;
   runtime?: ModelInventoryRuntime | null;
@@ -125,14 +136,21 @@ export interface LocalModelInfo {
   partial_resumable?: boolean;
   /** Holds only a GGUF load's VAE or text encoder: not a download to continue. */
   companion_prefetch?: boolean;
+  part_of?: string | null;
+  missing_parts?: ModelPart[];
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
+  media_family?: string | null;
+  problem?: string | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
 }
+
+export type ModelPart = "model" | "text_encoder" | "vae" | "settings";
 
 export type LocalArtifactKind =
   | "diffusers_pipeline"
@@ -176,7 +194,7 @@ export type LocalDatasetInfo = {
   id: string;
   label: string;
   path: string;
-  source: "recipe" | "upload";
+  source: "recipe" | "upload" | "linked";
   rows?: number | null;
   updated_at?: number | null;
 };
@@ -208,6 +226,7 @@ export interface GgufVariantDetail {
   estimated_resident_gb?: number | null;
   /** Included in `size_bytes`; 0 when none or on an older backend. */
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   download_remaining_bytes?: number | null;
@@ -220,6 +239,7 @@ export interface GgufVariantDetail {
   cleanable?: boolean;
   /** Variants sharing this key share one companion download footprint. */
   dependency_key?: string | null;
+  audio_tools?: string[] | null;
   engram_precision?: string | null;
   engram_ready?: string[];
 }
@@ -237,6 +257,7 @@ export interface GgufVariantsResponse {
   variants: GgufVariantDetail[];
   has_vision: boolean;
   default_variant: string | null;
+  audio_tool_variants?: Record<string, string> | null;
   dependencies_resolved?: boolean;
   variant_format?: string | null;
   /** Most precise first. */
@@ -402,8 +423,19 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
+  own_parts?: CachedCopyInfo[];
   /** Copies that must be deleted with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
+  own_files_blocking?: string[];
+  unread_folders?: string[];
+}
+
+export interface OrphanCompanions {
+  companions: CachedCopyInfo[];
+  shared_files?: SharedFiles[];
+  total_bytes: number;
+  unread_folders?: string[];
+  withheld?: boolean;
 }
 
 export async function fetchDeleteImpact(
@@ -429,15 +461,31 @@ export async function fetchDeleteImpact(
   }
 }
 
-export async function fetchOrphanCompanions(): Promise<{
-  companions: CachedCopyInfo[];
-  total_bytes: number;
-}> {
+export interface SharedBytes {
+  sharedBytes: number;
+  downloadBytes: number;
+}
+
+/** What another model on this PC already has of a whole-model download; null when nothing or not known. */
+export async function fetchSharedBytes(
+  repoId: string,
+  hfToken?: string | null,
+  signal?: AbortSignal,
+): Promise<SharedBytes | null> {
+  const response = await authFetch(`/api/hub/shared-bytes?repo_id=${encodeURIComponent(repoId)}`, {
+    headers: hubTokenHeader(hfToken),
+    signal,
+  });
+  if (!response.ok) return null;
+  const answer = (await response.json()) as { shared_bytes: number; download_bytes: number };
+  return answer.shared_bytes > 0
+    ? { sharedBytes: answer.shared_bytes, downloadBytes: answer.download_bytes }
+    : null;
+}
+
+export async function fetchOrphanCompanions(): Promise<OrphanCompanions> {
   const response = await authFetch("/api/hub/orphan-companions");
-  return await parseJsonOrThrow<{
-    companions: CachedCopyInfo[];
-    total_bytes: number;
-  }>(response);
+  return await parseJsonOrThrow<OrphanCompanions>(response);
 }
 
 export async function deleteCachedModel(
@@ -534,15 +582,40 @@ export async function deleteUploadedDataset(id: string): Promise<void> {
   bumpInventoryVersion();
 }
 
-export async function deleteLocalModel(path: string, id?: string): Promise<void> {
+/** What `deleteLocalModel` with the same arguments removes, and what it leaves in the folder. */
+export interface LocalDeletePlan {
+  file_count: number;
+  size_bytes: number;
+  kept: string[];
+  kept_count: number;
+  refusal: string | null;
+  foreign?: [string, number | null][];
+  foreign_count?: number;
+}
+
+export async function fetchLocalDeletePlan(path: string, id?: string, trained?: boolean): Promise<LocalDeletePlan> {
+  const response = await authFetch("/api/hub/local/delete-plan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, id, trained }),
+  });
+  return parseJsonOrThrow<LocalDeletePlan>(response);
+}
+
+/** What stayed in the folder; an Ollama tag answers neither. */
+export type LocalDeleteResult = Partial<Pick<LocalDeletePlan, "kept" | "kept_count">>;
+
+/** `id`: an `inventory_id` deletes one format of a folder that holds two. */
+export async function deleteLocalModel(path: string, id?: string): Promise<LocalDeleteResult> {
   const response = await authFetch("/api/hub/local/delete", {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path, id }),
   });
   try {
-    await throwIfNotOk(response);
+    const result = await parseJsonOrThrow<LocalDeleteResult>(response);
     bumpInventoryVersion();
+    return result ?? {};
   } finally {
     invalidateGgufVariantsCache(path);
   }

@@ -232,3 +232,15 @@ def test_status_records_the_pick_and_the_ram_decline():
     info = SH.engaged_on(pipe)
     assert info["hosted_int8"] == {"picked": False, "reason": "too small"}
     assert info["components"] == {"transformer": "int8 weights"}
+
+
+def test_ram_lost_during_the_download_is_named_instead_of_a_missing_file(host):
+    host.ram["now"] = (30720, 19500)
+    text = FH.hosted_auto_ram_refusal(_fam(MOSS, "moss-image"))
+    assert "19.6 GiB of free RAM" in text and "19.0 GiB is available" in text
+    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
+    start = src.index("if hosted_auto_ram_note is not None:")
+    block = src[
+        start : src.index("turing_auto_int8 = turing_auto_int8 or small_host_hosted", start)
+    ]
+    assert "not dense_dit_on_disk()" in block and "local_files_only" in block

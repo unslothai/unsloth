@@ -23,6 +23,8 @@ _CU_MEM_ALLOCATION_TYPE_PINNED = 1
 _CU_MEM_LOCATION_TYPE_DEVICE = 1
 _CU_MEM_ACCESS_FLAGS_PROT_READWRITE = 3
 _CU_MEM_ALLOC_GRANULARITY_RECOMMENDED = 1
+_CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR = 1
+_CU_ERROR_NOT_SUPPORTED = 801
 
 
 class _Location(ctypes.Structure):
@@ -125,6 +127,17 @@ def _count_mapped(device_index: int, delta: int) -> None:
         now = _MAPPED.get(device_index, 0) + int(delta)
         _MAPPED[device_index] = now
         _PEAK_MAPPED[device_index] = max(_PEAK_MAPPED.get(device_index, 0), now)
+    limit = sys.modules.get(f"{__package__}.windows_card_limit")
+    if limit is not None:
+        limit.mapped_changed(device_index)
+
+
+_CU_ERROR_OUT_OF_MEMORY = 2
+
+
+def _limit_has_room(device_index: int, nbytes: int) -> bool:
+    limit = sys.modules.get(f"{__package__}.windows_card_limit")
+    return limit is None or limit.has_room(device_index, nbytes)
 
 
 def _check(rc: int, what: str) -> None:
@@ -162,6 +175,38 @@ def _set_access_settled(lib: Any, va: int, size: int, access: "_AccessDesc") -> 
         rc,
     )
     return rc
+
+
+def driver_refused(exc: BaseException) -> bool:
+    return f"(CUresult {_CU_ERROR_NOT_SUPPORTED})" in str(exc)
+
+
+def expandable_segments_refused(cards: int) -> bool:
+    """NVIDIA vGPU guests may answer NOT_SUPPORTED to the driver calls of torch's expandable segments (issue 1446)."""
+    lib = _driver()
+    size = 2 << 20
+    for index in range(cards):
+        va, handle = ctypes.c_uint64(0), ctypes.c_ulonglong(0)
+        rc = lib.cuMemAddressReserve(ctypes.byref(va), size, 0, 0, 0)
+        if rc == 0:
+            prop = _AllocProp()
+            prop.type = _CU_MEM_ALLOCATION_TYPE_PINNED
+            # torch asks for exportable memory, which a driver may refuse on its own.
+            prop.requestedHandleTypes = _CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR
+            prop.location.type = _CU_MEM_LOCATION_TYPE_DEVICE
+            prop.location.id = index
+            rc = lib.cuMemCreate(ctypes.byref(handle), size, ctypes.byref(prop), 0)
+            if rc == 0:
+                rc = lib.cuMemMap(va.value, size, 0, handle.value, 0)
+                if rc == 0:
+                    access = _AccessDesc(prop.location, _CU_MEM_ACCESS_FLAGS_PROT_READWRITE)
+                    rc = lib.cuMemSetAccess(va.value, size, ctypes.byref(access), 1)
+                    lib.cuMemUnmap(va.value, size)
+                lib.cuMemRelease(handle.value)
+            lib.cuMemAddressFree(va.value, size)
+        if rc == _CU_ERROR_NOT_SUPPORTED:
+            return True
+    return False
 
 
 def arena_disabled() -> bool:
@@ -245,11 +290,18 @@ class VmmArena:
             self._ensure_context()
             prop = self._prop()
             handle = ctypes.c_ulonglong(0)
-            rc = lib.cuMemCreate(ctypes.byref(handle), self.size, ctypes.byref(prop), 0)
+
+            def create() -> int:
+                # On Windows a full card would not refuse: it moves other memory of ours to RAM.
+                if not _limit_has_room(self.device_index, self.size):
+                    return _CU_ERROR_OUT_OF_MEMORY
+                return lib.cuMemCreate(ctypes.byref(handle), self.size, ctypes.byref(prop), 0)
+
+            rc = create()
             if rc != 0:
                 # The caching allocator may hold the memory as free cached blocks.
                 torch.cuda.empty_cache()
-                rc = lib.cuMemCreate(ctypes.byref(handle), self.size, ctypes.byref(prop), 0)
+                rc = create()
             _check(rc, "cuMemCreate")
             try:
                 _check(lib.cuMemMap(self.va, self.size, 0, handle.value, 0), "cuMemMap")

@@ -410,6 +410,7 @@ def assistant_config(extensions: Any) -> Optional[dict]:
         out["thinkingEffort"] = value["thinkingEffort"]
     for key, limit in (
         ("knowledgeBaseId", 256),
+        ("projectId", 128),
         ("replyLanguage", MAX_SHORT_CHARS),
         ("preferredModel", 1000),
     ):

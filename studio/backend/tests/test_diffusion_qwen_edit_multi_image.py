@@ -13,6 +13,7 @@ from core.inference import diffusion_conditioning as cond
 from core.inference.diffusion import DiffusionBackend
 from core.inference.diffusion_families import detect_family, family_for_checkpoint
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import _FakePipeline, _FakeTransformer, _load_into, fake_runtime  # noqa: F401
 
 COLORS = [(200, 10, 10), (10, 200, 10), (10, 10, 200)]
@@ -26,7 +27,7 @@ def _png(size = (64, 48), color = (200, 10, 10)) -> str:
 
 @pytest.fixture
 def qwen_edit(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend, tmp_path, base_repo = "Qwen/Qwen-Image-Edit-2511", family_override = "qwen-image-edit"
@@ -63,7 +64,7 @@ def test_only_the_plus_checkpoints_take_extra_images():
 
 
 def test_the_original_edit_checkpoint_keeps_one_image(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend, tmp_path, base_repo = "Qwen/Qwen-Image-Edit", family_override = "qwen-image-edit"
@@ -125,7 +126,7 @@ def test_kontext_refuses_extra_images(fake_runtime, tmp_path):
 
     sys.modules["diffusers"].FluxKontextPipeline = _FakePipeline
     sys.modules["diffusers"].FluxTransformer2DModel = _FakeTransformer
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend,

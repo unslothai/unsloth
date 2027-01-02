@@ -8,6 +8,8 @@ import {
   type CreateTool,
   TRAIN_TOOL,
   useTrainBlocked,
+  useTrainNeedsPyTorch,
+  useTrainUnchecked,
   useOverPictures,
   CreateHeader,
   CreateNews,
@@ -48,8 +50,10 @@ import { ggufQuantLabel } from "@/features/model-picker/model-config/model-ident
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
 import type {
   ExternalModelOption,
+  ModelDownloadFootprintResolver,
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
+import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settings";
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
 import {
@@ -57,6 +61,9 @@ import {
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
+import { useOnReturn } from "@/hooks/use-on-return";
+import { useSteadyActions } from "@/hooks/use-steady-actions";
+import { isImeKey } from "@/lib/ime-key";
 import {
   subscribeModelDeleted,
   subscribeModelLifecycle,
@@ -71,8 +78,10 @@ import {
   type AudioVoice,
   audioInputAlive,
   fetchAudioBlob,
+  onAudioModelRefused,
   setAudioSlotModel,
   uploadAudioInput,
+  getAudioDownloadPlan,
 } from "./api";
 import {
   type AudioBusy,
@@ -140,15 +149,10 @@ import { firstVoice } from "./speak-connection-models";
 import { ClipMenuItems } from "./components/clip-menu-items";
 import { ConnectionRunSettings, ConnectionVoiceFields, RunSettings } from "./components/run-settings";
 import { TranscribePage } from "./pages/transcribe-page";
-import {
-  AUDIO_CPP_REPO,
-  audioCppModelFor,
-  isAudioCppFolderId,
-  speaksInCopiedVoices,
-} from "./audio-cpp-catalog";
+import { AUDIO_CPP_REPO, audioCppModelFor, isAudioCppFolderId } from "./audio-cpp-catalog";
 import { AUDIO_DEVICE_KEY } from "./audio-workspace-constants";
 import { selectionExpired } from "./audio-run-request";
-import type { AudioSourceStatus } from "./hooks/audio-source-state";
+import { type AudioSourceStatus, sourceLost } from "./hooks/audio-source-state";
 import { useAlignerDownload } from "./hooks/use-aligner-download";
 import { useTranscribeCapabilities } from "./hooks/use-transcribe-capabilities";
 import { useAudioTranscribeStore } from "./stores/audio-transcribe-store";
@@ -167,24 +171,31 @@ import {
   pageModels,
   pickLabel,
   rowOnPage,
-  runsOnMac,
 } from "./page-models";
 import {
   catalogModelOption,
   catalogMoreRows,
-  withCatalogPipelineTag,
+  searchModelOption,
 } from "./audio-catalog-rows";
-import { useAudioCatalog } from "./hooks/use-audio-catalog";
+import {
+  catalogKey,
+  singsLyrics,
+  speaksInCopiedVoices,
+  toolForLoaded,
+  toolsOf,
+  toolsOfLoaded,
+} from "./model-tools";
+import { searchAudioAgain, useAudioCatalog, useAudioSearch } from "./hooks/use-audio-catalog";
 import {
   referenceTranscript,
   useAudioCloneStore,
 } from "./stores/audio-clone-store";
 import { useAudioConvertStore } from "./stores/audio-convert-store";
-import { useAudioEditStore } from "./stores/audio-edit-store";
+import { replaceEditDraft, useAudioEditStore } from "./stores/audio-edit-store";
 import { clipTitle, isLyrics, songRecipe } from "./records/record-name";
 import { type VoiceCard, readyMade } from "./records/voice-cards";
 import { leadOf, withGender, withLead } from "./records/voice-gender";
-import { audioVoiceLabel } from "./audio-options";
+import { optionVoiceLabel } from "./audio-options";
 import { languageOf } from "./text-language";
 import type { SpeakVoiceValue } from "./tools/panel-logic";
 import { greetNewClip } from "./records/when-ready";
@@ -195,7 +206,7 @@ import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { StoryStage, type StoryWay } from "./story/story-stage";
 import { useStoryNews } from "./story/story-news";
 import { storyModelIs } from "./story/story-run";
-import { looksLikeStory } from "./story/story-text";
+import { storyWayFor } from "./story/story-text";
 import { useRunQueue, useRunQueueStore } from "./hooks/use-run-queue";
 import { type GettingReady, modelLabel, useGettingReady } from "./records/getting-ready";
 import { Box, type BoxFrame, MAIN_FIELD } from "./simple/box";
@@ -205,11 +216,9 @@ import {
   JOB_WORKFLOW,
   type SimpleJob,
   type SimpleTool,
-  fitsJob,
   isJob,
-  jobOfModel,
-  nameFitsJob,
-  nameSings,
+  jobOfTools,
+  workflowOfTool,
 } from "./simple/jobs";
 import { LINK } from "./simple/look";
 import { formatSeconds } from "./components/waveform-peaks";
@@ -222,7 +231,8 @@ import {
   ToolOptions,
 } from "./simple/options";
 import { GenderPick } from "./simple/gender-pick";
-import { AddButton, RecordButton, SideSwitch } from "./simple/row-buttons";
+import { IntentStrip } from "./simple/intent-strip";
+import { AddButton, RecordButton } from "./simple/row-buttons";
 import { SettingsAhead } from "./components/settings-ahead";
 import { SimplePage } from "./simple/simple-page";
 import { PickSound } from "./simple/source-box";
@@ -236,7 +246,7 @@ import {
   EditChips,
   LengthChip,
   LyricsChip,
-  StartChips,
+  SpeechHintBanner,
   MoodsChip,
   MannerChip,
   MusicBox,
@@ -246,12 +256,16 @@ import {
   VoiceChip,
   useLyrics,
 } from "./simple/tool-boxes";
+import { ToolJump } from "./simple/tool-jump";
 import {
+  type AudioIntentId,
+  type AudioPillarId,
+  PILLAR_SIDES,
   type PageTool,
   SEARCHES,
   SIMPLE_TOOLS,
   VERBS,
-  pairOf,
+  clipGroupOf,
   tabOf,
 } from "./simple/tools";
 import { SimpleVoices, UnsavedClip } from "./simple/voices";
@@ -285,16 +299,11 @@ import {
   type AudioWorkflowId,
   audioWorkflowTab,
   clipWorkflow,
-  loadedModelRunsWorkflow,
   slotForWorkflow,
-  workflowForLoadedModel,
 } from "./workflows";
 
 
-const MODELS_BY_MODE: Record<CreateMode, ModelOption[]> = {
-  speak: audioModelsForTask("tts"),
-  transcribe: audioModelsForTask("stt"),
-};
+const MODELS: ModelOption[] = [...audioModelsForTask("stt"), ...audioModelsForTask("tts")];
 
 // Music GGUFs carry text-to-audio. The Hub rows it adds still pass the speech runtime gate.
 const HUB_TASKS_BY_MODE = {
@@ -383,6 +392,11 @@ const NOT_MAKING: readonly WallPending[] = [];
 const READY_MADE = STARTERS.speak[0];
 const ANY_LANGUAGE_STT = `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`;
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
+const keepSide = (tool: SimpleTool) => {
+  const pillar = tabOf(tool);
+  if (PILLAR_SIDES[pillar]?.includes(tool))
+    useSimpleMode.setState(({ sides }) => ({ sides: { ...sides, [pillar]: tool } }));
+};
 const focusText = (tool: AudioWorkflowId) =>
   setTimeout(() => {
     const id = tool === "edit" ? EDIT_CHANGES_FIELD_ID : MAIN_FIELD;
@@ -391,6 +405,8 @@ const focusText = (tool: AudioWorkflowId) =>
     field.focus();
     field.setSelectionRange(field.value.length, field.value.length);
   }, 120);
+
+type ModelAsk = "choose" | "run" | { script: string; accepted: boolean };
 
 export function AudioPage({
   active = true,
@@ -420,18 +436,22 @@ export function AudioPage({
         ? keptJob
         : null;
   const toolKey: SimpleTool = job ?? pageWorkflow;
+  const [asks, setAsks] = useState<Partial<Record<SimpleTool, ModelAsk>>>({});
+  const speechAsk = toolKey === "speak" && typeof asks.speak === "object" ? asks.speak : null;
   const jobRef = useRef(job);
   jobRef.current = job;
   const toolRef = useRef(toolKey);
   toolRef.current = toolKey;
   const transcriptWaits = useRef(false);
   const sttFetchStopped = useRef(() => {});
+  const voicesOpen = useVoicesPage(({ open }) => open);
+  const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
+  const storyReturnRef = useRef<SimpleTool | null>(null);
+  const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
-    if (pairOf(toolKey))
-      useSimpleMode.setState(({ sides }) => ({
-        sides: { ...sides, [tabOf(toolKey)]: toolKey },
-      }));
-  }, [toolKey]);
+    // The page starts on speak and Voices/Story run on it: none is a side anyone picked.
+    if (chosen && !voicesOpen && storyOpen === null) keepSide(toolKey);
+  }, [toolKey, voicesOpen, chosen, storyOpen]);
   const { rootStyle: railRootStyle } = useMediaRailWidth("audio");
   const tourSteps = useMemo(
     () => buildAudioTourSteps(pageWorkflow === "transcribe"),
@@ -443,7 +463,6 @@ export function AudioPage({
     enabled: active,
   });
   const [selectorOpen, setSelectorOpen] = useState(false);
-  const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
   const [busy, setBusy] = useState<AudioBusy>(null);
   const busyRef = useRef<AudioBusy>(busy);
   busyRef.current = busy;
@@ -490,18 +509,25 @@ export function AudioPage({
         selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
-      setAudioSlotModel(view.slotModel, view.slotLabel);
+      setAudioSlotModel(view.slotModel, view.slotLabel, view.status.model_ref ?? null);
+      storyModelIs(view.status.active_model ?? null);
       setStatus(view.status);
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(null);
+      storyModelIs(null);
       // Never leave Generate enabled on unconfirmed residency.
       setStatus(null);
     }
   }, []);
 
+  useOnReturn(active && busy === null, refreshStatus);
+  useEffect(() => onAudioModelRefused(() => void refreshStatus()), [refreshStatus]);
+
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
-  const trainBlocked = useTrainBlocked();
+  const trainBlocked = useTrainBlocked("audio");
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("audio");
+  const trainUnchecked = useTrainUnchecked("audio");
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -805,6 +831,7 @@ export function AudioPage({
     advancedOptionSpecs,
     toolOptions,
   } = useSpeechGeneration({
+    submittedScript: speechAsk?.script,
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
     runGeneration,
@@ -888,17 +915,16 @@ export function AudioPage({
     (next: AudioWorkflowId, model?: string, asLeft = true) => {
       const kept = asLeft ? useSimpleMode.getState().job : null;
       const nextJob = model
-        ? jobOfModel(model, next, audioCppModelFor(model)?.goal)
+        ? jobOfTools(toolsOf({ id: model }, audioCatalog.byId), next)
         : kept && JOB_WORKFLOW[kept] === next
           ? kept
           : null;
       const voices = asLeft && !model && next === "speak" && useVoicesPage.getState().open;
       if (!transitionWorkflow(next, nextJob)) return false;
       if (voices) showVoices();
-      if (nextJob === "sounds") useAudioMusicStore.getState().setMode("sfx");
       return true;
     },
-    [transitionWorkflow],
+    [transitionWorkflow, audioCatalog.byId],
   );
   const { navigateSelf } = useAudioHandoff({
     active,
@@ -945,23 +971,12 @@ export function AudioPage({
     // A reload opens the loaded model's page (HTDemucs opens Separate); a link or tab pick still wins.
     if (modeRef.current === "speak" && ttsLoaded) {
       const workspace = useAudioWorkspaceStore.getState();
-      const home = workflowForLoadedModel({
-        current: workspace.workflow,
-        audioWorkflows: status.audio_workflows,
-        music: musicGeneration,
-      });
-      workspace.adoptWorkflow(home);
-      const only = jobOfModel(
-        status.active_model ?? "",
-        home,
-        status.audio_separation?.goal,
-      );
-      if (only && !workspace.workflowChosen) {
-        useSimpleMode.getState().setJob(only);
-        if (only === "sounds") useAudioMusicStore.getState().setMode("sfx");
-      }
+      const home = toolForLoaded(status, toolRef.current);
+      workspace.adoptWorkflow(workflowOfTool(home));
+      if (home !== toolRef.current && !workspace.workflowChosen)
+        useSimpleMode.getState().setJob(isJob(home) ? home : null);
     }
-  }, [status, ttsLoaded, musicGeneration]);
+  }, [status, ttsLoaded]);
 
   const pageFallbackClip = fallbackClip?.workflow === ttsWorkflow ? fallbackClip : null;
   const runBusy = useCallback(() => {
@@ -987,6 +1002,21 @@ export function AudioPage({
     },
     [transitionWorkflow],
   );
+  const undoEdit = useAudioEditStore((state) => state.undo);
+  useEffect(() => {
+    if (!undoEdit) return;
+    const forget = () => {
+      if (useAudioEditStore.getState().undo === undoEdit)
+        useAudioEditStore.setState({ undo: null });
+    };
+    const id = toast("Your word edits were replaced", {
+      duration: 10000,
+      action: { label: "Undo", onClick: undoEdit },
+      onDismiss: forget,
+      onAutoClose: forget,
+    });
+    return () => { toast.dismiss(id); };
+  }, [undoEdit]);
   const sendHandlersFor = useCallback(
     (clip: AudioGalleryClip): ClipSendHandlers => {
       const reference = () =>
@@ -996,7 +1026,8 @@ export function AudioPage({
           if (transitionWorkflow("clone")) useAudioCloneStore.getState().adoptReference(reference());
         },
         edit: () => {
-          if (transitionWorkflow("edit")) adoptEditSource(reference());
+          if (transitionWorkflow("edit"))
+            replaceEditDraft(() => adoptEditSource(reference()));
         },
         convert: () => handleSendToConvert(clip),
         separate: () => {
@@ -1028,9 +1059,9 @@ export function AudioPage({
     [transitionWorkflow, runBusy, handleSendToConvert, takeTranscribeSource, ttsWorkflow, arrive],
   );
   const writeInCreate = useCallback(
-    (text: string) =>
+    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) =>
       replaceText({
-        before: readLastPrompt(ttsDraftKey("prompt", "speak")),
+        before,
         text,
         put: (words) => setPrompt(words, "speak"),
       }),
@@ -1053,10 +1084,10 @@ export function AudioPage({
         },
         edit: () => {
           if (!(selection && transitionWorkflow("edit"))) return;
-          adoptEditSource(selection);
-          useAudioEditStore
-            .getState()
-            .setTranscript(text.trim(), selection.id);
+          replaceEditDraft(() => {
+            adoptEditSource(selection);
+            useAudioEditStore.getState().setTranscript(text.trim(), selection.id);
+          });
         },
         clone: () => {
           if (!(selection && transitionWorkflow("clone"))) return;
@@ -1086,13 +1117,19 @@ export function AudioPage({
       if (!transitionWorkflow(target)) return;
       setAsk(target, null);
       if (target === "convert") reuseConvertInputs(clip);
-      else if (target === "edit") useAudioEditStore.setState(editRecipe(clip));
+      else if (target === "edit")
+        replaceEditDraft(() => useAudioEditStore.setState(editRecipe(clip)));
       else if (target === "music") {
         const store = useAudioMusicStore.getState();
         const { lyrics, about, durationS } = songRecipe(clip);
         if (clip.settings?.mode === "sfx") {
           store.setMode("sfx");
-          store.patchDraft("sfx", { prompt: clip.prompt, durationS });
+          store.patchDraft("sfx", { durationS });
+          replaceText({
+            before: store.sfx.prompt,
+            text: clip.prompt,
+            put: (prompt) => store.patchDraft("sfx", { prompt }),
+          });
         } else {
           store.setMode("song");
           store.patchDraft("song", { durationS });
@@ -1110,7 +1147,9 @@ export function AudioPage({
           );
         }
       } else if (clip.prompt === DESIGN_LINE && typeof clip.settings?.instructions === "string") {
-        useSimpleMode.setState({ job: "design", voice: clip.settings.instructions });
+        const { voice, setVoice } = useSimpleMode.getState();
+        useSimpleMode.setState({ job: "design" });
+        replaceText({ before: voice, text: clip.settings.instructions, put: setVoice });
         return focusText("speak");
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? ""))
@@ -1132,7 +1171,7 @@ export function AudioPage({
     } else if (!remaking.settings?.asked) {
       const clip = remaking;
       setRemaking(null);
-      if (!MODELS_BY_MODE.speak.some(({ id }) => id === clip.model)) return;
+      if (!MODELS.some(({ id }) => id === clip.model)) return;
       toast.info(`Made with ${pickLabel(audioModelLabel(clip.model))}`, {
         description: "Load it to get the same voice and settings back.",
         action: {
@@ -1178,8 +1217,9 @@ export function AudioPage({
         return;
       }
       if (!transitionWorkflow("clone")) return;
-      useAudioCloneStore.getState().setText("");
-      useAudioCloneStore.getState().adoptReference(clipReference({ ...clip, workflow: clipWorkflow(clip) }));
+      const { text, setText, adoptReference } = useAudioCloneStore.getState();
+      replaceText({ before: text, text: "", put: setText });
+      adoptReference(clipReference({ ...clip, workflow: clipWorkflow(clip) }));
       arrive("choose");
       focusText("clone");
     },
@@ -1237,18 +1277,25 @@ export function AudioPage({
     arrive("choose");
     return true;
   };
+  const stepActions = useSteadyActions({
+    leave: () => setViewing(null),
+    again: handleUseTextAgain,
+    sayMore: handleSayMore,
+    longer: (song: AudioGalleryClip) => changeSong(song, "extend"),
+    saveVoice: handleSaveVoice,
+  });
+  const clipSteps = useCallback<RecordPage["steps"]>(
+    (_item, clip) =>
+      clip ? recordSteps(voicePart(clip, clips), { ...stepActions, send: sendHandlersFor }) : [],
+    [clips, stepActions, sendHandlersFor],
+  );
+  const clipById = useMemo(() => new Map(clips.map((clip) => [clip.id, clip])), [clips]);
+  const rowSteps = useCallback(
+    (item: Parameters<RecordPage["steps"]>[0]) => clipSteps(item, clipById.get(fileIdOf(item.id)) ?? null),
+    [clipById, clipSteps],
+  );
   const recordPage: RecordPage = {
-    steps: (_item, clip) =>
-      clip
-        ? recordSteps(voicePart(clip, clips), {
-            leave: () => setViewing(null),
-            again: handleUseTextAgain,
-            sayMore: handleSayMore,
-            send: sendHandlersFor,
-            longer: (song) => changeSong(song, "extend"),
-            saveVoice: handleSaveVoice,
-          })
-        : [],
+    steps: clipSteps,
     menu: (_item, clip) =>
       clip && (
         <div className="contents" onClick={() => setViewing(null)}>
@@ -1282,14 +1329,13 @@ export function AudioPage({
       ),
   };
 
+  const openTools = useMemo(
+    () => (ttsLoaded && status ? toolsOfLoaded(status) : []),
+    [ttsLoaded, status],
+  );
   const pageModelLoaded =
     connection !== null ||
-    (ttsLoaded &&
-      loadedModelRunsWorkflow({
-        workflow: ttsWorkflow,
-        audioWorkflows: status?.audio_workflows,
-        music: musicGeneration,
-      }));
+    openTools.some((tool) => workflowOfTool(tool) === ttsWorkflow);
   const rememberedModels = useAudioWorkspaceStore(
     (state) => state.lastModelByWorkflow,
   );
@@ -1424,23 +1470,22 @@ export function AudioPage({
   useEffect(() => {
     if (!transcribeRepo && firstHere) setLastSttRepo(firstHere);
   }, [transcribeRepo, firstHere, setLastSttRepo]);
-  const voicesOpen = useVoicesPage(({ open }) => open);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
-  const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
   const setAsk = useCallback(
-    (tool: SimpleTool, how: "choose" | "run" | null) =>
+    (tool: SimpleTool, how: ModelAsk | null) => {
       setAsks((now) => {
         if ((now[tool] ?? null) === how) return now;
         const next = { ...now };
         if (how) next[tool] = how;
         else delete next[tool];
         return next;
-      }),
+      });
+    },
     [],
   );
   const choosingModel = asks[toolKey] !== undefined;
-  const waiting = asks[toolKey] === "run";
+  const waiting = choosingModel && asks[toolKey] !== "choose";
   transcriptWaits.current = asks.transcribe === "run";
   const setPick = useSimpleMode((state) => state.setPick);
   const [getting, beginGetting, dropGetting] = useGettingReady({
@@ -1475,6 +1520,12 @@ export function AudioPage({
   const anyFailure = useSimpleMode((state) => state.failed);
   const openFailure =
     anyFailure && (anyFailure.tool ?? toolKey) === toolKey ? anyFailure : null;
+  useEffect(() => {
+    // Drop the failed script once. The failure can stay visible while the retry opens.
+    if (anyFailure && (anyFailure.tool ?? toolRef.current) === "speak") {
+      setAsks((now) => typeof now.speak === "object" ? { ...now, speak: "run" } : now);
+    }
+  }, [anyFailure]);
   const idle = getting === null;
   useEffect(() => {
     if (idle) setGettingFor(null);
@@ -1502,12 +1553,21 @@ export function AudioPage({
   const askForModel = () => {
     setTried(false);
     setOpenedOnce(false);
-    setAsk(toolKey, inputsThere ? "run" : "choose");
+    if (!inputsThere) return setAsk(toolKey, "choose");
+    if (toolKey !== "speak") return setAsk(toolKey, "run");
+    const accepted = gettingHere !== null || nextModel !== null || later !== null;
+    setAsk("speak", { script: prompt, accepted });
   };
-  const pickStarter = (id: string) => {
+  const takeScript = (script = prompt) => {
+    if (waiting && toolKey === "speak" && !speechAsk?.accepted)
+      setAsk("speak", { script, accepted: true });
+  };
+  const pickStarter = (id: string, script = prompt) => {
+    takeScript(script);
     if (busy === "loading") {
       setTried(false);
-      return setAsk(toolKey, asks[toolKey] ?? "choose");
+      if (!choosingModel) setAsk(toolKey, "choose");
+      return;
     }
     if (inputsThere && (ttsWorkflow === "separate" || ttsWorkflow === "convert")) setAsk(toolKey, "run");
     setGettingFor(toolKey);
@@ -1543,9 +1603,7 @@ export function AudioPage({
   const musicDraftEdit = useAudioMusicStore((state) => state.edit);
   const changesSong =
     ttsWorkflow === "music" && music.rule?.id === "edit" && musicDraftEdit.source !== null;
-  const speaksSaved = [status?.audio_workflows].some(
-    (can) => can?.includes("speak") && can.includes("clone"),
-  );
+  const speaksSaved = openTools.includes("speak") && openTools.includes("clone");
   const [voiceToUse, setVoiceToUse] = useState<SpeakVoiceValue | null>(null);
   const needsCopy =
     toolKey === "speak" && connection === null && voiceToUse?.source === "saved" && !speaksSaved;
@@ -1557,12 +1615,12 @@ export function AudioPage({
     !(wantsSinging && music.rule?.id === "song" && music.rule.lyrics === "unused") &&
     (changesSong
       ? music.changesThis
-      : (connection !== null && job === null) ||
-        fitsJob(status, ttsWorkflow, job));
+      : (connection !== null && job === null) || openTools.includes(toolKey));
+  const copiesVoices = (id: string) => speaksInCopiedVoices({ id }, audioCatalog.byId);
   const suits = (id: string) =>
-    nameFitsJob(id, ttsWorkflow, job, audioCppModelFor(id)?.goal ?? null) &&
-    (!needsCopy || speaksInCopiedVoices(id)) &&
-    (!wantsSinging || nameSings(id)) &&
+    (toolsOf({ id }, audioCatalog.byId)?.includes(toolKey) ?? job === null) &&
+    (!needsCopy || copiesVoices(id)) &&
+    (!wantsSinging || singsLyrics(id, audioCatalog.byId)) &&
     (!changesSong || nameChanges(id, musicDraftEdit));
   const starters = job
     ? JOB_STARTERS[job]
@@ -1575,10 +1633,15 @@ export function AudioPage({
       ? keptModel.id
       : lastPageModel && suits(lastPageModel)
         ? lastPageModel
-        : (pageModels(ttsWorkflow, MODELS_BY_MODE.speak, pagePrefs).find(
-          ({ id }) =>
-            modelInventory.availableSet.has(id.toLowerCase()) && suits(id),
-        )?.id ?? null);
+        : (pageModels(toolKey, MODELS, pagePrefs).find(
+            ({ id }) =>
+              modelInventory.availableSet.has(id.toLowerCase()) &&
+              audioCatalog.byId.get(catalogKey(id))?.downloaded_tools?.includes(toolKey) !== false &&
+              suits(id),
+          ) ??
+          audioCatalog.rows.find(
+            ({ id, downloaded_tools: here }) => here?.includes(toolKey) && suits(id),
+          ))?.id ?? null;
   const candidates: readonly Starter[] = [
     ...(usual && !starters.some(({ id }) => id.toLowerCase() === usual.toLowerCase())
       ? [{ id: usual, title: "", name: modelLabel(usual) ?? usual }]
@@ -1598,20 +1661,21 @@ export function AudioPage({
       toolKey === "speak" &&
       (voiceToUse ?? (toolValues["speak-voice"] as SpeakVoiceValue | undefined))
         ?.source === "saved" &&
-      !speaksInCopiedVoices(keptModel.id)
+      !copiesVoices(keptModel.id)
     ) &&
     ![keptModel.id, keptModel.as, keptModel.loadId].some(
       (name) => name && name.toLowerCase() === status?.active_model?.toLowerCase(),
     );
   const starterSizes = useStarterSizes(
     candidates,
+    toolKey,
     active && status !== null && (mode === "transcribe" ? !sttHere : !openFits || keptApart),
   );
   const ahead = mode === "transcribe" ? 0 : queued.length;
   const isHere = (id: string) =>
     mode === "transcribe"
       ? downloadedSttArtifacts.some(({ repoId }) => repoId.toLowerCase() === id.toLowerCase())
-      : starterSizes.get(id)?.here === true ||
+      : starterSizes(id)?.here === true ||
         (keptModel?.id === id &&
           keptModel.file === null &&
           (modelInventory.availableSet.has(id.toLowerCase()) ||
@@ -1643,8 +1707,8 @@ export function AudioPage({
   useEffect(() => {
     if (!opensItself || tried) return;
     setTried(true);
-    pickStarter(easy.id);
-  }, [opensItself, tried, easy.id]);
+    pickStarter(easy.id, speechAsk?.script);
+  }, [opensItself, tried, easy.id, speechAsk?.script]);
   const generateBlocker: GenerateBlocker | null =
     busy === "loading"
       ? { reason: "Waiting for the model to finish loading." }
@@ -1828,6 +1892,8 @@ export function AudioPage({
                   : { reason: "Add a recording first." }
             : transcribeSourceExpired
               ? { reason: "That recording is no longer kept here. Add it again." }
+              : transcribeSourceStatus.phase === "error" && transcribeSourceStatus.gone
+                ? { reason: transcribeSourceStatus.message }
               : transcribeSourceStatus.phase === "uploading" ||
                   transcribeSourceStatus.phase === "loading"
                 ? { reason: "Wait for the upload to finish." }
@@ -1867,16 +1933,17 @@ export function AudioPage({
     alignerDownload.runWithAligner(transcribeOptions.request.timestamps, () => {
       // The download can outlast the click: run only if Transcribe shows the same audio and model.
       if (
-        !activeRef.current ||
         modeRef.current !== "transcribe" ||
         useAudioTranscribeStore.getState().source?.id !== source.id ||
         transcribeTargetRef.current !== target
       )
         return;
       // A run would be refused while a model loads or another task runs: say so instead of dropping it.
-      if (busyRef.current !== null) {
+      if (!activeRef.current || busyRef.current !== null) {
         toast.info("Times for subtitles are ready", {
-          description: "Press Transcribe again once the current task finishes.",
+          description: activeRef.current
+            ? "Press Transcribe again once the current task finishes."
+            : "Open Audio and press Transcribe again.",
         });
         return;
       }
@@ -1972,7 +2039,7 @@ export function AudioPage({
     setAsk("transcribe", "run");
   };
   generateShortcut.current = () => {
-    if (useCreateView.getState().dictating) return;
+    if (storyOpen || useCreateView.getState().dictating) return;
     if (mode === "transcribe") {
       if (transcribeSource && (!sttHere || busy === "generating")) pressTranscribe();
       else if (canTranscribe) handleTranscribe();
@@ -1994,8 +2061,10 @@ export function AudioPage({
     if (!inputsThere) return setAsk(toolKey, null);
     if (openFailure) return;
     if (voiceToUse && toolKey === "speak") return;
-    if (!canGenerate) {
-      if (modelFits && busy === null && generateBlocker) setAsk(toolKey, null);
+    const joinsQueue = toolKey === "speak" && busy === "generating" && modelFits && generateBlocker === null;
+    if (!canGenerate && !joinsQueue) {
+      // Not `busy`: Clone may have begun to transcribe in this update.
+      if (modelFits && busyRef.current === null && generateBlocker) setAsk(toolKey, null);
       return;
     }
     setAsk(toolKey, null);
@@ -2007,51 +2076,61 @@ export function AudioPage({
       if (
         event.key !== "Enter" ||
         !(event.metaKey || event.ctrlKey) ||
-        event.isComposing ||
+        isImeKey(event) ||
         !(event.target instanceof Node) ||
         !pageRootRef.current?.contains(event.target)
       )
         return;
       event.preventDefault();
-      generateShortcut.current();
+      if (!event.repeat) generateShortcut.current();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [active]);
-  // Transcribe lists its seed unfiltered; Edit has no spec task, so it gets no catalog rows.
-  const ownKind = useCallback(
-    ({ id }: { id: string }) =>
-      mode === "transcribe" ||
-      ((!pagePrefs.isMac || runsOnMac({ id }, pagePrefs)) &&
-        nameFitsJob(id, ttsWorkflow, job, audioCppModelFor(id)?.goal ?? null)),
-    [mode, ttsWorkflow, job, pagePrefs],
-  );
   const selectorRowFilter = useCallback(
-    (row: PageModelRow) => rowOnPage(pageWorkflow, row, pagePrefs) && ownKind(row),
-    [pageWorkflow, pagePrefs, ownKind],
+    (row: PageModelRow) => rowOnPage(toolKey, row, pagePrefs),
+    [toolKey, pagePrefs],
   );
-  const pageList =
-    mode === "speak"
-      ? pageModels(ttsWorkflow, MODELS_BY_MODE.speak, pagePrefs)
-      : MODELS_BY_MODE[mode];
-  const selectorModels = pageList.filter(ownKind);
-  const selectorMoreModels = useMemo(
-    () =>
-      pageWorkflow === "edit"
-        ? undefined
-        : {
-            label: "More models",
-            models: pageModels(
-              pageWorkflow,
-              catalogMoreRows(
-                audioCatalog.rows,
-                audioCatalog.runtimeSpecs,
-              ).map(catalogModelOption),
-              pagePrefs,
-            ).filter(ownKind),
-          },
-    [audioCatalog.rows, audioCatalog.runtimeSpecs, pageWorkflow, pagePrefs, ownKind],
-  );
+  const selectorModels = pageModels(toolKey, MODELS, pagePrefs);
+  const [pickerQuery, setPickerQuery] = useState<string | null>(null);
+  const audioSearch = useAudioSearch(active && selectorOpen ? pickerQuery : null);
+  const selectorMoreModels = useMemo(() => {
+    const listed = catalogMoreRows(audioCatalog.rows, audioCatalog.runtimeSpecs);
+    const ids = new Set(audioCatalog.rows.map(({ id }) => catalogKey(id)));
+    const found = audioSearch.rows.filter(({ id }) => !ids.has(catalogKey(id)));
+    return {
+      label: "More models",
+      models: [
+        ...pageModels(toolKey, listed.map(catalogModelOption), pagePrefs),
+        ...pageModels(toolKey, found.map(searchModelOption), pagePrefs),
+      ],
+      onSearch: setPickerQuery,
+      searching: audioSearch.searching,
+      error: audioSearch.error,
+      onRetry: () => {
+        if (pickerQuery !== null) searchAudioAgain(pickerQuery);
+      },
+    };
+  }, [
+    audioCatalog.rows,
+    audioCatalog.runtimeSpecs,
+    audioSearch.rows,
+    audioSearch.searching,
+    audioSearch.error,
+    pickerQuery,
+    toolKey,
+    pagePrefs,
+  ]);
+  const resolveDownloadFootprint = useCallback<ModelDownloadFootprintResolver>(async (repoId, meta) => {
+    if (meta.isGguf) return null;
+    const plan = await getAudioDownloadPlan(repoId, hfApiToken(getHfToken()));
+    if (!plan.required_bytes) return null;
+    return {
+      requiredBytes: plan.required_bytes,
+      checkpointBytes: plan.checkpoint_bytes ?? 0,
+      downloadBytes: plan.total_bytes,
+    };
+  }, []);
   const setSpeakConnectionId = speakConnection.setModelId;
   const selectModel = useCallback(
     (id: string, meta: Parameters<typeof handleModelSelect>[1]) => {
@@ -2067,17 +2146,16 @@ export function AudioPage({
       }
       if (modeRef.current === "speak") setSpeakConnectionId(null);
       useSimpleMode.setState({ failed: null });
-      return handleModelSelect(id, withCatalogPipelineTag(audioCatalog.byId, id, meta));
+      return handleModelSelect(id, meta);
     },
     [
-      audioCatalog.byId,
       handleModelSelect,
       invalidatePendingTtsSelection,
       setSpeakConnectionId,
     ],
   );
   const sttOnDeviceModels = downloadedSttArtifacts.map((artifact) => {
-    const catalogModel = MODELS_BY_MODE.transcribe.find(
+    const catalogModel = MODELS.find(
       (model) => model.id.toLowerCase() === artifact.repoId.toLowerCase(),
     );
     return {
@@ -2144,7 +2222,7 @@ export function AudioPage({
   const [ideasPrompt, setIdeasPrompt] = musicDraft
     ? ([music[musicDraft].prompt, (text: string) => useAudioMusicStore.getState().patchDraft(musicDraft, { prompt: text })] as const)
     : described
-      ? ([audioInstructions, setAudioInstructions] as const)
+      ? ([audioInstructions, (text: string) => setAudioInstructions(text, "music")] as const)
       : ttsWorkflow === "clone"
         ? ([cloneText, setCloneText] as const)
         : ([prompt, setPrompt] as const);
@@ -2183,6 +2261,7 @@ export function AudioPage({
   };
   const pickSimple = (id: string, meta: Parameters<typeof selectModel>[1]) => {
     setFailedTool("");
+    takeScript();
     const opening = busy === "loading" && stopOpening();
     if (meta.source === "external") {
       setLater(null);
@@ -2201,12 +2280,12 @@ export function AudioPage({
     if (
       toolKey === "speak" &&
       (voiceToUse ?? speakVoice)?.source === "saved" &&
-      !speaksInCopiedVoices(id)
+      !copiesVoices(id)
     ) {
       setVoiceToUse(null);
       toast.info(`${name} cannot copy a voice, so it speaks in its own.`);
     }
-    if (wantsSinging && !nameSings(id)) {
+    if (wantsSinging && !singsLyrics(id, audioCatalog.byId)) {
       const lyrics = prompt;
       songWords.toggle();
       toast.info(`${name} does not sing, so the lyrics are put away.`, {
@@ -2266,6 +2345,7 @@ export function AudioPage({
       }
       rowFilter={selectorRowFilter}
       moreModels={selectorMoreModels}
+      resolveDownloadFootprint={resolveDownloadFootprint}
       loadedModelIdOverride={
         mode === "transcribe" && sttReady
           ? (selectedSttRepo ?? undefined)
@@ -2308,8 +2388,7 @@ export function AudioPage({
       }
       align="end"
       task={HUB_TASKS_BY_MODE[mode]}
-      // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
-      hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
+      audioTool={toolKey}
       catalog={AUDIO_CATALOG}
       cpuLoad={audioDevice === "cpu"}
       communityModelPolicy="search-only"
@@ -2332,16 +2411,18 @@ export function AudioPage({
     handleToolValueChange("speak-voice", recipe.voice);
     setAudioInstructions(recipe.instructions);
     setAudioLanguage(recipe.language);
+    if (status?.audio_family === "supertonic") handleToolValueChange("supertonic-language", recipe.language);
     handleTemperatureChange(recipe.temperature);
   };
+  const audioFamily = status?.audio_family;
   const readyVoices = useMemo(() => {
     const spec = audioOptionSpecs.find(({ name }) => name === voiceOption);
     return pageModelLoaded || ttsLoaded
       ? (spec?.values ?? []).map((id) =>
-          readyMade(String(id), audioVoiceLabel(String(id), status?.audio_family)),
+          readyMade(String(id), optionVoiceLabel(spec, String(id), audioFamily)),
         )
       : [];
-  }, [audioOptionSpecs, voiceOption, pageModelLoaded, ttsLoaded, status?.audio_family]);
+  }, [audioOptionSpecs, voiceOption, pageModelLoaded, ttsLoaded, audioFamily]);
   useEffect(() => {
     if (!voiceToUse || ttsWorkflow !== "speak" || needsCopy) return;
     if (voiceToUse.source === "saved" && !modelFits) return;
@@ -2360,11 +2441,16 @@ export function AudioPage({
     if (voice.saved) return pickSavedVoice(voice.saved);
     if (!transitionWorkflow("speak")) return;
     setSpeakConnectionId(null);
+    takeScript();
     takeOpenModel.current();
     setVoiceToUse({ source: "builtin", voiceId: null, builtin: voice.option });
     focusText("speak");
   };
-  const spokenIn = useMemo(() => languageOf(prompt), [prompt]);
+  // A story covers the box, which would write the whole text into its hidden field at every letter.
+  const [covered, setCovered] = useState<string | null>(null);
+  if ((storyOpen === null) !== (covered === null)) setCovered(storyOpen === null ? null : prompt);
+  const boxText = storyOpen !== null && covered !== null ? covered : prompt;
+  const spokenIn = useMemo(() => languageOf(boxText), [boxText]);
   const speakVoice = toolValues["speak-voice"] as SpeakVoiceValue | undefined;
   const nowVoice = readyVoices.find(({ option }) => option === speakVoice?.builtin);
   const speaks = (voice: VoiceCard, language: string) =>
@@ -2380,7 +2466,10 @@ export function AudioPage({
     modelFits && spokenIn && speakVoice?.source !== "saved" && !(nowVoice ? speaks(nowVoice, spokenIn) : spokenIn === "English")
       ? (readyVoices.find((voice) => speaks(voice, spokenIn)) ?? null)
       : null;
-  const dialogue = useMemo(() => ttsWorkflow === "speak" && looksLikeStory(prompt), [ttsWorkflow, prompt]);
+  const dialogueWay = useMemo(
+    () => (ttsWorkflow === "speak" ? storyWayFor(boxText) : null),
+    [ttsWorkflow, boxText],
+  );
   const greetStory = useCallback(
     (id: string) => {
       void refreshGallery();
@@ -2388,7 +2477,6 @@ export function AudioPage({
     },
     [refreshGallery],
   );
-  useEffect(() => storyModelIs(status?.active_model ?? null), [status?.active_model]);
   const openStory = useCallback(
     (way: StoryWay) => {
       if (transitionWorkflow("speak")) setStoryOpen(way);
@@ -2405,7 +2493,7 @@ export function AudioPage({
     onGetVoices: () =>
       pageModelLoaded ? setSelectorOpen(true) : pickStarter(easy.id),
   };
-  const readyMadeSizes = useStarterSizes([READY_MADE], active && voicesOpen);
+  const readyMadeSizes = useStarterSizes([READY_MADE], "speak", active && voicesOpen);
   const voicesHost = {
     model: status?.active_model ?? null,
     voiceOption,
@@ -2413,7 +2501,7 @@ export function AudioPage({
     ready: readyVoices,
     onUse: pickVoice,
     onGetReadyMade: () => pickStarter(READY_MADE.id),
-    readyMade: readyMadeSizes.get(READY_MADE.id) ?? null,
+    readyMade: readyMadeSizes(READY_MADE.id),
     clips,
   };
   const pageTool: PageTool = voicesOpen ? VOICES : toolKey;
@@ -2436,39 +2524,75 @@ export function AudioPage({
       tabOf(running.tool as SimpleTool) === tool.id &&
       tabOf(pageTool) !== tool.id,
   }));
-  const openTool = (id: string) => {
+  const openPage = (
+    next: AudioWorkflowId,
+    nextJob: SimpleJob | null = null,
+    { voices = false, story = null }: { voices?: boolean; story?: StoryWay | null } = {},
+  ) => {
+    const from = storyOpen === null && !voicesOpen ? toolRef.current : storyReturnRef.current;
+    if (!transitionWorkflow(next, nextJob)) return false;
     useCreateView.getState().setFavorites(false);
+    storyReturnRef.current = story && from;
+    setVoicesOpen(voices);
+    setStoryOpen(story);
+    setViewing(null);
+    return true;
+  };
+  const openTool = (id: string) => {
     if (id === VOICES) {
-      if (transitionWorkflow("speak")) {
-        setStoryOpen(null);
-        setVoicesOpen(true);
-      }
-      setViewing(null);
+      openPage("speak", null, { voices: true });
       return;
     }
-    const next = isJob(id) ? JOB_WORKFLOW[id] : (id as AudioWorkflowId);
-    if (!transitionWorkflow(next, isJob(id) ? id : null)) return;
-    setVoicesOpen(false);
-    setStoryOpen(null);
-    if (next === "music")
+    const nextJob = isJob(id) ? id : null;
+    const next = nextJob ? JOB_WORKFLOW[nextJob] : (id as AudioWorkflowId);
+    if (openPage(next, nextJob) && next === "music")
       useAudioMusicStore.getState().setMode(id === "sounds" ? "sfx" : "song");
-    setViewing(null);
+  };
+  const closeStory = () => {
+    if (storyOpen === null) return;
+    const back = storyReturnRef.current;
+    storyReturnRef.current = null;
+    setStoryOpen(null);
+    if (back === "clone") openTool("clone");
+  };
+  const changingSong = pageTool === "music" && music.rule?.id === "edit";
+  const activeIntent: AudioIntentId = storyOpen ?? (changingSong ? "remix" : pageTool);
+  const openIntent = (id: AudioIntentId) => {
+    if (id === "story" || id === "podcast") openPage("speak", null, { story: id });
+    else if (id !== "remix") openTool(id);
+    else if (openPage("music")) useAudioMusicStore.getState().setMode("edit");
   };
   const tools = {
     label: "Tools",
+    page: "/audio" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: trainBlocked,
+      // The rest cannot be trained on any install, and openTraining says so.
+      blocked: workflowTab.createTrain ? trainBlocked : undefined,
+      needsPyTorch: trainNeedsPyTorch,
+      unchecked: workflowTab.createTrain && trainUnchecked,
       onOpen: openTraining,
     },
-    value: wallOpen ? "" : tabOf(pageTool),
+    value: wallOpen ? "" : tabOf(activeIntent),
+    workflow: activeIntent,
+    making: busy === "generating",
     onPick: (id: string) => {
-      const pair = pairOf(id as PageTool);
-      openTool(pair ? (useSimpleMode.getState().sides[id] ?? pair[0].id) : id);
+      const pillar = id as AudioPillarId;
+      if (!voicesOpen && storyOpen === null) keepSide(toolKey);
+      const sides = PILLAR_SIDES[pillar];
+      const kept = useSimpleMode.getState().sides[pillar];
+      const fresh = !kept || !sides?.includes(kept) || (pillar === "speak" && storyOpen !== null);
+      openTool(fresh ? (sides?.[0] ?? pillar) : kept);
     },
     tools: simpleTools,
   };
-  const changingSong = pageTool === "music" && music.rule?.id === "edit";
+  const intentStrip = (
+    <IntentStrip
+      value={activeIntent}
+      label={`${SIMPLE_TOOLS.find(({ id }) => id === tabOf(activeIntent))?.label ?? "Audio"} modes`}
+      onPick={openIntent}
+    />
+  );
   const nameOf = (title: string) => clipTitle(title, isLyrics(title));
 
   const pictures = usePictures(active, "audio");
@@ -2480,7 +2604,7 @@ export function AudioPage({
     return subscribeGalleryChanged("audio", () => void refreshLibrary());
   }, [active, refreshLibrary]);
 
-  const easySize = starterSizes.get(easy.id);
+  const easySize = starterSizes(easy.id);
   const sttGetting: GettingReady | null = sttFetch && {
     id: sttFetch.repoId,
     since: sttFetch.since,
@@ -2580,6 +2704,7 @@ export function AudioPage({
     waits: waiting,
     onGet: () => {
       if (!failure) return pickStarter(easy.id);
+      takeScript();
       setGettingFor(toolKey);
       beginGetting(failure.id, Promise.resolve(failure.retry()));
     },
@@ -2589,7 +2714,7 @@ export function AudioPage({
     },
   };
   const withTool = (tool: string) =>
-    tabOf(tool as SimpleTool) === tabOf(toolKey);
+    clipGroupOf(tool as SimpleTool) === clipGroupOf(toolKey);
   const makingStatus = (
     (musicStudio && generationPresentation?.canStop ? music.runStatus : null) ??
     (generationPresentation?.canStop && edit.phaseLabel ? `${edit.phaseLabel}` : null) ??
@@ -2642,7 +2767,10 @@ export function AudioPage({
       const { text, note } = await readStoryFile(file);
       const before = readLastPrompt(ttsDraftKey("prompt", "speak"));
       setPrompt(text, "speak");
-      if (toolRef.current === "speak") setStoryOpen("story");
+      if (toolRef.current === "speak") {
+        storyReturnRef.current = "speak";
+        setStoryOpen("story");
+      }
       if (before.trim())
         toast(`Opened ${file.name}`, {
           description: note ?? undefined,
@@ -2672,23 +2800,29 @@ export function AudioPage({
   useEffect(() => {
     if (nameless) setProviderVoice(firstVoice(providerVoices));
   }, [nameless, providerVoices, setProviderVoice]);
-  const speechHint = dialogue
+  const speechHint = dialogueWay
     ? {
-        label: "A voice for each",
-        title: "Give everyone in it their own voice",
+        label: dialogueWay === "podcast" ? "Make a podcast" : "A voice for each",
+        title:
+          dialogueWay === "podcast"
+            ? "Give each speaker their own voice"
+            : "Give everyone in it their own voice",
         voice: null,
-        run: () => setStoryOpen("story"),
+        run: () => {
+          storyReturnRef.current = "speak";
+          setStoryOpen(dialogueWay);
+        },
       }
     : voiceForText
       ? {
           label: `Use ${voiceForText.name}`,
-          title: `Speak it as ${voiceForText.name}, in ${voiceForText.tags[0]}`,
+          title: `Speak it as ${voiceForText.name}, in ${voiceForText.language ?? spokenIn}`,
           voice: voiceForText.name,
           run: () => pickVoice(voiceForText),
         }
       : null;
   const simpleFields = {
-    speak: <SpeechBox text={prompt} onText={setPrompt} box={speechField} marks={marks} />,
+    speak: <SpeechBox text={boxText} onText={setPrompt} box={speechField} marks={marks} />,
     clone: (
       <CloneBox
         clone={clone}
@@ -2783,6 +2917,7 @@ export function AudioPage({
                     onPick={(voice) => {
                       if (voice?.saved)
                         return setVoiceToUse({ source: "saved", voiceId: voice.saved.id, builtin: null });
+                      takeScript();
                       setVoiceToUse(null);
                       if (simpleModel)
                         useAudioCloneStore
@@ -2898,22 +3033,39 @@ export function AudioPage({
     (connection !== null ||
       audioToolPanelsFor("speak", toolContext).some(({ id }) => isInstructionPanel(id)));
   const missing = inputsThere && modelFits && !busyIsOpening ? generateBlocker : null;
+  const emptyCard = (picked: AudioSourceSelection | null, status: AudioSourceStatus) =>
+    picked === null || sourceLost(status) || status.phase === "recording";
+  const convertSourceEmpty = emptyCard(convert.source, convert.sourceStatus);
   const slot =
     toolKey === "clone"
-      ? { handle: clone.referenceHandle, voices: true, empty: clone.reference === null }
+      ? {
+          handle: clone.referenceHandle,
+          voices: true,
+          empty: emptyCard(clone.reference, clone.referenceStatus),
+        }
       : toolKey === "convert"
-        ? convert.source && !convertsToOwn && !convert.target
+        ? !convertSourceEmpty && !convertsToOwn && emptyCard(convert.target, convert.targetStatus)
           ? { handle: convert.targetHandle, voices: true, empty: true }
-          : { handle: convert.sourceHandle, voices: false, empty: convert.source === null }
+          : { handle: convert.sourceHandle, voices: false, empty: convertSourceEmpty }
         : toolKey === "edit"
-          ? { handle: edit.sourceHandle, voices: false, empty: edit.source === null }
+          ? {
+              handle: edit.sourceHandle,
+              voices: false,
+              empty: emptyCard(edit.source, edit.sourceStatus),
+            }
           : toolKey === "separate" || toolKey === "clean"
-            ? { handle: separate.sourceHandle, voices: false, empty: separate.source === null }
+            ? {
+                handle: separate.sourceHandle,
+                voices: false,
+                empty: emptyCard(separate.source, separate.sourceStatus),
+              }
             : changingSong
-              ? { handle: music.sourceHandle, voices: false, empty: musicDraftEdit.source === null }
+              ? {
+                  handle: music.sourceHandle,
+                  voices: false,
+                  empty: emptyCard(musicDraftEdit.source, music.sourceStatus),
+                }
               : null;
-  const longName = simpleModel !== null && pickLabel(audioModelLabel(simpleModel)).length > 9;
-  const sideSwitch = <SideSwitch tool={toolKey} onPick={openTool} />;
   const genderPick = (className: string) =>
     job === "design" && (
       <GenderPick
@@ -2932,12 +3084,11 @@ export function AudioPage({
         disabled={sourceRecording}
         onClick={() => slot.handle.current?.browse()}
       />
-      {sideSwitch}
       {slot.empty && !sourceRecording && (
         <PickSound
           clips={clips}
           voices={slot.voices}
-          className={pairOf(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
+          className={BARE.narrow}
           onPick={(next) => slot.handle.current?.pick(next)}
         />
       )}
@@ -2966,7 +3117,7 @@ export function AudioPage({
               ? "Ends by itself"
               : `Will be ${formatSeconds(musicDurationFor(music.rule, music[music.rule.id as "song"].durationS) ?? 0)}`
             : null
-          : [connection && `goes to ${connection.providerName}`, prompt.trim() && spokenTime(prompt)]
+          : [connection && `goes to ${connection.providerName}`, boxText.trim() && spokenTime(boxText)]
               .filter(Boolean)
               .join(", ")
               .replace(/^./, (first) => first.toUpperCase())
@@ -2974,7 +3125,10 @@ export function AudioPage({
       left={
         toolKey === "speak" ? (
           <>
-            <AddButton label="Add a file" onClick={() => documentInput.current?.click()} />
+            <AddButton
+              label="Open a document (PDF, EPUB, Word, Markdown, or text)"
+              onClick={() => documentInput.current?.click()}
+            />
             <input
               ref={documentInput}
               type="file"
@@ -2985,29 +3139,17 @@ export function AudioPage({
                 event.target.value = "";
               }}
             />
-            {simpleVoice && <VoiceChip
-              voice={simpleVoice}
-              tight={speechHint !== null || saysHow || connection !== null} />}
-            <StartChips
-              hint={speechHint}
-              tight={marks.toggle !== null || saysHow || longName}
-              onStory={() => setStoryOpen("story")}
-              onPodcast={() => setStoryOpen("podcast")}
-            />
+            {simpleVoice && (
+              <VoiceChip
+                voice={simpleVoice}
+                tight={saysHow || connection !== null}
+              />
+            )}
             {marks.toggle && <MoodsChip onPress={marks.toggle} />}
             {saysHow && <MannerChip says={says} onClear={() => setAudioInstructions("")} />}
           </>
         ) : described && musicDraft !== "edit" ? (
           <>
-            {job !== "sounds" && (
-              <AddButton
-                label="Change a song you have"
-                onClick={() => {
-                  useAudioMusicStore.getState().setMode("edit");
-                  setTimeout(() => music.sourceHandle.current?.browse(), 60);
-                }}
-              />
-            )}
             <LengthChip music={music} disabled={false} />
             {job !== "sounds" && <LyricsChip lyrics={songWords} />}
           </>
@@ -3046,7 +3188,7 @@ export function AudioPage({
               : SPOKEN.has(ttsWorkflow)
       }
     >
-      <SideSwitch tool={toolKey} over={true} onPick={openTool} />
+      {toolKey === "speak" && <SpeechHintBanner hint={speechHint} />}
       {genderPick("[&>button]:px-3 @min-[34rem]/composer:hidden")}
       {simpleFields}
     </Box>
@@ -3055,7 +3197,7 @@ export function AudioPage({
     <CreatePanel
       kind="audio"
       title="Audio settings"
-      empty={false}
+      empty={storyOpen !== null}
       onApi={
         connection
           ? undefined
@@ -3122,8 +3264,9 @@ export function AudioPage({
       }}
       way={storyOpen ?? "story"}
       text={prompt}
+      intent={intentStrip}
       onText={(next) => setPrompt(next, "speak")}
-      onClose={() => setStoryOpen(null)}
+      onClose={closeStory}
       onMade={greetStory}
     />
   );
@@ -3175,8 +3318,9 @@ export function AudioPage({
             tools={tools}
             search={!storyOpen}
             searchName={SEARCHES[pageTool]}
-            onHome={() => setStoryOpen(null)}
+            onHome={closeStory}
           >
+            <ToolJump active={active} current={activeIntent} onPick={openIntent} />
             {!storyOpen && (
                 <WallControls
                   kind="audio"
@@ -3215,9 +3359,18 @@ export function AudioPage({
               )}
               <div className={wallOpen || storyOpen ? "hidden" : "contents"}>
               <SimplePage
+                active={active}
                 tool={pageTool}
                 favorite={favoritesOpen}
-                tools={<ToolBar {...tools} dataTour="audio-mode" />}
+                tools={
+                  <ToolBar
+                    {...tools}
+                    dataTour="audio-mode"
+                    // The rail goes by the page's width, and this bar sits in a narrower container.
+                    className="@min-[44rem]/page:tool-rail:hidden low:@min-[36rem]/page:tool-rail:hidden"
+                  />
+                }
+                intent={intentStrip}
                 box={
                   voicesOpen ? (
                     <SimpleVoices
@@ -3250,36 +3403,24 @@ export function AudioPage({
                 clips={clips}
                 waiting={simpleWaiting}
                 page={recordPage}
-                steps={(item) => {
-                  const clip = clips.find(({ id }) => id === fileIdOf(item.id));
-                  return clip ? recordPage.steps(item, clip) : [];
-                }}
+                steps={rowSteps}
                 viewing={viewing}
                 onView={setViewing}
                 onUse={(text) => {
-                  if (job === "design") useSimpleMode.getState().setVoice(text);
-                  else setIdeasPrompt(text);
+                  if (job === "design")
+                    replaceText({ before: designed, text, put: useSimpleMode.getState().setVoice });
+                  else if (ttsWorkflow === "speak") writeInCreate(text, prompt);
+                  else replaceText({ before: ideasPrompt, text, put: setIdeasPrompt });
                   focusText(ttsWorkflow);
                 }}
                 changing={changingSong}
-                link={
-                  pageTool === "design" || pageTool === "clone"
-                    ? { label: "All voices", onClick: () => tools.onPick(VOICES) }
-                    : pageTool === "music"
-                      ? {
-                          label: changingSong ? "Make a new one instead" : "Or change one you have",
-                          onClick: () =>
-                            useAudioMusicStore.getState().setMode(changingSong ? "song" : "edit"),
-                        }
-                      : null
-                }
               />
               </div>
               <output aria-live="polite" aria-atomic="true" className="sr-only">
                 {stageShown ? transcribeAnnouncement : announcement}
               </output>
             </div>
-            <div className={storyOpen ? "hidden" : "contents"}>{settingsPanel}</div>
+            {settingsPanel}
             </div>
           </SettingsSlot.Provider>
         </div>

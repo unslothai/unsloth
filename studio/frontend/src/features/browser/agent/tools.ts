@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isMobileViewport } from "@/hooks/use-mobile";
 import { isTauri } from "@/lib/api-base";
 import { browserPanelAvailable } from "../panel-availability";
 import { useBrowserAgentStore } from "./agent-store";
@@ -28,9 +29,17 @@ export const BROWSER_HISTORY_TOOL = "browser_history";
 
 export const BROWSER_SCRIPT_TOOL = "browser_evaluate";
 
-export function browserAgentToolsForTurn(): string[] {
+// Changing the tool list on navigation invalidates the queued turn's prompt cache.
+const offeredChats = new Set<string>();
+
+export function noteBrowserToolsOffered(threadId: string): void {
+  offeredChats.add(threadId);
+}
+
+export function browserAgentToolsForTurn(threadId?: string | null): string[] {
   const { enabled, historyAccess, scriptAccess } = useBrowserAgentStore.getState();
-  if (!enabled || !browserPanelAvailable()) return [];
+  if (!enabled) return [];
+  if (!browserPanelAvailable() && (!threadId || !offeredChats.has(threadId) || isMobileViewport())) return [];
   return [
     ...BROWSER_AGENT_TOOLS,
     ...(isTauri ? [BROWSER_SCREENSHOT_TOOL] : []),

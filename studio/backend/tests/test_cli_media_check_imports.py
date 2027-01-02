@@ -97,3 +97,12 @@ def test_a_clip_path_on_a_network_share_is_never_opened(monkeypatch):
     monkeypatch.setattr("os.path.isfile", opened)
     row = {"sample": "\\\\host\\share\\my clip.mp4", "text": "hi"}
     assert format_detection.detect_video_columns(row) == ["sample"]
+
+
+@pytest.mark.parametrize("texts, pictures, image", [(16, 0, True), (40, 1, True), (40, 0, False)])
+def test_cli_media_check_finds_pictures_after_text_chats(texts, pictures, image):
+    chat = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello."}]
+    rows = [{"images": [], "messages": chat}] * texts
+    rows += [{"images": [{"bytes": b"\x89PNG\r\n\x1a\n" + bytes(8)}], "messages": chat}] * pictures
+    dataset = Dataset.from_list(rows)
+    assert _media_columns_hold_media(dataset, detect_multimodal_dataset(dataset)) == (image, False)

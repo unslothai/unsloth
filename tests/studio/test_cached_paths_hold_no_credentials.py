@@ -605,7 +605,7 @@ def test_the_scan_finds_the_jobs_it_claims_to():
         f"added to one of those jobs, not that the arrangement is forbidden."
     )
     names = {label.split(":")[0] for label in found}
-    for expected in ("studio-api-smoke.yml", "studio-windows-ui-smoke.yml"):
+    for expected in ("studio-ui-smoke.yml", "studio-windows-ui-smoke.yml"):
         assert expected in names, f"{expected} caches its HF_HOME but the scan missed it"
 
 

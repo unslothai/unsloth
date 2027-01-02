@@ -322,6 +322,29 @@ test("secondsWithin keeps a WAV inside the upload cap", () => {
   assert.ok(44 + seconds * 32_000 + inFlightBytes < cap);
 });
 
+test("a server that wants WAV gets it, unless this browser cannot record it", () => {
+  class OpusRecorder {
+    static isTypeSupported = () => true;
+  }
+  Object.assign(globalThis, { MediaRecorder: OpusRecorder });
+  const refused = "createMediaStreamSource" as const;
+  const working = FakeAudioContext.prototype[refused];
+  const stream = {} as unknown as MediaStream;
+  const wav = (prefer?: boolean) =>
+    createAudioRecorder(stream, "audio/webm", prefer) instanceof PcmRecorder;
+  try {
+    assert.equal(wav(), false);
+    assert.equal(wav(true), true);
+    FakeAudioContext.prototype[refused] = () => {
+      throw new Error("different sample-rate");
+    };
+    assert.equal(wav(true), false);
+  } finally {
+    FakeAudioContext.prototype[refused] = working;
+    delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+  }
+});
+
 test("a MediaRecorder that refuses to start falls back to PCM", () => {
   let startError = new Error("device lost");
   let constructed = 0;

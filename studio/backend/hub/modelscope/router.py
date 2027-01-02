@@ -325,6 +325,7 @@ def internal_endpoint() -> str:
         if _listener_url is not None:
             return _listener_url
         import uvicorn
+        from utils.uvicorn_h11_shutdown import KEEP_ALIVE_S
 
         app = FastAPI(docs_url = None, redoc_url = None, openapi_url = None)
         app.include_router(build_router(browser = False))
@@ -332,7 +333,13 @@ def internal_endpoint() -> str:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", 0))
         server = uvicorn.Server(
-            uvicorn.Config(app, log_level = "warning", access_log = False, lifespan = "off")
+            uvicorn.Config(
+                app,
+                log_level = "warning",
+                access_log = False,
+                lifespan = "off",
+                timeout_keep_alive = KEEP_ALIVE_S,
+            )
         )
         threading.Thread(
             target = lambda: asyncio.run(server.serve(sockets = [sock])),

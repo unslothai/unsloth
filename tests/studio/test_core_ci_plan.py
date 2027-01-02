@@ -127,12 +127,34 @@ def test_the_setup_replaces_the_older_transformers_that_peft_pulls_in():
     ],
 )
 def test_a_pull_request_runs_the_zoo_suite_when_it_can_change_the_result(changed, runs):
-    assert plan.zoo_suite("pull_request", changed) is runs
+    assert bool(plan.zoo_inputs("pull_request", changed)) is runs
+
+
+@pytest.mark.parametrize(
+    "changed, affected, llama_cpp",
+    [
+        (["unsloth/save.py"], "true", "false"),
+        (["unsloth/save.py", "studio/backend/main.py", "tests/test_x.py"], "true", "false"),
+        (["studio/backend/main.py"], "false", "false"),
+        (["unsloth/save.py", "pyproject.toml"], "false", "true"),
+        (["tests/_shared/ran_record.py"], "false", "true"),
+        ([".github/scripts/zoo_ci_plan.py", "unsloth/save.py"], "false", "true"),
+        ([], "false", "true"),
+    ],
+)
+def test_only_a_change_of_unsloth_alone_is_narrowed(
+    changed, affected, llama_cpp, monkeypatch, capsys
+):
+    monkeypatch.setattr(plan, "_changed", lambda: changed)
+    for event, answers in (("pull_request", (affected, llama_cpp)), ("push", ("false", "true"))):
+        for question, answer in zip(("--zoo-affected", "--llama-cpp"), answers):
+            assert plan.main([question, event]) == 0
+            assert capsys.readouterr().out.strip() == answer, (event, question)
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
 def test_main_the_nightly_and_a_dispatch_always_run_the_zoo_suite(event, capsys):
-    assert plan.zoo_suite(event, ["studio/backend/main.py"])
+    assert plan.zoo_inputs(event, ["studio/backend/main.py"]) == set(plan.ZOO_SUITE_INPUTS)
     assert plan.main(["--zoo-suite", event]) == 0
     assert capsys.readouterr().out.strip() == "true"
 
@@ -180,11 +202,22 @@ def test_the_changed_files_come_from_the_merge_commit(tmp_path, monkeypatch, cap
 
 
 def test_the_gated_jobs_and_nothing_else_follow_the_answer():
-    gate = "needs.resolve-zoo-ref.outputs.zoo_suite != 'false'"
-    gated = {name for name, job in JOBS.items() if job.get("if")}
-    assert gated == {"consolidated-zoo", "llama-cpp-smoke"}
-    for name in gated:
-        assert JOBS[name]["if"] == gate and JOBS[name]["needs"] == "resolve-zoo-ref"
+    suite = "needs.resolve-zoo-ref.outputs.zoo_suite"
+    records = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    other = "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"
+    gates = {
+        "consolidated-zoo": f"{suite} != 'false' && {suite} != 'affected' && {other}",
+        "recorded-zoo": records,
+        "llama-cpp-smoke": "needs.resolve-zoo-ref.outputs.llama_cpp != 'false'",
+        "affected-zoo": f"{suite} == 'affected' && needs.resolve-zoo-ref.outputs.zoo_jobs != '[]'",
+    }
+    gated = {name: job["if"] for name, job in JOBS.items() if job.get("if")}
+    assert (
+        gated.pop("zoo-record") == "${{ !cancelled() && needs.recorded-zoo.result != 'skipped' }}"
+    )
+    assert gated == gates
+    for name in gates:
+        assert JOBS[name]["needs"] == "resolve-zoo-ref"
     steps = JOBS["resolve-zoo-ref"]["steps"]
     (checkout,) = [s for s in steps if "actions/checkout" in str(s.get("uses", ""))]
     assert checkout["with"]["fetch-depth"] == 2, "the pull request's parents must be there"
@@ -194,14 +227,14 @@ def test_what_the_gated_jobs_use_of_this_repository_is_an_input():
     import re
 
     used = set()
-    for name in ("consolidated-zoo", "llama-cpp-smoke"):
+    for name in ("resolve-zoo-ref", "consolidated-zoo", "affected-zoo", "llama-cpp-smoke"):
         for step in JOBS[name]["steps"]:
             uses = str(step.get("uses", ""))
             if uses.startswith("./"):
                 used.add(uses[2:] + "/")
             run = str(step.get("run", ""))
             used |= set(re.findall(r"\.github/scripts/[\w.-]+", run))
-            if "working-directory" in step:
+            if step.get("working-directory"):
                 continue  # unsloth_zoo's checkout, with its own tests/
             helpers = {f"tests/{m}.py" for m in re.findall(r"^\s*import (_\w+)", run, re.M)}
             used |= {h for h in helpers if (REPO / h).is_file()}

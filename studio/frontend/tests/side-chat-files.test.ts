@@ -32,7 +32,7 @@ const chunk = (delta: object, finish_reason: string | null) =>
 globalThis.fetch = (async (url, init) => {
   const { pathname } = new URL(String(url), "http://localhost");
   if (pathname !== "/v1/chat/completions")
-    return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : {});
+    return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : { active_model: "local" });
   sent.push(JSON.parse(String(init?.body)));
   return new Response(`${chunk({ content: "47 euros." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`, {
     headers: { "Content-Type": "text/event-stream" },
@@ -227,4 +227,22 @@ test("a connected model keeps room for the longest reply it may give", async () 
   assert.ok(!(await reply(24_000)).text.includes(lease));
   assert.ok((await reply(28_000, 200_000)).text.includes(lease));
   useChatRuntimeStore.setState({ params });
+});
+
+test("Side chat can read a fee in the middle of a tool result when it fits", async () => {
+  const output = Array.from({ length: 60 }, (_, i) =>
+    `Lease ${i + 1} – late fee per day after the third missed payment: $${i + 17}`,
+  ).join("\n");
+  const tool = { type: "tool-call", toolName: "python", args: { code: "print(fees)" }, result: { text: output } };
+  const chat = [say("user", "Calculate my fees"), say("assistant", "", { content: [tool] })];
+  const row = output.split("\n")[29];
+  const { text } = await ask({ chat });
+  assert.ok(text.includes(row));
+  assert.ok((await ask({ chat, state: { loadedContextLength: 1024 } })).asUsual);
+  assert.ok((await ask({ chat, state: running("another") })).asUsual);
+  const files = await ask({ chat: [...withFile("lease.pdf", lease), ...chat], state: { loadedContextLength: 16_384 } });
+  assert.ok(files.text.includes(lease) && !files.text.includes(row));
+  const both = await ask({ chat: [...withFile("lease.pdf", lease), ...chat], state: { loadedContextLength: 65536 } });
+  assert.ok(both.text.includes(lease));
+  assert.ok(both.text.includes(row));
 });

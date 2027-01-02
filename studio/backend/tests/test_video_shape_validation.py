@@ -25,6 +25,7 @@ from core.inference.video_families import (
     snap_video_size,
     validate_video_request_shape,
     video_custom_size_bounds,
+    video_family_limits,
 )
 from core.inference.video_minimax_h3 import h3_conditioning_mode
 from models.inference import VideoReferenceVideo
@@ -195,14 +196,17 @@ def test_a_size_outside_the_area_band_or_too_narrow_is_refused():
         validate_video_request_shape(LTX2, width = 1536, height = 352)
 
 
-def test_the_status_payload_reports_the_custom_size_bounds():
-    defaults = video_module._custom_size_defaults(LTX2)
-    assert defaults == {
-        "custom_size_min_pixels": 768 * 512,
-        "custom_size_max_pixels": 1216 * 704,
-        "custom_size_max_aspect": 4.0,
-    }
-    assert video_module._custom_size_defaults(replace(LTX2, resolution_presets = ())) == {}
+def test_the_limits_report_the_custom_size_bounds():
+    limits = video_family_limits(LTX2)
+    assert [
+        limits[f"custom_size_{name}"] for name in ("min_pixels", "max_pixels", "max_aspect")
+    ] == [
+        768 * 512,
+        1216 * 704,
+        4.0,
+    ]
+    bare = video_family_limits(replace(LTX2, resolution_presets = ()))
+    assert not [name for name in bare if name.startswith("custom_size")]
 
 
 def test_presets_spelled_as_lists_still_match():

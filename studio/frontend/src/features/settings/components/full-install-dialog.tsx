@@ -12,51 +12,87 @@ import {
 } from "@/components/ui/dialog";
 import { usePlatformStore } from "@/config/env";
 import { isServedByMlx } from "@/features/model-picker/model-config/per-model-config";
+import { fullInstallCommand } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useT } from "@/i18n";
+import { isTauri } from "@/lib/api-base";
+import type { PyTorchModelPick } from "@/lib/full-install-prompt";
 import { type ReactElement, useState } from "react";
+import { CommandBlock } from "./agent-command-block";
 import { SettingsRow } from "./settings-row";
 
 export function FullInstallDialog({
   open,
+  model,
   onOpenChange,
   onConfirm,
 }: {
   open: boolean;
+  model?: PyTorchModelPick;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }): ReactElement {
   const t = useT();
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
-  const servesMlx = useServesMlx();
+  const deviceType = usePlatformStore((s) => s.deviceType);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("settings.general.fullInstall.confirmTitle")}</DialogTitle>
+          <DialogTitle>
+            {t(
+              model
+                ? "settings.general.fullInstall.modelTitle"
+                : "settings.general.fullInstall.confirmTitle",
+            )}
+          </DialogTitle>
           <DialogDescription>
             {t(
-              cpuTraining
-                ? "settings.general.fullInstall.confirmDescriptionCpu"
-                : servesMlx
-                  ? "settings.general.fullInstall.confirmDescriptionMlx"
+              model
+                ? model.useGguf
+                  ? "settings.general.fullInstall.modelDescription"
+                  : "settings.general.fullInstall.modelDescriptionNoGguf"
+                : cpuTraining
+                  ? "settings.general.fullInstall.confirmDescriptionCpu"
                   : "settings.general.fullInstall.confirmDescription",
             )}
           </DialogDescription>
         </DialogHeader>
+        {!isTauri && (
+          <div className="grid min-w-0 gap-2">
+            <p className="text-sm text-muted-foreground">
+              {t("settings.general.fullInstall.runCommand")}
+            </p>
+            <CommandBlock command={fullInstallCommand(deviceType)} />
+          </div>
+        )}
         <DialogFooter>
+          {model?.useGguf && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                onOpenChange(false);
+                model.useGguf?.();
+              }}
+            >
+              {t("settings.general.fullInstall.useGguf")}
+            </Button>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("common.cancel")}
+            {t(isTauri ? "common.cancel" : "common.close")}
           </Button>
-          <Button
-            onClick={() => {
-              // Closed first, or it would sit on top of the progress screen.
-              onOpenChange(false);
-              onConfirm();
-            }}
-          >
-            {t("settings.general.fullInstall.confirmAction")}
-          </Button>
+          {isTauri && (
+            <Button
+              variant="dark"
+              onClick={() => {
+                // Closed first, or it would sit on top of the progress screen.
+                onOpenChange(false);
+                onConfirm();
+              }}
+            >
+              {t("settings.general.fullInstall.install")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -90,7 +126,7 @@ export function DesktopInstallTypeControl(): ReactElement | null {
       <FullInstallDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
-        onConfirm={() => void controller.repairInstall()}
+        onConfirm={() => void controller.upgradeToFull()}
       />
     </>
   );

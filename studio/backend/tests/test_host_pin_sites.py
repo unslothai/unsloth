@@ -115,6 +115,10 @@ _REACHED_THROUGH_A_GATE = {
         "core/inference/diffusion_offload_prefetch.py",
         "_pin_or_pageable",
     ): "streamed groups only (use_stream)",
+    (
+        "core/inference/diffusion_staging_slots.py",
+        "_page_locked",
+    ): "GroupPrefetcher._issue only: streamed groups (use_stream)",
     ("core/inference/diffusion_preview.py", "_device_map.upload"): "exempt: tiny, async preview",
     (
         "core/inference/diffusion_rocm_weight_pitch.py",

@@ -81,3 +81,8 @@ test("an absent memory mode does not become Auto", () => {
   assert.equal(memoryRecipeValue("balanced", "none"), "balanced");
   assert.equal(memoryRecipeValue(null, "none"), "");
 });
+
+test("a pre-quantized text encoder is named by the precision it is stored in", () => {
+  assert.equal(denseTextEncoderBuildLabel({ dtype: "bfloat16", text_encoder_stored_precision: "bnb-4bit" }), "bnb-4bit");
+  assert.equal(denseTextEncoderBuildLabel({ dtype: "bfloat16", text_encoder_stored_precision: null }), "BF16");
+});

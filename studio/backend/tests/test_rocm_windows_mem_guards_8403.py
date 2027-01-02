@@ -106,6 +106,7 @@ def test_linux_rocm_reading_is_untouched(monkeypatch):
 
 def test_windows_nvidia_reading_is_untouched(monkeypatch):
     monkeypatch.setattr(hw, "IS_ROCM", False)
+    monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CUDA)
     monkeypatch.setattr(hw.sys, "platform", "win32")
     monkeypatch.setitem(
         sys.modules,

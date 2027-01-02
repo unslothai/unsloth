@@ -14,6 +14,7 @@ import sys
 import threading
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -468,13 +469,16 @@ def delete(transcript_id: str) -> bool:
     return True
 
 
-def clear() -> int:
+def clear(ids: Iterable[str] | None = None) -> int:
     directory = gallery_dir()
+    listed = None if ids is None else set(ids)
     with gallery_flags.exclusive(directory, require_file_lock = True):
         flags = gallery_flags.read_trusted(directory)
         removed = []
         recordings = set()
         for path in directory.glob("*.json"):
+            if listed is not None and path.stem not in listed:
+                continue
             if not gallery_flags.on_shelf(flags, path.stem, False):
                 continue
             record = _read(directory, path.stem)

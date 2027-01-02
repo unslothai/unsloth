@@ -13,6 +13,7 @@ from core.inference import diffusion as diff
 from core.inference.diffusion import DiffusionBackend
 from core.inference.diffusion_memory import DeviceMemory
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import _load_into, fake_runtime  # noqa: F401
 from .test_diffusion_qwen_edit_multi_image import _png
 
@@ -68,7 +69,7 @@ def _check(
 
 @pytest.fixture
 def on_card(fake_runtime, tmp_path, monkeypatch):  # noqa: F811
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, base_repo = "Qwen/Qwen-Image", family_override = "qwen-image")
     backend._state = state = dataclasses.replace(backend._state, calibrated_placement = True)

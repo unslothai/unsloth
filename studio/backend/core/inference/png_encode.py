@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import os
+import random
 import struct
 import threading
 import zlib
@@ -255,17 +256,19 @@ def _probe_image(mode: str) -> Any:
     import numpy as np
     from PIL import Image
 
-    rng = np.random.default_rng(20261030)
     bands = len(mode)
     height, width = 224, 1028 // bands + 1
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     smooth = np.stack(
         [128 + 100 * np.sin(xx / (11 + 7 * k) + yy / (23 + 5 * k)) for k in range(bands)], -1
     )
-    pixels = np.clip(smooth + rng.normal(0, 4, smooth.shape), 0, 255).astype(np.uint8)
+    # Not numpy.random: seven more native files.
+    noise = np.frombuffer(random.Random(20261030).randbytes(smooth.size), np.uint8)
+    noise = noise.reshape(smooth.shape)
+    pixels = np.clip(smooth + noise % 17 - 8.0, 0, 255).astype(np.uint8)
     pixels[20:28] = 9
     pixels[40:44] = pixels[39]
-    pixels[60:170] = rng.integers(0, 256, pixels[60:170].shape, dtype = np.uint8)
+    pixels[60:170] = noise[60:170]
     pixels[180:200, :, :] = (np.arange(width) % 256).astype(np.uint8)[None, :, None]
     if bands == 1:
         pixels = pixels[..., 0]

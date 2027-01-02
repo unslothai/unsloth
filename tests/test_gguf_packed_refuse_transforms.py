@@ -33,6 +33,7 @@ def _write(
 
 
 def test_hadamard_folded_gguf_is_refused(tmp_path):
+    pytest.importorskip("transformers.integrations.gguf.reader")
     path = _write(
         tmp_path / "prism.gguf",
         {
@@ -46,6 +47,7 @@ def test_hadamard_folded_gguf_is_refused(tmp_path):
 
 
 def test_plain_gguf_reads_its_architecture(tmp_path):
+    pytest.importorskip("transformers.integrations.gguf.reader")
     assert gp._gguf_architecture(_write(tmp_path / "plain.gguf")) == "llama"
 
 

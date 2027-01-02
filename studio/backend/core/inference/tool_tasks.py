@@ -790,19 +790,16 @@ BACKGROUND_TASK_TOOL = {
     "function": {
         "name": BACKGROUND_TASK_TOOL_NAME,
         "description": (
-            "Check on, wait for, or stop a python or terminal call running in the background in "
-            "this chat. A call still running at the time limit moves to the background by itself, "
-            'and its result gives the task id (for example bg-k3f9q2mx). action "status" (the default) '
-            "shows whether it is still running, its exit code, and its latest output; with no "
-            'task_id it lists this chat\'s tasks. "wait" waits until it finishes or wait_seconds '
-            'pass. "stop" ends it. Use "wait" instead of sleep.'
+            "Manage this chat's background Python or terminal jobs, including calls exceeding "
+            "the time limit. Check status, exit code and output (omit task_id to list jobs), "
+            "wait instead of sleeping, or stop."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "The task id from the earlier result, for example bg-k3f9q2mx.",
+                    "description": "ID from the call's result.",
                 },
                 "action": {
                     "type": "string",
@@ -813,13 +810,13 @@ BACKGROUND_TASK_TOOL = {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": _MAX_LINES,
-                    "description": f"How many of the latest output lines to show. Default {_DEFAULT_LINES}.",
+                    "description": f"Latest output lines. Default {_DEFAULT_LINES}.",
                 },
                 "wait_seconds": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": _MAX_WAIT_S,
-                    "description": f"For wait: the longest to wait. Default {_DEFAULT_WAIT_S}.",
+                    "description": f"Wait limit. Default {_DEFAULT_WAIT_S}.",
                 },
             },
             "required": [],
@@ -830,9 +827,8 @@ BACKGROUND_TASK_TOOL = {
 BACKGROUND_PARAM = {
     "type": "boolean",
     "description": (
-        "Set true only for a server or a job that keeps running for minutes: you get a task id "
-        "after a few seconds and check it with background_task. A call that ends sooner returns "
-        "its normal result. Calls still running at the time limit move to the background anyway."
+        "Only for servers or jobs taking minutes. Returns a task_id after a few seconds "
+        "unless already done."
     ),
 }
 

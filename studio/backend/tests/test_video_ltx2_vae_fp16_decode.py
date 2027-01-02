@@ -12,6 +12,7 @@ import pytest
 import torch
 
 diffusers = pytest.importorskip("diffusers")
+from ._whole_model_files import write_whole
 from .test_vae_fused_storage_cast import _tiny_ltx2
 from .test_video_backend import VideoBackend, _FakeTransformer, fake_runtime  # noqa: F401
 
@@ -206,7 +207,7 @@ def test_a_gguf_load_reaches_it(real, fake_runtime, monkeypatch, tmp_path, speed
         return applied
 
     monkeypatch.setattr(video, "apply_speed_optims", on_a_t4)
-    (tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf")
     status = VideoBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "ltx-2.5-22b-distilled-Q4_K_M.gguf",

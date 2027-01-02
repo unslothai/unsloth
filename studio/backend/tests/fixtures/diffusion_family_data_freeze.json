@@ -193,7 +193,7 @@
   ],
   "hunyuanimage-2.1": [
    50,
-   3.25
+   3.5
   ],
   "hunyuanvideo-1.5": {
    "fields": [
@@ -382,7 +382,8 @@
     [
      10,
      0
-    ]
+    ],
+    "gfx1151"
    ],
    "vae_fused_encoder": true
   },
@@ -446,7 +447,12 @@
   "hunyuanimage-2.1": {
    "cudnn_benchmark": true,
    "filter_reduction_configs": false,
-   "filter_reduction_configs_archs": [],
+   "filter_reduction_configs_archs": [
+    [
+     8,
+     9
+    ]
+   ],
    "vae_fused_encoder": true
   },
   "hunyuanvideo-1.5": {
@@ -538,7 +544,8 @@
     [
      10,
      0
-    ]
+    ],
+    "gfx1151"
    ],
    "vae_fused_encoder": true
   },
@@ -656,7 +663,8 @@
      10,
      0
     ],
-    "gfx1151"
+    "gfx1151",
+    "gfx1200"
    ],
    "vae_fused_encoder": true
   }

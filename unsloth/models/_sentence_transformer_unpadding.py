@@ -203,11 +203,13 @@ def enable_sentence_transformer_unpadding(model, auto = False):
         return False
     config = base.config
     head_dim = config.hidden_size // config.num_attention_heads
+    # xformers' attention dropout is wrong in the backward pass (attention_dispatch), so the model stays padded.
+    dropout = getattr(config, "attention_probs_dropout_prob", 0)
     if (
         config.is_decoder
         or config.add_cross_attention
         or head_dim > 256
-        or (backend == "xformers" and head_dim % 8 != 0)
+        or (backend == "xformers" and (head_dim % 8 != 0 or dropout))
         or getattr(config, "position_embedding_type", "absolute") != "absolute"
         or getattr(config, "chunk_size_feed_forward", 0)
         or config._attn_implementation != "sdpa"

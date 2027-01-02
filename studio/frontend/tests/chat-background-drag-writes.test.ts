@@ -120,3 +120,52 @@ test("patches before an upload are still stored when the upload write fails", as
     delete (globalThis as any).__backgroundDrag;
   }
 });
+
+test("a patch whose write the closing page dropped is stored on the next visit, once", async () => {
+  const image = new Blob(["image"]);
+  const rows = new Map<string, any>([
+    ["current", { id: "current", value: { blob: image, visibility: 50 }, sha256: "abc" }],
+    ["sync", { id: "sync", state: { updatedAt: 1, dirty: false } }],
+  ]);
+  const kept = new Map<string, string>();
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => void kept.set(key, value),
+      removeItem: (key: string) => void kept.delete(key),
+    },
+  });
+  try {
+    const closing = await loadStorage(rows, [], new Promise<void>(() => {}));
+    await closing.hydrateBackground();
+    closing.patchBackground({ visibility: 1 });
+    await tick();
+    closing.patchBackground({ visibility: 22 });
+    await tick();
+    assert.equal(rows.get("current").value.visibility, 50);
+
+    const next = await loadStorage(rows, []);
+    await next.hydrateBackground();
+    assert.equal(next.useBackgroundStore.getState().value.visibility, 22);
+    assert.equal(rows.get("current").value.visibility, 22);
+    assert.equal(rows.get("current").value.blob, image);
+    assert.equal(rows.get("sync").state.dirty, true);
+    assert.equal(kept.size, 0);
+  } finally {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete (globalThis as any).localStorage;
+    delete (globalThis as any).__backgroundDrag;
+  }
+});
+
+test("a drag of a wallpaper slider is drawn on a draft and previewed at the pace of the page", () => {
+  const controls = readSrc("features/chat-background/controls.tsx");
+  const slider = controls.slice(controls.indexOf("function WallpaperSlider"), controls.indexOf("const errors"));
+  assert.match(slider, /useSliderDraft\(value, onCommit, undefined, \{\s*preview: true,/);
+  assert.match(slider, /\{\.\.\.sliderProps\}/);
+  assert.match(slider, /\{draft \?\? value\}/, "the number beside the slider follows the drag");
+  assert.match(controls, /<WallpaperSlider[\s\S]*?onCommit=\{\(v\) => patchBackground\(\{ \[key\]: v \}\)\}/);
+  assert.doesNotMatch(controls, /onValueChange=\{\(\[v\]\) => patchBackground/, "every step restyled the whole page");
+});

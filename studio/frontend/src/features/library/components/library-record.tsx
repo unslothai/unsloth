@@ -11,12 +11,11 @@ import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import { cn } from "@/lib/utils";
 import type { LibraryItem } from "../api";
-import { libraryTrack, toggleTrack, usePlayback } from "../audio-playback";
+import { libraryTrack, toggleTrack, usePlaybackOf } from "../audio-playback";
 
 function usePlayButton(item: LibraryItem) {
   const t = useT();
-  const { track, playing: sounding } = usePlayback();
-  const playing = sounding && track?.id === item.id;
+  const playing = usePlaybackOf(item.id) === "playing";
   const name = itemTitle(item);
   return {
     playing,

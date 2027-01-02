@@ -28,6 +28,7 @@ export interface ImageGenerationPresetParams {
   guidance: number;
   batchSize: number;
   runs: number;
+  negativeCleared?: true | null;
 }
 
 export interface VideoGenerationPresetParams {
@@ -40,6 +41,8 @@ export interface VideoGenerationPresetParams {
   flowShift: number | null;
   audioFlowShift: number | null;
   fps?: number | null;
+  /** The user emptied the field; an empty negativePrompt alone is an untouched field. */
+  negativeCleared?: true | null;
 }
 
 export interface TrainingPresetParams {

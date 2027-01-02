@@ -15,6 +15,12 @@ type Module = {
     decision: "allow" | "deny",
     fullAccess?: boolean,
   ) => Promise<boolean>;
+  resolveNetworkRequest: (
+    sessionId: string,
+    requestId: string,
+    decision: "allow" | "always" | "deny",
+    clicked?: boolean,
+  ) => Promise<boolean>;
   ToolApprovalGoneError: new (message?: string) => Error;
 };
 
@@ -116,6 +122,16 @@ test("a matched decision still resolves true", async () => {
   assert.equal(await module.resolveToolConfirmation("sess", "a1", "deny"), true);
   assert.equal(requests.length, 1);
   assert.match(requests[0]!.url, /tool-confirm/);
+});
+
+test("an answer to a website question says whether it was clicked", async () => {
+  const { module, requests } = harness(jsonResponse(200, { resolved: true }));
+  await module.resolveNetworkRequest("s1", "r1", "allow", true);
+  await module.resolveNetworkRequest("s1", "r1", "allow");
+  assert.deepEqual(
+    requests.map(({ init }) => JSON.parse(String(init?.body)).clicked),
+    [true, false],
+  );
 });
 
 const CONTROLS = await import("node:fs").then((fs) =>

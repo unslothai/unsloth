@@ -28,6 +28,28 @@ async function listImageConnections(signal: AbortSignal): Promise<ImageConnectio
   };
 }
 
+const listeners = new Set<(connections: ImageConnections) => void>();
+
+function publish(next: ImageConnections & { checking: string[] }): void {
+  known = settled(keptWhileChecking(known, next, next.checking));
+  for (const listener of listeners) listener(known);
+}
+
+/** Asked right after a load there ended, so that the page never waits for the next poll. */
+export async function refreshImageConnections(providerId: string): Promise<ImageConnections> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      const next = await listImageConnections(AbortSignal.timeout(10_000));
+      publish(next);
+      if (!next.checking.includes(providerId)) break;
+    } catch {
+      // The poll below goes on.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return known;
+}
+
 function settled(next: ImageConnections): ImageConnections {
   return JSON.stringify(next) === JSON.stringify(known) ? known : next;
 }
@@ -46,6 +68,7 @@ export function useImageConnections(active = true): ImageConnections {
   const wanted = active && signature !== "";
   useEffect(() => {
     if (!wanted) return;
+    listeners.add(setConnections);
     const request = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reading = false;
@@ -57,8 +80,7 @@ export function useImageConnections(active = true): ImageConnections {
       try {
         const next = await listImageConnections(request.signal);
         checking = next.checking.length > 0;
-        known = settled(keptWhileChecking(known, next, next.checking));
-        setConnections(known);
+        publish(next);
       } catch {
         // Transient: retried by the poll below, when one is scheduled.
       }
@@ -72,6 +94,7 @@ export function useImageConnections(active = true): ImageConnections {
     void read();
     if (computers) document.addEventListener("visibilitychange", readVisible);
     return () => {
+      listeners.delete(setConnections);
       request.abort();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", readVisible);

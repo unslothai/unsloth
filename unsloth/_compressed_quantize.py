@@ -94,6 +94,32 @@ def linears_beside_the_text_model(model):
     ]
 
 
+TASK_CLASSES = (
+    "ForSequenceClassification",
+    "ForTokenClassification",
+    "ForQuestionAnswering",
+    "ForMultipleChoice",
+)
+
+
+def task_head(model):
+    import torch
+
+    if not type(model).__name__.endswith(TASK_CLASSES) or not hasattr(model, "named_children"):
+        return []
+    text = getattr(model, getattr(model, "base_model_prefix", None) or "", None)
+    return [
+        name
+        for name, part in model.named_children()
+        if any(isinstance(x, torch.nn.Linear) for x in part.modules())
+        and (
+            name in ("score", "classifier", "classification_head", "qa_outputs")
+            if text is None
+            else part is not text
+        )
+    ]
+
+
 def _ignored_layers(config, model, scheme):
     """Also ignores layers whose rows don't divide into the scheme's groups, else llm-compressor refuses export."""
     import torch
@@ -106,6 +132,7 @@ def _ignored_layers(config, model, scheme):
     except Exception:
         size = None
     ignore += _shards().own_linears(model)
+    ignore += [rf"re:{name}(?:\..*)?$" for name in task_head(model)]
     kept = lambda name: name in ignore or any(
         re.match(x[3:], name) for x in ignore if x.startswith("re:")
     )
@@ -784,6 +811,18 @@ def _say_kept(kept):
         )
 
 
+def _tell_the_caller(error):
+    kind = type(error).__name__
+    text = str(error).strip() or kind
+    if kind != "RuntimeError" or not text.startswith("Unsloth"):
+        text = f"{kind}: {text}"
+    try:
+        with open(os.environ["UNSLOTH_EXPORT_ERROR_FILE"], "w", encoding = "utf-8") as file:
+            file.write(text[:2000])
+    except (KeyError, OSError):
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -795,6 +834,11 @@ def main():
     ap.add_argument("--num-calibration-samples", type = int, default = 512)
     ap.add_argument("--max-seq-length", type = int, default = 2048)
     ap.add_argument("--is-vlm", action = "store_true")
+    ap.add_argument(
+        "--classifier",
+        choices = [f"AutoModel{name}" for name in TASK_CLASSES],
+        help = "the auto class of a classifier: as a text model it would lose its head",
+    )
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
@@ -821,6 +865,7 @@ def main():
     except Exception as e:
         # By name: `_shards` loads its module anew each time.
         if args.cpu or type(e).__name__ == "MergeIsGone" or not _out_of_memory(e):
+            _tell_the_caller(e)
             raise
         if args.or_cpu:
             print(
@@ -828,16 +873,17 @@ def main():
                 flush = True,
             )
             sys.exit(NO_ROOM_ON_THE_CARD)
-        print(
+        advice = (
             "Unsloth: the card ran out of memory during the export. Close other programs that use the card and export "
             "again"
             + (
                 ', or use save_method = "nvfp4a16" or "fp8": they need no calibration samples and can run on the CPU.'
                 if args.needs_calibration
                 else ". The CPU was not used because there is too little free RAM for this model."
-            ),
-            flush = True,
+            )
         )
+        print(advice, flush = True)
+        _tell_the_caller(RuntimeError(advice))
         raise
 
 
@@ -863,7 +909,10 @@ def _export(args):
         auto_model, auto_proc = _VLMModel, AutoProcessor
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
-    if _register_own_model(args.model):
+    if args.classifier:
+        import transformers
+        auto_model = getattr(transformers, args.classifier)
+    elif _register_own_model(args.model):
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
     empty = _empty_model(args, auto_model)

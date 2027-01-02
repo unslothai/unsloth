@@ -16,7 +16,7 @@ ANTHROPIC_PROBES = (
     REPO / ".github" / "scripts" / "studio_smoke" / "multi_turn_chat.py",
     WORKFLOWS / "studio-inference-smoke.yml",
     WORKFLOWS / "studio-mac-ui-smoke.yml",
-    WORKFLOWS / "studio-windows-inference-smoke.yml",
+    WORKFLOWS / "studio-windows-ui-smoke.yml",
 )
 
 # Values are the first excluded major; `<999` contains `<` yet admits everything.

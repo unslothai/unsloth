@@ -106,6 +106,8 @@ def test_buffer_split_shuffle_unsplit_bit_identical(case, seed, monkeypatch):
         _unsloth_grpo_unsplit_vision,
     )
 
+    split_pictures = getattr(trl_utils, "split_pixel_values_by_grid", dict)
+    unsplit_pictures = getattr(trl_utils, "unsplit_pixel_values_by_grid", dict)
     prompts = [_prompt(pid, n) for pid, n in CASES[case]]
     flat, bank = _both(prompts, monkeypatch)
     steps = {}
@@ -116,7 +118,7 @@ def test_buffer_split_shuffle_unsplit_bit_identical(case, seed, monkeypatch):
         }
         batch.update(zoo.grpo_get_vision_inputs(vision))
         batch = {k: v for k, v in batch.items() if v is not None}
-        split = _unsloth_grpo_split_vision_by_sample(trl_utils.split_pixel_values_by_grid(batch))
+        split = _unsloth_grpo_split_vision_by_sample(split_pictures(batch))
         assert isinstance(split.get("video_bank_rows", []), list)
         if name == "bank":
             base = bank["pixel_values_videos"].untyped_storage().data_ptr()
@@ -128,7 +130,7 @@ def test_buffer_split_shuffle_unsplit_bit_identical(case, seed, monkeypatch):
         torch.manual_seed(seed)
         shuffled = trl_utils.shuffle_sequence_dict(split)
         steps[name] = [
-            _unsloth_grpo_unsplit_vision(trl_utils.unsplit_pixel_values_by_grid(part))
+            _unsloth_grpo_unsplit_vision(unsplit_pictures(part))
             for part in trl_utils.split_tensor_dict(shuffled, 3)
         ]
     bank_ptr = bank["pixel_values_videos"].untyped_storage().data_ptr()

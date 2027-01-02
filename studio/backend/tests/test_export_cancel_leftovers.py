@@ -37,6 +37,29 @@ def _hang(folder, ready):
 
 
 def _worker(kind, root, ready):
+    report = Path(root) / "worker_ended.txt"
+    try:
+        outcome = _export(kind, root, ready)
+    except ImportError as exc:
+        report.write_text(
+            f"{exc!r}. A new import in core/export needs a stand-in in "
+            "test_export_absolute_paths._install_lightweight_backend_stubs",
+            encoding = "utf-8",
+        )
+        raise
+    except BaseException as exc:
+        report.write_text(repr(exc), encoding = "utf-8")
+        raise
+    report.write_text(f"it returned {outcome}", encoding = "utf-8")
+
+
+def _why_it_ended(root):
+    report = root / "worker_ended.txt"
+    why = report.read_text(encoding = "utf-8") if report.exists() else "no report"
+    return f"the export ended before it was cancelled: {why}"
+
+
+def _export(kind, root, ready):
     """The export worker: real ExportBackend code around a model whose save never ends."""
     import utils.paths  # noqa: F401 - whole, before the harness loads its parts by path
     import test_export_quantized_reused_sibling as harness
@@ -57,10 +80,10 @@ def _worker(kind, root, ready):
         _, backend, save_dir, _ = _backend(patch, root, Model())
         harness._real_reap(patch, root)
         if kind == "hub_gguf":
-            backend.export_gguf(None, "q4_k_m", push_to_hub = True, repo_id = "me/model", hf_token = "x")
-            return
-        backend.export_gguf(str(save_dir), "q4_k_m")
-        return
+            return backend.export_gguf(
+                None, "q4_k_m", push_to_hub = True, repo_id = "me/model", hf_token = "x"
+            )
+        return backend.export_gguf(str(save_dir), "q4_k_m")
     backend = harness._CASES._non_mlx_backend(patch, "test_export_cancel_backend", [], {})
     harness._real_reap(patch, root)
     if kind == "q4nx":
@@ -79,7 +102,7 @@ def _worker(kind, root, ready):
         (Path(folder) / "saved.safetensors").write_bytes(b"finished")
 
     patch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
-    backend.export_merged_model(
+    return backend.export_merged_model(
         str(root / "export"),
         push_to_hub = kind == "hub_resave",
         repo_id = "model",
@@ -111,7 +134,7 @@ def running_export(tmp_path, monkeypatch):
         for _ in range(1200):
             if ready.wait(0.2):
                 break
-            assert proc.is_alive(), "the export ended before it was cancelled"
+            assert proc.is_alive(), _why_it_ended(tmp_path)
         assert ready.is_set(), "the export never started"
         assert list(tmp_path.rglob("model.safetensors"))
         orch = orchestrator_module.ExportOrchestrator()

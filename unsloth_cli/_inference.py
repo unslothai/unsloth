@@ -133,7 +133,7 @@ def raise_for_deferred_error(url: str, body):
     status = deferred.get("status_code")
     if not isinstance(status, int) or isinstance(status, bool):
         status = 500
-    detail = deferred.get("detail")
+    detail = full_detail = deferred.get("detail")
     if isinstance(detail, dict) and isinstance(detail.get("message"), str):
         detail = detail["message"]
     if not isinstance(detail, str) or not detail:
@@ -141,7 +141,7 @@ def raise_for_deferred_error(url: str, body):
     headers = email.message.Message()
     headers["Content-Type"] = "application/json"
     raise urllib.error.HTTPError(
-        url, status, detail, headers, io.BytesIO(json.dumps({"detail": detail}).encode())
+        url, status, detail, headers, io.BytesIO(json.dumps({"detail": full_detail}).encode())
     )
 
 
@@ -965,6 +965,7 @@ def resolve_model_config(
     defer_hub_errors: bool = False,
 ):
     ensure_studio_backend_path()
+    from core.inference import hub_replay
     from utils.models import ModelConfig
     from utils.models.model_config import LocalModelMissingError
 
@@ -975,10 +976,14 @@ def resolve_model_config(
         if os.path.exists(model) or model.startswith(("ollama/", "ollama-manifest:"))
         else _split_repo_variant(model)
     )
+    asked = SimpleNamespace(hf_repo = repo, hf_variant = variant, hf_token = hf_token)
     try:
-        model_config = ModelConfig.from_identifier(
-            model_id = repo, hf_token = hf_token, gguf_variant = variant
-        )
+        with hub_replay.chat_load(asked) as session:
+            model_config = ModelConfig.from_identifier(
+                model_id = repo, hf_token = hf_token, gguf_variant = variant
+            )
+            if session is not None:
+                session.complete = getattr(model_config, "is_gguf", False)
     except LocalModelMissingError as exc:
         # The server may run where this path exists (WSL, a container), so let it answer first.
         if defer_hub_errors:
@@ -1074,14 +1079,24 @@ def _load_gguf_backend(
 
     import asyncio
 
-    loaded = asyncio.run(
-        load_with_tensor_fallback(
-            _attempt_gguf_load,
-            requested_tensor = tensor_parallel,
-            extra_args = extra_args,
-            label = model_config.identifier,
+    from utils.security.gguf_scan import GgufReviewRequired, approve
+
+    def _load() -> bool:
+        return asyncio.run(
+            load_with_tensor_fallback(
+                _attempt_gguf_load,
+                requested_tensor = tensor_parallel,
+                extra_args = extra_args,
+                label = model_config.identifier,
+            )
         )
-    )
+
+    try:
+        loaded = _load()
+    except GgufReviewRequired as exc:
+        _review_gguf_or_exit(exc.review.payload())
+        approve(exc.review.fingerprint)
+        loaded = _load()
     if not loaded:
         typer.echo("Model load failed", err = True)
         raise typer.Exit(code = 1)
@@ -1091,15 +1106,51 @@ def _load_gguf_backend(
 _SECURITY_BLOCKS = ("malware_blocked", "remote_code_blocked")
 
 
-def _http_error_text(exc: Exception) -> str:
+def _http_error_detail(exc: Exception):
+    """The server's cause, a text or a dict. The body can be read only once."""
+    import urllib.error
+
+    if not isinstance(exc, urllib.error.HTTPError):
+        return None
+    try:
+        body = json.loads(exc.read() or b"{}")
+        return body.get("detail") or body.get("error", {}).get("message")
+    except Exception:
+        return None
+
+
+def _gguf_review_of(detail) -> Optional[dict]:
+    kinds = ("gguf_review_required", "gguf_blocked")
+    return detail if isinstance(detail, dict) and detail.get("error_kind") in kinds else None
+
+
+def _review_gguf_or_exit(review: dict) -> None:
+    typer.echo(f"Warning: the model file {review.get('model_name')} was flagged:", err = True)
+    for finding in review.get("findings") or ():
+        typer.echo(
+            f"  [{finding.get('severity')}] {finding.get('check')}: {finding.get('evidence')!r}"
+            f" ({finding.get('file')})",
+            err = True,
+        )
+    if not review.get("approvable"):
+        typer.echo(
+            "Error: it can make the model give you commands that start harmful programs, so it was "
+            "not loaded. To use it, pass your own chat template: "
+            "--llama-extra-arg=--chat-template-file --llama-extra-arg FILE",
+            err = True,
+        )
+    elif not sys.stdin.isatty():
+        typer.echo("Error: run this in a terminal, or load it in Unsloth, to review it.", err = True)
+    elif typer.confirm("Load it anyway? Only do this if you trust its author.", err = True):
+        return
+    raise typer.Exit(code = 1)
+
+
+def _http_error_text(exc: Exception, detail = None) -> str:
     # str(HTTPError) is only "HTTP Error <code>: <reason>"; the server's cause is in the body.
     import urllib.error
     if isinstance(exc, urllib.error.HTTPError):
-        try:
-            body = json.loads(exc.read() or b"{}")
-            detail = body.get("detail") or body.get("error", {}).get("message")
-        except Exception:
-            detail = None
+        detail = detail or _http_error_detail(exc)
         if isinstance(detail, dict):
             detail = detail.get("message")
         if isinstance(detail, str) and detail:
@@ -1531,6 +1582,26 @@ class HttpChatBackend:
                 param_hint = "--image-generator",
             )
 
+    def _post_load(self, payload: dict):
+        def load():
+            # Read the whole body: closing early drops the only in-band report of a late load failure.
+            return read_json_checking_deferred_error(
+                self._base + "/api/inference/load",
+                self._request("POST", "/api/inference/load", payload),
+            )
+
+        try:
+            return load()
+        except Exception as exc:
+            detail = _http_error_detail(exc)
+            review = _gguf_review_of(detail)
+            if review is None:
+                raise RuntimeError(_http_error_text(exc, detail)) from exc
+        _review_gguf_or_exit(review)
+        body = {"fingerprint": review["fingerprint"]}
+        self._request("POST", "/api/models/gguf-review/approve", body).close()
+        return load()
+
     def ensure_loaded(
         self,
         model: str,
@@ -1607,11 +1678,9 @@ class HttpChatBackend:
         else:
             payload["use_saved_settings"] = True
         try:
-            # Read the whole body, not just headers: closing early discards the only in-band report of a late load failure.
-            loaded = read_json_checking_deferred_error(
-                self._base + "/api/inference/load",
-                self._request("POST", "/api/inference/load", payload),
-            )
+            loaded = self._post_load(payload)
+        except typer.Exit:
+            raise
         except Exception as exc:
             reason = _http_error_text(exc)
             _exit_if_refused_load(model, reason, trust_remote_code)

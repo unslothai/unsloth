@@ -60,36 +60,35 @@ export function SaveVoiceDialog({
         onEscapeKeyDown={keep}
         className={cn(DIALOG, "sm:max-w-md")}
       >
-        {/* Content unmounts on close, so each open starts from its own values. */}
         <SaveVoiceForm
           mode={mode}
           initial={initial}
           voiceId={voiceId}
           onCancel={() => onOpenChange(false)}
-          onSubmit={async (details) => {
-            await onSubmit(details);
-            onOpenChange(false);
-          }}
+          onSubmit={onSubmit}
+          onSaved={() => onOpenChange(false)}
         />
       </DialogContent>
     </Dialog>
   );
 }
 
-export function SaveVoiceForm({
+export function SaveVoiceForm<T>({
   mode,
   initial,
   voiceId,
   bare = false,
   onCancel,
   onSubmit,
+  onSaved,
 }: {
   mode: "create" | "edit";
   initial: VoiceDetails;
   voiceId?: string;
   bare?: boolean;
   onCancel: () => void;
-  onSubmit: (details: VoiceDetails) => Promise<void>;
+  onSubmit: (details: VoiceDetails) => Promise<T>;
+  onSaved: (result: T) => void;
 }) {
   const [name, setName] = useState(initial.name.slice(0, 80));
   const [transcript, setTranscript] = useState(initial.transcript);
@@ -114,18 +113,19 @@ export function SaveVoiceForm({
     ),
   );
 
-  const submit = async () => {
+  const submit = async (form: HTMLFormElement) => {
     if (!clean || taken || saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onSubmit({
+      const result = await onSubmit({
         name: clean,
         transcript: transcript.trim(),
         language,
         description: description.trim(),
         gender,
       });
+      if (form.isConnected) onSaved(result);
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Could not save the voice.",
@@ -139,7 +139,7 @@ export function SaveVoiceForm({
       className="grid gap-5"
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        void submit(event.currentTarget);
       }}
     >
       {!bare && (
@@ -214,12 +214,12 @@ export function SaveVoiceForm({
         </p>
       )}
       {taken ? (
-        <p className="text-ui-13 leading-snug text-muted-foreground">
+        <p className="text-ui-13 leading-snug text-muted-foreground [overflow-wrap:anywhere]">
           You already have a voice named {clean}. Pick another name.
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-ui-13 leading-snug text-destructive">
+        <p role="alert" className="text-ui-13 leading-snug text-destructive [overflow-wrap:anywhere]">
           {error}
         </p>
       ) : null}

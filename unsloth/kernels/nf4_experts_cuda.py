@@ -10,6 +10,7 @@ import torch
 
 from ..rocm_build import is_rocm_torch
 from . import cuda_runtime as C
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["gate_up", "down", "takes", "MAX_SLOTS", "STATS"]
 
@@ -22,6 +23,7 @@ _ENV = os.environ.get(
 _CARDS = {86, 89, 120}
 _KINDS = {torch.float32: 1, torch.bfloat16: 2, torch.float16: 3}
 _TURN = 8_000, 10_000  # down, gate and up
+READS_SPOTS = True  # tb["stacked"] == 2, which an older unsloth takes for one stack
 _FAILED = []
 _KERNELS = {}
 _READY = {}
@@ -351,6 +353,22 @@ extern "C" __global__ void nf4_experts_sum(const float* __restrict__ X, void* __
 _SOURCE = C.MATRIX_OPS + HELPERS + _BODY
 
 
+def _spots_source():
+    """STACKED 2: codes are found through spots. _SOURCE stays as it is, so other kernels keep their disk cache."""
+    source = _SOURCE
+    for old, new, times in (
+        ("__restrict__ Y,\n", "__restrict__ Y, const long long* __restrict__ spots,\n", 2),
+        ("W + (size_t)e * N * (K / 2)", "W + (long long)e * N * (K / 2) + (spots[e] * 16)", 1),
+        ("W + block * 32 +", "W + (long long)block * 32 + (spots[e] * 16) +", 1),
+    ):
+        assert source.count(old) == times
+        source = source.replace(old, new)
+    return source
+
+
+_SPOTS_SOURCE = _spots_source()
+
+
 class _Arguments:
     """One function's launch: CUDA copies the values at the launch, _LOCK keeps other threads out until then."""
 
@@ -380,6 +398,7 @@ class _Arguments:
 
 
 _MAIN = [ctypes.c_void_p] * 13 + [ctypes.c_float] * 3 + [ctypes.c_longlong] * 4 + [ctypes.c_int] * 8
+_SPOTS_MAIN = [ctypes.c_void_p, *_MAIN]
 _SUM = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 4
 
 
@@ -491,7 +510,7 @@ def _run(
     dense_rw,
     config,
 ):
-    P, N, K, stacked = idx.numel(), tb["N"], tb["K"], tb.get("stacked", False)
+    P, N, K, stacked = idx.numel(), tb["N"], tb["K"], int(tb.get("stacked", 0))
     if gate and x.dtype not in (torch.bfloat16, torch.float16):
         return False
     index, tokens = x.device.index, P // top_k
@@ -518,7 +537,9 @@ def _run(
     whole = whole and share == 0
     name = "nf4_experts_token" if whole else "nf4_experts"
     defines["S"] = share or 1
-    main = _ready(index, name, defines, _MAIN, 32 * split)
+    spots = stacked == 2
+    kinds, source = (_SPOTS_MAIN, _SPOTS_SOURCE) if spots else (_MAIN, _SOURCE)
+    main = _ready(index, name, defines, kinds, 32 * split, source)
     two = not gate and not whole
     last = _ready(index, "nf4_experts_sum", defines, _SUM, 256) if two else None
     if main is None or (two and last is None):
@@ -544,6 +565,7 @@ def _run(
                 H,
                 rw,
                 slots,
+                *((tb["spots"],) if spots else ()),
             ),
         ),
         scale,
@@ -584,7 +606,7 @@ def _guarded(*args):
         else:
             with torch.cuda.device(index):
                 done = _run(*args)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         _FAILED.append(error)

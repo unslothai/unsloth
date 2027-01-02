@@ -31,11 +31,16 @@ def _load(name, path):
     return module
 
 
-def _native():
+def _packages():
+    """Relative imports work in the files loaded here, without importing Unsloth itself."""
     for name in ("unsloth", "unsloth.models"):
         pkg = types.ModuleType(name)
         pkg.__path__ = [os.path.join(REPO, *name.split("."))]
         sys.modules.setdefault(name, pkg)
+
+
+def _native():
+    _packages()
     _load("unsloth.fsdp2_launch", os.path.join(REPO, "unsloth", "fsdp2_launch.py"))
     return _load(
         "unsloth.models.fsdp2_native", os.path.join(REPO, "unsloth", "models", "fsdp2_native.py")
@@ -46,8 +51,9 @@ def _build():
     from torchao.float8 import Float8LinearConfig
     from transformers import LlamaConfig, LlamaForCausalLM
 
+    _packages()
     f8t = _load(
-        "_unsloth_float8_training_fsdp2",
+        "unsloth.models.float8_training",
         os.path.join(REPO, "unsloth", "models", "float8_training.py"),
     )
     torch.manual_seed(0)

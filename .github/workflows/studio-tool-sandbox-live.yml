@@ -15,6 +15,7 @@ on:
       - 'studio/backend/core/inference/mxc_*.py'
       - 'studio/backend/core/inference/tools.py'
       - 'studio/backend/core/inference/tool_path_approval.py'
+      - 'studio/backend/core/inference/tool_path_values.py'
       - 'studio/backend/core/inference/tool_confinement.py'
       - 'studio/backend/tests/test_*sandbox*.py'
       - 'studio/backend/tests/test_*mxc*.py'
@@ -33,6 +34,8 @@ permissions:
   contents: read
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # pytest 9.2.0 breaks later monkeypatch undo of torch config; same cap as studio-backend-ci.yml.
   SANDBOX_TEST_DEPS: "'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt"
   LINUX_TESTS: tests/test_sandbox_linux*.py tests/test_sandbox_live_approved_call.py

@@ -3279,19 +3279,30 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
-def joined_to_partial(stream, messages: list, continue_final_message: bool):
+def partial_joiner(messages: list, continue_final_message: bool):
     partial = trailing_assistant_text(messages) if continue_final_message else None
     # An indent not a multiple of four may be cut inside: the reply's space completes it.
     if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
+        return None
+
+    def join(item):
+        row = isinstance(item, tuple)
+        text = item[1] if row else item
+        if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+            item = (item[0], text[1:]) if row else text[1:]
+        return item
+
+    return join
+
+
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    join = partial_joiner(messages, continue_final_message)
+    if join is None:
         yield from stream
         return
     with contextlib.closing(stream):
         for item in stream:
-            row = isinstance(item, tuple)
-            text = item[1] if row else item
-            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
-                item = (item[0], text[1:]) if row else text[1:]
-            yield item
+            yield join(item)
 
 
 def strip_open_reasoning_prefill(prefix: str) -> str:

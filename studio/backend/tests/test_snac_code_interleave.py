@@ -16,7 +16,8 @@ import pytest
 import torch
 from datasets import Dataset
 
-from utils.datasets.audio_rows import ArrowRows
+from utils.datasets.audio_rows import ArrowRows, text_with_speaker
+from utils.datasets.cells import cell_text
 
 _TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 
@@ -112,6 +113,7 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
     class Owner:
         max_seq_length = 96
         tokenizer = Tokenizer()
+        _name_speaker_zero = False
 
         def __init__(self):
             self.checks = 0
@@ -163,6 +165,8 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
         "Dataset": Dataset,
         "gc": types.SimpleNamespace(collect = lambda: None),
         "clear_gpu_cache": lambda: None,
+        "text_with_speaker": text_with_speaker,
+        "cell_text": cell_text,
         "require_audio_columns": lambda dataset, mapping, label: ("audio", "text", "speaker"),
     }
     exec(method, namespace)

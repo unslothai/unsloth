@@ -11,6 +11,7 @@ import torch
 from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
 from . import nf4_lora_rows_hip as NF4
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["gguf_lora_rows", "gguf_lora_linear", "fp8_lora_linear", "MAX_ROWS", "STATS", "TYPES"]
 
@@ -662,7 +663,7 @@ def _one_launch(
             None if out is None else out[:, 0],
             weight_scale,
         )
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         _FAILED[device.index] = error

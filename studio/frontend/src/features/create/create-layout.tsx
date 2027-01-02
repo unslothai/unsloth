@@ -12,8 +12,10 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
+  SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
+  ZapIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
@@ -21,6 +23,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   type ReactNode,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -30,6 +33,7 @@ import {
 import { MenuIcon, StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
+import { shouldUseNativeMacWindowTitlebar } from "@/components/tauri/window-titlebar";
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuRadioGroup,
@@ -46,6 +50,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { usePlatformStore } from "@/config/env";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
@@ -55,9 +60,11 @@ import {
   type MediaRailKind,
   useMediaRailWidth,
 } from "@/hooks/use-media-rail-width";
+import { useFullInstallBringsVideo, usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useT } from "@/i18n";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import {
@@ -65,6 +72,7 @@ import {
   FilterHorizontalCircleIcon,
   StarPointedIcon,
 } from "@/lib/hugeicons-derived";
+import { toast } from "@/lib/toast";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
@@ -73,8 +81,9 @@ import { carryFavorites,
   type SingleKind,
   TILE_HEIGHT,
   type ToolMenu,
+  panelShown,
   useCreateView, useOnlyFavorites } from "./create-store";
-import type { ToolList } from "./create-tools";
+import { type ToolList, useHardwareCheck } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { SortByMenu } from "./sort-by";
 import { useWallStacks } from "./use-wall-stacks";
@@ -101,7 +110,7 @@ const FAVORITES = [
 ] as const;
 
 export const COMPOSER_MODEL =
-  "!h-9 min-w-0 max-w-64 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[36rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child:not([data-empty])]:hidden";
+  "!h-9 min-w-0 max-w-80 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[36rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden @max-[30rem]/composer:[&_[data-quant]]:hidden [&>span:last-child:not([data-empty])]:hidden";
 export const COMPOSER_MODEL_CHOOSE =
   "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
 
@@ -342,6 +351,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setStacked,
     fullWidth,
     setFullWidth,
+    rounded,
+    setRounded,
     favorites: tab,
     favoriteKind,
     setFavorites,
@@ -349,6 +360,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     sorts,
     single,
     setSingle,
+    singleShown,
   } = useCreateView();
   const { isMobile } = useSidebar();
   const navigate = useNavigate();
@@ -364,7 +376,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
   const shelf = SHELF[kind];
   const page = MEDIA.find(({ value }) => value === kind);
   const wall = WALL[kind];
-  const one = !mixed && wall !== "audio" && single[wall];
+  const one = !mixed && wall !== "audio" && singleShown[wall];
   const kinds = tab
     ? {
         noun: "favorites",
@@ -413,7 +425,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       {!one && (mixed || wall !== "audio") && <TileSize />}
       {!mixed && wall !== "audio" && (
         <DropdownMenuCheckboxItem
-          checked={one}
+          checked={single[wall]}
           onCheckedChange={(on) => setSingle(wall, on === true)}
         >
           <MenuIcon icon={CenterFocusIcon} />
@@ -429,13 +441,22 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
           Full width
         </DropdownMenuCheckboxItem>
       )}
+      {!one && wall === "image" && (
+        <DropdownMenuCheckboxItem
+          checked={rounded}
+          onCheckedChange={(on) => setRounded(on === true)}
+        >
+          <MenuIcon icon={SquareRoundCornerIcon} />
+          Rounded corners
+        </DropdownMenuCheckboxItem>
+      )}
       {!mixed && <ToolMenuChoice />}
     </StripMenu>
   );
 }
 
 function SettingsButton() {
-  const open = useCreateView((s) => s.panelOpen);
+  const open = useCreateView(panelShown);
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const label = open ? "Hide settings" : "Show settings";
   return (
@@ -481,7 +502,7 @@ export function WallControls({
   settings?: boolean;
   menu?: (className: string) => ReactNode;
 }) {
-  const open = useCreateView((s) => s.panelOpen);
+  const open = useCreateView(panelShown);
   const mixed = useOnlyFavorites();
   return (
     <>
@@ -540,11 +561,17 @@ function WallSearch({
       </button>
       <label
         className={cn(
-          isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:min-w-24 @min-[52rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
+          isMobile
+            ? "left-12"
+            : "left-(--create-edge) in-data-window-buttons:left-(--studio-collapsed-chat-controls-inset)",
+          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:w-84 @min-[44rem]/header:shrink-[9999] @min-[44rem]/header:overflow-hidden @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
+          // Short of room it folds to its icon; in use it takes the room back from the tabs.
+          query
+            ? "@min-[44rem]/header:min-w-24"
+            : "@min-[44rem]/header:min-w-10.5 @min-[44rem]/header:focus-within:min-w-24",
         )}
       >
         <HugeiconsIcon
@@ -593,7 +620,7 @@ export function CreateHeader({
   children,
 }: {
   kind: MediaRailKind;
-  tools: Pick<ToolList, "tools" | "value" | "apart">;
+  tools: Pick<ToolList, "tools" | "value" | "apart" | "workflow" | "making">;
   subject?: ReactNode;
   onHome?: () => void;
   back?: boolean;
@@ -614,6 +641,9 @@ export function CreateHeader({
       data-create-header={
         isMobile || (!pinned && isTauri) ? "shared" : ""
       }
+      data-window-buttons={
+        (!isMobile && !pinned && shouldUseNativeMacWindowTitlebar()) || undefined
+      }
       className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,336px),var(--create-panel-cap,0px))]"
     >
       <div
@@ -633,7 +663,7 @@ export function CreateHeader({
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
           <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
-              <span className="-ml-2 flex">
+              <span className="-ml-3.5 mr-1.5 flex">
                 <HeaderButton
                   label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
                   icon={ChevronLeftStandardIcon}
@@ -646,21 +676,61 @@ export function CreateHeader({
             </h1>
           </div>
           <div
-            className={cn(
-              "flex min-w-0 @min-[44rem]/header:shrink-0",
-              back && "@max-[44rem]/header:hidden",
-            )}
+            className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
           >
             <MediaSwitch kind={kind} onAgain={() => onHome?.()} />
           </div>
           {!back && search && <WallSearch kind={kind} name={searchName} onUse={onHome} />}
         </div>
-        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+        <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 grow items-center justify-end gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+          <FastGenerationButton kind={kind} workflow={tools.workflow ?? tools.value ?? ""} making={tools.making} />
           {subject}
           {children}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Only on an install without PyTorch that can add it; a click asks before anything is installed. */
+function FastGenerationButton({ kind, workflow, making }: { kind: MediaRailKind; workflow: string; making?: boolean }) {
+  const t = useT();
+  const measured = useFullInstallBringsVideo() !== null;
+  const canBeAdded = usePyTorchCanBeAdded();
+  // Before the hardware check only the server's word counts, or an install with PyTorch would show it for a moment.
+  const light = usePlatformStore((s) => s.lightInstall === true);
+  const unchecked = usePlatformStore((s) => s.capabilitiesUnknown());
+  const { checking, pending, startCheck, endCheck } = useHardwareCheck(`/${kind}`, workflow, making);
+  const ask = () => openFullInstall(`/${kind}`, undefined, false);
+  const checked = checking !== null && !unchecked;
+  const finishCheck = useEffectEvent(() => {
+    if (!pending.current) return;
+    endCheck();
+    const { chatOnlyHint } = usePlatformStore.getState();
+    if (chatOnlyHint && !measured) toast.info(chatOnlyHint, { id: "create-tool" });
+    else ask();
+  });
+  useEffect(() => {
+    if (checked) finishCheck();
+  }, [checked]);
+  if (!measured && !(light && canBeAdded)) return null;
+  const label = t("settings.general.fullInstall.enableFast");
+  return (
+    <button
+      type="button"
+      title={label}
+      data-fast-generation=""
+      onClick={() => (unchecked ? startCheck("fast") : ask())}
+      className="flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-primary/10 px-3 text-ui-13 font-medium text-primary outline-none transition-colors hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring @max-[52rem]/header:px-2"
+    >
+      <HugeiconsIcon icon={ZapIcon} strokeWidth={1.75} className="size-icon shrink-0" />
+      <span className="@max-[52rem]/header:sr-only">{label}</span>
+      {checking !== null && (
+        <span className="size-1.5 animate-pulse rounded-full bg-primary">
+          <span className="sr-only">, working</span>
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -703,18 +773,36 @@ export function CreateDock({
   const covered = useCreateView(
     (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
   );
+  const uiSpaceScale = useUiSpaceScale();
   useLayoutEffect(() => {
     const dock = ref.current;
     const stage = dock?.parentElement;
     if (!dock || !stage) return;
-    const paint = () =>
-      stage.style.setProperty("--create-dock-height", `${dock.offsetHeight}px`);
+    const paint = () => {
+      const box = dock.querySelector<HTMLElement>("[data-prompt-size] textarea");
+      const grown = box
+        ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)
+        : 0;
+      const height = dock.offsetHeight;
+      const meets =
+        (stage.clientWidth - dock.offsetWidth) / 2 < STRIP_ROOM * uiSpaceScale;
+      // Written last: a read after a write lays the whole page out again.
+      stage.style.setProperty(
+        "--create-dock-height",
+        `${height - Math.max(0, grown || 0)}px`,
+      );
+      stage.style.setProperty("--create-dock-top", `${height}px`);
+      stage.style.setProperty(
+        "--create-strip-bottom",
+        meets ? `${height + 8}px` : "0px",
+      );
+    };
     paint();
     const observer = new ResizeObserver(paint);
-    observer.observe(dock);
+    observer.observe(dock, { box: "border-box" });
+    observer.observe(stage);
     return () => observer.disconnect();
-  }, []);
-  const uiSpaceScale = useUiSpaceScale();
+  }, [uiSpaceScale]);
   useEffect(
     () =>
       ref.current
@@ -821,6 +909,8 @@ export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(-
 
 const MAIN_MIN = 440;
 const OVER_REM = 56;
+const WIDE_REM = 120;
+const STRIP_ROOM = 100;
 
 export function CreatePanel({
   kind,
@@ -839,35 +929,32 @@ export function CreatePanel({
 }) {
   const t = useT();
   const mixed = useOnlyFavorites();
-  const open = useCreateView((s) => s.panelOpen) && !(empty || mixed);
+  const open = useCreateView(panelShown) && !(empty || mixed);
   const setOpen = useCreateView((s) => s.setPanelOpen);
+  const setRoom = useCreateView((s) => s.setPanelRoom);
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
-  const [over, setOver] = useState(false);
-  const measured = useRef(false);
+  const over = useCreateView((s) => s.panelRoom === "over");
   useLayoutEffect(() => {
     const row = ref.current?.parentElement;
     if (!row) return;
     const update = () => {
+      if (row.clientWidth === 0) return;
       setCap(
         Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
       );
       const rem = Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize,
       );
-      const covers = row.clientWidth < OVER_REM * rem;
-      setOver(covers);
-      if (!measured.current && row.clientWidth > 0) {
-        measured.current = true;
-        if (covers) setOpen(false);
-      }
+      const wide = kind !== "audio" && row.clientWidth >= WIDE_REM * rem;
+      setRoom(row.clientWidth < OVER_REM * rem ? "over" : wide ? "wide" : "beside");
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [rail.scale, setOpen]);
+  }, [rail.scale, kind, setRoom]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
   useLayoutEffect(() => {
@@ -909,7 +996,7 @@ export function CreatePanel({
           data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
-          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
+          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-[44] hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
       <aside
@@ -931,7 +1018,8 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          // Below the titlebar line (z-45).
+          "run-settings-neutral hint-on-hover relative z-[44] outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",

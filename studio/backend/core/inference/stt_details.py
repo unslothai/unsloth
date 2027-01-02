@@ -13,7 +13,13 @@ ALWAYS_TIMESTAMPED = frozenset(
     {"moss_transcribe_diarize", "vibevoice_asr", "parakeet_tdt", "kroko_asr"}
 )
 ON_REQUEST_TIMESTAMPS = frozenset({"qwen3_asr", "cohere_asr2"})
-_WHOLE_TEXT_FAMILIES = frozenset({"cohere_asr2"})
+_REBUILT_TEXT_FAMILIES = ALWAYS_TIMESTAMPED | {
+    "qwen3_asr",
+    "phonon2_asr",
+    "haas_asr",
+    "fluid_speech",
+    "underdog_bark3",
+}
 _SUB_WORD_FAMILIES = frozenset({"nemotron_asr"})
 _SPAN_KEYS = ("words", "segments", "speaker_turns")
 # VibeVoice-ASR counts its spans at 24 kHz whatever rate it was fed (and reports the input's rate).
@@ -29,6 +35,31 @@ _SEGMENT_MAX_SECONDS = 10.0
 _SENTENCE_END = tuple(".?!。？！")
 _CLAUSE_END = tuple(",;:，；：")
 _TRUE = ("true", "1", "yes", "on")
+
+
+def _spec_asr(family: str) -> tuple[frozenset[str], dict[str, Any]]:
+    from core.inference.audio_cpp_models import runtime_spec
+
+    spec = runtime_spec(family) or {}
+    carries = (spec.get("capabilities") or {}).get("asr") or ()
+    request = (spec.get("options") or {}).get("request") or ()
+    options = {o["name"]: o.get("default") for o in request if isinstance(o, dict) and "name" in o}
+    return frozenset(carries), options
+
+
+def timestamp_mode(family: str) -> str:
+    if family in ALWAYS_TIMESTAMPED:
+        return "always"
+    if family in ON_REQUEST_TIMESTAMPS:
+        return "on_request"
+    carries, options = _spec_asr(family)
+    if family in _SUB_WORD_FAMILIES or not carries & {"word_timestamps", "segments"}:
+        return "unsupported"
+    return "on_request" if options.get("return_timestamps") is False else "always"
+
+
+def speaker_options(family: str) -> dict:
+    return {"diarization": "true"} if "diarization" in _spec_asr(family)[1] else {}
 
 
 def asks_for_speakers(options: dict) -> bool:
@@ -325,7 +356,7 @@ def normalize(
 ) -> dict:
     """sent_rate is the WAV's rate, used only when the answer names none."""
     payload = payload if isinstance(payload, dict) else {}
-    timed = family in ALWAYS_TIMESTAMPED | ON_REQUEST_TIMESTAMPS
+    timed = timestamp_mode(family) != "unsupported"
     if not timed and not requested:
         payload = {k: v for k, v in payload.items() if k not in _SPAN_KEYS}
     rate = FIXED_SPAN_RATES.get(family)
@@ -354,11 +385,12 @@ def normalize(
     text = raw_text if isinstance(raw_text, str) else ""
     if not segments and words and family not in _SUB_WORD_FAMILIES:
         _assign_speakers(words, turns)
-        if family in _WHOLE_TEXT_FAMILIES:
+        rebuilt = family in _REBUILT_TEXT_FAMILIES
+        if timed and not rebuilt:
             words = _with_untimed(words, text)
         words = punctuate_words(words, _clean_lines(_SPEAKER_TAG_RE.sub(" ", text)))
         segments = group_words(words)
-        if timed and family not in _WHOLE_TEXT_FAMILIES:
+        if rebuilt:
             # Text rebuilt from words: the runtime's punctuated text repeats each chunk's overlap.
             text = _join_words([w["word"] for w in words])
 
@@ -366,9 +398,12 @@ def normalize(
         text = _join_words([s["text"] for s in segments if s["text"]])
     elif _MARKER_RE.search(text):
         text = " ".join(_MARKER_RE.sub(" ", text).split())
+    language = payload.get("language")
+    if family == "ming3_audio" and "\t" in text:
+        heard, text = text.split("\t", 1)
+        language = language or heard
     text = _clean_lines(text)
 
-    language = payload.get("language")
     result: dict = {
         "text": text,
         "language": language.strip() if isinstance(language, str) and language.strip() else None,

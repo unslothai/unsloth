@@ -16,6 +16,16 @@ from torch.nn.attention.flex_attention import (
     flex_attention,
 )
 
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
 
 # torch 2.6 inductor fails on the dynamic mask + flex kernel; suppress_errors then runs eager T x T flex.
 PREFIX_GROUPER_MIN_TORCH = (2, 7)
@@ -600,7 +610,7 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
     try:
         try:
             out = strict_calls(False)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as exc:
             if "out of resource" not in str(_root_exception(exc)):
@@ -612,7 +622,7 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
                 try:
                     out = strict_calls(True if level == 1 else level)
                     break
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     raise
                 except Exception as smaller:
                     if level == ladder[-1] or "out of resource" not in str(
@@ -623,11 +633,11 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
             if level > 1:
                 _TILE_LEVELS[key] = level
                 _TILE_LEVELS[key[:6]] = max(level, _TILE_LEVELS.get(key[:6], 0))
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise  # transient: not cached, callers fall back
     except Exception as exc:
         root = _root_exception(exc)
-        if isinstance(root, torch.cuda.OutOfMemoryError):
+        if is_out_of_memory(root):
             raise root from exc
         reason = _compile_failure_reason(root)
         _record_compile_failure(key, reason)

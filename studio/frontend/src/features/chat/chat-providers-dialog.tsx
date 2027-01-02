@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -51,7 +52,7 @@ import {
   ArrowLeftIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
   type ProviderIconShape,
@@ -65,7 +66,13 @@ import { useT } from "@/i18n";
 import { ApiProviderLogo } from "./api-provider-logo";
 import { ConnectionGallery, buildConnectionGallery } from "./connection-gallery";
 import { ConnectionModelList } from "./connection-model-list";
+import { ProviderUsageLink, useProviderUsage } from "@/features/usage/provider-usage";
+import { openUsage } from "@/features/usage/usage-dialog-store";
+import { UsageIcon } from "@/lib/hugeicons-derived";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
+import { ConnectionServerModels } from "./connection-server-models";
+import { CustomReasoningLevelsField } from "./custom-reasoning-levels-field";
+import { mayManageServerModels } from "./server-models";
 import {
   type ConnectionCheck,
   checkFailureDetail,
@@ -89,9 +96,11 @@ import {
   type CodexSubscriptionModels,
   type ProviderAuthStatus,
   type ConnectionApiType,
+  type CustomEngineInfo,
   type ProviderRegistryEntry,
   createProviderConfig,
   deleteProviderConfig,
+  detectCustomEngine,
   fetchCodexSubscriptionModels,
   listProviderModels,
   listProviderRegistry,
@@ -100,8 +109,12 @@ import {
 } from "./api/providers-api";
 
 import {
+  CUSTOM_REASONING_STYLES,
   type CustomReasoningConfig,
+  customReasoningForSave,
+  detectedReasoningConfig,
   normalizeCustomReasoningConfig,
+  styleSendsEffort,
 } from "./custom-reasoning";
 import { normalizeProviderBaseUrl } from "./provider-base-url";
 import {
@@ -373,7 +386,7 @@ function shouldShowProviderApiType(providerType: string): boolean {
 }
 
 const PROVIDERS_INTRO =
-  "Use cloud providers, your own servers or other computers running Unsloth in chat, Images and Video.";
+  "Use cloud providers, your own servers or other computers running Unsloth.";
 
 type FormCheck =
   | { state: "checking" }
@@ -463,6 +476,7 @@ export function ChatProvidersSettings({
   const [page, setPage] = useState<"list" | "form">("list");
   const t = useT();
   const navigate = useNavigate();
+  const providerUsage = useProviderUsage();
   const [providerType, setProviderType] = useState<string>("");
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -522,10 +536,20 @@ export function ChatProvidersSettings({
   );
   const [isReasoningModel, setIsReasoningModel] = useState(false);
   const [reasoningConfig, setReasoningConfig] = useState<CustomReasoningConfig | null>(null);
+  const [customEngine, setCustomEngine] = useState<CustomEngineInfo | null>(null);
+  const reasoningTouchedRef = useRef(false);
+  const engineRequestRef = useRef(0);
+  const clearReasoningDraft = useCallback(() => {
+    engineRequestRef.current += 1;
+    reasoningTouchedRef.current = false;
+    setCustomEngine(null);
+    setReasoningConfig(null);
+  }, []);
   const [autoReloadModels, setAutoReloadModels] = useState(false);
   const [sharedDraft, setSharedDraft] = useState(false);
   const [requestUsage, setRequestUsage] = useState(false);
   const [remoteToolsOnly, setRemoteToolsOnly] = useState(false);
+  const [holdMcpTools, setHoldMcpTools] = useState(false);
   const isRemoteUnsloth = providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
   const remoteToolsRef = useRef<HTMLButtonElement | null>(null);
   const showRemoteTools = useSettingsDialogStore(
@@ -607,6 +631,8 @@ export function ChatProvidersSettings({
     (!editingProviderId || editingBackendProviderType === "custom");
   const showCustomReasoning =
     isCustomReasoningConnection && apiType === "chat_completions";
+  const showHoldMcpTools =
+    showCustomReasoning || ["vllm", "sglang", "ollama"].includes(providerType);
   const runsStudioToolsLocally =
     !decisionsOnly &&
     providerModelSupportsStudioTools(
@@ -624,7 +650,7 @@ export function ChatProvidersSettings({
     checkedKeyRef.current = "";
     setFormCheck(null);
     setProviderType(value);
-    setReasoningConfig(null);
+    clearReasoningDraft();
     setAvailableModels([]);
     setSelectedModelIds([]);
     setManualModelIds("");
@@ -842,7 +868,10 @@ export function ChatProvidersSettings({
 
   const pageTopRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    pageTopRef.current?.scrollIntoView({ block: "start" });
+    // scrollIntoView would scroll past the margin above the title.
+    pageTopRef.current
+      ?.closest("[data-settings-main-scroll]")
+      ?.scrollTo({ top: 0 });
   }, [page]);
 
   useEffect(() => {
@@ -894,8 +923,9 @@ export function ChatProvidersSettings({
     setCompactionModeDraft("summary");
     setExtraHeadersDraft("");
     setApiType("chat_completions");
-    setReasoningConfig(null);
+    clearReasoningDraft();
     setRequestUsage(false);
+    setHoldMcpTools(false);
     setEditingBackendProviderType(null);
     const entry = registryByType.get(providerType);
     if (!entry) {
@@ -910,7 +940,7 @@ export function ChatProvidersSettings({
     setManualModelIds("");
     setModelSearchQuery("");
     setBaseUrlDraft("");
-  }, [providerType, editingProviderId, registryByType]);
+  }, [providerType, editingProviderId, registryByType, clearReasoningDraft]);
 
   const totalModels = useMemo(
     () =>
@@ -1011,7 +1041,7 @@ export function ChatProvidersSettings({
     setCompactionModeDraft("summary");
     setExtraHeadersDraft("");
     setApiType("chat_completions");
-    setReasoningConfig(null);
+    clearReasoningDraft();
     setEditingBackendProviderType(null);
     setAvailableModels([]);
     setSelectedModelIds([]);
@@ -1025,6 +1055,7 @@ export function ChatProvidersSettings({
     setSharedDraft(false);
     setRequestUsage(false);
     setRemoteToolsOnly(false);
+    setHoldMcpTools(false);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     checkedKeyRef.current = "";
@@ -1161,6 +1192,33 @@ export function ChatProvidersSettings({
     return value;
   }
 
+  function forgetEngine() {
+    engineRequestRef.current += 1;
+    setCustomEngine(null);
+    if (!editingProviderId && !reasoningTouchedRef.current) setReasoningConfig(null);
+  }
+
+  function editReasoningConfig(config: CustomReasoningConfig) {
+    reasoningTouchedRef.current = true;
+    setReasoningConfig(config);
+  }
+
+  async function detectEngine(baseUrl: string | null, typedKey: string, owned: () => boolean) {
+    const request = ++engineRequestRef.current;
+    const found = await detectCustomEngine({
+      providerId: editingProviderId,
+      apiKey: typedKey,
+      baseUrl,
+      extraHeaders: parseExtraHeadersDraft(extraHeadersDraft),
+    }).catch(() => null);
+    if (!owned() || request !== engineRequestRef.current) return;
+    if (!found) return forgetEngine();
+    setCustomEngine(found);
+    const untouched = !editingProviderId && !reasoningTouchedRef.current;
+    setReasoningConfig((current) => detectedReasoningConfig(current, found, untouched));
+    if (untouched && found.reasoning) setAdvancedOpen(true);
+  }
+
   async function loadModels({
     autoLoad,
     keepSelection = false,
@@ -1236,6 +1294,7 @@ export function ChatProvidersSettings({
       setModelsLoading(true);
       setFormCheck({ state: "checking" });
     }
+    const engineRequest = engineRequestRef.current;
     try {
       // Auto-loads can run before the form drops the previous provider's key and Base URL.
       const baseUrl = silent
@@ -1268,6 +1327,10 @@ export function ChatProvidersSettings({
       });
       if (silent && autoLoadedCatalogRef.current !== autoLoad) return null;
       if (!owned()) return null;
+      const detecting =
+        !silent && showCustomReasoning && engineRequest === engineRequestRef.current
+          ? detectEngine(baseUrl, typedKey, owned)
+          : null;
       learnCatalogModelCapabilities(providerType, models, baseUrl);
       learnModelDisplayNames(providerType, models);
       if (editingProviderId) learnServedWindows({ id: editingProviderId, baseUrl }, models);
@@ -1369,6 +1432,8 @@ export function ChatProvidersSettings({
         onProvidersChange(next);
       }
       if (!silent) setModelSearchQuery("");
+      // A new form waits for detecting unless reasoning was touched, so it is filled in before a save.
+      if (!editingProviderId && !reasoningTouchedRef.current) await detecting;
       return { listed: modelIds, ticked };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -1575,12 +1640,13 @@ export function ChatProvidersSettings({
           ? { compactionMode: compactionModeDraft }
           : {}),
         reasoningConfig: isCustomReasoningConnection
-          ? (showCustomReasoning ? reasoningConfig : null)
+          ? (showCustomReasoning ? customReasoningForSave(reasoningConfig) : null)
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
         ...(showCustomReasoning && requestUsage ? { requestUsage: true } : {}),
         ...(isRemoteUnsloth && remoteToolsOnly ? { remoteToolsOnly: true } : {}),
+        ...(showHoldMcpTools && holdMcpTools ? { holdMcpTools: true } : {}),
         apiKey: apiKey.trim(),
 
       });
@@ -1773,7 +1839,7 @@ export function ChatProvidersSettings({
           ? (compactionModeDraft === "summary" ? null : compactionModeDraft)
           : undefined,
         reasoningConfig: isCustomReasoningConnection
-          ? (showCustomReasoning ? reasoningConfig : null)
+          ? (showCustomReasoning ? customReasoningForSave(reasoningConfig) : null)
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft !== (existing.shared === true)
@@ -1784,6 +1850,9 @@ export function ChatProvidersSettings({
           : {}),
         ...(isRemoteUnsloth && remoteToolsOnly !== (existing.remoteToolsOnly === true)
           ? { remoteToolsOnly }
+          : {}),
+        ...(showHoldMcpTools && holdMcpTools !== (existing.holdMcpTools === true)
+          ? { holdMcpTools }
           : {}),
         ...(credentialEdit.action === "replace"
           ? { apiKey: credentialEdit.apiKey }
@@ -1939,6 +2008,7 @@ export function ChatProvidersSettings({
     }
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
+    forgetEngine();
     setEditingProviderId(provider.id);
     setIconDraft(undefined);
     setShapeDraft(undefined);
@@ -1958,6 +2028,7 @@ export function ChatProvidersSettings({
     setSharedDraft(provider.shared === true);
     setRequestUsage(provider.requestUsage === true);
     setRemoteToolsOnly(provider.remoteToolsOnly === true);
+    setHoldMcpTools(provider.holdMcpTools === true);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
@@ -1971,6 +2042,7 @@ export function ChatProvidersSettings({
         provider.isReasoningModel === true ||
         provider.requestUsage === true ||
         provider.remoteToolsOnly === true ||
+        provider.holdMcpTools === true ||
         provider.autoReloadModels === true ||
         newModelCheckOf(provider) !== "daily",
     );
@@ -2621,6 +2693,7 @@ export function ChatProvidersSettings({
                   </Label>
                   <p id="provider-reasoning-support-help" className="text-xs leading-snug text-muted-foreground">
                     Turn on only if this endpoint accepts reasoning controls.
+                    {customEngine?.engine ? ` Detected ${customEngine.engine}.` : null}
                   </p>
                 </div>
                 <label htmlFor="provider-reasoning-support" className="flex cursor-pointer items-center gap-2 text-sm">
@@ -2628,9 +2701,13 @@ export function ChatProvidersSettings({
                     id="provider-reasoning-support"
                     checked={reasoningConfig?.enabled === true}
                     aria-describedby="provider-reasoning-support-help"
-                    onCheckedChange={(checked) => setReasoningConfig({
+                    onCheckedChange={(checked) => editReasoningConfig({
+                      ...reasoningConfig,
                       enabled: checked === true,
-                      style: reasoningConfig?.style ?? "reasoning_effort",
+                      style:
+                        reasoningConfig?.style ??
+                        CUSTOM_REASONING_STYLES.find((style) => style === customEngine?.style) ??
+                        "reasoning_effort",
                     })}
                   />
                   Enable reasoning controls
@@ -2649,7 +2726,8 @@ export function ChatProvidersSettings({
                   <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
                     <Select
                       value={reasoningConfig.style}
-                      onValueChange={(style) => setReasoningConfig({
+                      onValueChange={(style) => editReasoningConfig({
+                        ...reasoningConfig,
                         enabled: true,
                         style: style as CustomReasoningConfig["style"],
                       })}
@@ -2676,6 +2754,15 @@ export function ChatProvidersSettings({
                   </div>
                 </div>
               ) : null}
+              {reasoningConfig?.enabled && styleSendsEffort(reasoningConfig.style) ? (
+                <CustomReasoningLevelsField
+                  levels={reasoningConfig.effort_levels}
+                  onChange={(levels) => {
+                    const { effort_levels: _, ...rest } = reasoningConfig;
+                    editReasoningConfig(levels ? { ...rest, effort_levels: levels } : rest);
+                  }}
+                />
+              ) : null}
             </>
           ) : null}
           {showCustomReasoning ? (
@@ -2700,6 +2787,31 @@ export function ChatProvidersSettings({
                 checked={requestUsage}
                 onCheckedChange={setRequestUsage}
                 aria-describedby="provider-request-usage-help"
+              />
+            </div>
+          ) : null}
+          {showHoldMcpTools ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-hold-mcp-tools"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.holdMcpTools.label")}
+                </Label>
+                <p
+                  id="provider-hold-mcp-tools-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.holdMcpTools.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-hold-mcp-tools"
+                checked={holdMcpTools}
+                onCheckedChange={setHoldMcpTools}
+                aria-describedby="provider-hold-mcp-tools-help"
               />
             </div>
           ) : null}
@@ -3024,6 +3136,7 @@ export function ChatProvidersSettings({
                     value={apiType}
                     onValueChange={(value) => {
                       setApiType(value as ConnectionApiType);
+                      forgetEngine();
                       if (value !== "chat_completions") setReasoningConfig(null);
                     }}
                   >
@@ -3063,7 +3176,10 @@ export function ChatProvidersSettings({
                     id="provider-base-url"
                     type="text"
                     value={baseUrlDraft}
-                    onChange={(event) => setBaseUrlDraft(event.target.value)}
+                    onChange={(event) => {
+                      setBaseUrlDraft(event.target.value);
+                      forgetEngine();
+                    }}
                     placeholder={customProviderBaseUrlPlaceholder(providerType)}
                     className="mt-[var(--ui-title-cap-inset)] h-9 text-sm @max-[520px]:mt-0"
                   />
@@ -3633,7 +3749,13 @@ export function ChatProvidersSettings({
 
   return (
     <div ref={pageTopRef} className="settings-page min-h-0">
-      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-1">
+      <header
+        className={cn(
+          SETTINGS_PAGE_HEADER,
+          "max-w-[calc(760px*var(--ui-space-scale,1))]",
+        )}
+      >
+        <div className="flex min-w-0 flex-col gap-1">
         <h1 className="text-xl font-semibold font-heading">Model providers</h1>
         <p className="text-xs text-muted-foreground">
           {PROVIDERS_INTRO}{" "}
@@ -3651,6 +3773,17 @@ export function ChatProvidersSettings({
             </button>
           )}
         </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0 gap-1.5 rounded-full"
+          onClick={() => openUsage()}
+        >
+          <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} className="size-4" />
+          {t("shell.navigation.usage")}
+        </Button>
       </header>
 
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
@@ -3749,12 +3882,27 @@ export function ChatProvidersSettings({
                       ) : null}
                     </>
                   }
+                  usage={
+                    <ProviderUsageLink usage={providerUsage.get(provider.id)} />
+                  }
                   busy={mutatingProvider}
                   checking={checkingIds[provider.id] === true}
                   onEdit={() => void editProvider(provider)}
                   onCheck={() => void checkConnection(provider, { interactive: true })}
                   onDelete={() => setPendingDeleteProvider(provider)}
                   onEnabledChange={(next) => void setProviderEnabled(provider, next)}
+                  footer={
+                    mayManageServerModels(provider, {
+                      enabled,
+                      isOwner: isAccountOwner === true,
+                    }) ? (
+                      <ConnectionServerModels
+                        providerId={provider.id}
+                        providerName={provider.name}
+                        checkedAt={checks[provider.id]?.checkedAt}
+                      />
+                    ) : null
+                  }
                 />
               );
             })

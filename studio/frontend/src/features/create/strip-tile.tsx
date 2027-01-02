@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ReactNode, useState } from "react";
+import { type HTMLAttributes, type ReactNode, useState } from "react";
 
 import { GalleryItemMenu } from "@/components/gallery-item-menu";
 import type { LibraryItem } from "@/features/library/api";
@@ -23,17 +23,31 @@ const BUTTON =
 const ON_HOVER =
   "opacity-0 transition-opacity group-hover/thumb:opacity-100 focus-visible:opacity-100 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:hidden";
 
+/** Extra props for a tile's outer element, such as its reorder handlers. */
+export type StripTileProps = HTMLAttributes<HTMLDivElement> & {
+  "data-reorder-id"?: string;
+  "data-drag-id"?: string;
+};
+
 function StripTile({
   menu,
+  tile,
+  className,
   children,
 }: {
   menu: (open: boolean, onOpenChange: (open: boolean) => void) => ReactNode;
+  tile?: StripTileProps;
+  className?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <div
-      className="group group/thumb relative aspect-square shrink-0 [&>button:first-child]:absolute [&>button:first-child]:inset-0"
+      {...tile}
+      className={cn(
+        "group group/thumb relative aspect-square shrink-0 [&>button:first-child]:absolute [&>button:first-child]:inset-0",
+        className,
+      )}
       onContextMenu={(event) => {
         event.preventDefault();
         setOpen(true);
@@ -57,11 +71,21 @@ function StripTile({
 export function ItemStripTile({
   item,
   active = true,
+  tile,
+  className,
   children,
-}: { item: LibraryItem; active?: boolean; children: ReactNode }) {
+}: {
+  item: LibraryItem;
+  active?: boolean;
+  tile?: StripTileProps;
+  className?: string;
+  children: ReactNode;
+}) {
   const favorite = useLibraryFavoritesStore((s) => s.ids.has(item.id));
   return (
     <StripTile
+      tile={tile}
+      className={className}
       menu={(open, onOpenChange) => (
         <WallTileMenu
           item={item}

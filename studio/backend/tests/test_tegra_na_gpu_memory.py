@@ -88,8 +88,8 @@ def test_other_hosts_and_callers_are_unchanged(monkeypatch, kwargs):
 
 
 def test_jetson_na_caps_native_context(tmp_path, monkeypatch):
-    rows = _probe(monkeypatch)
-    monkeypatch.undo()
+    with monkeypatch.context() as probe_patch:
+        rows = _probe(probe_patch)
     linux = next(p for p in M.PLATFORMS if p[0] == "linux")
     backend, gguf = M.cell_backend(
         tmp_path,

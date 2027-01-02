@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,7 +11,11 @@ from typing import Optional
 
 from auth.storage import validate_api_key_account
 from core.inference import usage_cap
+from loggers import get_logger
+from storage.api_usage_db import app_receipt, record_api_usage
 from utils.account_context import arun_as, current_account, run_as
+
+logger = get_logger(__name__)
 
 _refusal: Optional[str] = None
 _inside = ContextVar("recipe_model_call", default = False)
@@ -28,14 +33,18 @@ def _is_our_key(key: str) -> bool:
 @contextmanager
 def _metered(facade, messages):
     global _refusal
-    if _inside.get() or not usage_cap.enabled():
+    if _inside.get():
         yield None
         return
-    provider = facade.model_provider
-    ours = _is_our_key(provider.api_key or "")
-    source = None if ours else usage_cap.source_of(provider.endpoint)
     token = _inside.set(True)
+    source = None
     try:
+        if not usage_cap.enabled():
+            yield None
+            return
+        provider = facade.model_provider
+        ours = _is_our_key(provider.api_key or "")
+        source = None if ours else usage_cap.source_of(provider.endpoint)
         if ours:
             usage_cap.check(usage_cap.EVERYTHING)
             yield None
@@ -48,6 +57,19 @@ def _metered(facade, messages):
         raise
     finally:
         _inside.reset(token)
+
+
+def _count(facade, response) -> None:
+    if _inside.get() or not response.usage:
+        return
+    try:
+        if _is_our_key(facade.model_provider.api_key or ""):
+            return
+        model = getattr(facade, "model_name", None) or "default"
+        if (receipt := app_receipt("data-recipe", model, vars(response.usage))) is not None:
+            record_api_usage(receipt)
+    except Exception as exc:
+        logger.warning("recipe usage not counted: %s", exc)
 
 
 def _note(call, response):
@@ -69,7 +91,9 @@ def install() -> None:
     def completion(facade, messages, *args, **kwargs):
         def run():
             with _metered(facade, messages) as call:
-                return _note(call, complete(facade, messages, *args, **kwargs))
+                response = _note(call, complete(facade, messages, *args, **kwargs))
+            _count(facade, response)
+            return response
 
         return run_as(account, run)
 
@@ -77,7 +101,9 @@ def install() -> None:
     async def acompletion(facade, messages, *args, **kwargs):
         async def run():
             with _metered(facade, messages) as call:
-                return _note(call, await acomplete(facade, messages, *args, **kwargs))
+                response = _note(call, await acomplete(facade, messages, *args, **kwargs))
+            await asyncio.to_thread(_count, facade, response)
+            return response
 
         return await arun_as(account, run())
 

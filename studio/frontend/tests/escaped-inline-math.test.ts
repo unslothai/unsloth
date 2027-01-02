@@ -15,6 +15,7 @@ import {
   normalizeEscapedInlineMath,
 } from "../src/lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../src/lib/latex.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 const math = createMathPlugin({ singleDollarTextMath: true });
 
@@ -310,12 +311,12 @@ test("escaped currency in a long streamed reply stays within the streaming budge
   const section =
     "## Pricing\n\nThe plan has **two** tiers, a [docs](https://example.com) link and `code`.\n\n- first item\n- second item\n\n```python\nprint(1)\n```\n\n";
   const reply = `The plan costs \\$20 per month, or \\$200 per year.\n\n${section.repeat(200)}`;
-  const started = performance.now();
+  const started = cpuNow();
   for (let end = 500; end <= reply.length; end += 500) {
     const chunk = reply.slice(0, end);
     assert.equal(normalizeEscapedInlineMath(chunk), chunk);
   }
-  const elapsed = performance.now() - started;
+  const elapsed = cpuNow() - started;
   assert.ok(elapsed < 500, `streaming took ${elapsed.toFixed(1)}ms`);
 });
 
@@ -323,14 +324,22 @@ test("real escaped math in a long streamed reply stays within the streaming budg
   const section =
     "## Derivation\n\nThe energy \\$E_k = \\frac{1}{2}mv^2\\$ grows, a [docs](https://example.com) link and `code`.\n\n- first \\$a + b\\$\n- second item\n\n```python\nprint(1)\n```\n\n";
   const reply = section.repeat(300);
-  const settled: SettledEscapedMath = { prefix: "", ranges: [] };
-  const started = performance.now();
-  for (let end = 500; end <= reply.length; end += 500) {
-    normalizeEscapedInlineMath(reply.slice(0, end), settled);
-  }
-  const elapsed = performance.now() - started;
+  const step = 500;
+  const stream = () => {
+    const settled: SettledEscapedMath = { prefix: "", ranges: [] };
+    for (let end = step; end <= reply.length; end += step) {
+      const unsettled = end - settled.prefix.length;
+      // More would mean that each step parses the whole reply again.
+      assert.ok(unsettled <= step + 2 * section.length, `parsed ${unsettled} characters at ${end}`);
+      normalizeEscapedInlineMath(reply.slice(0, end), settled);
+    }
+    assert.ok(settled.prefix.length > 0);
+  };
+  stream();
+  const started = cpuNow();
+  stream();
+  const elapsed = cpuNow() - started;
   assert.ok(elapsed < 1500, `streaming took ${elapsed.toFixed(1)}ms`);
-  assert.ok(settled.prefix.length > 0);
 });
 
 test("a streamed reply normalizes the same as the finished text at every length", () => {

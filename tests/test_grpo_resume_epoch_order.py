@@ -74,7 +74,7 @@ def _run(tmp_path, nproc, *extra):
 
 
 @pytest.mark.parametrize("nproc", [1, 2])
-@pytest.mark.parametrize("kind", ["grpo", "rloo"])
+@pytest.mark.parametrize("kind", ["grpo", "rloo", "distillation"])
 def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
     for name in ("trl", "datasets"):
         if importlib.util.find_spec(name) is None:
@@ -91,6 +91,10 @@ def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
         config = getattr(trl, "RLOOConfig", None)
         if config is None or "num_generations" not in inspect.signature(config.__init__).parameters:
             pytest.skip("this TRL has the PPO-style RLOO trainer")
+    if kind == "distillation":
+        module = pytest.importorskip("trl.trainer.distillation_trainer")
+        if not hasattr(module, "RepeatSampler"):
+            pytest.skip("this TRL's DistillationTrainer uses another sampler")
     steps_per_epoch = 8 // nproc
     resume_step = steps_per_epoch + 2
     save_steps = resume_step // 2
@@ -124,17 +128,22 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
     expected = [list(plain) for _ in range(4)]
     assert expected[1] != expected[0]
     fixed = helper.make_repeat_sampler_resumable(sampler())
-    assert not hasattr(fixed, "set_epoch") and callable(fixed._unsloth_set_epoch)
+    own_epochs = hasattr(repeat_sampler, "set_epoch")  # TRL 1.21
+    assert hasattr(fixed, "_unsloth_set_epoch") != own_epochs
+
+    def advance(sampler, epoch):
+        getattr(sampler, "set_epoch" if own_epochs else "_unsloth_set_epoch")(epoch)
+
     got = []
     for epoch in range(4):
-        fixed._unsloth_set_epoch(epoch)
-        fixed._unsloth_set_epoch(epoch)  # the Trainer and Accelerate both call it
+        advance(fixed, epoch)
+        advance(fixed, epoch)  # the Trainer and Accelerate both call it
         got.append(list(fixed))
     assert got == expected
     for epoch in range(1, 4):
         resumed = helper.make_repeat_sampler_resumable(sampler())
-        resumed._unsloth_set_epoch(epoch)
-        resumed._unsloth_set_epoch(0)
+        advance(resumed, epoch)
+        advance(resumed, 0)
         assert list(resumed) == expected[epoch], epoch
     own = sampler()
     own.set_epoch = lambda epoch: None
@@ -177,7 +186,7 @@ def test_train_sampler_source_is_wrapped():
         "return _unsloth_grpo_npr_sampler(self, _unsloth_make_repeat_sampler_resumable("
         "RepeatSampler(a=(1, 2), seed=f(x))))"
     )
-    for trainer in ("grpo_trainer", "rloo_trainer"):
+    for trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
         assert trainer in src.split("for _sampler_trainer in (", 1)[1].split(")", 1)[0]
     trl_getter = (
         "class T:\n"
@@ -272,7 +281,8 @@ def test_dataset_set_epoch_still_runs(ranks):
     dataloader = _loader(helper, repeat_sampler, accelerate_data_loader, ranks, 0, dataset)
     dataloader.set_epoch(1)
     list(dataloader)
-    assert 1 in dataset.epochs
+    # accelerate tells the dataset only when the sampler has no set_epoch; TRL 1.21's has one.
+    assert 1 in dataset.epochs or (ranks > 1 and hasattr(repeat_sampler, "set_epoch"))
 
 
 def test_no_positive_resampling_subclass_keeps_its_own_stream():

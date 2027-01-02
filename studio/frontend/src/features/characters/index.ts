@@ -16,4 +16,5 @@ export {
 } from "./chat/message-parts";
 export { CharacterSpeakerBar, useCharacterComposerPlaceholder } from "./chat/speaker-bar";
 export { groupRoundPending } from "./chat/group-round-controller";
+export { onlyOwnModelsAnswer } from "./own-models-only";
 export type { CharacterReplyMeta } from "./types";
