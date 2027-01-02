@@ -13,17 +13,32 @@ _OWN_RULE = ("flux.3", "minimax-h3-image", "ideogram-4")
 _GGUF_UNCHECKED = ("anima", "krea-2")
 # The smallest download that also edits pictures.
 _SMALL_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+# Not Qwen-Image: with a 16 GB card the engine left under 2 GB of RAM, in a PC with 16 GB and with 24 GB.
+_Q4_MIB = {
+    "flux.1": 7103,
+    "flux.1-kontext": 7103,
+    "flux.2-klein": 5635,
+    "z-image": 3671,
+}
+_Q4_KLEIN_4B_MIB = 2483
+_KLEIN_9B_Q8_ENCODER_MIB = 8306
+_DESKTOP_MIB = 1024
+# RAM above the weights that the engine keeps there, with Studio itself: 1,527 MiB for FLUX.2 klein 9B, 1,563 for FLUX.1.
+_ENGINE_RAM_MIB = 1536
 
 
 def converts_in_ram(target: Any) -> bool:
+    # First: an install without PyTorch asks too.
+    if getattr(target, "backend", None) != "rocm":
+        return False
     import torch
 
     from .host_pinning import rocm_is_integrated
-    return (
-        getattr(target, "backend", None) == "rocm"
-        and getattr(target, "dtype", None) in (torch.float16, torch.float32)
-        and not rocm_is_integrated(getattr(target, "torch_device", None))
-    )
+
+    return getattr(target, "dtype", None) in (
+        torch.float16,
+        torch.float32,
+    ) and not rocm_is_integrated(getattr(target, "torch_device", None))
 
 
 def _checked(fam: Any, gguf: bool) -> bool:
@@ -93,6 +108,47 @@ def table_refusal(
     return _refusal(stored, dtype, total_mib, room_mib)
 
 
+def engine_draws(
+    fam: Any,
+    base: str,
+    target: Any,
+    gguf_mib: Optional[int] = None,
+) -> bool:
+    """Whether the engine without PyTorch takes a GGUF that PyTorch refuses here, by total RAM: the same at every load."""
+    from utils.host_memory import ram_for_a_load_mib
+
+    from . import diffusion_memory as memory
+    from .diffusion_families import family_sd_cpp_supported, sd_cpp_text_encoders_for
+    from .diffusion_small_host import _capped, _host_ram_limit_mib
+    from .mac_native_route import (
+        _ENGINE_COMPUTE_MIB,
+        _ENGINE_GPU_MARGIN_MIB,
+        _windows_encoder_mib,
+        radeon_engine_allowed,
+    )
+
+    if fam is None or fam.name not in _Q4_MIB or not converts_in_ram(target):
+        return False
+    if not family_sd_cpp_supported(fam):
+        return False
+    total = _capped(memory._host_ram_capacity_mib(), _host_ram_limit_mib())
+    asked = {"gguf": True, "total_mib": total, "room_mib": ram_for_a_load_mib(total)}
+    if table_refusal(fam, base, target, **asked) is None or not radeon_engine_allowed():
+        return False
+    if gguf_mib is None:
+        klein_4b = fam.name == "flux.2-klein" and "9b" not in base.lower()
+        gguf_mib = _Q4_KLEIN_4B_MIB if klein_4b else _Q4_MIB[fam.name]
+    card = memory.snapshot_device_memory(target).total_mib
+    encoder = _windows_encoder_mib(fam, base)
+    if sd_cpp_text_encoders_for(fam, base)[0][1] == "Qwen3-8B-Q8_0.gguf":
+        encoder = _KLEIN_9B_Q8_ENCODER_MIB
+    if not card or encoder is None:
+        return False
+    on_card = card - _DESKTOP_MIB - _ENGINE_COMPUTE_MIB - _ENGINE_GPU_MARGIN_MIB
+    kept = max(gguf_mib, encoder) if encoder <= on_card else gguf_mib + encoder
+    return gguf_mib <= on_card and kept + _ENGINE_RAM_MIB <= asked["room_mib"]
+
+
 def refusal_before_download(
     fam: Any,
     base: str,
@@ -150,10 +206,16 @@ def refusal_before_download(
     }
     supplied = _replaced(fam, base, target, text_encoder_quant) | set(converted(fetched))
     refusal = _refusal(small_host_components(stored, supplied), target.dtype, total, room)
-    ram = {"gguf": True, "total_mib": total, "room_mib": room}
-    if refusal is None or table_refusal(fam, base, target, **ram) is None:
+    if refusal is None:
+        return None
+
+    def gguf_loads(fam: Any, base: str, target: Any) -> bool:
+        ram = {"gguf": True, "total_mib": total, "room_mib": room}
+        return table_refusal(fam, base, target, **ram) is None or engine_draws(fam, base, target)
+
+    if not gguf and gguf_loads(fam, base, target):
         return refusal
     small = replace(target, dtype = torch.float16)
-    if table_refusal(detect_family(_SMALL_MODEL), _SMALL_MODEL, small, **ram) is not None:
+    if not gguf_loads(detect_family(_SMALL_MODEL), _SMALL_MODEL, small):
         return refusal
     return refusal.replace("pick a smaller or GGUF model", "pick FLUX.2 klein 4B as GGUF")
