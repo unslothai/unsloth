@@ -148,6 +148,49 @@ def test_stdio_arguments_survive_real_crud_import_probe_and_launch(tmp_path, mon
     }
 
 
+@pytest.mark.timeout(45)
+def test_codex_import_launches_relative_script_from_its_working_directory(tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    _reset_db(tmp_path, monkeypatch)
+    folder = tmp_path / "server with spaces"
+    folder.mkdir()
+    script = folder / "relative_mcp.py"
+    script.write_bytes(FIXTURE.read_bytes())
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[mcp_servers.relative]\n"
+        f"command = {json.dumps(sys.executable)}\n"
+        f"args = {json.dumps([script.name, 'relative launch'])}\n"
+        f"cwd = {json.dumps(str(folder))}\n"
+        'env = {UNSLOTH_MCP_ARGUMENT_MARKER = "imported from Codex"}\n',
+        encoding = "utf-8",
+    )
+    monkeypatch.setattr(mcp_local_configs, "_sources", lambda: {"codex": ("Codex", config)})
+    scan = routes_mcp.scan_local_servers(current_subject = "u")
+    assert scan["warnings"] == [] and len(scan["servers"]) == 1
+    item = scan["servers"][0]
+    imported = asyncio.run(
+        routes_mcp.import_local_mcp_servers(
+            routes_mcp.McpLocalImportRequest(
+                names = [item["name"]], source = item["source"], revision = item["revision"]
+            ),
+            current_subject = "u",
+        )
+    )
+    assert imported.errors == [] and len(imported.created) == 1
+    persisted = mcp_servers_db.get_server(imported.created[0].id)
+    headers = mcp_client.parse_server_headers(persisted)
+    try:
+        assert _launched_state(persisted["url"], headers) == {
+            "arguments": ["relative launch"],
+            "marker": "imported from Codex",
+        }
+    finally:
+        mcp_client.close_stdio_sessions(persisted["url"], headers)
+    assert mcp_client._stdio_folder(headers) == str(folder)
+
+
 @pytest.mark.skipif(os.name != "nt", reason = "requires Windows batch launch semantics")
 @pytest.mark.timeout(45)
 def test_safe_arguments_survive_a_real_windows_batch_launcher(tmp_path, monkeypatch):
