@@ -762,3 +762,21 @@ def test_macos_reads_the_real_layout():
     layout = object.__new__(MacBackend)._key_layout()
     assert layout["plain"] and layout["command"]
     assert all(0 <= code <= 50 for code, _shifted in layout["plain"].values())
+
+
+def test_macos_brings_a_running_app_forward_and_never_starts_a_closed_one(monkeypatch):
+    from core.inference.computer_use.backends import FrontWindow, macos
+
+    backend, opened = object.__new__(macos.MacBackend), []
+    monkeypatch.setattr(macos.subprocess, "run", lambda args, **_k: opened.append(args))
+    monkeypatch.setattr(macos.os, "kill", lambda pid, signal: None)
+    window = FrontWindow(app = "TextEdit", app_id = "com.apple.TextEdit", pid = 7)
+    backend.bring_forward(window)
+    assert opened == [["/usr/bin/open", "-b", "com.apple.TextEdit"]]
+
+    def gone(pid, signal):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(macos.os, "kill", gone)
+    backend.bring_forward(window)
+    assert len(opened) == 1

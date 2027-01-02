@@ -558,8 +558,14 @@ class MacBackend(Backend):
         return None
 
     def bring_forward(self, window: FrontWindow) -> None:
-        if not window.app_id:
+        if not window.app_id or window.pid <= 0:
             return
+        try:
+            os.kill(window.pid, 0)
+        except ProcessLookupError:
+            return  # `open` would start it again
+        except PermissionError:
+            pass
         try:
             subprocess.run(
                 ["/usr/bin/open", "-b", window.app_id],
