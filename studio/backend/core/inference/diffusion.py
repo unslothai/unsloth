@@ -12890,7 +12890,7 @@ class DiffusionBackend:
         load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
         load_base = load_base or base
         from .diffusion_families import mirror_repo
-        from .files_not_here import full_encoders_here
+        from .files_not_here import full_encoders_here, weights_here
 
         copies = (load_base, mirror_repo(load_base))
         hub_reachability.needs_answer_unless(lambda: full_encoders_here(copies))
@@ -13061,6 +13061,7 @@ class DiffusionBackend:
             pipeline_planned = self._h3_image_plan_with_loras(
                 fam, pipeline_planned, load_kwargs.get("loras"), hf_token
             )
+        hub_reachability.needs_answer_unless(lambda: weights_here(copies, ("transformer",)))
         dit_prequant = (
             self._dit_prequant_plan_source(
                 fam,
@@ -13078,6 +13079,9 @@ class DiffusionBackend:
             if allow_device_probe
             else None
         )
+        if not plan_failures and (silent := hub_reachability.silence()) is not None:
+            plan_failures.append(silent)
+        hub_reachability.needs_answer_unless(lambda: full_encoders_here(copies))
         if own is not None and allow_device_probe and pipeline_planned != own.scheme:
             incompatible = incompatible or own_file_unusable(own)
         if kind == "gguf" and fam is not None and allow_device_probe:

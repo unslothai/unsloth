@@ -94,7 +94,6 @@ def holding(who: str, kind: str) -> Optional[_Pause]:
 
 
 def no_answer_lately() -> bool:
-    """A question timed out or could not connect in the last minutes, and none was answered since."""
     with _lock:
         pauses = list(_pauses.values())
     now = time.monotonic()

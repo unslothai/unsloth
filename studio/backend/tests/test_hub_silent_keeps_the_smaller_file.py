@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A first load asks for the hosted INT8 files; a Hub that does not answer must not turn it into the 16-bit ones.
-
-Real from ``_run_load`` to the files asked for; replaced: the Hub, the graphics card and ``load_pipeline``."""
+"""Real from ``_run_load`` to the files asked for; replaced: the Hub, the graphics card and ``load_pipeline``."""
 
 from __future__ import annotations
 
@@ -111,6 +109,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
     monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (0.0,) * 5, raising = False)
     monkeypatch.setattr(diffusion_te_prequant, "_confirmed_cache", {})
+    monkeypatch.setattr(diffusion_te_prequant, "_unanswered", set())
     hub_reachability.note_hub_success()
     state = types.SimpleNamespace(
         listings = {}, files = {}, asked = [], listed = [], fetched = [], repos = set()
@@ -181,7 +180,6 @@ def hub(tmp_path, monkeypatch):
 
 @pytest.fixture
 def card(monkeypatch, request):
-    """A 16 GB card (32 GB for the clip model) on which Auto takes INT8."""
     params = getattr(getattr(request.node, "callspec", None), "params", {})
     total = 32_768 if params.get("repo") == WAN else 16_384
     memory = diffusion_memory.DeviceMemory("cuda", "cuda", "discrete_vram", total - 600, total)
@@ -227,7 +225,6 @@ def _backend(monkeypatch, repo):
 
 
 def _load(monkeypatch, repo, **settings):
-    """(what load_pipeline was told, the error the page shows), through the load a click starts"""
     backend, told = _backend(monkeypatch, repo)
     backend.begin_load(repo, **settings)
     end = time.monotonic() + 120
@@ -238,7 +235,6 @@ def _load(monkeypatch, repo, **settings):
 
 
 def _plan(repo, **settings):
-    """(the files the Download button fetches, whether it is refused)"""
     backend = (video_mod.VideoBackend if repo == WAN else diffusion_mod.DiffusionBackend)()
     plan = backend.download_plan(repo, **settings)
     return {name for entry in plan["entries"] for name in entry["files"]}, plan.get("plan_failed")
@@ -278,7 +274,7 @@ def test_the_download_button_fetches_what_the_load_reads(hub, card, repo, hosted
     hub.listings[hosted] = (503, 10_000)
     files, failed = _plan(repo, **settings)
     assert failed and (repo != WAN or not files)
-    assert hub.listed.count(hosted) <= 2 * asked  # a plan does not ask again
+    assert hub.listed.count(hosted) <= 2 * asked
 
 
 def test_the_download_button_does_not_fetch_the_16_bit_encoder(hub, card, monkeypatch):
@@ -286,10 +282,13 @@ def test_the_download_button_does_not_fetch_the_16_bit_encoder(hub, card, monkey
     files, failed = _plan(KLEIN3)
     assert KLEIN3_TE in files and TE not in files and not failed
     monkeypatch.setattr(diffusion_te_prequant, "_confirmed_cache", {})
-    hub.listings[KLEIN3_INT8] = (503, 1)
+    monkeypatch.setattr(diffusion_te_prequant, "_unanswered", set())
+    hub.listings[KLEIN3_INT8] = (503, 10_000)
     assert _plan(KLEIN3)[1]
-    files, failed = _plan(KLEIN3)  # one that remembers the missing answer
-    assert failed or (KLEIN3_TE in files and TE not in files)
+    assert _plan(KLEIN3)[1]
+    hub.listings.pop(KLEIN3_INT8)
+    files, failed = _plan(KLEIN3)
+    assert not failed and KLEIN3_TE in files and TE not in files
 
 
 def test_a_load_right_after_a_plan_without_an_answer_asks_for_the_encoder(hub, card, monkeypatch):
@@ -532,7 +531,6 @@ def test_two_downloads_at_once_show_the_wait_and_stop_together(hub, card, monkey
 def test_a_load_kept_off_the_hub_never_waits(
     hub, card, monkeypatch, repo, hosted, int8, settings, why
 ):
-    """Also with a file missing: no wait and no advice to try again later."""
     monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (600.0,) * 5)
     hub.listings = dict.fromkeys(REPOS, (httpx.ConnectError, 10_000))
     if why == "offline":
@@ -581,7 +579,7 @@ def test_the_pauses_outlast_a_minute_of_errors_and_end(monkeypatch):
         )
 
     assert asked(0.1, 60) < 65
-    assert asked([600, 1, 1], 602, True) < 620  # a download that broke off after ten minutes
+    assert asked([600, 1, 1], 602, True) < 620
     with pytest.raises(httpx.HTTPStatusError):
         asked(30, 10_000)
     assert now[0] < 130
@@ -607,3 +605,80 @@ def test_the_pauses_outlast_a_minute_of_errors_and_end(monkeypatch):
 )
 def test_what_counts_as_no_answer(error, unanswered):
     assert hub_reachability.download_unanswered(error) is unanswered
+
+
+def test_fp16_card_plan_refuses_16_bit_when_hosted_int8_is_silent(hub, card, monkeypatch):
+    from core.inference.diffusion_prequant import PrequantSource
+
+    source = PrequantSource(
+        kind = "repo",
+        location = KLEIN_INT8,
+        filename = "FLUX.2-klein-4B-INT8-ConvRot.safetensors",
+    )
+    monkeypatch.setattr(
+        diffusion_mod.DiffusionBackend, "_pipeline_planned_denoiser_scheme", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        diffusion_mod.DiffusionBackend, "_fp16_hosted_int8_source", lambda *a, **k: source
+    )
+    hub.listings[KLEIN_INT8] = (503, 10_000)
+    _files, failed = _plan(KLEIN)
+    assert failed
+
+
+@pytest.mark.parametrize("which", ["te_prequant", "h3_te"])
+def test_video_parallel_cancel_ends_encoder_wait_immediately(hub, monkeypatch, which):
+    from core.inference.diffusion_te_prequant import TePrequantSource
+    from core.inference.video_minimax_h3_te import h3_te_quant_filename
+
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (60.0,) * 5)
+    monkeypatch.setattr(diffusion_te_prequant, "te_candidate_is_readable", lambda name: bool(name))
+    target_file = (
+        "Wan2.2-TI2V-5B-text_encoder-FP8.safetensors"
+        if which == "te_prequant"
+        else h3_te_quant_filename("int8")
+    )
+    hub.files[target_file] = (503, 10_000)
+    backend = video_mod.VideoBackend()
+    pool_stop = threading.Event()
+    caught: list[BaseException] = []
+
+    def run():
+        with hub_reachability.no_answer_is_no_file():
+            hub_reachability.needs_answer_unless(lambda: False, backend._cancel_event)
+            try:
+                if which == "te_prequant":
+                    src = TePrequantSource(kind = "repo", location = WAN_INT8, filename = target_file)
+                    backend._fetch_te_prequant({"text_encoder": src}, None, cancel_event = pool_stop)
+                else:
+                    backend._fetch_h3_te_quant("int8", None, cancel_event = pool_stop)
+            except BaseException as exc:  # noqa: BLE001
+                caught.append(exc)
+
+    thread = threading.Thread(target = run)
+    thread.start()
+    end = time.monotonic() + 10
+    while not hub_reachability.waiting_for_answer(backend._cancel_event):
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    started = time.monotonic()
+    pool_stop.set()
+    thread.join(timeout = 5)
+    assert not thread.is_alive() and time.monotonic() - started < 2.0 and caught
+
+
+def test_cached_h3_te_hub_files_uses_local_copy_when_hub_is_silent(hub, monkeypatch):
+    from huggingface_hub import HfApi
+
+    from core.inference.video_minimax_h3_te import h3_te_quant_filename, h3_te_quant_source
+
+    repo, filename = h3_te_quant_source("int8"), h3_te_quant_filename("int8")
+    monkeypatch.setitem(REPOS, repo, {filename: "x" * 17})
+    hub.put(repo, [filename])
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (600.0,) * 5)
+    hub.listings[repo] = (503, 10_000)
+    with hub_reachability.no_answer_is_no_file():
+        hub_reachability.needs_answer_unless(lambda: False)
+        got_repo, got_files = video_mod.VideoBackend._h3_te_quant_hub_files("int8", HfApi())
+        assert hub_reachability.silence() is None
+    assert got_repo == repo and got_files == [(filename, 17)]

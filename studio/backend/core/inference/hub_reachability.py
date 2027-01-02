@@ -12,7 +12,6 @@ from typing import Any, Callable, Iterator, Optional
 
 TTL_SECONDS = 300.0
 METADATA_TIMEOUT_SECONDS = 10.0
-# Together longer than a minute of server errors.
 PAUSES_SECONDS = (2.0, 4.0, 8.0, 16.0, 32.0)
 PATIENCE_SECONDS = 90.0
 PATIENT_TIMEOUT_SECONDS = 30.0
@@ -107,7 +106,6 @@ class HubSilentError(RuntimeError):
 
 
 def download_unanswered(exc: BaseException) -> bool:
-    """As hub_unanswered for a failed download, whose cause can be wrapped and can also be this computer."""
     from .diffusion_component_fetch import _exception_chain, fetch_failure_kind
 
     kind, links = fetch_failure_kind(exc), list(_exception_chain(exc))
@@ -128,13 +126,13 @@ _waiting: dict[threading.Event, int] = {}
 
 
 def waiting_for_answer(cancel: threading.Event) -> bool:
-    """Whether the load that ``cancel`` stops waits for the Hub now, for the page."""
-    return cancel in _waiting
+    with _lock:
+        return cancel in _waiting
 
 
 @contextlib.contextmanager
 def _shown(cancel: threading.Event) -> Iterator[None]:
-    # Parallel downloads stop on an event of their own.
+    # Parallel downloads pass their own event; the wait is counted under the load's.
     load = _load.get()
     cancel = cancel if load is None else load.cancel
     with _lock:
@@ -154,7 +152,6 @@ def until_answered(
     unanswered: Callable[[BaseException], bool],
     download: bool = True,
 ) -> Any:
-    """Asks again after growing pauses while ``unanswered``; raises the last failure."""
     started = time.monotonic()
 
     def asked_again() -> Any:
@@ -177,13 +174,12 @@ def until_answered(
 
 
 class _Load:
-    """The questions of one load whose files replace the larger 16-bit ones."""
-
     def __init__(self, asks_again: bool) -> None:
         self.asks_again = asks_again
         self.cancel = threading.Event()
         self.full_size_here: Optional[Callable[[], bool]] = None
         self.silent: Optional[str] = None
+        self.unanswered: set[Any] = set()
 
     def missed(self, unanswered: bool, here: Optional[Callable[[], Any]]) -> bool:
         return (
@@ -202,9 +198,7 @@ _load: contextvars.ContextVar[Optional[_Load]] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def no_answer_is_no_file(asks_again: bool = True) -> Iterator[None]:
-    """For a load or its plan (which does not ask again): a missing answer does not mean "there is no such file".
-
-    ``silence`` then keeps the 16-bit files from being downloaded instead. Without the Hub on purpose: as ever."""
+    """A missing answer is not "no such file": ``silence`` then keeps the 16-bit files from downloading."""
     from .diffusion_prequant import _LOCAL_FILES_ONLY
 
     stays_here = _LOCAL_FILES_ONLY.get() or offline_mode()
@@ -218,7 +212,6 @@ def no_answer_is_no_file(asks_again: bool = True) -> Iterator[None]:
 def needs_answer_unless(
     full_size_here: Callable[[], bool], cancel: Optional[threading.Event] = None
 ) -> None:
-    """From here on the questions are about files that the 16-bit ones on this computer can stand in for."""
     load = _load.get()
     if load is not None:
         load.full_size_here = functools.lru_cache(maxsize = 1)(full_size_here)
@@ -226,17 +219,19 @@ def needs_answer_unless(
 
 
 def asks_again() -> bool:
-    """Not a plan, and not a load that stays off the Hub."""
     load = _load.get()
     return load is not None and load.asks_again
 
 
-def still_unanswered(repo_id: str) -> bool:
-    """An earlier question had no answer: whether to ask it again. A plan only notes it."""
+def note_unanswered(key: Any) -> None:
     load = _load.get()
-    if load is not None and not load.asks_again and load.missed(True, None):
-        load.silent = repo_id
-    return asks_again()
+    if load is not None:
+        load.unanswered.add(key)
+
+
+def ask_again_for(key: Any) -> bool:
+    load = _load.get()
+    return load is not None and key not in load.unanswered
 
 
 def silence() -> Optional[HubSilentError]:
@@ -257,7 +252,6 @@ def ask_patiently(
     unanswered: Callable[[BaseException], bool] = hub_unanswered,
     cancel: Optional[threading.Event] = None,
 ) -> Any:
-    """``here``: the file is on this computer, so the load needs no answer."""
     load = _load.get()
     if load is None:
         return ask()
@@ -275,7 +269,6 @@ def ask_patiently(
 
 
 def fetch_patiently(fetch: Callable[[], Any], repo_id: str, cancel: threading.Event) -> Any:
-    """A file that every way of loading needs."""
     if not asks_again():
         return fetch()
     try:
@@ -358,7 +351,6 @@ def model_info(
     here: Optional[Callable[[], Any]] = None,
     **kwargs: Any,
 ) -> Any:
-    """Pass skip_when_unreachable=False when the answer decides what loads; ``here`` as in ask_patiently."""
     if skip_when_unreachable:
         return _ask_model_info(api, repo_id, True, kwargs)
     if here is not None:
