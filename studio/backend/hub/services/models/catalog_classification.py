@@ -167,6 +167,17 @@ def _hint_leaf(hint: str) -> str:
     return str(hint).strip().rstrip("/\\").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
 
 
+def _video_hints_refusal(
+    name_hints: tuple[Optional[str], ...], *, family_name: Optional[str] = None
+) -> Optional[str]:
+    from core.inference.video_families import unsupported_video_checkpoint_reason
+    leaf = next((_hint_leaf(h) for h in reversed(name_hints) if h), None)
+    return unsupported_video_checkpoint_reason(
+        *name_hints,
+        wan21_checkpoint = leaf if str(family_name or "").startswith("wan2.1") else None,
+    )
+
+
 def _name_hint_media_task(
     name_hints: tuple[Optional[str], ...], unmatched: Optional[str]
 ) -> Optional[str]:
@@ -178,6 +189,8 @@ def _name_hint_media_task(
         family = detect_video_family(hint) if hint else None
         # A GGUF is never a Cosmos3 generator: Cosmos3-Nano-Q4_K_M.gguf is its reasoner.
         if family is not None and not _pipeline_only_video_family(family):
+            if _video_hints_refusal(name_hints, family_name = family.name):
+                return _UNSUPPORTED_DIFFUSION_TASK
             if moe_pick_pairs(family, *name_hints) and _video_family_buildable(family):
                 return _VIDEO_GEN_TASK
             return _UNSUPPORTED_DIFFUSION_TASK
@@ -187,6 +200,8 @@ def _name_hint_media_task(
         return (
             "text-to-image" if _gguf_family_buildable(name_hints) else _UNSUPPORTED_DIFFUSION_TASK
         )
+    if _video_hints_refusal(name_hints):
+        return _UNSUPPORTED_DIFFUSION_TASK
     return unmatched
 
 
@@ -278,9 +293,18 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
         if ideogram is not None:
             return ideogram
     task = _arch_to_task(arch, name_hints = name_hints)
-    if task in (None, _UNSUPPORTED_DIFFUSION_TASK):
-        from core.inference.diffusion_content import inspect_checkpoint
-        if inspect_checkpoint(str(path)).family == "minimax-h3":
+    if task in (_VIDEO_GEN_TASK, None, _UNSUPPORTED_DIFFUSION_TASK):
+        from core.inference.diffusion_content import ROLE_DIT, inspect_checkpoint
+
+        info = inspect_checkpoint(str(path))
+        if (
+            task in (_VIDEO_GEN_TASK, None)
+            and info.role == ROLE_DIT
+            and not info.family
+            and info.refusal
+        ):
+            return _UNSUPPORTED_DIFFUSION_TASK
+        if task in (None, _UNSUPPORTED_DIFFUSION_TASK) and info.family == "minimax-h3":
             return _h3_video_task() or task
     return task
 
@@ -375,6 +399,7 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
                         break
         if (
             family is not None
+            and not _video_hints_refusal(name_hints, family_name = family.name)
             and moe_pick_pairs(family, *name_hints)
             and _video_family_buildable(family)
         ):
@@ -638,8 +663,16 @@ def _local_model_task(model) -> Optional[str]:
         from hub.utils.comfy_models import is_unsupported_checkpoint
         if is_unsupported_checkpoint(Path(path)):
             return _UNSUPPORTED_DIFFUSION_TASK
+    elif getattr(model, "artifact_kind", None) == "unknown" and Path(path).is_dir():
+        from core.inference.diffusion_local_files import resolve_local_single_file
+        from hub.utils.comfy_models import is_unsupported_checkpoint
+
+        single = resolve_local_single_file(path)
+        if single and is_unsupported_checkpoint(Path(path) / single):
+            return _UNSUPPORTED_DIFFUSION_TASK
     if not _local_is_diffusers(model):
         return None
+    video_refusal = None
     try:
         from core.inference.video_families import (
             detect_video_family,
@@ -647,7 +680,8 @@ def _local_model_task(model) -> Optional[str]:
         )
 
         # Names are judged before the family, as the loader does.
-        if not unsupported_video_checkpoint_reason(*_local_name_needles(model), path):
+        video_refusal = unsupported_video_checkpoint_reason(*_local_name_needles(model), path)
+        if not video_refusal:
             for needle in _local_family_needles(model):
                 family = detect_video_family(needle)
                 if family is None:
@@ -671,7 +705,7 @@ def _local_model_task(model) -> Optional[str]:
         )
 
         if pipeline_index_contradicts_name(path):
-            return None
+            return _UNSUPPORTED_DIFFUSION_TASK if video_refusal else None
         families = (
             detect_family_by_pipeline_index(path),
             *(detect_family(needle) for needle in _local_family_needles(model)),
@@ -683,7 +717,7 @@ def _local_model_task(model) -> Optional[str]:
                     if _family_buildable_for_listing(family, model_kind = "pipeline")
                     else None
                 )
-        return None
+        return _UNSUPPORTED_DIFFUSION_TASK if video_refusal else None
     except Exception:
         return "text-to-image"
 
@@ -758,11 +792,15 @@ def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:
     return _local_model_classification_for_task(model, _local_model_task(model))
 
 
-def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> str:
-    if family:
-        return "Unsloth knows this model, but cannot run this kind of file of it here."
+def _unsupported_media_reason(
+    file: Optional[Path],
+    family: Optional[str],
+    name_hints: tuple[Optional[str], ...] = (),
+) -> str:
     if file is not None:
         from core.inference import diffusion_content
+        from core.inference.diffusion_families import detect_family_for_pick
+        from core.inference.video_families import detect_video_family
 
         info = diffusion_content.inspect_checkpoint(str(file))
         if diffusion_content.is_unnamed_online_only(str(file), info):
@@ -771,8 +809,38 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
                 "cloud drive's folder first."
             )
         if info.role == diffusion_content.ROLE_DIT and not info.family:
+            if info.refusal:
+                return info.refusal
             what = info.what.replace(" (not supported)", "")
             return f"The file is {what}, which Unsloth cannot run. {info.hint}".rstrip()
+        is_image_family = (
+            family is not None
+            and diffusion_content.family_page(family) == diffusion_content.PAGE_IMAGE
+        ) or (family is None and detect_family_for_pick(file.name) is not None)
+        if not is_image_family:
+            resolved = family or (
+                info.family
+                if info.role == diffusion_content.ROLE_DIT
+                and info.page == diffusion_content.PAGE_VIDEO
+                else None
+            )
+            if resolved and info.role == diffusion_content.ROLE_DIT:
+                named = detect_video_family(file.name)
+                if named is not None and named.name in diffusion_content.SAME_ARCH_VARIANTS.get(
+                    resolved, frozenset()
+                ):
+                    resolved = named.name
+            reason = _video_hints_refusal((*name_hints, file.name), family_name = resolved)
+            if reason:
+                return reason
+    elif name_hints and not family:
+        from core.inference.diffusion_families import detect_family_for_pick
+        if not any(detect_family_for_pick(hint) is not None for hint in name_hints if hint):
+            reason = _video_hints_refusal(name_hints)
+            if reason:
+                return reason
+    if family:
+        return "Unsloth knows this model, but cannot run this kind of file of it here."
     return "Unsloth does not know this kind of picture or video model, so it cannot run it."
 
 
@@ -807,6 +875,7 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
 
     path = Path(model.path)
     folder, name = (path.parent, path.name) if path.is_file() else (path, None)
+    single = None
     if name is None:
         if model.model_format == "gguf":
             name = next((relative_name(file, folder) for file in _iter_gguf_paths(folder)), None)
@@ -815,9 +884,16 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
             damaged = damaged_denoiser_reason(str(folder / single)) if single else None
             if damaged:
                 return None, damaged
-    file = folder / name if name else None
+    file = (
+        folder / name
+        if name
+        else (folder / single if single and task == _UNSUPPORTED_DIFFUSION_TASK else None)
+    )
+    name_hints = tuple(_local_name_needles(model))
     if name and model.model_format != "gguf" and task == _UNSUPPORTED_DIFFUSION_TASK:
-        return None, damaged_denoiser_reason(str(file)) or _unsupported_media_reason(file, None)
+        return None, damaged_denoiser_reason(str(file)) or _unsupported_media_reason(
+            file, None, name_hints
+        )
     family = local_pick_family(folder, name, video = task == _VIDEO_GEN_TASK)
     family = getattr(family[1], "name", None) if family else None
     if path.is_file():
@@ -825,7 +901,8 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
         if damaged:
             return family, damaged
     if task == _UNSUPPORTED_DIFFUSION_TASK:
-        return family, _unsupported_media_reason(file, family)
+        hints = name_hints if file is not None else (*name_hints, model.path)
+        return family, _unsupported_media_reason(file, family, hints)
     if (
         family in ("minimax-h3", "minimax-h3-image")
         and file is not None
