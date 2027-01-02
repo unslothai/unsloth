@@ -607,3 +607,82 @@ def test_an_anima_single_file_takes_only_configs_for_what_it_carries(tmp_path):
         model_kind = "single_file",
         base_repo = str(base),
     )
+
+
+_FLUX1 = [
+    "double_blocks.0.img_attn.qkv.weight",
+    "single_blocks.0.linear1.weight",
+    "vector_in.in_layer.weight",
+    "final_layer.linear.weight",
+]
+_HUNYUAN15 = ["byt5_in.fc1.weight", "double_blocks.0.img_attn.qkv.weight"]
+_WAN14B = {
+    "patch_embedding.weight": [5120, 16, 1, 2, 2],
+    "blocks.0.self_attn.q.weight": [5120, 5120],
+    "head.head.weight": [64, 5120],
+}
+
+
+def test_headers_of_models_that_share_layers_with_a_supported_one():
+    from core.inference.diffusion_content import ROLE_DIT, classify_tensors
+
+    def family(shapes, meta = None):
+        info = classify_tensors(shapes, meta)
+        assert info.role == ROLE_DIT, info
+        return info.family, info.what
+
+    assert family({**_shapes(_FLUX1), "img_in.weight": [3072, 64]})[0] == "flux.1"
+    first_hunyuan = {**_shapes(_FLUX1), "img_in.proj.weight": [3072, 16, 1, 2, 2]}
+    assert family(first_hunyuan)[0] is None and "HunyuanVideo 1.0" in family(first_hunyuan)[1]
+    clip = {**_shapes(_HUNYUAN15), "img_in.proj.weight": [2048, 65, 1, 1, 1]}
+    assert family(clip)[0] == "hunyuanvideo-1.5"
+    upscaler = {**_shapes(_HUNYUAN15), "img_in.proj.weight": [2048, 98, 1, 1, 1]}
+    assert family(upscaler)[0] is None and "upscaler" in family(upscaler)[1]
+    assert family(_WAN14B)[0] == "wan2.2-t2v-a14b"
+    speech = {**_WAN14B, **_shapes(["casual_audio_encoder.weights", "audio_injector.0.k.weight"])}
+    assert family(speech)[0] is None and "S2V" in family(speech)[1]
+    z_image = ["noise_refiner.0.x", "context_refiner.0.x", "layers.0.x", "all_x_embedder.2-1.bias"]
+    assert family(_shapes(z_image))[0] == "z-image"
+    twin = family(_shapes([*z_image, "t_embedder_2.mlp.0.weight"]))
+    assert twin[0] is None and "TwinFlow" in twin[1]
+    second_anima = _shapes([*_anima_state("net."), "net.anima_v2_connector.norm.weight"])
+    assert family(_shapes(_anima_state("net.")))[0] == "anima"
+    assert family(second_anima)[0] is None and "Anima v2" in family(second_anima)[1]
+    capybara = family({**clip, "cond_special_token_embedding.weight": [4, 2048]})
+    assert capybara[0] is None and "Capybara" in capybara[1]
+    taomate = family({**_WAN14B, "spark_ref_proj.weight": [3072, 48, 1, 2, 2]})
+    assert taomate[0] is None and "TaoMate-FVSR" in taomate[1]
+    h3 = ["video_patch_proj.weight", "audio_patch_proj.weight", "token_refiner.final_norm.weight"]
+    h3 += [f"blocks.{i}.norm1.weight" for i in range(50)]
+    assert family(_shapes(h3))[0] == "minimax-h3"
+    hyperflow = family(_shapes([*h3, "endpoint_time_embedder.proj_in.weight"]))
+    assert hyperflow[0] is None and "HyperFlow" in hyperflow[1]
+    tiny = family(_shapes(["model.diffusion_model." + k for k in h3[:45]]))
+    assert tiny[0] is None and "MiniMax-H3-Tiny" in tiny[1]
+    redux = family(_shapes(["redux_down.weight", "redux_up.weight"]))
+    assert redux[0] is None and "Redux" in redux[1]
+
+
+def test_a_whole_model_with_low_rank_parts_is_not_called_a_lora():
+    from core.inference.diffusion_content import ROLE_DIT, ROLE_LORA, classify_tensors
+
+    h3 = _shapes(
+        [
+            "model.diffusion_model.video_patch_proj.weight",
+            "model.diffusion_model.audio_patch_proj.weight",
+            "model.diffusion_model.token_refiner.final_norm.weight",
+            "model.diffusion_model.blocks.0.attn.qkv_proj.lora_up",
+            "model.diffusion_model.blocks.0.attn.qkv_proj.lora_down",
+        ]
+    )
+    tela = classify_tensors(h3, {"format": "nvfp4", "self_contained": "true", "svd_rank": "32"})
+    assert tela.role == ROLE_DIT and tela.family is None and "tela" in tela.what
+    low_rank = {
+        "double_blocks.0.img_attn.qkv.lora_up": [4, 4],
+        "double_blocks.0.img_attn.qkv.lora_down": [4, 4],
+    }
+    flux = {**_shapes(_FLUX1), "img_in.weight": [3072, 64], **low_rank}
+    svdquant = classify_tensors(flux, {"quantization_config": '{"method": "svdquant"}'})
+    assert (svdquant.role, svdquant.family) == (ROLE_DIT, "flux.1")
+    assert classify_tensors(flux, {}).role == ROLE_LORA
+    assert classify_tensors(low_rank, {"ss_network_dim": "32"}).role == ROLE_LORA
