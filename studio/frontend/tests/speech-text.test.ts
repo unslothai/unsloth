@@ -15,6 +15,13 @@ test("read-aloud does not speak emphasis markers (#12547)", () => {
   );
 });
 
+test("read-aloud keeps approximation marks and strips intentional strikes", () => {
+  assert.equal(
+    markdownToSpeechText("~$15–~$25 or ~£6–~£9. ~~$45~~ ~$55~."),
+    "~$15–~$25 or ~£6–~£9. $45 $55.",
+  );
+});
+
 test("headings, bullets and numbered items lose their symbols but keep a pause", () => {
   const spoken = markdownToSpeechText(
     "## Steps\n\n- Install the package\n- Run `unsloth studio`\n\n1. First\n2. Second!",

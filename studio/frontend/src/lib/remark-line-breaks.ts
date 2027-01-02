@@ -3,6 +3,7 @@
 
 import type { Root, RootContent } from "mdast";
 import { defaultRemarkPlugins } from "streamdown";
+import { restoreApproximatePrices } from "./approximate-prices.ts";
 
 // These already end their line on the page.
 const ENDS_LINE = /^<(?:br\s*\/?|\/search-image)>$/i;
@@ -22,7 +23,8 @@ function lines(text: string, before?: RootContent): RootContent[] {
 }
 
 function remarkLineBreaks() {
-  return (tree: Root): void => {
+  return (tree: Root, file: { toString(): string }): void => {
+    restoreApproximatePrices(tree, String(file));
     const parents: { children: RootContent[] }[] = [tree];
     for (const parent of parents) {
       parent.children = parent.children.flatMap((child, index, siblings) => {

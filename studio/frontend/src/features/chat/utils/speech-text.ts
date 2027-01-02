@@ -10,6 +10,7 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
+import { restoreApproximatePrices } from "../../../lib/approximate-prices.ts";
 import { cjkEmphasis } from "../../../lib/cjk-emphasis.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
@@ -58,7 +59,8 @@ export function markdownToSpeechText(markdown: string): string {
   let root: Root;
   try {
     // Matches the chat renderer's preprocessing, else "$5 and $10" parses as math.
-    root = fromMarkdown(preprocessLaTeX(normalizeEscapedInlineMath(reply)), {
+    const source = preprocessLaTeX(normalizeEscapedInlineMath(reply));
+    root = fromMarkdown(source, {
       extensions: [
         gfm(),
         math({ singleDollarTextMath: true }),
@@ -66,6 +68,7 @@ export function markdownToSpeechText(markdown: string): string {
       ],
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     });
+    restoreApproximatePrices(root, source);
   } catch {
     return removeTtsEmojis(reply);
   }
