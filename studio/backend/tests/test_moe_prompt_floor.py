@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemma 4 26B with an expert cache: one chat that filled the context left 145 MiB of a 12 GB
+"""Gemma 4 26B and Qwen3.5 35B with an expert cache: one chat that filled the context left 145 MiB of a 12 GB
 card under Linux."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ pytestmark = pytest.mark.xdist_group("moe_prompt_floor")
 SWITCH = "UNSLOTH_MOE_PROMPT_FLOOR"
 FLOOR, RETRY, POOL = lc._LM_GROW_FLOOR_ENV, lc._LM_LEND_RETRY_ENV, lc._LM_POOL_ENV
 GEMMA, E4B = "gemma4_26b_a4b_q4kxl", "gemma4_e4b_q4kxl"
+QWEN35, QWEN36 = "qwen35_35b_a3b_q4kxl", "qwen36_35b_a3b_q4kxl"
 
 
 def _card(name, family, total, free, **more):
@@ -39,10 +40,15 @@ CASES = {
     "12gb": ("linux", GEMMA, RTX3060, "304"),
     "typed_ctx": ("linux", GEMMA, {**RTX3060, "ctx": 131072, "n_parallel": 1}, "304"),
     "typed_arg": ("linux", GEMMA, {**RTX3060, "extra_args": ["-c", "98304"]}, "304"),
+    "qwen35": ("linux", QWEN35, RTX3060, "304"),
+    "qwen35_10gb": ("linux", QWEN35, {**RTX3080, "disable_vision": True}, "304"),
+    "qwen35_16gb": ("linux", QWEN35, {**RTX4080, "ctx": 0}, "304"),
     # No expert cache, a launch that has a limit, and values set by hand: as before.
     "has_one": ("linux", GEMMA, RTX4080, ""),
+    "qwen36": ("linux", QWEN36, RTX3060, ""),
     "windows": ("win", GEMMA, {**RTX3060, **BUSY}, ""),
     "wsl": ("linux", GEMMA, {**RTX3060, **BUSY, "wsl": True}, ""),
+    "qwen35_windows": ("win", QWEN35, {**RTX3060, **BUSY}, ""),
     "typed_floor": ("linux", GEMMA, {**RTX3060, "env": {FLOOR: "0"}}, ""),
     "no_cache": ("linux", E4B, RTX3060, ""),
     "typed_target": ("linux", GEMMA, {**RTX3060, "extra_args": ["--fit-target", "896"]}, ""),

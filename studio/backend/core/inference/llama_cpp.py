@@ -10011,11 +10011,16 @@ def _moe_prompt_floor(
     arch: Optional[str],
     extra_args: Optional[Iterable[str]],
 ) -> Optional[int]:
-    """MiB that prompt groups leave free on an NVIDIA card under Linux: Gemma 4 26B."""
+    """MiB that prompt groups leave free on an NVIDIA card under Linux: Gemma 4 26B and Qwen3.5 35B."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     if (
         sys.platform == "win32"
         or _is_wsl()
-        or arch not in _GEMMA4_ARCHS
+        or not (
+            arch in _GEMMA4_ARCHS
+            or arch == _QWEN35_MOE_ARCH
+            and model.startswith("qwen3.5-35b-a3b-")
+        )
         or _moe_switch(_MOE_PROMPT_FLOOR_ENV) == "off"
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
