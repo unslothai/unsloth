@@ -1073,6 +1073,8 @@ def _odf_cell_value(cell: ET.Element) -> str:
     kind = cell.get(_q("office", "value-type"), "")
     attribute = _ODF_VALUE_ATTRIBUTES.get(kind)
     value = cell.get(_q("office", attribute), "") if attribute else ""
+    if not value and (not kind or attribute == "value"):
+        return cell.get(_q("table", "formula"), "").removeprefix("of:")
     if kind == "boolean" and value:
         return "TRUE" if value.lower() == "true" else "FALSE"
     if attribute == "value" and value:

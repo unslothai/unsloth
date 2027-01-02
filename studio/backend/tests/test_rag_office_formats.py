@@ -2095,6 +2095,20 @@ def test_odt_reads_hidden_text_fields_only_while_they_are_shown(tmp_path):
     assert _text(path) == "Limit applies\nApproved $120\nPaid $70"
 
 
+def test_ods_keeps_formulas_without_cached_results(tmp_path):
+    path = _odf(
+        tmp_path / "quote.ods",
+        '<office:spreadsheet xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">'
+        '<table:table table:name="Quote"><table:table-row>'
+        '<table:table-cell table:formula="of:=120+450"/>'
+        '<table:table-cell table:formula="of:=2-2" office:value-type="float" office:value="0"/>'
+        '<table:table-cell table:formula="of:=&quot;&quot;" office:value-type="string"/>'
+        '<table:table-cell table:formula="of:=SUM([.A1:.B1])" office:value-type="float"/>'
+        "</table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: Quote\n=120+450 | 0 |  | =SUM([.A1:.B1])"
+
+
 def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
     def row(attributes, *cells):
         cells = "".join(
