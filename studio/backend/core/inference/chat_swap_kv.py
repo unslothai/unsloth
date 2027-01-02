@@ -90,6 +90,16 @@ def load_preparing(media: str) -> bool:
         return any(not t.cancelled for t in _preparing.get((media, _account_id()), ()))
 
 
+def other_load_preparing(load_token: str) -> bool:
+    """Any account's image or video load but the one named."""
+    with _lock:
+        return any(
+            not t.cancelled and t.load_token != load_token
+            for held in _preparing.values()
+            for t in held
+        )
+
+
 def cancel_preparing_loads(
     media: str,
     account: Optional[str],

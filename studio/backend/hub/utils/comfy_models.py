@@ -299,7 +299,12 @@ def is_loose_checkpoint_candidate(path: Path) -> bool:
     return True
 
 
-def loose_diffusion_checkpoints(folder: Path, *, entry_limit: Optional[int] = None) -> list[Path]:
+def loose_diffusion_checkpoints(
+    folder: Path,
+    *,
+    entry_limit: Optional[int] = None,
+    unsupported: bool = False,
+) -> list[Path]:
     try:
         for marker in (
             "config.json",
@@ -333,14 +338,28 @@ def loose_diffusion_checkpoints(folder: Path, *, entry_limit: Optional[int] = No
     offered = []
     for path in sorted(files):
         try:
-            if _offer_loose_checkpoint(path):
+            if _offer_loose_checkpoint(path) or (unsupported and is_unsupported_checkpoint(path)):
                 offered.append(path)
         except Exception:  # noqa: BLE001 - an unreadable header is not a listing failure
             continue
     return offered
 
 
-def _single_file_loadable(image_fam, video_fam, filename: str) -> bool:
+def is_unsupported_checkpoint(path: Path) -> bool:
+    from core.inference import diffusion_content
+
+    info = diffusion_content.inspect_checkpoint(str(path))
+    if diffusion_content.is_unnamed_online_only(str(path), info):
+        return not _offer_loose_checkpoint(path)
+    return info.role == diffusion_content.ROLE_DIT and not info.family
+
+
+def _single_file_loadable(
+    image_fam,
+    video_fam,
+    filename: str,
+    path: Optional[Path] = None,
+) -> bool:
     """Mirrors the loaders' single-file refusals; keep in sync."""
     if image_fam is not None:
         if image_fam.pipeline_only or not getattr(image_fam, "single_file_loadable", True):
@@ -358,9 +377,9 @@ def _single_file_loadable(image_fam, video_fam, filename: str) -> bool:
         return False
     if not getattr(video_fam, "modular_workflow", None):
         return True
-    from core.inference.video_minimax_h3_comfy import is_h3_comfy_name
+    from core.inference.video_minimax_h3_comfy import is_h3_comfy_file, is_h3_comfy_name
 
-    return bool(is_h3_comfy_name(filename))
+    return is_h3_comfy_name(filename) or is_h3_comfy_file(str(path or ""))
 
 
 def _offer_loose_checkpoint(path: Path) -> bool:
@@ -389,8 +408,14 @@ def _offer_loose_checkpoint(path: Path) -> bool:
                 path.name, wan21_checkpoint = path.name if family.startswith("wan2.1") else None
             ):
                 return False
-            return _single_file_loadable(None, detect_video_family("", override = family), path.name)
+            return _single_file_loadable(
+                None, detect_video_family("", override = family), path.name, path
+            )
         return _single_file_loadable(detect_family("", override = info.family), None, path.name)
-    return _single_file_loadable(
-        detect_family(path.name), detect_video_family(path.name), path.name
-    )
+    image_fam, video_fam = detect_family(path.name), detect_video_family(path.name)
+    if image_fam is None and video_fam is None:
+        from core.inference.diffusion_own_files import own_prequant_file
+        own = own_prequant_file(str(path.parent), path.name)
+        if own is not None:
+            image_fam = detect_family(own.base)
+    return _single_file_loadable(image_fam, video_fam, path.name, path)

@@ -293,8 +293,8 @@ def delete_secret(
             conn.close()
 
 
-def get_hf_token() -> Optional[str]:
-    return get_secret(HF_TOKEN_KIND, HF_TOKEN_SCOPE)
+def get_hf_token(*, strict: bool = False) -> Optional[str]:
+    return get_secret(HF_TOKEN_KIND, HF_TOKEN_SCOPE, strict = strict)
 
 
 def get_hf_token_with_presence() -> "tuple[Optional[str], bool]":

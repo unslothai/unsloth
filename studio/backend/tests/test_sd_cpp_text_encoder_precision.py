@@ -17,6 +17,10 @@ def _llm(encoders):
 @pytest.fixture(autouse = True)
 def _no_env(monkeypatch):
     monkeypatch.delenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", raising = False)
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
+    monkeypatch.setattr(
+        "core.inference.diffusion_small_host.host_ram_mib", lambda *_a, **_k: (64 * 1024, None)
+    )
 
 
 def test_klein_4b_and_z_image_default_to_the_bf16_encoder():

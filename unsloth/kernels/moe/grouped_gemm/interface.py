@@ -279,8 +279,10 @@ def _grouped_gemm_forward_impl(
     use_tma_store: bool = False,
     flatten: bool = True,
     debug: bool = False,
+    addend: torch.Tensor = None,
 ) -> torch.Tensor:
-    """X is (num_tokens, K) if permute_x, else (num_tokens * topk, K) in expert order; fuse_mul_post is inference-only."""
+    """X is (num_tokens, K) if permute_x, else (num_tokens * topk, K) in expert order; fuse_mul_post is inference-only.
+    addend: (num_tokens * topk, N) in expert order, added to the product before it is rounded."""
 
     assert X.device.type == "cuda", "X and W must be on CUDA"
     assert m_sizes.device.type == "cuda", "m_sizes must be on CUDA"
@@ -360,6 +362,10 @@ def _grouped_gemm_forward_impl(
 
     y = torch.empty((total_tokens, N), device = X.device, dtype = X.dtype)
 
+    if addend is not None:
+        assert addend.shape == y.shape and addend.device == X.device, "addend must match the output"
+        addend = addend.contiguous()
+
     NUM_SMS = _num_sms(X.device)
 
     def grid(META):
@@ -393,6 +399,8 @@ def _grouped_gemm_forward_impl(
         "PERMUTE_Y": permute_y,
         "FUSE_MUL_POST": fuse_mul_post,
         "FLATTEN": flatten,
+        "addend_ptr": addend,
+        "HAS_ADDEND": addend is not None,
     }
     if not autotune:
         kernel_args.update(
@@ -1023,7 +1031,7 @@ def _dW_accumulate_fake(X, dY, m_sizes, gather_indices, dW, *args):
 
 
 _DW_PARAM_NAMES = tuple(inspect.signature(_grouped_gemm_dW_impl).parameters)
-_OPTIONAL_TENSORS = ("gather_indices", "topk_weights")
+_OPTIONAL_TENSORS = ("gather_indices", "topk_weights", "addend")
 
 
 def _make_op(
@@ -1196,6 +1204,13 @@ def _node_has_python_hooks(register):
         handle.remove()
 
 
+def _addend_grad(ctx, dY, gather_indices):
+    """The addend is in expert order, dY in the order of the output."""
+    if len(ctx.needs_input_grad) < 16 or not ctx.needs_input_grad[15]:
+        return None
+    return dY.index_select(0, gather_indices) if ctx.permute_y else dY
+
+
 class GroupedGemm(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -1215,6 +1230,7 @@ class GroupedGemm(torch.autograd.Function):
         autotune,
         dX_only,
         dW_only,
+        addend = None,
     ):
         ctx.topk = topk
         ctx.permute_x = permute_x
@@ -1255,6 +1271,7 @@ class GroupedGemm(torch.autograd.Function):
             permute_y = permute_y,
             fuse_mul_post = fuse_mul_post,
             autotune = autotune,
+            addend = addend,
             **fwd_config,
         )
 
@@ -1274,7 +1291,7 @@ class GroupedGemm(torch.autograd.Function):
         dX_only = ctx.dX_only or not ctx.needs_input_grad[1]
         dW_only = ctx.dW_only or not ctx.needs_input_grad[0]
         if dX_only and dW_only:
-            return (None,) * 15
+            return (None,) * 15 + (_addend_grad(ctx, dY, gather_indices),)
 
         if not autotune:
             if not dW_only:
@@ -1368,19 +1385,8 @@ class GroupedGemm(torch.autograd.Function):
         return (
             dX,
             dW,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            *(None,) * 13,
+            _addend_grad(ctx, dY, gather_indices),
         )
 
 
@@ -1463,8 +1469,10 @@ def grouped_gemm(
     is_first_gemm: bool = True,
     dX_only: bool = False,
     dW_only: bool = False,
+    addend: torch.Tensor = None,
 ):
-    """permute_x is for the first GEMM, permute_y for the second; fuse_mul is inference-only; autotune ignores configs."""
+    """permute_x is for the first GEMM, permute_y for the second; fuse_mul is inference-only; autotune ignores configs.
+    addend: rows in expert order that are added to the product before it is rounded (a LoRA term)."""
     if not autotune:
         assert (
             kernel_config_fwd is not None
@@ -1529,4 +1537,5 @@ def grouped_gemm(
         autotune,
         dX_only,
         dW_only,
+        *(() if addend is None else (addend,)),
     )

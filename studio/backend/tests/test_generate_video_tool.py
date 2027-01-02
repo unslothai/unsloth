@@ -223,6 +223,20 @@ def test_timeout_leaves_the_job_running(tmp_path, backend, keepwarm, monkeypatch
     assert keepwarm == [("begin", gpu_arbiter.VIDEO), ("end", gpu_arbiter.VIDEO, True)]
 
 
+@pytest.mark.parametrize("text", [tool.STILL_RENDERING_MSG, tool.STILL_RENDERING_TEMPORARY_MSG])
+def test_clips_that_still_render_do_not_count_as_failures(text):
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    schema = {"type": "function", "function": {"name": "generate_video", "parameters": {}}}
+    controller = ToolLoopController(tools = [schema])
+    for n in range(2):
+        controller.begin_batch()
+        arguments = json.dumps({"prompt": f"clip {n}"})
+        call = {"id": f"c{n}", "function": {"name": "generate_video", "arguments": arguments}}
+        controller.record_result(controller.prepare_call(call), text)
+    assert not controller.force_final_answer
+
+
 def test_the_cancel_event_stops_the_job(tmp_path, backend, keepwarm):
     backend.gate.clear()
     stop = threading.Event()
@@ -232,6 +246,13 @@ def test_the_cancel_event_stops_the_job(tmp_path, backend, keepwarm):
     job = video_routes._lookup_video(_only_job())
     assert job.status == "failed" and job.error.code == "cancelled"
     assert not (tmp_path / "work").exists()
+
+
+def test_a_stop_before_the_clip_starts_no_job(tmp_path, backend, keepwarm):
+    stop = threading.Event()
+    stop.set()
+    assert _run(tmp_path, {"prompt": "never"}, cancel_event = stop) == tool.STOPPED_MSG
+    assert keepwarm == [] and video_routes._VIDEO_QUEUE == []
 
 
 def test_a_clip_that_completes_inside_the_stop_window_is_still_returned(
@@ -247,9 +268,15 @@ def test_a_clip_that_completes_inside_the_stop_window_is_still_returned(
     assert [p.name for p in (tmp_path / "work").iterdir() if p.suffix == ".mp4"]
 
 
-def _slow_create(monkeypatch, keepwarm, delay):
+def _slow_create(
+    monkeypatch,
+    keepwarm,
+    delay,
+    started = lambda: None,
+):
     async def _begin(owner):
         keepwarm.append(("begin", owner))
+        started()
         await asyncio.sleep(delay)
 
     monkeypatch.setattr(media_keepwarm, "begin_request", _begin)
@@ -273,10 +300,9 @@ def test_stop_during_a_slow_create_stops_the_job_it_starts(
     tmp_path, backend, keepwarm, monkeypatch
 ):
     backend.gate.clear()
-    _slow_create(monkeypatch, keepwarm, 0.6)
-    monkeypatch.setattr(tool, "_STOP_WAIT_S", 0.05)
     stop = threading.Event()
-    stop.set()
+    _slow_create(monkeypatch, keepwarm, 0.6, started = stop.set)
+    monkeypatch.setattr(tool, "_STOP_WAIT_S", 0.05)
     assert _run(tmp_path, {"prompt": "stop early"}, cancel_event = stop) == tool.STOPPED_MSG
     deadline = time.monotonic() + 5
     while not (video_routes._jobs or video_routes._managed_jobs) and time.monotonic() < deadline:
@@ -328,11 +354,19 @@ def test_seed_is_offered_and_forwarded_only_when_the_request_has_the_field(
     class _Plain(VideoJobCreateRequest):
         pass
 
+    _Plain.model_rebuild()
     _Plain.model_fields.pop("seed", None)
     monkeypatch.setattr(models_inference, "VideoJobCreateRequest", _Seeded if has_seed else _Plain)
     seen: list = []
 
-    async def _capture(body, subject, hf_token):
+    async def _capture(
+        body,
+        subject,
+        hf_token = None,
+        *,
+        reference = None,
+    ):
+        assert reference is None
         seen.append(body.model_dump(exclude_none = True))
         raise video_routes.HTTPException(status_code = 400, detail = {"error": {"message": "stop"}})
 
@@ -352,6 +386,55 @@ def test_seed_minus_one_draws_a_random_seed(tmp_path, backend, keepwarm):
 def test_a_fractional_seed_is_rejected_instead_of_rounded_to_random(tmp_path, backend, keepwarm):
     assert "Generated a video" not in _run(tmp_path, {"prompt": "x", "seed": -1.5})
     assert video_routes._jobs == {} and "seed" not in backend.last_generate_kwargs
+
+
+@pytest.mark.parametrize("source", ["made", "attached", "text"])
+def test_chat_start_picture_is_opt_in(tmp_path, backend, keepwarm, monkeypatch, source):
+    from core.inference import chat_media_swap as swap
+    from test_openai_videos_route import _reference_data_url, _reference_image_bytes
+
+    status = {**backend.status(), "supports_first_frame": True}
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: status)
+
+    def properties():
+        return tool.generate_video_schema(status)["function"]["parameters"]["properties"]
+
+    assert "first_frame" not in properties()
+    if source == "made":
+        name = "generated-image-0123abcd.png"
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / name).write_bytes(_reference_image_bytes("PNG"))
+        var, value = swap.last_made_picture, name
+    else:
+        var, value = swap.attached_pictures, (_reference_data_url("PNG", "image/png"),)
+    token = var.set(value)
+    try:
+        assert properties()["first_frame"]["enum"] == ["newest"]
+        status["supports_first_frame"] = False
+        assert "first_frame" not in properties()
+        status["supports_first_frame"] = True
+        args = {"prompt": "wind blows"}
+        if source != "text":
+            args["first_frame"] = "newest"
+        assert "Generated a video" in _run(tmp_path, args)
+        inputs = backend.last_generate_kwargs["_resolved_inputs"]
+        assert (inputs.first_frame is not None) == (source != "text")
+    finally:
+        var.reset(token)
+
+
+def test_missing_or_unsupported_chat_start_picture_does_not_draw_from_text(
+    tmp_path, backend, keepwarm, monkeypatch
+):
+    status = {**backend.status(), "supports_first_frame": False}
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: status)
+    args = {"prompt": "wind blows", "first_frame": "newest"}
+    assert _run(tmp_path, args).startswith("Error:")
+    status["supports_first_frame"] = True
+    assert _run(tmp_path, args).startswith("Error:")
+    assert _run(tmp_path, {**args, "first_frame": "file.png"}).startswith("Error:")
+    assert not backend.last_generate_kwargs and not video_routes._jobs
 
 
 def test_the_schema_names_the_tool_and_appends_the_prompt_hint(backend):

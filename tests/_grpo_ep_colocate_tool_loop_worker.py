@@ -132,7 +132,7 @@ class T:
         self,
         ids,
         images,
-        mm,
+        *mm,  # TRL < 1.21
         num_generations = 1,
         has_tool_images = False,
     ):

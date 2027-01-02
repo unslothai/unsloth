@@ -13,6 +13,7 @@ from . import triton_launch
 from . import utils as _kernel_utils
 from .triton_launch import launch
 from ..rocm_build import is_rocm_torch
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 
 @triton.jit
@@ -662,7 +663,7 @@ def _multirow_must_raise(error, wrap):
     # Never fall back while torch.compile traces, nor on OOM or dynamo / inductor errors.
     return (
         wrap is not _eager_kernel
-        or isinstance(error, torch.cuda.OutOfMemoryError)
+        or is_out_of_memory(error)
         or type(error).__module__.startswith(("torch._dynamo", "torch._inductor"))
         or torch.compiler.is_compiling()
     )
@@ -707,7 +708,7 @@ def _multirow_checked(X, W, eps, gemma):
         try:
             verdict = _multirow_self_check(X.device, X.dtype, W.dtype, n_cols, eps, gemma, multirow)
             reason = f"self-check mismatch for {key}"
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as error:
             # Its launches re-raise while torch.compile traces; this call then runs one row.

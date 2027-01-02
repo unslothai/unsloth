@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  Fragment,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Fragment, memo, useMemo, useRef } from "react";
 
-import { playbackSeconds } from "@/features/library/audio-playback";
-import { prefersReducedMotion } from "@/features/settings";
 import { cn } from "@/lib/utils";
 import { lyricLines } from "./record-name";
 import { speakerColour } from "./colours";
+import { type FollowRoom, useFollowWord, useWordNow } from "./follow-words";
 import { useEdgeFade } from "../simple/use-edge-fade";
 import type { RecordSound } from "./sound-shape";
 import { type TimedWord, timeWords, wordAt } from "./word-timing";
@@ -25,68 +18,14 @@ export interface SpokenLine {
   end_s: number;
 }
 
-export function useWordAt(
-  words: readonly TimedWord[],
-  live: boolean,
-  loaded: boolean,
-): number {
-  const [at, setAt] = useState(-1);
-  useEffect(() => {
-    const read = () => setAt(loaded ? wordAt(words, playbackSeconds()) : -1);
-    read();
-    if (!live) return;
-    let frame = 0;
-    const tick = () => {
-      read();
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [words, live, loaded]);
-  return at;
-}
+const FOLLOW: FollowRoom = {
+  word: () => "[data-now]",
+  above: 40,
+  below: () => 90,
+  rest: 0.4,
+};
 
-const HANDS_OFF_MS = 4000;
-
-function useFollow(at: number, live: boolean) {
-  const box = useRef<HTMLDivElement>(null);
-  const touched = useRef(0);
-  useEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    const hold = () => {
-      touched.current = Date.now();
-    };
-    element.addEventListener("wheel", hold, { passive: true });
-    element.addEventListener("touchmove", hold, { passive: true });
-    return () => {
-      element.removeEventListener("wheel", hold);
-      element.removeEventListener("touchmove", hold);
-    };
-  }, []);
-  useEffect(() => {
-    const element = box.current;
-    if (
-      !(element && live) ||
-      at < 0 ||
-      Date.now() - touched.current < HANDS_OFF_MS
-    )
-      return;
-    const word = element.querySelector<HTMLElement>("[data-now]");
-    if (!word) return;
-    const frame = element.getBoundingClientRect();
-    const spot = word.getBoundingClientRect();
-    const off = spot.top - frame.top - frame.height * 0.4;
-    if (spot.top < frame.top + 40 || spot.bottom > frame.bottom - 90)
-      element.scrollBy({
-        top: off,
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-      });
-  }, [at, live]);
-  return box;
-}
-
-function Words({
+const Words = memo(function Words({
   words,
   at,
   from,
@@ -117,7 +56,7 @@ function Words({
       </Fragment>
     );
   });
-}
+});
 
 export function RecordWords({
   text,
@@ -168,8 +107,9 @@ export function RecordWords({
     () => groups?.flatMap((group) => group.words) ?? [],
     [groups],
   );
-  const at = useWordAt(words, playing, loaded);
-  const box = useFollow(at, playing);
+  const at = useWordNow(words, wordAt, playing, loaded) ?? -1;
+  const box = useRef<HTMLDivElement>(null);
+  useFollowWord(box, at, playing, FOLLOW);
   const fade = useEdgeFade(box, groups ?? text);
   const speakers = useMemo(
     () => [...new Set(groups?.map(({ speaker }) => speaker).filter(Boolean))],
@@ -221,6 +161,7 @@ export function RecordWords({
                   <p
                     key={i}
                     className={cn(
+                      "record-line",
                       who &&
                         "grid grid-cols-[7rem_minmax(0,1fr)] items-baseline gap-x-4 max-sm:grid-cols-1",
                     )}
@@ -238,7 +179,11 @@ export function RecordWords({
                     <span dir="auto">
                       <Words
                         words={group.words}
-                        at={at}
+                        // Kept within the paragraph, so that only the one being read is drawn for each word.
+                        at={Math.min(
+                          Math.max(at, start - 1),
+                          start + group.words.length,
+                        )}
                         from={start}
                         loaded={loaded}
                         onJump={onJump}

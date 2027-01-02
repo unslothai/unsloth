@@ -45,6 +45,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { toast } from "sonner";
 import { characterModelAnswers } from "@/features/characters/answering-model";
@@ -65,6 +66,7 @@ import {
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   confirmedChatMessageIds,
+  getChatHistoryRevision,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -143,6 +145,7 @@ import {
   normalizeChatImage,
   readChatImageDataURL,
 } from "./image-normalize";
+import { type PhotoEdit, isEditedPhoto, isSentPhoto, photoEditOf } from "./photo-edit";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import type { SideChatMessage } from "./lib/side-chat";
 import {
@@ -189,7 +192,10 @@ import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
 import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
+import { type ClaudeSteps, withClaudeStep } from "./claude-steps";
 import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
+import { awaitsTopicTitle } from "@/features/characters/chat-title";
+import { isHiddenRoleplayTurn } from "@/features/characters/meta";
 import { useCharactersStore } from "@/features/characters/store";
 import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
@@ -234,6 +240,9 @@ import {
   subscribeGenerationRecoveryTriggers,
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
+import { readUntilAnswered } from "./utils/read-until-answered";
+import { createAppliedHistory } from "./utils/applied-history";
+import { copyJson } from "./utils/json-values";
 import {
   beginSavedHistoryReconciliation,
   isSavedHistoryReconciliationSuperseded,
@@ -272,6 +281,7 @@ import { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
 import { useBranchHeadRecorder } from "./hooks/use-branch-head-recorder";
 import { unmarkedFolder } from "./hooks/use-chat-projects";
 import { savedBranchHead } from "./utils/branch-head";
+import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import {
   createParentResolver,
   orderBySelectedBranch,
@@ -298,7 +308,6 @@ import {
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   isThreadIncognito,
-  listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
   markThreadIncognito,
@@ -331,6 +340,7 @@ import {
   attachmentsSample,
   pastedTextOf,
 } from "./utils/pasted-text";
+import { attachSubmission } from "./utils/typed-sites";
 import { annotationsOfFile } from "./utils/document-annotations";
 import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
@@ -359,7 +369,7 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
-import { keepDraftFiles } from "./utils/draft-files";
+import { draftFileNow, keepDraftFiles, onDraftFilesNotSaved, replaceDraftFile } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -511,12 +521,34 @@ class VisionImageAdapter implements AttachmentAdapter {
     Promise<{ file: File; image: string } | null>
   >();
   private readonly toolOnlyIds = new Set<string>();
+  private readonly converting = new WeakMap<File, Promise<File>>();
+
+  private async prepare(picked: File, toolOnly: boolean) {
+    let file = picked;
+    if (convertedImageType(picked)) {
+      let conversion = this.converting.get(picked);
+      if (!conversion) {
+        conversion = normalizeChatImage(picked).finally(() => this.converting.delete(picked));
+        this.converting.set(picked, conversion);
+      }
+      file = await conversion;
+    }
+    if (toolOnly && file.size > 10 * 1024 * 1024) {
+      throw new Error("The converted image is over the 10 MB limit for MCP tools.");
+    }
+    return { file, image: await readChatImageDataURL(file) };
+  }
 
   async *add({
     file: picked,
   }: {
     file: File;
   }): AsyncGenerator<PendingAttachment, void> {
+    const edit = photoEditOf(picked);
+    if (edit) {
+      yield* this.replace(picked, edit);
+      return;
+    }
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
     const activeModel = state.models.find((m) => m.id === checkpoint);
@@ -552,6 +584,7 @@ class VisionImageAdapter implements AttachmentAdapter {
           modelLoaded,
           loadError: state.lastModelLoadError,
           visionDisabledByUser: state.loadedVisionDisabledByUser,
+          visionNeedsGpu: state.loadedVisionNeedsGpu,
           mmprojFallbackReason: state.mmprojFallbackReason,
         });
     const mcpToolOnlyState = await mcpToolOnlyEnabled();
@@ -565,6 +598,8 @@ class VisionImageAdapter implements AttachmentAdapter {
       toast.error(unavailableReason, { id: unavailableReason });
       throw new ImageInputUnavailableError(unavailableReason);
     }
+    // A background edit can start or finish while a draft waits for the MCP lookup.
+    picked = draftFileNow(picked) ?? picked;
     if (
       mcpToolOnly &&
       (picked.size > 10 * 1024 * 1024 ||
@@ -588,6 +623,12 @@ class VisionImageAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
+    const pending = photoEditOf(picked);
+    if (pending) {
+      pending.toolOnly = mcpToolOnly;
+      yield* this.replace(picked, pending);
+      return;
+    }
     const attachment = {
       id: crypto.randomUUID(),
       type: "image",
@@ -599,29 +640,71 @@ class VisionImageAdapter implements AttachmentAdapter {
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
     // Composer clears the draft before awaiting send(): read the photo now.
-    const prepared = normalizeChatImage(picked).then(async (file) => {
-      if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
-        throw new Error("The converted image is over the 10 MB limit for MCP tools.");
-      }
-      return { file, image: await readChatImageDataURL(file) };
-    });
+    const prepared = this.prepare(picked, mcpToolOnly);
     // A draft switch can close the generator at the first yield, before await.
-    this.prepared.set(attachment.id, prepared.catch(() => null));
+    const held = prepared.catch(() => null);
+    this.prepared.set(attachment.id, held);
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
     try {
       const { file } = await prepared;
-      // Removed or sent while reading: yielding would restore the chip.
-      if (!this.prepared.has(attachment.id)) return;
+      // An edit can replace the read under the same attachment ID.
+      if (this.prepared.get(attachment.id) !== held) return;
       yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (!this.prepared.delete(attachment.id)) return;
+      if (this.prepared.get(attachment.id) !== held) return;
+      this.prepared.delete(attachment.id);
       this.toolOnlyIds.delete(attachment.id);
       toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
+  }
+
+  /** Claims the photo before anything is awaited, so an older edit can't put its picture back. */
+  private async *replace(picked: File, edit: PhotoEdit): AsyncGenerator<PendingAttachment, void> {
+    // A reopened chat's edit gets a new id: its first try is cleaned up under the old one.
+    const id = edit.ready ? crypto.randomUUID() : edit.id;
+    const flagged = edit.toolOnly ?? mcpToolOnlyEnabled().then(Boolean);
+    const prepared = Promise.all([flagged, edit.file]).then(([toolOnly, file]) => this.prepare(file, toolOnly));
+    edit.ready = prepared;
+    const held = prepared.catch(() => null);
+    this.prepared.set(id, held);
+    const owns = () => this.prepared.get(id) === held;
+    const chip = (file: File, toolOnly: boolean | undefined, status: PendingAttachment["status"]) => ({
+      id,
+      type: "image" as const,
+      name: file.name,
+      contentType: file.type,
+      file,
+      ...(toolOnly ? { mcpToolOnly: true } : {}),
+      status,
+    });
+    const running = { type: "running", reason: "uploading", progress: 0 } as const;
+    yield chip(picked, edit.toolOnly, running);
+    const toolOnly = await flagged;
+    if (!owns()) return;
+    if (toolOnly) this.toolOnlyIds.add(id);
+    yield chip(picked, toolOnly, running);
+    const made = await held;
+    if (!owns()) return;
+    let file: File;
+    if (made) file = made.file;
+    else {
+      yield { ...chip(picked, toolOnly, running), ...{ editFailed: true } };
+      const previous = await edit.otherwise;
+      if (!owns()) return;
+      const fallback = await this.prepare(previous, toolOnly).catch(() => null);
+      if (!owns()) return;
+      this.prepared.set(id, Promise.resolve(fallback));
+      file = fallback?.file ?? previous;
+    }
+    void replaceDraftFile(picked, file).then((stored) => {
+      if (!stored) toast.error(translate("chatComposer.toast.editedPhotoNotKept"));
+    });
+    const status = { type: "requires-action", reason: "composer-send" } as const;
+    yield { ...chip(file, toolOnly, status), ...(made ? {} : { editFailed: true }) };
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -642,7 +725,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       };
     }
     const { file, image } = result;
-    const current = await mcpToolOnlyEnabled();
+    const current = isSentPhoto(attachment.file) ? isMcpToolOnly(attachment) : await mcpToolOnlyEnabled();
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
         current === null
@@ -653,7 +736,8 @@ class VisionImageAdapter implements AttachmentAdapter {
     // Also flagged on the part so modelVisibleMessage drops it.
     const toolOnly = isMcpToolOnly(attachment) ? { mcpToolOnly: true } : {};
     return {
-      id: attachment.id,
+      // To the Library, one id in two versions of a question is one file.
+      id: isEditedPhoto(attachment.file) ? crypto.randomUUID() : attachment.id,
       type: "image",
       ...toolOnly,
       name: file.name,
@@ -848,11 +932,11 @@ async function officeFileError(file: File, reason: string): Promise<string> {
 abstract class ReadDocumentAdapter implements AttachmentAdapter {
   abstract accept: string;
   protected abstract label(name: string, type: string): string;
-  protected abstract read(file: File): Promise<string>;
+  protected abstract read(file: File, signal?: AbortSignal): Promise<string>;
   private readonly texts: Readings = new Map();
 
   add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
-    return addWhileReading(file, this.texts, () => this.read(file));
+    return addWhileReading(file, this.texts, (signal) => this.read(file, signal));
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -863,7 +947,7 @@ abstract class ReadDocumentAdapter implements AttachmentAdapter {
   }
 
   remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
+    dropReading(this.texts, attachment.id);
     return Promise.resolve();
   }
 }
@@ -903,11 +987,12 @@ class OfficeAttachmentAdapter extends ReadDocumentAdapter {
     return byName ?? (type.includes("presentationml") ? "PPTX" : "XLSX");
   }
 
-  protected async read(file: File): Promise<string> {
+  protected async read(file: File, signal?: AbortSignal): Promise<string> {
     const label = this.label(file.name, file.type);
     try {
-      return await extractOfficeAttachmentText(file, label);
+      return await extractOfficeAttachmentText(file, label, signal);
     } catch (cause) {
+      if (signal?.aborted) throw cause;
       const message = (cause as Error | undefined)?.message;
       const tooLarge = `${label} file is too large: ${file.name}`;
       throw new Error(
@@ -1266,6 +1351,11 @@ async function generateTitleWithModel(payload: {
   }
 }
 
+function namedAfterCast(threadId: string, title: string | undefined): boolean {
+  const { scenes, characters } = useCharactersStore.getState();
+  return awaitsTopicTitle(title, scenes[threadId], characters, useChatRuntimeStore.getState().autoTitle);
+}
+
 const inflightTitleByKey = new Set<string>();
 const titleByRemoteId = new Map<string, Promise<string>>();
 
@@ -1275,7 +1365,7 @@ function cloneContent(
   if (typeof content === "string") {
     return content;
   }
-  return Array.isArray(content) ? JSON.parse(JSON.stringify(content)) : [];
+  return Array.isArray(content) ? copyJson(content) : [];
 }
 
 function cloneAttachments(
@@ -1284,7 +1374,7 @@ function cloneAttachments(
   if (!Array.isArray(attachments)) {
     return [];
   }
-  return JSON.parse(JSON.stringify(attachments.map((attachment) => ({ ...attachment, file: undefined }))));
+  return copyJson(attachments.map((attachment) => ({ ...attachment, file: undefined })));
 }
 
 function toThreadMessage(m: MessageRecord): ThreadMessage {
@@ -1303,9 +1393,11 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
       metadata: {
         custom: {
           ...(m.metadata?.createdAtEstimated === true ? { createdAtEstimated: true } : {}),
+          ...(typeof m.metadata?.usageSourceId === "string" ? { usageSourceId: m.metadata.usageSourceId } : {}),
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
+          ...(m.metadata?.submission ? { submission: m.metadata.submission } : {}),
         },
       },
     };
@@ -1849,6 +1941,13 @@ function scheduleGenerationRecovery(
                     ),
                 };
               }
+              const claudeSteps = withClaudeStep(
+                currentMetadata.claudeSteps as ClaudeSteps | undefined,
+                (chunk.choices?.[0]?.delta as { extra_content?: unknown } | undefined)?.extra_content,
+              );
+              if (claudeSteps !== currentMetadata.claudeSteps) {
+                currentMetadata = { ...currentMetadata, claudeSteps };
+              }
               if (chunk.quote_cut === true) quoteCut = true;
               if (chunk.repeating === true) repeating = true;
               if (chunk.token_limit === true) tokenLimit = true;
@@ -2080,7 +2179,7 @@ export async function ensureThreadRecord({
       ? modelGgufVariant
       : runtimeStateAtInit.activeGgufVariant;
   const createdAtInit = createdAt ?? Date.now();
-  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId) : undefined);
+  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId, modelType) : undefined);
   // `__LOCALID_` ids are permanent: callers must say a thread is new.
   const creation = {
     modelId: modelIdAtInit,
@@ -2161,6 +2260,7 @@ export async function persistTemporaryThread({
       .map(({ message }) => message.createdAt?.getTime?.())
       .filter((time): time is number => typeof time === "number");
     const creation = temporaryThreadCreation.get(threadId);
+    const lastUsed = persistChatModelSelection.supersededBy(threadId, 0);
     const character = temporaryCharacterChatRecord(threadId);
     await ensureThreadRecord({
       threadId,
@@ -2172,6 +2272,7 @@ export async function persistTemporaryThread({
         modelGgufVariant: creation.modelGgufVariant,
         memoryOff: creation.memoryOff,
       }),
+      ...lastUsed,
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
       ...(character
@@ -2364,29 +2465,32 @@ function createStudioDbAdapter(
       return defaultTitle;
     }
 
+    const spoken = messages.filter((m) => !isHiddenRoleplayTurn(m));
     if (thread.title && thread.title !== "New Chat") {
-      return thread.title;
+      const isFirstExchange = spoken.filter((m) => m.role === "user").length === 1;
+      if (!isFirstExchange || !namedAfterCast(remoteId, thread.title)) return thread.title;
     }
 
-    const firstUserIndex = messages.findIndex((m) => m.role === "user");
+    const firstUserIndex = spoken.findIndex((m) => m.role === "user");
     const firstUser =
-      firstUserIndex === -1 ? undefined : messages[firstUserIndex];
+      firstUserIndex === -1 ? undefined : spoken[firstUserIndex];
     const firstAssistant =
       firstUserIndex === -1
         ? undefined
-        : messages.find(
+        : spoken.find(
             (m, i) => m.role === "assistant" && i > firstUserIndex,
           );
-    const userText = titleTextOf(firstUser) || defaultTitle;
+    const asked = titleTextOf(firstUser);
+    const userText = asked || defaultTitle;
+    const fallbackTitle = asked ? fallbackTitleFromUserText(asked) : thread.title || defaultTitle;
     const assistantText = extractTextParts(firstAssistant);
     const answeredWith = answeringCheckpoint(
       firstAssistant?.metadata?.custom,
     );
 
     if (!autoTitle) {
-      const title = fallbackTitleFromUserText(userText);
-      await persistTitle(title);
-      return title;
+      await persistTitle(fallbackTitle);
+      return fallbackTitle;
     }
 
     const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
@@ -2424,8 +2528,10 @@ function createStudioDbAdapter(
           ),
           userText,
           assistantText,
-        })) || fallbackTitleFromUserText(userText);
+        })) || fallbackTitle;
 
+      const current = (await getStoredChatThread(remoteId).catch(() => undefined))?.title;
+      if (current && current !== thread.title) return current;
       await persistTitle(title);
       return title;
     } finally {
@@ -2643,6 +2749,16 @@ function useStudioRuntimeAdapters(
   const aui = useAui();
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const [appliedHistory] = useState(() =>
+    createAppliedHistory(getChatHistoryRevision, () => aui.thread().export().messages),
+  );
 
   useEffect(() => {
     // aui.thread() is the visible chat, even in hidden threads' hooks.
@@ -2674,8 +2790,12 @@ function useStudioRuntimeAdapters(
       }
       // After the append barrier, so skipped recoveries supersede no read.
       const generation = beginSavedHistoryReconciliation(remoteId);
-      return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend, backendMessages }) => {
+      return appliedHistory
+        .isCurrent(remoteId)
+        .then((current) => (current ? null : readStoredChatMessages(remoteId)))
+        .then((read) => {
+          if (!read) return true;
+          const { messages, fromBackend, backendMessages } = read;
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
@@ -2710,6 +2830,7 @@ function useStudioRuntimeAdapters(
               }),
               runningAtRead,
             });
+            if (applied === undefined) return false;
             if (applied) {
               try {
                 const thread = aui.thread();
@@ -2739,6 +2860,9 @@ function useStudioRuntimeAdapters(
             ) {
               scheduleGenerationRecovery(remoteId, message, messages, aui);
             }
+          }
+          if (parentsAtRead && !aui.thread().getState().isLoading) {
+            appliedHistory.record(remoteId, read);
           }
           return fromBackend;
         })
@@ -2783,7 +2907,7 @@ function useStudioRuntimeAdapters(
       unsubscribeSwitch();
       unsubscribeWake();
     };
-  }, [aui]);
+  }, [appliedHistory, aui]);
 
   // Mirror Data-tab deletions, or later syncs restore the attachment.
   useEffect(() => {
@@ -2975,24 +3099,45 @@ function useStudioRuntimeAdapters(
           assistant: 2,
         };
         let msgs: MessageRecord[];
+        let loaded: Awaited<ReturnType<typeof readStoredChatMessages>> | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
+        let retryToast: string | number | undefined;
+        const reportFailedLoad = (error: unknown) =>
+          toast.error(translate("chatComposer.toast.loadChatFailed"), {
+            id: `load-chat-${remoteId}`,
+            description: error instanceof Error ? error.message : undefined,
+            duration: 20_000,
+          });
         try {
-          const snapshot = await loadGenerationOverlaySnapshot(
-            remoteId,
-            getActiveChatGenerationRuns,
-            listStoredChatMessages,
+          const snapshot = await readUntilAnswered(
+            () =>
+              loadGenerationOverlaySnapshot(
+                remoteId,
+                getActiveChatGenerationRuns,
+                async (threadId) => {
+                  loaded = await readStoredChatMessages(threadId);
+                  return loaded.messages;
+                },
+              ),
+            () => mountedRef.current && !isChatThreadDeleted(remoteId),
+            (error) => {
+              if (retryToast !== undefined) return;
+              completeLoad(undefined, remoteId);
+              retryToast = reportFailedLoad(error);
+            },
           );
+          if (retryToast !== undefined) toast.dismiss(retryToast);
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
+          if (!mountedRef.current || isChatThreadDeleted(remoteId)) {
+            if (retryToast !== undefined) toast.dismiss(retryToast);
+            return { messages: [] };
+          }
           if (!isExpectedBackgroundChatStorageError(error)) {
-            toast.error(translate("chatComposer.toast.loadChatFailed"), {
-              id: `load-chat-${remoteId}`,
-              description: error instanceof Error ? error.message : undefined,
-              duration: 20_000,
-            });
+            reportFailedLoad(error);
             throw error;
           }
           msgs = [];
@@ -3155,6 +3300,10 @@ function useStudioRuntimeAdapters(
         }
 
         const hasParentIds = msgs.some((m) => m.parentId != null);
+        const finish = (repo: ExportedMessageRepository) => {
+          if (loaded) appliedHistory.record(remoteId, loaded, repo.messages);
+          return completeLoad(repo, remoteId);
+        };
         if (hasParentIds) {
           // Resolve legacy parents in storage order, before parent-first sort.
           const resolveParent = createParentResolver();
@@ -3170,16 +3319,14 @@ function useStudioRuntimeAdapters(
             remoteId,
             messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),
           );
-          return completeLoad({ headId, messages }, remoteId);
+          return finish({ headId, messages });
         }
-        return completeLoad(
-          ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)),
-          remoteId,
-        );
+        return finish(ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)));
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
         const localThreadId = aui.threadListItem().getState().id;
+        attachSubmission(message, localThreadId);
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {
           if (chatHistoryClearBoundary.capture() === historyClearGeneration) {
@@ -3288,25 +3435,29 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          await saveStoredChatMessage(
-            {
-              id: message.id,
-              threadId: remoteId,
-              parentId: parentId ?? null,
-              role: message.role,
-              content,
-              ...(attachments.length > 0 && { attachments }),
-              ...(incomingMetadata && { metadata: incomingMetadata }),
-              createdAt,
-            },
-            thread,
-          );
+          const record: MessageRecord = {
+            id: message.id,
+            threadId: remoteId,
+            parentId: parentId ?? null,
+            role: message.role,
+            content,
+            ...(attachments.length > 0 && { attachments }),
+            ...(incomingMetadata && { metadata: incomingMetadata }),
+            createdAt,
+          };
+          const stored = await saveStoredChatMessage(record, thread);
           await throwIfHistoryWasCleared(remoteId);
+          // Pictures go up once: the autosave that follows leaves this message out. A record handed back was not stored.
+          if (message.role === "user" && stored !== record)
+            noteMessagesStored(remoteId, [
+              { parentId: parentId ?? null, message },
+            ]);
         })();
         return trackHistoryAppend(message.id, write);
       },
     }),
     [
+      appliedHistory,
       aui,
       backgroundedRef,
       modelType,
@@ -3318,7 +3469,14 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () =>
+      new StudioDictationAdapter({
+        unlinkHistory: detached,
+        getThreadId: () => aui.threadListItem().getState().id,
+      }),
+    [aui, detached],
+  );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
@@ -3336,7 +3494,7 @@ function useStudioRuntimeAdapters(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
           new VisionImageAdapter(),
-          new AudioAttachmentAdapter(),
+          new AudioAttachmentAdapter(() => aui.threadListItem().getState().id),
           // Before document adapters, or first match lets .mkv/.mov fall through.
           new VideoAttachmentAdapter(),
           // Before text (claims .mht) and tool-only (lists .epub/.docm/.odp).
@@ -4217,7 +4375,7 @@ function ThreadContextUsageRecount({
   const loadedContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const reasoningSettings = useChatRuntimeStore(currentContextUsageReasoningKey);
-  const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn().join(","));
+  const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn(activeThreadId).join(","));
   const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );
@@ -4634,6 +4792,13 @@ function ThreadBackendAutosave({
         return;
       }
       await ensureStoredChatThread(remoteId);
+      // A message on its way up is left out below, once it has arrived.
+      if (!replyOnly)
+        await Promise.allSettled(
+          exported.messages.map(({ message }) =>
+            pendingHistoryAppendByMessageId.get(message.id),
+          ),
+        );
       const partial = replyOnly && !fullSaveDueRef.current.has(threadId);
       if (!partial) fullSaveDueRef.current.add(threadId);
       await syncExportedRepositoryToBackend(remoteId, exported, {
@@ -4779,6 +4944,10 @@ function ThreadBackendAutosave({
       const startedUntitled = claimUntitledRunTitle(threadId, state);
       const { status, remoteId, title } = state;
       if (status !== "regular" || !remoteId) return;
+      if (namedAfterCast(remoteId, title)) {
+        await item.generateTitle().catch(() => undefined);
+        return;
+      }
       if (!startedUntitled && title !== "New Chat") return;
       const record = await getStoredChatThread(remoteId).catch(() => undefined);
       if (!startedUntitled && !claimUntitledForkTitle(record)) return;
@@ -4838,7 +5007,9 @@ export function useInDetachedChat(): boolean {
 }
 
 export function useChatShortcutsActive(): boolean {
-  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+  const active = useChatActive();
+  const detached = useInDetachedChat();
+  return active && !detached;
 }
 
 export function ChatRuntimeProvider({
@@ -4913,6 +5084,12 @@ export function ChatRuntimeProvider({
 
   const aui = useAui({});
   useEffect(endLeftTemporaryChats, []);
+  useEffect(() => onDraftFilesNotSaved((names) => {
+    toast.warning("Could not save these attachments with your draft", {
+      id: "draft-files-not-saved",
+      description: names.join(", "),
+    });
+  }), []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       const { incognito, draftEpoch } = useChatRuntimeStore.getState();

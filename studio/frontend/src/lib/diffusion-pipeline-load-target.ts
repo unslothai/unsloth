@@ -63,15 +63,33 @@ export function stagedDownloadRepoId(
   return largest?.repoId ?? fallback;
 }
 
+export function pinnedPipelinePath(
+  repoId: string,
+  opts: { kind?: string | null; displayRepoId?: string },
+): string | undefined {
+  return opts.kind === "pipeline" && opts.displayRepoId && opts.displayRepoId !== repoId ? repoId : undefined;
+}
+
+export function askedModelName(
+  repoId: string,
+  opts: { filename?: string; displayRepoId?: string },
+  source: string,
+): string {
+  if (opts.displayRepoId || source !== "local") return opts.displayRepoId ?? repoId;
+  return (opts.filename ?? repoId).split(/[\\/]/).filter(Boolean).pop() ?? repoId;
+}
+
 /** A pinned snapshot is already on disk, so only companions and a hosted denoiser download. */
 export function diffusionStagingEntries(
   entries: readonly {
     repo_id: string;
     files: string[];
     bytes: number;
+    shared_bytes?: number;
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
+    download_dir?: string | null;
   }[],
   repoId: string,
   opts: { filename?: string; displayRepoId?: string },
@@ -82,11 +100,13 @@ export function diffusionStagingEntries(
       repoId: e.repo_id,
       files: e.files,
       bytes: e.bytes,
+      ...(e.shared_bytes && { sharedBytes: e.shared_bytes }),
       ggufFilename: e.gguf_filename,
       // `??`: false is an answer; the fallback is only for older backends.
       checkpoint:
         e.checkpoint ?? (opts.filename ? e.files.includes(opts.filename) : e.repo_id === planRepoId),
       hostedDenoiser: e.hosted_denoiser,
+      ...(e.download_dir !== undefined && { downloadDir: e.download_dir }),
     }))
     .filter((e) => planRepoId === repoId || !e.checkpoint || e.hostedDenoiser);
 }

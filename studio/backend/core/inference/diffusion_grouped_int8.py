@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_slow_half import half_is_slow
 
 ASYM_W4A8 = "asym_w4a8_int8"
 W6A8 = "w6a8_int8"
@@ -118,6 +120,25 @@ def pack_codes(codes: Any, bits: int) -> Any:
     top = (c >> 4) & 0x3
     hi = top[:, 0::4] | (top[:, 1::4] << 2) | (top[:, 2::4] << 4) | (top[:, 3::4] << 6)
     return torch.cat((low, hi.to(torch.uint8)), dim = 1).view(torch.int8).contiguous()
+
+
+def plain_int4_group(k: int) -> int:
+    """Weights per step for plain int4 codes of ``k`` columns: 64 is the widest a tile of the fused GEMM takes."""
+    return math.gcd(int(k), 64)
+
+
+def plain_int4_parts(codes: Any) -> tuple:
+    import torch
+
+    k = int(codes.shape[1]) * 2
+    steps = torch.full(
+        (int(codes.shape[0]), k // plain_int4_group(k)),
+        0x38,  # 1.0 as float8_e4m3fn
+        dtype = torch.uint8,
+        device = codes.device,
+    )
+    book = torch.tensor([*range(8), *range(-8, 0)], dtype = torch.float32, device = codes.device)
+    return codes, steps, book
 
 
 def level_table(
@@ -367,6 +388,9 @@ _ROTQ: dict = {}
 _FUSED: dict = {}
 # A route the race adds on top of the incumbent (int8 / dense) wins only by more than this fraction.
 _RACE_MARGIN = 0.02
+# Cards where tuned int8 beat dense at every measured size, busy and idle; an idle-card race picks dense wrongly there.
+_INT8_ALWAYS = frozenset({(8, 6), (12, 0)})
+_NO_DENSE: dict = {}
 
 
 def _env(name: str) -> str:
@@ -440,7 +464,10 @@ def grouped_form_note(model: Any) -> str:
     if not form:
         return ""
     names = (
-        "/".join("W4A8" if f == ASYM_W4A8 else "W6A8" for f in form.get("formats") or ())
+        "/".join(
+            {ASYM_W4A8: "W4A8", "convrot_w4a4": "W4A4"}.get(f, "W6A8")
+            for f in form.get("formats") or ()
+        )
         or "W4A8/W6A8"
     )
     how = {"packed": "kept packed", "decoded_at_load": "decoded to int8 at load"}.get(
@@ -485,6 +512,26 @@ def _tuned_on(index: Any) -> bool:
             hit = False
         _TUNED[index] = bool(hit)
     return bool(hit)
+
+
+def _no_dense_on(index: Any) -> bool:
+    hit = _NO_DENSE.get(index)
+    if hit is None:
+        try:
+            import torch
+
+            from .rocm_bf16 import is_rocm_torch
+
+            capability = tuple(torch.cuda.get_device_capability(index))
+            hit = not is_rocm_torch(torch) and capability in _INT8_ALWAYS
+        except Exception:  # noqa: BLE001
+            hit = False
+        _NO_DENSE[index] = hit
+    if not hit:
+        return False
+    from .diffusion_int8_gemm import _DEVICE_CFG
+
+    return _DEVICE_CFG.get(index) is not None  # a failed launch clears it
 
 
 def _rotq_on(index: Any) -> bool:
@@ -552,6 +599,7 @@ def grouped_linear_class():
     from torch.nn import functional as F
 
     from .diffusion_convrot import build_convrot_hadamard
+    from .diffusion_native_quant import short_token_half, rows_of_32_where_refused
 
     class GroupedInt8Linear(nn.Module):
         """Codes are integer buffers so ``.to(dtype)`` never casts them; the rotation follows the compute dtype."""
@@ -659,6 +707,14 @@ def grouped_linear_class():
                 self.weight_packed, self.weight_s_rel, self._codebook(), self.group_size, self.bits
             )
 
+        @property
+        def qdata(self) -> Any:
+            return self.decoded_int8()
+
+        @property
+        def scale(self) -> Any:
+            return self.weight_s_channel.view(torch.float32)
+
         def dequantized_weight(self, dtype: Any = None) -> Any:
             dtype = dtype or self.compute_dtype
             w = (
@@ -678,6 +734,8 @@ def grouped_linear_class():
         def _rotate(self, x: Any) -> Any:
             g = self.rot_group
             grouped = x.reshape(*x.shape[:-1], self.in_features // g, g)
+            if x.dtype == torch.float16 and half_is_slow(x.device):
+                return (grouped.float() @ self.rot_h.float()).reshape(x.shape).to(x.dtype)
             return (grouped @ self.rot_h.to(x.dtype)).reshape(x.shape)
 
         def _dense(self, x: Any) -> Any:
@@ -705,6 +763,10 @@ def grouped_linear_class():
             ws = self.weight_s_channel.view(torch.float32)
             bias = None if self.bias is None else self.bias.to(torch.bfloat16)
             return torch.ops.unsloth_studio.int8_mm_dequant(xq, q8, xs.to(torch.float32), ws, bias)
+
+        def _joined_gemm(self) -> bool:
+            own = self.__dict__.get("_unsloth_i8_grouped")
+            return own is not None and own[2] and _thread_compiling()
 
         def _tuned_ready(self, x: Any) -> bool:
             return _tuned_on(x.device.index)
@@ -788,25 +850,31 @@ def grouped_linear_class():
                 return False
 
         def _routes(self, x: Any) -> tuple:
-            routes = [("int8", self._int8), ("dense", self._dense)]
-            if x.dtype == torch.bfloat16:
+            bf16 = x.dtype == torch.bfloat16
+            routes = [("int8", self._int8)]
+            tuned = bf16 and self._tuned and self.out_features % 16 == 0
+            if not (tuned and _no_dense_on(x.device.index)):
+                routes.append(("dense", self._dense))
+            if bf16:
                 if self._fused_ok and self._rotq and self._fused_covers(x):
                     routes.append(("fused", self._fused))
                 if not self._tuned and self._rotq:
                     routes.append(("int8r", self._int8r))
             return tuple(routes)
 
+        @rows_of_32_where_refused
         def _int8(self, x: Any) -> Any:
             from .diffusion_native_quant import (
                 _INT_MM_CHUNK_ELEMS,
                 _fused_w8a8,
                 _fused_w8a8_failed,
                 _w8a8_rows,
+                product_refused,
             )
 
             x2 = x.reshape(-1, self.in_features)
             q8 = self.decoded_int8()
-            if x.dtype == torch.bfloat16 and self._tuned:
+            if x.dtype == torch.bfloat16 and (self._tuned or self._joined_gemm()):
                 return self._tuned_int8(x2, q8).reshape(*x.shape[:-1], self.out_features)
             bias = self.bias
             fn = None
@@ -822,6 +890,8 @@ def grouped_linear_class():
                     except torch.cuda.OutOfMemoryError:
                         raise
                     except Exception as exc:  # noqa: BLE001 -- the eager maths below are the same function
+                        if product_refused(exc):
+                            raise
                         _fused_w8a8_failed(exc, x.device)
                         fn = None
                 return _w8a8_rows(part, self.rot_h, q8, self.weight_s_channel, bias)
@@ -875,7 +945,17 @@ def grouped_linear_class():
                 times = {}
                 self._placed(x)
                 errors: dict = {}
-                for route, run in self._routes(x):
+                routes = self._routes(x)
+                if "dense" not in dict(routes):
+                    try:
+                        self._int8(x)  # a tuned GEMM that fails here brings dense back
+                        routes = self._routes(x)
+                    except Exception:  # noqa: BLE001
+                        routes += (("dense", self._dense),)
+                if len(routes) == 1:
+                    _RACE[key] = routes[0][0]
+                    return _RACE[key]
+                for route, run in routes:
                     try:
                         run(x)  # warm-up (and the compiled linear's first build)
                         start = torch.cuda.Event(enable_timing = True)
@@ -889,7 +969,7 @@ def grouped_linear_class():
                     except Exception as exc:  # noqa: BLE001
                         errors[route] = exc
                 if not times:
-                    raise errors["dense"]
+                    raise errors.get("dense") or errors["int8"]
                 hit = race_winner(times)
                 _RACE[key] = hit
                 try:
@@ -912,12 +992,16 @@ def grouped_linear_class():
 
         def forward(self, x: Any) -> Any:
             mode = self._mode
+            short = short_token_half(x) if mode != "dense" else 0
+            if short:
+                return self.forward(F.pad(x, (0, 0, 0, short)))[:, :short]
             if mode != "dense" and self._int8_ok(x):
                 if mode == "int8":
                     route = "int8"
                 elif _thread_compiling():
                     # no eager race before a trace: rotation kernel codes into torch._int_mm
-                    route = self._route or (
+                    joined = x.dtype == torch.bfloat16 and self._joined_gemm()
+                    route = ("int8" if joined else self._route) or (
                         "int8r"
                         if not self._tuned and self._rotq and x.dtype == torch.bfloat16
                         else "int8"
@@ -943,7 +1027,9 @@ def grouped_linear_class():
                         return self._fused(x)
                     if route == "int8r":
                         return self._int8r(x)
-                    return self._int8(x)
+                    out = self._int8(x)
+                    if out is not None:
+                        return out
             if not _thread_compiling():
                 _CALLS["dense"] += 1
             return self._dense(x)

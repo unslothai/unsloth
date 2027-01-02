@@ -13,6 +13,7 @@ import torch
 from torch import nn
 
 from .packed_weight_metadata import weight_metadata
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "Mxfp4PackedLinear",
@@ -269,7 +270,7 @@ def _bounded_dense_matmul_eager(
         try:
             weight = torch.empty((N, K), dtype = dtype, device = device)
             return _linear(x, dequantize_mxfp4_packed(packed, scale, dtype, out = weight), out, bias)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             weight = None
         state = _DENSE_BUDGET[key] = [_free_bytes(device) // 2, _DENSE_RETRY_CALLS]
     lead = x.shape[:-1]
@@ -309,7 +310,7 @@ def _bounded_dense_matmul_eager(
                 )
                 y[:, r0:r1] = torch.nn.functional.linear(x2, weight, bias_chunk)
             return y.view(*lead, N)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             # Chunks are rewritten whole, so a retry with half the rows restarts cleanly.
             buffer = weight = None
         state[0] = step * row_bytes // 2
@@ -338,7 +339,7 @@ def _bounded_dense_matmul_t_eager(
             weight = torch.empty((N, K), dtype = dtype, device = device)
             weight = dequantize_mxfp4_packed(packed, scale, dtype, out = weight)
             return torch.matmul(x, weight, out = out)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             weight = None
         state = _DENSE_BUDGET[key] = [_free_bytes(device) // 2, _DENSE_RETRY_CALLS]
     lead = x.shape[:-1]
@@ -362,7 +363,7 @@ def _bounded_dense_matmul_t_eager(
                 acc.addmm_(x2[:, r0:r1].float(), weight.float())
             y = acc.to(dtype).view(*lead, K)
             return y if out is None else out.copy_(y)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             buffer = weight = acc = None
         state[0] = step * chunk_row_bytes // 2
 
@@ -607,7 +608,7 @@ class Mxfp4PackedState:
             try:
                 weight = dequantize_mxfp4_packed(self.packed, self.scale, X.dtype)
                 return addmm_(delta, X, weight.t() if forward else weight)
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 if torch.compiler.is_compiling():
                     raise
                 weight = None
@@ -809,8 +810,10 @@ def stack_packed_expert_linears(
                         blocks.copy_(linear.weight_packed.view(blocks.shape))
                         stacked_scales[e, rows].copy_(linear.weight_scale)
                         del linear._parameters["weight_packed"], linear._parameters["weight_scale"]
-            setattr(new, f"{target}_blocks", nn.Parameter(stacked_blocks, requires_grad = False))
-            setattr(new, f"{target}_scales", nn.Parameter(stacked_scales, requires_grad = False))
+            for kind, stack in (("blocks", stacked_blocks), ("scales", stacked_scales)):
+                param = nn.Parameter(stack, requires_grad = False)
+                param._is_hf_initialized = True
+                setattr(new, f"{target}_{kind}", param)
         block.experts = new.finalize()
         stacked.append(name)
     return stacked
@@ -853,6 +856,8 @@ def install_compressed_tensors_keep_packed() -> bool:
         return False
     if "_unsloth_keep_packed" in CompressedTensorsHfQuantizer.__dict__:
         return True
+    from .compressed_tensors_bnb import finish_layer_before_spill
+
     original_before = CompressedTensorsHfQuantizer._process_model_before_weight_loading
     original_after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
 
@@ -905,15 +910,33 @@ def install_compressed_tensors_keep_packed() -> bool:
         )
         if adopted:
             self._unsloth_mxfp4_blocks = [name for name, _, _, _ in plan.blocks]
+            self._unsloth_mxfp4_stacked = []
+        if adopted and self._unsloth_mxfp4_blocks:
+
+            def stack_layer(layer):
+                inside = {id(m) for m in layer.modules()}
+                names = [
+                    name
+                    for name in self._unsloth_mxfp4_blocks
+                    if id(model.get_submodule(name)) in inside
+                ]
+                self._unsloth_mxfp4_stacked += stack_packed_expert_linears(model, names)
+                self._unsloth_mxfp4_blocks = [
+                    n for n in self._unsloth_mxfp4_blocks if n not in names
+                ]
+
+            finish_layer_before_spill(model, "mxfp4", stack_layer)
         return result
 
     def _process_model_after_weight_loading(self, model, **kwargs):
         result = original_after(self, model, **kwargs)
         _unwrap_offload_after_lazy_decompress(model)
+        finish_layer_before_spill(model, "mxfp4", None)
         blocks = getattr(self, "_unsloth_mxfp4_blocks", None)
-        if blocks:
+        stacked = self.__dict__.pop("_unsloth_mxfp4_stacked", [])
+        if blocks or stacked:
             self._unsloth_mxfp4_blocks = []
-            stacked = stack_packed_expert_linears(model, blocks)
+            stacked = stacked + stack_packed_expert_linears(model, blocks)
             print(
                 f"Unsloth: Kept the MXFP4 weights packed ({len(stacked)} expert stacks); "
                 "they are dequantized on the fly."

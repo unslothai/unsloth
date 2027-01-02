@@ -19,6 +19,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   guard:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft

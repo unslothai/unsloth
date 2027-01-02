@@ -65,6 +65,7 @@ import { FIND_SKIP_ATTRIBUTE, requestFind } from "@/features/find-in-page";
 import { registerZoomScope } from "@/features/interface-zoom";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useLocale, useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { asPng, copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
@@ -435,18 +436,32 @@ function useTabTitle() {
 
 function NewTabContextMenu({ children }: { children: ReactNode }) {
   const t = useT();
-  const newTabShortcut = useShortcutLabel("newBrowserTab");
   const reopenShortcut = useShortcutLabel("reopenBrowserTab");
   const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
+  const toAddress = useRef(false);
   return (
     <ContextMenu>
       <ContextMenuTrigger className="contents">{children}</ContextMenuTrigger>
-      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="" data-pill-menu="">
+      <ContextMenuContent
+        className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52"
+        data-new-tab-menu=""
+        data-pill-menu=""
+        onCloseAutoFocus={(event) => {
+          if (!toAddress.current) return;
+          toAddress.current = false;
+          event.preventDefault();
+          useBrowserStore.getState().focusAddress();
+        }}
+      >
         <SurfaceContextItem id="side" />
-        <ContextMenuItem onSelect={() => useBrowserStore.getState().newTab()}>
+        <ContextMenuItem
+          onSelect={() => {
+            toAddress.current = true;
+            useBrowserStore.getState().openBrowser(true);
+          }}
+        >
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
           {t("browser.title")}
-          {newTabShortcut ? <ContextMenuShortcut className="text-ui-11">{newTabShortcut}</ContextMenuShortcut> : null}
         </ContextMenuItem>
         <SurfaceContextItem id="activity" />
         <SurfaceContextItem id="files" />
@@ -513,6 +528,7 @@ function TabRenameInput({ tab, title }: { tab: BrowserTab; title: string }) {
       onBlur={(event) => finish(event.currentTarget.value)}
       onKeyDown={(event) => {
         event.stopPropagation();
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key === "Enter") finish(event.currentTarget.value);
         else if (event.key === "Escape") finish(null);
       }}
@@ -712,6 +728,7 @@ function TabStrip({
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
     useBrowserStore.getState();
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
+  const newTabShortcut = useShortcutLabel("newBrowserTab");
   useShortcut(
     "toggleBrowserFullView",
     (event) => {
@@ -735,7 +752,7 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
+      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px-var(--studio-window-edge,0px))] pt-(--studio-window-edge) w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
         ref={listRef}
@@ -831,7 +848,7 @@ function TabStrip({
         })}
       </div>
       <NewTabContextMenu>
-        <IconButton label={t("browser.newTab")} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
+        <IconButton label={t("browser.newTab")} shortcut={newTabShortcut} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
           <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
         </IconButton>
       </NewTabContextMenu>
@@ -1421,7 +1438,7 @@ function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
   const entry = currentEntry(tab);
   if (entry.kind === "file") {
-    const blob = browserFile(entry.fileId);
+    const blob = entry.deleted ? undefined : browserFile(entry.fileId);
     return blob
       ? { blob, name: entry.name, contentType: entry.contentType, url: null }
       : undefined;
@@ -3005,8 +3022,7 @@ export const BrowserPanel = memo(function BrowserPanel({
               (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
               floatingFileControls
                 ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
-                : // 1px less at the bottom for the page's top border.
-                  "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
+                : "py-1.5",
             )}
           >
             {activeTab && activeEntry?.kind === "file" ? (

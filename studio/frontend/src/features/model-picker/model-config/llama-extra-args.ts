@@ -611,6 +611,10 @@ const KEEP_RESIDENT_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "-ndio": "settings.resources.modelMemory.keepResident",
 };
 
+const OLD_LOAD_MODE_FLAGS = new Set(
+  Object.keys(KEEP_RESIDENT_STRIPPED_FLAGS).filter((flag) => flag !== "--load-mode" && flag !== "-lm"),
+);
+
 const NO_RAM_RESERVE_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "--mlock": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
   "-mlock": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
@@ -1047,6 +1051,7 @@ export function diagnoseExtraArgs(
       );
       continue;
     }
+    if (OLD_LOAD_MODE_FLAGS.has(flag) && catalog && "--load-mode" in catalog.flags) continue;
     if (catalog?.probeOk && !(flag in catalog.flags)) {
       unknown.push(flag);
     }

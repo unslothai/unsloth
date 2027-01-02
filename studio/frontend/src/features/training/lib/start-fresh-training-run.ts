@@ -559,6 +559,7 @@ async function submitFreshTrainingRun(
     hfToken,
     getCachedSystemInfo(),
     usePlatformStore.getState().isCpuTrainingHost(),
+    usePlatformStore.getState().deviceType === "mac",
   );
   const parallelFields = currentParallelRequestFields();
   const offloadLayers = offloadForLayout(
@@ -702,7 +703,7 @@ function needsManualMapping(
   isAudio: boolean,
 ): boolean {
   return (
-    !readsOwnColumns(config.trainingMethod) &&
+    !readsOwnColumns(config) &&
     !isRawTextDatasetFormat(config.datasetFormat) &&
     (check.requires_manual_mapping ||
       check.detected_format === "custom_heuristic") &&

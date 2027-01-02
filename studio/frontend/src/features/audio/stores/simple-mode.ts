@@ -4,6 +4,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { SimpleJob, SimpleTool } from "../simple/jobs";
+import { audioDraftPersistence } from "./audio-draft-persistence";
+import { useAudioMusicStore } from "./audio-music-store";
 
 export interface KeptModel {
   id: string;
@@ -21,7 +23,7 @@ export interface OpenFailure {
   action: { label: string; onClick: () => void } | null;
 }
 
-export const useSimpleMode = create<{
+interface SimpleModeState {
   job: SimpleJob | null;
   setJob: (job: SimpleJob | null) => void;
   voice: string;
@@ -32,11 +34,18 @@ export const useSimpleMode = create<{
   setPick: (tool: SimpleTool, model: KeptModel | null) => void;
   sides: Partial<Record<string, SimpleTool>>;
   failed: OpenFailure | null;
-}>()(
+}
+
+export const useSimpleMode = create<SimpleModeState>()(
   persist(
     (set) => ({
       job: null,
-      setJob: (job) => set({ job }),
+      setJob: (job) => {
+        const { mode, setMode } = useAudioMusicStore.getState();
+        if (job === "sounds") setMode("sfx");
+        else if (mode === "sfx") setMode("song");
+        set({ job });
+      },
       voice: "",
       setVoice: (voice) => set({ voice }),
       models: {},
@@ -50,15 +59,15 @@ export const useSimpleMode = create<{
       sides: {},
       failed: null,
     }),
-    {
-      name: "unsloth_audio_simple",
-      version: 1,
-      partialize: ({ job, voice, models, sides }) => ({
+    audioDraftPersistence(
+      "unsloth_audio_simple",
+      ({ job, voice, models, sides }: SimpleModeState) => ({
         job,
         voice,
         models,
         sides,
       }),
-    },
+      ["voice"],
+    ),
   ),
 );

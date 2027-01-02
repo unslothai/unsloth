@@ -9,6 +9,7 @@ from typing import Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+from ...out_of_memory import is_out_of_memory
 from ...fake_tensors import dispatch_modes_active
 from ...rocm_build import is_rocm_torch
 
@@ -163,12 +164,7 @@ def _fused(q, index_k, weights, ratio, row_offset):
 
 
 def _is_fatal(exc):
-    if (
-        isinstance(exc, getattr(torch, "OutOfMemoryError", ()))
-        or "out of memory" in str(exc).lower()
-    ):
-        return True
-    return type(exc).__module__.startswith("torch._dynamo")
+    return is_out_of_memory(exc) or type(exc).__module__.startswith("torch._dynamo")
 
 
 _FUSED_BROKEN = set()

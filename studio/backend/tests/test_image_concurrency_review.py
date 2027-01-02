@@ -498,7 +498,11 @@ def test_the_route_keeps_finished_images_from_a_failed_call(studio):
             **{**kwargs, "prompts": kwargs["prompts"][:2], "seeds": kwargs["seeds"][:2]}
         )
         exc = RuntimeError("CUDA error: an illegal memory access was encountered")
-        exc._unsloth_finished_images = {"images": done["images"], "seeds": done["seeds"]}
+        exc._unsloth_finished_images = {
+            "images": done["images"],
+            "seeds": done["seeds"],
+            "negative_prompt": "the model's own text",
+        }
         raise exc
 
     backend.generate = generate
@@ -513,6 +517,8 @@ def test_the_route_keeps_finished_images_from_a_failed_call(studio):
     assert [c["prompts"] for c in backend.calls] == [["a fox", "a cat"], None]
     assert backend.calls[1]["prompt"] == "an owl"
     assert sorted(record["account"] for record in saved) == ["alice", "bob", "carol"]
+    texts = [record.get("negative_prompt") for record in saved]
+    assert texts.count("the model's own text") == 2
 
 
 def _wait_until(predicate, polls = 1000):

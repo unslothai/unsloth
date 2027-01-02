@@ -55,7 +55,10 @@ def test_a_stuck_folder_is_skipped_marked_slow_and_recovers():
     assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck) is None
     assert len(calls) == 1
     release.set()
-    local_inventory._custom_folder_scans["/mnt/nas"][1].result(5)
+    # The folder is marked after result() returns: a Future wakes its waiters before its callbacks.
+    deadline = time.monotonic() + 5
+    while _status("/mnt/nas") != STATUS_OK and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert _status("/mnt/nas") == STATUS_OK
     assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", lambda: ["row"]) == ["row"]
 
@@ -258,7 +261,9 @@ def test_folder_identities_wait_within_the_listing_deadline(monkeypatch):
 
     started = time.monotonic()
     try:
-        assert contextvars.copy_context().run(resolve) == ["/mnt/nas1", "/mnt/nas2", "/mnt/nas3"]
+        assert contextvars.copy_context().run(resolve) == [
+            os.path.normcase(p) for p in ("/mnt/nas1", "/mnt/nas2", "/mnt/nas3")
+        ]
         assert time.monotonic() - started < 2.5
     finally:
         release.set()

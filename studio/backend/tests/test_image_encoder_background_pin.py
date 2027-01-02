@@ -192,7 +192,9 @@ def test_a_registered_pin_is_priced_at_page_rounded_bytes_not_powers_of_two():
 def test_the_load_starts_and_waits_for_the_encoder_pins(monkeypatch):
     calls = []
     monkeypatch.setattr(dm, "start_background_pins", lambda pipe: calls.append("start") or 1)
-    monkeypatch.setattr(dm, "finish_background_pins", lambda pipe: calls.append("finish") or 0.0)
+    monkeypatch.setattr(
+        dm, "finish_background_pins", lambda pipe, **_k: calls.append("finish") or 0.0
+    )
     dm.finish_encoder_pins_at_load(types.SimpleNamespace())
     assert calls == ["start", "finish"]
     assert dm.finish_encoder_pins_at_load(None) == 0.0

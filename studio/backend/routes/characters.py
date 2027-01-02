@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject
 from core.characters import assistants, cards, chats, starters
@@ -22,6 +22,7 @@ from storage import characters_db as db
 from storage import studio_db
 from utils.content_disposition import attachment_disposition
 from utils.image_files import read_limited_body, sniff_image_type
+from utils.lazy_model import BaseModel
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 personas_router = APIRouter(dependencies = [Depends(get_current_subject)])
@@ -85,6 +86,7 @@ class AssistantConfig(BaseModel):
     deepResearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
+    projectId: Optional[Annotated[str, Field(max_length = 128)]] = None
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None

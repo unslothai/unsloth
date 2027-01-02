@@ -154,6 +154,11 @@ def scan_folder_status(path: str) -> str:
     return STATUS_OK if entry is None else entry[0]
 
 
+def unread_scan_path(path: str) -> Optional[str]:
+    entry = _failed.get(path)
+    return None if entry is None else entry[1]
+
+
 def refresh_failed_scan_folders(folders: list[dict]) -> None:
     if not _failed:
         return

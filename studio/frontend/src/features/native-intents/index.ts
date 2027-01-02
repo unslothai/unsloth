@@ -9,8 +9,10 @@ export {
   pickNativeDocumentFolder,
   pickHuggingFaceCacheDir,
   pickNativeModelFolder,
+  pickNativeWorkingFolder,
   readNativeAttachmentFile,
   registerNativeAttachmentPath,
+  pickNativeDataset,
   registerNativeDatasetPath,
 } from "./api";
 export type { NativeDocumentFolderSelection } from "./api";
@@ -29,4 +31,7 @@ export { useNativeIntentStore } from "./store";
 export type { NativeIntent } from "./types";
 export { useNativeModelDrop } from "./use-native-drop";
 export type { NativeModelDropState } from "./use-native-drop";
-export { useNativePathLeasesSupported } from "./use-native-readiness";
+export {
+  useNativePathLeases,
+  useNativePathLeasesSupported,
+} from "./use-native-readiness";

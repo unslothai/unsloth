@@ -165,6 +165,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
     >
       <Sonner
         theme={resolved}
+        // Studio never sets a direction; left out, Sonner reads the page's styles at every draw.
+        dir="ltr"
         className="toaster group"
         duration={5000}
         icons={{
@@ -200,10 +202,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
         }}
         style={
           {
-            "--normal-bg": "var(--popover)",
+            "--normal-bg": "#ffffff",
             "--normal-text": "var(--popover-foreground)",
-            "--normal-border":
-              "color-mix(in srgb, var(--foreground) 10%, transparent)",
+            "--normal-border": "transparent",
             "--border-radius": "calc(var(--radius-lg) + 2px)",
             "--toast-close-button-start": "auto",
             "--toast-close-button-end": "12px",

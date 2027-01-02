@@ -18,6 +18,7 @@ from .diffusion_infer import (
     host_synced_moe,
     side_stream,
 )
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["cached_block_sample"]
 
@@ -253,7 +254,7 @@ def _llada2_graph(base, batch, block_length, total_length, dtype, device):
             graph = _Llada2Graph(base, batch, block_length, capacity, dtype, device)
         except DiffusionGenerationCancelled:
             raise  # a stop during warm-up / capture, not a capture failure
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             return None  # transient: eager for this call, capture again next time
         except Exception as error:
             graphs["failed"] = True

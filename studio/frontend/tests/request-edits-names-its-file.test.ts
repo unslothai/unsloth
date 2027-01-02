@@ -63,3 +63,14 @@ test("the button names the place of a file that goes along", () => {
   assert.deepEqual(prompt(true), ["Edit letters/offer-miller.md: "]);
   assert.deepEqual(prompt(false), ["Edit offer-miller.md: "]);
 });
+
+test("a deleted file has no bytes to download, copy or open", () => {
+  const panel = readSrc("features/browser/browser-panel.tsx");
+  const blob = new Blob([""]);
+  const tabDownload = run(part(panel, "function tabDownload(", "\nfunction "), "tabDownload", {
+    currentEntry: (tab: { entry: object }) => tab.entry, browserFile: () => blob, pageDownload: () => undefined,
+  }) as (tab: { entry: object }) => { blob: Blob } | undefined;
+  const entry = { kind: "file", fileId: "f", name: "a.py", contentType: "text/plain" };
+  assert.equal(tabDownload({ entry })?.blob, blob);
+  assert.equal(tabDownload({ entry: { ...entry, deleted: true } }), undefined);
+});

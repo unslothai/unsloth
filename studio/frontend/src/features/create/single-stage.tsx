@@ -6,12 +6,14 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
   type ReactNode,
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
+import { StripDropLine } from "@/components/gallery-strip-reorder";
 import {
   Tooltip,
   TooltipContent,
@@ -24,6 +26,11 @@ import {
   useLibraryThumbnail,
 } from "@/features/library/hooks";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
+import {
+  GALLERY_CLIP_DRAG_TYPE,
+  GALLERY_ITEM_DRAG_TYPE,
+  useStripReorder,
+} from "@/hooks/use-strip-reorder";
 import { neighbour } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
@@ -33,7 +40,12 @@ import { type ExampleUse, type WallExample, exampleKey } from "./example-viewer"
 import type { WallPending } from "./media-wall";
 import { thumbClass, useNearThumbnail } from "./picture-thumbs";
 import { previewBlur } from "./run-viewer";
-import { ExampleStripTile, ItemStripTile } from "./strip-tile";
+import {
+  ExampleStripTile,
+  ItemStripTile,
+  type StripTileProps,
+} from "./strip-tile";
+import { fileIdOf } from "./wall-actions";
 import { type WallStack, wallMedia, wallName } from "./wall-items";
 
 export interface SingleEntries {
@@ -155,14 +167,25 @@ function StripButton({
   );
 }
 
-function StripItem({
+const StripItem = memo(function StripItem({
   item,
   current,
   onPick,
-}: { item: LibraryItem; current: boolean; onPick: (id: string) => void }) {
+  tileProps,
+  className,
+  cue,
+}: {
+  item: LibraryItem;
+  current: boolean;
+  onPick: (id: string) => void;
+  tileProps?: (id: string) => StripTileProps;
+  className?: string;
+  cue?: ReactNode;
+}) {
   const { ref, url } = useNearThumbnail<HTMLSpanElement>(item);
+  const tile = tileProps?.(item.id) ?? { draggable: true, "data-drag-id": item.id };
   return (
-    <ItemStripTile item={item}>
+    <ItemStripTile item={item} tile={tile} className={className}>
       <StripButton
         id={item.id}
         name={wallName(item) || item.name}
@@ -184,26 +207,29 @@ function StripItem({
           )}
         </span>
       </StripButton>
+      {cue}
     </ItemStripTile>
   );
-}
+});
 
 const PAGE = 40;
 
-function Strip({
+const Strip = memo(function Strip({
   entries: { pending, stacks, examples },
   subject,
   noun,
   onPick,
   onExample,
   onLeave,
+  onMove,
 }: {
   entries: SingleEntries;
   subject: string | null;
-  noun: string;
+  noun: "images" | "videos";
   onPick: (id: string) => void;
   onExample?: (example: WallExample, use: ExampleUse) => void;
   onLeave: () => void;
+  onMove: ((id: string, afterId: string | null) => void) | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
@@ -218,13 +244,32 @@ function Strip({
     now?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });
   }, [subject, asked]);
+  const [flat, setFlat] = useState(false);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => setFlat(getComputedStyle(box).flexDirection === "row");
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const axis = flat ? "x" : "y";
+  const reorder = useStripReorder(onMove, {
+    axis,
+    dragData: fileIdOf,
+    dragType:
+      noun === "images" ? GALLERY_ITEM_DRAG_TYPE : GALLERY_CLIP_DRAG_TYPE,
+  });
   const label = `Show all ${noun}`;
   return (
-    <div className="create-rail-clear pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-height,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
+    <div className="create-rail-clear create-strip pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-top,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
       <div
         ref={ref}
         role="toolbar"
+        aria-orientation={flat ? "horizontal" : "vertical"}
         aria-label={noun.replace(/^./, (letter) => letter.toUpperCase())}
+        {...(onMove && reorder.stripProps)}
         onScroll={({ currentTarget: el }) =>
           el.scrollHeight - el.scrollTop - el.clientHeight < 200 &&
           el.scrollWidth - el.scrollLeft - el.clientWidth < 200 &&
@@ -258,7 +303,10 @@ function Strip({
             current={tile.id === subject}
             onPick={onPick}
           >
-            <span className="create-develop absolute inset-0" />
+            <span
+              data-covered={tile.preview ? "" : undefined}
+              className="create-develop absolute inset-0"
+            />
             {tile.preview && (
               <img
                 src={tile.preview}
@@ -272,13 +320,23 @@ function Strip({
             </span>
           </StripButton>
         ))}
-        {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) =>
-          index === at && stack.versions.length > 1 ? (
+        {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) => {
+          const { id } = stack.item;
+          const className = reorder.draggingId === id ? "opacity-40" : undefined;
+          const cue = reorder.cue?.id === id && (
+            <StripDropLine edge={reorder.cue.edge} axis={axis} />
+          );
+          return index === at && stack.versions.length > 1 ? (
             <fieldset
               key={stack.item.id}
+              {...reorder.tileProps(id)}
               aria-label="Versions of this one"
-              className="-mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row"
+              className={cn(
+                "relative -mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row",
+                className,
+              )}
             >
+              {cue}
               {stack.versions.map((version) => (
                 <StripItem
                   key={version.id}
@@ -294,9 +352,12 @@ function Strip({
               item={stack.item}
               current={index === at}
               onPick={onPick}
+              tileProps={reorder.tileProps}
+              className={className}
+              cue={cue}
             />
-          ),
-        )}
+          );
+        })}
         {examples.map((example) => (
           <ExampleStripTile key={example.id} example={example} onUse={onExample}>
             <StripButton
@@ -317,7 +378,7 @@ function Strip({
       </div>
     </div>
   );
-}
+});
 
 export function SingleStage({
   active,
@@ -329,6 +390,7 @@ export function SingleStage({
   onPick,
   onExample,
   onLeave,
+  onMove,
   onRemove,
   children,
 }: {
@@ -341,6 +403,7 @@ export function SingleStage({
   onPick: (id: string) => void;
   onExample?: (example: WallExample, use: ExampleUse) => void;
   onLeave: () => void;
+  onMove: ((id: string, afterId: string | null) => void) | null;
   onRemove: (id: string) => void;
   children: ReactNode;
 }) {
@@ -359,12 +422,17 @@ export function SingleStage({
     remove: () => subject && onRemove(subject),
     escape: () => false,
   });
+  const setShown = useCreateView((s) => s.setSingleShown);
   useEffect(() => {
     if (!active) return;
     const page = stage.current?.closest("[data-media-rail-root]");
     page?.setAttribute("data-single", "");
-    return () => page?.removeAttribute("data-single");
-  }, [active]);
+    setShown(kind, true);
+    return () => {
+      page?.removeAttribute("data-single");
+      setShown(kind, false);
+    };
+  }, [active, kind, setShown]);
   return (
     <div
       ref={stage}
@@ -376,7 +444,7 @@ export function SingleStage({
           <div
             key={subject}
             data-wall-id={subject ?? undefined}
-            className="media-stage-shadow relative shrink-0 rounded-[14px] shadow-sm"
+            className="media-stage-shadow relative shrink-0 rounded-[var(--tile-corner,14px)] shadow-sm"
             style={
               {
                 aspectRatio: ratio,
@@ -395,6 +463,7 @@ export function SingleStage({
         onPick={onPick}
         onExample={onExample}
         onLeave={onLeave}
+        onMove={onMove}
       />
     </div>
   );
@@ -408,7 +477,7 @@ export function SingleWaiting() {
     >
       <div className="flex min-w-0 flex-1 px-6 py-4">
         <div className="flex min-w-0 flex-1 items-center justify-center [container-type:size]">
-          <div className="create-wait aspect-square w-[min(100cqw,100cqh)] rounded-[14px] bg-muted" />
+          <div className="create-wait aspect-square w-[min(100cqw,100cqh)] rounded-[var(--tile-corner,14px)] bg-muted" />
         </div>
       </div>
     </div>

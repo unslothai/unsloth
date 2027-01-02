@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { MONITOR_WINDOWS_MS } from "./live-history.ts";
+import { MONITOR_WINDOWS_MS } from "./windows.ts";
 
 export const DEFAULT_WINDOW_MS = MONITOR_WINDOWS_MS[1];
 export const CUSTOM_WINDOW_MIN_MINUTES = 1;
@@ -22,14 +22,27 @@ export function normalizeCustomMinutes(value: unknown): number | null {
   return Math.min(CUSTOM_WINDOW_MAX_MINUTES, whole);
 }
 
-export function monitorWindows(customMinutes: number | null): number[] {
-  const windows: number[] = [...MONITOR_WINDOWS_MS];
+const HOUR_MS = 3_600_000;
+export const HISTORY_WINDOWS_MS = [
+  HOUR_MS,
+  24 * HOUR_MS,
+  7 * 24 * HOUR_MS,
+  30 * 24 * HOUR_MS,
+] as const;
+
+export function monitorWindows(
+  customMinutes: number | null,
+  withHistory = false,
+): number[] {
+  const windows: number[] = [
+    ...MONITOR_WINDOWS_MS,
+    ...(withHistory ? HISTORY_WINDOWS_MS : []),
+  ];
   const custom = normalizeCustomMinutes(customMinutes);
   if (custom != null && !windows.includes(custom * 60_000)) {
     windows.push(custom * 60_000);
-    windows.sort((a, b) => a - b);
   }
-  return windows;
+  return windows.sort((a, b) => a - b);
 }
 
 export function retainWindowMs(customMinutes: number | null): number {
@@ -38,6 +51,9 @@ export function retainWindowMs(customMinutes: number | null): number {
 
 export function windowLabel(ms: number): string {
   const minutes = Math.round(ms / 60_000);
+  if (minutes >= 2880 && minutes % 1440 === 0) {
+    return `${minutes / 1440}d`;
+  }
   if (minutes >= 60 && minutes % 60 === 0) {
     return `${minutes / 60}h`;
   }
@@ -75,7 +91,7 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
           windowMs:
             customMinutes != null
               ? customMinutes * 60_000
-              : monitorWindows(null).includes(state.windowMs)
+              : monitorWindows(null, true).includes(state.windowMs)
                 ? state.windowMs
                 : DEFAULT_WINDOW_MS,
         }));
@@ -90,8 +106,9 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
 export function selectedWindowMs(
   windowMs: number,
   customMinutes: number | null,
+  withHistory = false,
 ): number {
-  return monitorWindows(customMinutes).includes(windowMs)
+  return monitorWindows(customMinutes, withHistory).includes(windowMs)
     ? windowMs
     : DEFAULT_WINDOW_MS;
 }

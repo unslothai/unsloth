@@ -5,6 +5,7 @@
 
 import ast, os, types
 import pytest
+from source_segments import top_level_code
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -42,8 +43,7 @@ def _load(
     auto_pick = ([], 0),
 ):
     src = open(UTILS, encoding = "utf-8").read()
-    mod = ast.parse(src)
-    nodes = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name in NAMES}
+    nodes = dict(top_level_code(src, NAMES))
     assert set(nodes) == set(NAMES), f"missing from _utils.py: {set(NAMES) - set(nodes)}"
 
     calls = []
@@ -79,8 +79,13 @@ def _load(
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
     for name in NAMES:
-        exec(ast.get_source_segment(src, nodes[name]), ns)
+        exec(nodes[name], ns)
     return ns, calls
+
+
+class _Fake:
+    def modules(self):
+        return ()
 
 
 class _Layers(list):
@@ -91,7 +96,7 @@ class _Model:
     config = None
 
     def __init__(self, vllm = None):
-        self.layers = _Layers(["L0", "L1", "L2"])
+        self.layers = _Layers(_Fake() for _ in range(3))
         if vllm is not None:
             self.vllm_engine = vllm
 
@@ -795,7 +800,7 @@ def test_auto_prefetch_depth_plans_one_slot_ahead_and_reaches_the_swapper():
     planned = []
     ns["auto_swap_indices"] = lambda layers, reserve, depth: planned.append(depth) or ([5, 7], 0)
     model = types.SimpleNamespace(
-        layers = _Layers(list(range(8))),
+        layers = _Layers(_Fake() for _ in range(8)),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
         modules = lambda: [],
@@ -817,7 +822,7 @@ def test_old_zoo_plans_auto_depth_at_the_two_slots_it_builds():
     planned = []
     ns["auto_swap_indices"] = lambda layers, reserve, depth: planned.append(depth) or ([5, 7], 0)
     model = types.SimpleNamespace(
-        layers = _Layers(list(range(8))),
+        layers = _Layers(_Fake() for _ in range(8)),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
         modules = lambda: [],

@@ -14,15 +14,21 @@ import time
 
 from filelock import FileLock
 
+from utils.mlx_repair import uv_install_line
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.utils import hf_env_offline
 
 INSTALL_COMMAND = 'python -m pip install "unsloth[s3]"'
+
+
 # uv-created Studio venvs lack pip, so also name the uv spelling.
-S3_INSTALL_MESSAGE = (
-    "S3 dataset loading requires boto3. Install it in the Unsloth environment with: "
-    f'{INSTALL_COMMAND} (or: uv pip install --python "{sys.executable}" "unsloth[s3]")'
-)
+def s3_install_message() -> str:
+    return (
+        "S3 dataset loading requires boto3. Install it in the Unsloth environment with: "
+        f"{INSTALL_COMMAND} (or: {uv_install_line('unsloth[s3]')})"
+    )
+
+
 # "dataset" puts it on the dataset row of the page's start overlay.
 S3_INSTALLING_MESSAGE = "Installing S3 dataset support (18 MB, once)..."
 logger = logging.getLogger(__name__)
@@ -78,9 +84,9 @@ def _import_sdk():
     except ModuleNotFoundError as exc:
         if exc.name == "boto3":
             return None
-        raise S3DependencyUnavailable(S3_INSTALL_MESSAGE) from exc
+        raise S3DependencyUnavailable(s3_install_message()) from exc
     except ImportError as exc:
-        raise S3DependencyUnavailable(S3_INSTALL_MESSAGE) from exc
+        raise S3DependencyUnavailable(s3_install_message()) from exc
 
 
 def ensure_boto3():
@@ -95,14 +101,14 @@ def ensure_boto3():
         "off",
     }:
         raise S3DependencyUnavailable(
-            f"Automatic S3 installation is disabled. {S3_INSTALL_MESSAGE}"
+            f"Automatic S3 installation is disabled. {s3_install_message()}"
         )
     if hf_env_offline() or any(
         os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
         for name in ("UV_OFFLINE", "UV_NO_INDEX", "PIP_NO_INDEX")
     ):
         raise S3DependencyUnavailable(
-            f"S3 SDK is not installed and offline mode is enabled. {S3_INSTALL_MESSAGE}"
+            f"S3 SDK is not installed and offline mode is enabled. {s3_install_message()}"
         )
     try:
         # Includes lock wait: the UI's training-start request times out at 60 s.
@@ -160,12 +166,12 @@ def ensure_boto3():
             importlib.invalidate_caches()
             sdk = _import_sdk()
             if sdk is None:
-                raise S3DependencyUnavailable(S3_INSTALL_MESSAGE)
+                raise S3DependencyUnavailable(s3_install_message())
             return sdk
     except S3DependencyUnavailable:
         raise
     except Exception as exc:
         # Installer output can contain proxy credentials; expose only our guidance.
         raise S3DependencyUnavailable(
-            f"Automatic S3 installation failed. {S3_INSTALL_MESSAGE}"
+            f"Automatic S3 installation failed. {s3_install_message()}"
         ) from exc

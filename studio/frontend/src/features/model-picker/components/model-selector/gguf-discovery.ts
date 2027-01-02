@@ -12,6 +12,7 @@ function withHubState<V extends GgufVariantDetail>(
     ...published,
     ...local,
     update_available: published?.update_available ?? local.update_available,
+    task_default: published?.task_default ?? local.task_default,
     pending_drafter_filename: drafter?.pending_drafter_filename,
     pending_drafter_size_bytes: drafter?.pending_drafter_size_bytes,
     ...(published

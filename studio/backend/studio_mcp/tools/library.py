@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from studio_mcp.caller import Caller, current_caller
-from studio_mcp.inputs import AudioInput, audio_ref
+from studio_mcp.inputs import SKIP_BLANK, OptionalAudioInput, audio_ref
 from studio_mcp.media import (
     audio_gallery_path,
     image_gallery_path,
@@ -208,13 +208,15 @@ async def voices(
     ],
     voice_id: Annotated[Optional[str], Field(description = "The voice to rename or delete.")] = None,
     source: Annotated[
-        Optional[AudioInput],
+        OptionalAudioInput,
         Field(
             description = "For save: the reference audio, a few seconds of clean speech; not a voice_id."
         ),
     ] = None,
     name: Annotated[
-        Optional[str], Field(min_length = 1, max_length = 80, description = "The voice's name.")
+        Optional[str],
+        Field(min_length = 1, max_length = 80, description = "The voice's name."),
+        SKIP_BLANK,
     ] = None,
     transcript: Annotated[
         Optional[str], Field(max_length = 4000, description = "What the reference audio says.")

@@ -126,7 +126,7 @@ def device_memory(device: Any) -> Optional[tuple[int, int]]:
         if kind == "cuda":
             from .diffusion_memory import cuda_mem_get_info as reading
         else:
-            reading = backend.mem_get_info
+            from .diffusion_memory import xpu_mem_get_info as reading
         free, total = reading(device)
         return int(free), int(total)
     except Exception:  # noqa: BLE001

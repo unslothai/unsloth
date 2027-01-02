@@ -9,6 +9,10 @@ import weakref
 
 import torch
 
+from .._graph_pool import idle_reserved_bytes
+from .._windows_commit import spare_gpu_bytes
+from ..out_of_memory import out_of_memory_errors
+
 __all__ = [
     "install_float8_weight_cache",
     "clear_float8_weight_cache",
@@ -103,6 +107,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
             continue
         try:
             free, total = torch.cuda.mem_get_info(index)
+            free = spare_gpu_bytes(free, index)
             stats = torch.cuda.memory_stats(index)
         except Exception:
             _BUDGET[index] = 0
@@ -112,12 +117,13 @@ def _on_optimizer_step(optimizer, args, kwargs):
         peak = stats.get("allocated_bytes.all.peak", 0)
         transient = max(_TRANSIENT.get(index, 0), peak - allocated)
         _TRANSIENT[index] = transient
-        usable = free + max(reserved - allocated, 0)
+        idle = idle_reserved_bytes(index, reserved, allocated)
+        usable = free + idle
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator stops at fraction x total, free or not.
             total = int(fraction * total)
-            usable = min(usable, total - allocated)
+            usable = min(usable, total - max(allocated, reserved - idle))
         margin = max(_MARGIN_MIN, int(_MARGIN_FRACTION * total))
         held = _HELD.get(index, 0)
         budget = max(held + usable - int(_TRANSIENT_SLACK * transient) - margin, 0)
@@ -225,7 +231,7 @@ def _cached_weight(module, weight):
         return None
     try:
         weight_fp8_t = _cast_weight_t(module, weight)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         _STATE["disabled"] = True
         clear_float8_weight_cache()
         return None

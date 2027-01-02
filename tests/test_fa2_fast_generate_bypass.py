@@ -227,6 +227,7 @@ def test_wrapper_dispatch_preserves_normalization_and_selects_expected_path():
         "_clear_generation_caches": clear_generation_caches,
         "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": set_generate_param,
+        "_own_pad_token_id": lambda model, eos: eos,
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
@@ -317,6 +318,7 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
         "_clear_generation_caches": clear_generation_caches,
         "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": set_generate_param,
+        "_own_pad_token_id": lambda model, eos: eos,
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)

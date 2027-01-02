@@ -210,7 +210,9 @@ def test_a_streamed_controlnet_waits_for_the_denoiser_lock(monkeypatch):
     fake = types.SimpleNamespace(CN = Model, CNPipe = object)
     monkeypatch.setitem(sys.modules, "diffusers", fake)
     monkeypatch.setattr(diffusion, "_controlnet_streams", lambda _s: True)
-    monkeypatch.setattr(diffusion, "finish_background_pins", lambda *_a: order.append("pinned"))
+    monkeypatch.setattr(
+        diffusion, "finish_background_pins", lambda *_a, **_k: order.append("pinned")
+    )
     monkeypatch.setattr(
         diffusion, "_offload_controlnet_module", lambda *_a: order.append("controlnet") or True
     )

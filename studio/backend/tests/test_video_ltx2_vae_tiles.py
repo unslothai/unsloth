@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import types
 
 import pytest
 
@@ -722,3 +723,18 @@ def test_ltx25_te_worker_hands_back_its_metal_cache(monkeypatch):
     worker._empty_accelerator_cache("mps")
     worker._empty_accelerator_cache("cpu")
     assert events == ["sync", "empty"]
+
+
+def test_a_full_mac_still_hands_back_its_metal_memory(monkeypatch):
+    from core.inference import diffusion_device as dd
+    from core.inference import video_ltx25_te_worker as worker
+
+    def full():
+        raise RuntimeError("MPS backend out of memory")
+
+    emptied = []
+    monkeypatch.setattr(dd, "mps_synchronize", full)
+    monkeypatch.setattr(torch, "mps", types.SimpleNamespace(empty_cache = lambda: emptied.append(1)))
+    monkeypatch.delenv(worker.MPS_EMPTY_CACHE_ENV, raising = False)
+    worker._empty_accelerator_cache("mps")
+    assert emptied == [1]

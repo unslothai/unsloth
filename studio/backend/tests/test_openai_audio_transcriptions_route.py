@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -92,6 +93,123 @@ def test_whisper1_and_missing_model_map_to_sidecar_default(monkeypatch):
     assert _post(cli, data = {"model": "whisper-1"}).status_code == 200
     assert _post(cli).status_code == 200
     assert [c["model"] for c in calls] == [None, None]
+
+
+GPT_NAMES = [
+    "gpt-transcribe",
+    "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe",
+    "gpt-4o-mini-transcribe-2025-12-15",
+    "gpt-4o-transcribe-diarize",
+    "openai/gpt-transcribe",
+]
+
+
+def _load(monkeypatch, engine, model):
+    monkeypatch.setattr(
+        routes_module, "_stt_resident_model", lambda name: model if name == engine else None
+    )
+
+
+@pytest.mark.parametrize("model", GPT_NAMES)
+def test_a_gpt_transcribe_name_uses_the_loaded_model_else_the_default(monkeypatch, model):
+    cli, calls = _make_client(monkeypatch)
+    _load(monkeypatch, None, None)
+    assert _post(cli, data = {"model": model}).json() == {"text": "hello sloth"}
+    assert (calls[-1]["model"], calls[-1]["engine"]) == (None, None)
+    _load(monkeypatch, "mtmd", "qwen3-asr-0.6b")
+    assert _post(cli, data = {"model": model}).status_code == 200
+    assert (calls[-1]["model"], calls[-1]["engine"]) == ("qwen3-asr-0.6b", "mtmd")
+    _post(cli, data = {"model": "whisper-1"})
+    assert calls[-1]["model"] is None
+    monkeypatch.setattr(routes_module.account_access, "resident_hidden", lambda *_: True)
+    _post(cli, data = {"model": model})
+    assert (calls[-1]["model"], calls[-1]["engine"]) == (None, None)
+
+
+def test_other_names_and_connections_keep_their_model(monkeypatch):
+    cli, calls = _make_client(monkeypatch)
+    _load(monkeypatch, "mtmd", "qwen3-asr-0.6b")
+    for model in ("org/gpt-transcribe", "gpt-transcribe-v2", "gpt-4o"):
+        _post(cli, data = {"model": model})
+        assert calls[-1]["model"] == model
+    _, sent, _ = _install_external(monkeypatch)
+    _post(cli, data = {"provider_id": "conn-1", "model": "gpt-transcribe"})
+    assert sent[0]["model"] == "gpt-transcribe"
+
+
+def test_gpt_transcribe_hints_reach_the_model(monkeypatch):
+    cli, calls = _make_client(monkeypatch)
+    data = {"model": "gpt-transcribe", "prompt": "A call.", "keywords[]": ["AC-42", "billing"]}
+    _post(cli, data = {**data, "languages[]": ["de"]})
+    assert calls[-1]["prompt"] == "A call. Vocabulary: AC-42, billing."
+    assert calls[-1]["language"] == "de"
+    _post(cli, data = {**data, "languages[]": ["en", "fr"]})
+    assert calls[-1]["language"] is None
+
+
+@pytest.mark.parametrize("param", ["include", "known_speaker_names", "known_speaker_references"])
+def test_what_the_answer_would_lack_is_refused(monkeypatch, param):
+    cli, calls = _make_client(monkeypatch)
+    resp = _post(cli, data = {"model": "gpt-4o-transcribe-diarize", f"{param}[]": "x"})
+    assert resp.status_code == 400
+    assert resp.json()["error"]["param"] == param
+    assert not calls
+
+
+def _events(resp):
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    return [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+
+
+@pytest.mark.parametrize("fmt", ["json", "text"])
+@pytest.mark.parametrize("model", ["small", "org/whisper-tiny", "gpt-transcribe"])
+def test_stream_sends_openai_events(monkeypatch, model, fmt):
+    cli, _calls = _make_client(monkeypatch)
+    data = {"model": model, "stream": "true", "response_format": fmt}
+    assert _events(_post(cli, data = data)) == [
+        {"type": "transcript.text.delta", "delta": "hello sloth"},
+        {"type": "transcript.text.done", "text": "hello sloth"},
+    ]
+    assert _post(cli, data = {"model": model, "stream": "false"}).json() == {"text": "hello sloth"}
+
+
+def test_whisper1_ignores_stream_as_openai_does(monkeypatch):
+    cli, _calls = _make_client(monkeypatch)
+    resp = _post(cli, data = {"model": "whisper-1", "stream": "true"})
+    assert resp.json() == {"text": "hello sloth"}
+
+
+def test_stream_with_verbose_json_is_refused_before_the_work(monkeypatch):
+    cli, calls = _make_client(monkeypatch)
+    data = {"model": "small", "stream": "true", "response_format": "verbose_json", "language": "en"}
+    resp = _post(cli, data = data)
+    assert (resp.status_code, resp.json()["error"]["param"]) == (400, "stream")
+    assert not calls
+
+
+def test_stream_from_a_connection_sends_events(monkeypatch):
+    cli, _calls = _make_client(monkeypatch)
+    _install_external(monkeypatch)
+    data = {"provider_id": "conn-1", "model": "remote-model", "stream": "true"}
+    events = _events(_post(cli, data = data))
+    assert [e["type"] for e in events] == ["transcript.text.delta", "transcript.text.done"]
+
+
+@pytest.mark.parametrize("body", [b'{"error": {"message": "no credit"}}', b"[]", b"oops"])
+def test_stream_keeps_a_connection_error_sent_with_status_200(monkeypatch, body):
+    cli, _calls = _make_client(monkeypatch)
+    _install_external(monkeypatch)
+
+    async def answer(*_args, **_kwargs):
+        return routes_module.Response(content = body, media_type = "application/json")
+
+    monkeypatch.setattr(routes_module, "_external_stt_transcription", answer)
+    data = {"provider_id": "conn-1", "model": "remote-model", "stream": "true"}
+    resp = _post(cli, data = data)
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.content == body
 
 
 def test_explicit_model_passes_through(monkeypatch):
@@ -970,6 +1088,14 @@ def test_audio_cpp_diarized_json_names_speakers(monkeypatch, tmp_path):
         },
     ]
     assert calls[0]["timestamps"] is False
+    data = {
+        "response_format": "diarized_json",
+        "stream": "true",
+        "model": "gpt-4o-transcribe-diarize",
+    }
+    events = _events(_post(cli, data = data))
+    assert events[1:-1] == body["segments"]
+    assert events[-1] == {"type": "transcript.text.done", "text": "Hi there. Bye."}
 
 
 @pytest.mark.parametrize(
@@ -1017,6 +1143,14 @@ def test_audio_cpp_verbose_json_needs_no_language_when_the_model_reports_one(
     assert resp.status_code == status, resp.text
     if status == 200:
         assert resp.json()["language"] == "English"
+
+
+def test_audio_cpp_verbose_json_of_a_silent_recording_is_an_answer(monkeypatch, tmp_path):
+    silent = {"text": "", "language": None, "duration": 5.0}
+    cli, _calls, _path = _audio_cpp(monkeypatch, tmp_path, result = silent)
+    resp = _post(cli, data = {"response_format": "verbose_json"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"task": "transcribe", "language": "", "duration": 5.0, "text": ""}
 
 
 def test_audio_cpp_options_return_words_and_speaker_turns(monkeypatch, tmp_path):

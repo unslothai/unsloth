@@ -44,6 +44,7 @@ FILES = {
     "wide": ([*LAYERS, SINGLE + "attn.to_v"], 4, ()),
     "text": (LAYERS, 4, ("text_encoder.text_model.encoder.layers.0.self_attn.q_proj",)),
     "mini": (LAYERS[1:4], 2, ()),
+    "half": (LAYERS, 4, ()),
 }
 
 
@@ -191,6 +192,17 @@ def test_other_loras_take_the_tensors_of_the_old_one_without_a_compile():
         assert torch.equal(_picture(state), first)
     finally:
         torch._dynamo.reset()
+
+
+def test_a_lora_named_like_a_method_of_a_module_is_traded_in_and_out():
+    state = _load([("one", 1.0)])
+    first, where = _picture(state), _where(state)
+    _apply(state, [("half", 0.8)])
+    assert torch.equal(_picture(state), _picture(_load([("half", 0.8)])))
+    assert diff._baked_lora_names(state.pipe) == ["half_lora"]
+    assert diff._baked_lora_specs(state.pipe) == [{"id": "half", "weight": 0.8}]
+    _apply(state, [("one", 1.0)])
+    assert torch.equal(_picture(state), first) and _where(state) == where
 
 
 def test_one_of_two_is_traded():

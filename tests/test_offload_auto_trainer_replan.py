@@ -5,6 +5,7 @@ import ast, inspect, os, re, types, weakref
 
 import numpy as np
 import pytest
+from source_segments import top_level_code
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -68,18 +69,9 @@ def _load(
     disk_tier = False,
 ):
     """The planner swaps ceil((reserve - free) / 1 GiB) layers; each frees 1 GiB."""
-    mod = ast.parse(SRC)
-    nodes = {
-        n.name: n
-        for n in mod.body
-        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
-    }
+    nodes = dict(top_level_code(SRC, NAMES))
     assert set(nodes) == set(NAMES), f"missing from _utils.py: {set(NAMES) - set(nodes)}"
-    nodes.update(
-        (n.name, n)
-        for n in mod.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_offload_restore_bytes"
-    )
+    nodes.update(top_level_code(SRC, ("_offload_restore_bytes",)))
     state = types.SimpleNamespace(
         free = free,
         free_by = {},
@@ -188,8 +180,8 @@ def _load(
         "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
-    for node in nodes.values():
-        exec(ast.get_source_segment(SRC, node), ns)
+    for code in nodes.values():
+        exec(code, ns)
     ns["_layer_devices"] = lambda layers: set(state.layer_devices)
     exec("_REPLAN_FAILED_PRINTED = False", ns)
     exec(
@@ -214,6 +206,9 @@ class _Layer:
     def modules(self):
         return [self, self.base]
 
+    def parameters(self):
+        return []
+
 
 class _Model:
     config = None
@@ -224,6 +219,9 @@ class _Model:
 
     def parameters(self):
         return []
+
+    def named_parameters(self):
+        return [(f"p{i}", p) for i, p in enumerate(self.parameters())]
 
     def modules(self):
         return [self]
@@ -551,7 +549,7 @@ def test_layer_devices_counts_layers_whose_gguf_blocks_are_in_host_ram():
     import torch
     from torch import nn
 
-    ns = {}
+    ns = {"__name__": "unsloth.models._utils", "__package__": "unsloth.models"}
     node = next(
         n
         for n in ast.parse(SRC).body

@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import sqlite3
 
+import pytest
+
 import storage.studio_db as studio_db
+from storage import sqlite_gate
 
 
 def _write_directly(key: str, value_json: str) -> None:
@@ -20,6 +23,23 @@ def _write_directly(key: str, value_json: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("db", ["studio_db", "rag_db"])
+def test_a_new_database_does_not_wait_for_the_disk_per_table(tmp_path, db):
+    module = pytest.importorskip(f"storage.{db}")
+    conn = sqlite3.connect(tmp_path / "new.db", factory = sqlite_gate.GatedConnection)
+    if db == "rag_db" and not module.rag_available():
+        pytest.skip(reason = "needs the sqlite-vec extension")
+    said = []
+    conn.set_trace_callback(said.append)
+    try:
+        module._ensure_schema(conn)
+    finally:
+        conn.close()
+    tables = [i for i, sql in enumerate(said) if "CREATE TABLE" in sql]
+    assert len(tables) > 5
+    assert "PRAGMA synchronous=NORMAL" in said[: tables[0]]
 
 
 def test_settings_reads_reuse_one_connection(monkeypatch):

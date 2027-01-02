@@ -85,6 +85,11 @@ export const tr = {
     lensMagnify: "Büyüt",
     lensShrink: "Küçült",
   },
+  savedFile: {
+    copy: "Kopya {folder} klasörüne kaydedildi",
+    named: "{name}, {folder} klasörüne kaydedildi",
+    many: "{count} dosya {folder} klasörüne kaydedildi",
+  },
   linkMenu: {
     openInBrowser: "Unsloth tarayıcısında aç",
     openExternal: "Harici tarayıcıda aç",
@@ -169,7 +174,7 @@ export const tr = {
     sizeUnknown: "İndirme denetlenemedi. Bağlantınızı kontrol edip bunu yeniden açın.",
     downloaded: "Zaten indirildi",
     fits: "Bu bilgisayara uygun",
-    fitsWithMemory: "Sistem belleğini de kullanarak burada çalışır",
+    fitsWithMemory: "Uygun ama biraz daha yavaş",
     download: "İndir",
     load: "Yükle",
     downloading: "{model} indiriliyor",
@@ -177,6 +182,7 @@ export const tr = {
     modelReady: "{model} düzenlemeye hazır",
     failedModel: "{model} hazırlanamadı",
     moreModels: "Tüm modeller ve ayarlarla düzenle",
+    getAnother: "Başka bir model indir",
     thisComputer: "Bu bilgisayar",
     connected: "Bağlı",
     addReference: "Referans görsel ekle",
@@ -227,6 +233,7 @@ export const tr = {
     noResult: "Model bir görsel döndürmedi. Yeniden deneyin.",
     loadFailed: "{model} yüklenemedi. Görseller sayfasında bir kez açıp yeniden deneyin.",
     cannotEdit: "{model} yalnızca yeni görseller oluşturabilir. Bunu düzenlemek için başka bir model seçin.",
+    pickGone: "{model} şu anda kullanılamıyor. Bu düzenleme için başka bir model seçin.",
     notExtended: "Görsel genişletilemedi",
     notExtendedHint: "Model yeni kenarları boş bıraktı. Hiçbir şey değiştirilmedi.",
     notExtendedPaid: "Model yeni kenarları boş bıraktı. Sağlayıcı bu siparişi yine de ücretlendirir. Görsel birkaç dakika içinde galerinizde “{mark}” işaretiyle görünür.",
@@ -498,9 +505,15 @@ export const tr = {
       "Bir bağlantıyı ⌘ veya Ctrl ile yeni sekmede açtığınızda, arka planda açmak yerine onu gösterir.",
     switchToNewTabsNative:
       "Masaüstü uygulamasında sayfalar yeni sekmeleri her zaman önde açar.",
-    blockAdsSetting: "Reklamları engelle",
+    blockAdsSetting: "Reklamları ve izleyicileri engelle",
     blockAdsSettingDescription:
-      "Sayfalar bilinen reklam, açılır pencere ve yönlendirme sunucularını atlar (EasyList). Bir site çalışmazsa kapatın.",
+      "Yerleşik tarayıcıdaki sayfalar bilinen reklam, izleyici ve açılır pencere sunucularını atlar. Bir site çalışmazsa kapatın.",
+    blockHarmfulSetting: "Zararlı siteleri engelle",
+    blockHarmfulSettingDescription:
+      "Yerleşik tarayıcıdaki sayfalar, kötü amaçlı yazılım veya sahte giriş sayfalarıyla bilinen sunuculara erişemez.",
+    blockHarmfulOffTitle: "Zararlı site engelleme kapatılsın mı?",
+    blockHarmfulOffDescription:
+      "Bu durumda yerleşik tarayıcıdaki sayfalar, kötü amaçlı yazılım veya sahte giriş sayfalarıyla bilinen sunuculardan yüklenebilir.",
     defaultZoomSetting: "Varsayılan yakınlaştırma",
     defaultZoomSettingDescription:
       "Sayfaların açıldığında ne kadar büyük görüneceği. Bir sayfanın yakınlaştırmasını sıfırlamak bu değere döndürür.",
@@ -887,6 +900,7 @@ export const tr = {
     ask: "{tool}, {host} adresine bağlanmak istiyor.",
     upload: "{tool}, {host} adresine {size} gönderdi ve daha fazlasını göndermek istiyor.",
     page: "Model {host} adresini açmak istiyor.",
+    pickSites: "Bu mesaj için izin ver:",
     allow: "Bu sohbette izin ver",
     always: "Her zaman izin ver",
     deny: "Reddet",
@@ -1232,6 +1246,17 @@ export const tr = {
     title: "Model yavaşladı",
     description:
       "Başka bir program ekran kartının belleğini kullanıyor. Tam hıza dönmek için o programı kapatın.",
+    ownDescription:
+      "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
+    reloadDescription:
+      "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
+    pictureTitle: "Resimler şu anda yavaş",
+    pictureDescription:
+      "Başka bir program ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. O programı kapatın, sonraki resim yine hızlı olur.",
+    pictureOwnDescription:
+      "Başka bir Unsloth modeli ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. Onu bellekten kaldırın, sonraki resim yine hızlı olur.",
+    pictureNoRoomDescription:
+      "Bu modelin resimleri okuyan bölümü, modelin yanında ekran kartına sığmıyor: {mib} MiB eksik. Resimleri işlemci okuyor.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
@@ -1397,6 +1422,8 @@ export const tr = {
     cancel: "İptal",
     close: "Kapat",
     delete: "Sil",
+    remove: "Kaldır",
+    discard: "At",
     done: "Bitti",
     error: "Hata",
     export: "Dışa aktar",
@@ -1492,6 +1519,8 @@ export const tr = {
       translate: "Çeviri",
       characters: "Karakterler",
       monitor: "İzleme",
+      usage: "Kullanım",
+      usageDetails: "Kullanım ayrıntılarını gör",
       assistants: "Asistanlar",
       imagesDescription: "Görsel üret",
       videoDescription: "Video üret",
@@ -2447,6 +2476,10 @@ export const tr = {
           label: "Sohbetlerde ara",
           description: "Sohbet arama penceresini açın",
         },
+        openAudioTools: {
+          label: "Ses araçları",
+          description: "Tüm ses araçlarının listesini aç",
+        },
         openMcpServers: {
           label: "MCP sunucuları",
           description: "Bu sohbet için MCP sunucularını yapılandırın",
@@ -2676,6 +2709,7 @@ export const tr = {
     },
     sandbox: {
       title: "Güvenlik",
+      turnOff: "Kapat",
       description:
         "Python ve Terminal araç çağrılarının bu bilgisayarda bir işletim sistemi korumalı alanında çalışıp çalışmayacağı.",
       docs: "Belgeler",
@@ -2783,6 +2817,23 @@ export const tr = {
       trustedFoldersAdd: "Klasör ekle",
       trustedFoldersChooseTitle: "Güvenilen bir klasör seçin",
       trustedFoldersInvalidPathError: "Yolunda satır sonu veya başında ya da sonunda boşluk bulunan klasörler eklenemez.",
+      modelChecks: {
+        title: "Model denetimleri",
+        gguf: {
+          label: "GGUF sohbet şablonlarını denetle",
+          description: "Bir GGUF yüklenmeden önce sohbet şablonunda gizlenmiş komutları ve ağırlıklarının arkasına gizlenmiş dosyaları arar.",
+          offTitle: "GGUF denetimi kapatılsın mı?",
+          offDescription: "İşaretlenen GGUF dosyaları bu durumda uyarı olmadan yüklenir. Zararlı bir sohbet şablonu, modelin araçlarıyla komut çalıştırmasına yol açabilir.",
+        },
+        remoteCode: {
+          label: "Modellerin özel kodunu denetle",
+          description: "Bazı safetensors modellerinin ihtiyaç duyduğu Python kodunu (trust_remote_code) çalışmadan önce tarar.",
+          offTitle: "Özel kod denetimi kapatılsın mı?",
+          offDescription: "Zararlı kod artık işaretlenmez veya engellenmez ve bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir. Unsloth bir modelin kodunu çalıştırmadan önce yine de sorar.",
+        },
+        loadError: "Model denetimleri yüklenemedi.",
+        saveError: "Model denetimleri kaydedilemedi.",
+      },
       network: {
         title: "Ağ",
         modeLabel: "Modelin erişebilecekleri",
@@ -2857,9 +2908,7 @@ export const tr = {
       downloadingAllLogs: "Günlükler paketleniyor...",
       exportMaskedNote:
         "Dışa aktarılan dosyalarda kimlik bilgileri maskelenir. Çok büyük günlüklerde yalnızca en son satırlar tutulur ve bazı günlükler tamamen dışarıda bırakılabilir; arşivdeki EXPORT_WARNINGS.txt dosyasına bakın.",
-      downloadedTo: "Kaydedildiği konum: {path}",
       downloadedToBrowser: "İndirme başladı.",
-      showInFolder: "Klasörde göster",
       openLogsFolder: "Günlükler klasörünü aç",
       openLogsFolderFailed: "Günlükler klasörü açılamadı.",
       exportFailed: "Günlükler indirilemedi.",
@@ -2944,8 +2993,16 @@ export const tr = {
           "Daha küçük sınırlar daha az bellek kullanır. Sığmayan kayıtlar daha yüksek bir sınır veya Otomatik gerektirir. Ses ve Yazıya dök bölümlerindeki Qwen3-ASR için geçerlidir.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "Varsa GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription: "Varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceAutoDescription:
+          "Sohbet modelinin yanında yer varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceGpuDescription:
+          "Her zaman GPU'yu kullanın. Sohbet modeli GPU'yu zaten dolduruyorsa sohbet çok yavaşlar.",
+        sttDeviceBesideChat:
+          "GPU belleğini sohbet modeli kullandığı için şimdilik CPU'da çalışıyor. Değiştirmek için GPU'yu seçin.",
+        sttDeviceSlowOnCpu:
+          "Bu model CPU'da yavaştır ve kaydın süresinin birkaç katı kadar sürebilir. Daha küçük bir model çok daha hızlıdır.",
         sttDeviceCpuDescription:
           "Modeli sistem RAM'inde tutun. Metne dönüştürme daha yavaştır ancak GPU belleği kullanılmaz.",
         sttModelSearchPlaceholder: "HF'de herhangi bir modeli arayın",
@@ -3172,6 +3229,7 @@ export const tr = {
         datasetsDescription: "Önizleme ve işleme için Datasets'i ve bağımlılıklarını hazırlayın.",
         mediaLabel: "Görüntü ve video modelleri",
         mediaDescription: "Diffusers'ı ve ortak model bağımlılıklarını hazırlayın.",
+        mediaAutomatic: "Son 14 gün içinde bir görüntü veya video modeli yüklendiği için otomatik olarak açık.",
         advanced: "Gelişmiş",
         quantizationLabel: "Görüntü kuantizasyonu ön kontrolleri",
         quantizationDescription: "Kuantize edilmiş bir görüntü modeli ilk kez yüklenmeden önce desteği kontrol edin. RAM kullanımını kısa süreliğine artırabilir.",
@@ -3229,7 +3287,7 @@ export const tr = {
           "Bir API isteğinde adı geçen ve henüz indirilmemiş bir GGUF'yi indirin. Bu durumda API anahtarı olan herkes disk alanını ve bant genişliğini kullanabilir.",
         idleUnload: "Boştayken otomatik bellekten kaldır",
         idleUnloadDescription:
-          "Bu kadar saniye boşta kaldıktan sonra VRAM'i boşaltın. 0 modeli yüklü tutar, en az 60.",
+          "Bu kadar saniye boşta kaldıktan sonra VRAM'i boşaltın. Sonraki mesaj modeli yeniden yükler. 0 modeli yüklü tutar, en az 60.",
         idleSecondsAriaLabel:
           "Boştayken otomatik bellekten kaldırma süresi (saniye)",
         mediaEnable: "Görüntü ve video modelini isteğe göre değiştir",
@@ -3242,15 +3300,13 @@ export const tr = {
         mediaIdleSecondsAriaLabel:
           "Görüntü ve video için boştayken otomatik bellekten kaldırma süresi (saniye)",
         mediaIdlePaused: "Modeli GPU belleğinde tut açıkken duraklatılır.",
-        idleNeedsEnable: "Önce Modeli isteğe göre değiştir seçeneğini açın.",
-        idleActiveViaEnv: "UNSLOTH_MODEL_IDLE_TTL aracılığıyla etkin.",
         loadError: "Otomatik model değiştirme ayarları yüklenemedi.",
         saveError: "Otomatik model değiştirme ayarları kaydedilemedi.",
         idleError: "Modeli yüklü tutmak için 0 veya en az 60 saniye girin.",
         idleUnsaved: "Henüz kaydedilmedi.",
         keepKv: "Bellekten kaldırmalar arasında sohbet bağlamını koru",
         keepKvDescription:
-          "Boşta bellekten kaldırmadan veya bir görüntü ya da video modeli GPU'yu almadan önce KV önbelleğini kaydedin; böylece devam ettirilen sohbetler geçmişi yeniden okumaz. Diskte en fazla 10 GB.",
+          "Boşta bellekten kaldırmadan veya bir görüntü ya da video modeli GPU'yu almadan önce KV önbelleğini kaydedin; böylece devam ettirilen sohbetler geçmişi yeniden okumaz. Diskte en fazla 32 GB.",
         keepKvKeywords:
           "kv cache context swap resume image video önbellek bağlam devam görüntü",
         apiOnly: "Yalnızca API tarafından yüklenen modelleri bellekten kaldır",
@@ -3575,20 +3631,26 @@ export const tr = {
       fullInstall: {
         label: "Kurulum türü",
         description:
-          "Yalnızca sohbet (GGUF). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
+          "Hafif kurulum (GGUF). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
         descriptionMlx:
-          "Yalnızca sohbet (GGUF/MLX). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
+          "Hafif kurulum (GGUF/MLX). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
         descriptionCpu:
-          "Yalnızca sohbet (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
+          "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
-        confirmTitle: "Tam kuruluma yükseltilsin mi?",
+        enableFast: "Hızlı oluşturmayı etkinleştir",
+        confirmTitle: "PyTorch’un yüklenmesi gerekiyor",
         confirmDescription:
-          "Bu Yalnızca sohbet kurulumu GGUF modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionMlx:
-          "Bu Yalnızca sohbet kurulumu GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "4 kat daha hızlı video ve görüntü oluşturma, eğitim ve dışa aktarma için 5 GB disk alanı kaplayan PyTorch gerekir.",
         confirmDescriptionCpu:
-          "Bu Yalnızca sohbet kurulumu GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmAction: "Yükselt",
+          "Bu bilgisayarın CPU’sunda eğitim için 5 GB disk alanı kaplayan PyTorch gerekir. Ekran kartına göre çok daha yavaştır.",
+        runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
+        modelTitle: "Bu model PyTorch gerektiriyor",
+        modelDescription:
+          "4 kat daha hızlı video ve görüntü oluşturma, eğitim ve dışa aktarma için 5 GB disk alanı kaplayan PyTorch gerekir. GGUF sürümü onsuz çalışır.",
+        modelDescriptionNoGguf:
+          "4 kat daha hızlı video ve görüntü oluşturma, eğitim ve dışa aktarma için 5 GB disk alanı kaplayan PyTorch gerekir. Bu modelin GGUF sürümü yok.",
+        useGguf: "GGUF kullan",
+        install: "Yükle",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
       },
@@ -3600,8 +3662,6 @@ export const tr = {
         confirmTitle: "Bu kurulum onarılsın mı?",
         confirmDescription:
           "Sunucuyu durdurur ve yükleyiciyi yeniden çalıştırır; yükleyici, bu makinenin GPU'su için PyTorch'u desteklenen en yeni sürümle yeniden kurar. Sohbetler ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionChatOnly:
-          "Sunucuyu durdurur ve yükleyiciyi yeniden çalıştırır. Bu bir Yalnızca sohbet kurulumu olduğundan yükleyici onu PyTorch ile tam kuruluma da yükseltir; toplamda birkaç gigabayt. Sohbetler ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
         confirmAction: "Şimdi onar",
         recommendedTorch:
           "Onarım önerilir: bu kurulumda PyTorch {torch} var; bu, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski.",
@@ -4038,6 +4098,15 @@ export const tr = {
       monitorWindowOff: "Kapalı",
       monitorRefresh: "Yenileme hızı",
       monitorRefreshDescription: "Daha yavaş hızlar, uzak bağlantıda daha az CPU ve ağ kullanır.",
+      monitorHistoryShort: "Geçmişi kaydet",
+      monitorHistory: "Geçmişi arka planda kaydet",
+      monitorHistoryDescription: "Unsloth çalışırken hiçbir monitör açık olmasa bile {seconds} saniyede bir ölçüm alır ve {days} gün saklar. Biraz CPU kullanır ve bazı dizüstü bilgisayarlarda GPU'nun uyumasını engelleyebilir.",
+      monitorHistorySaved: "Kayıtlı geçmiş",
+      monitorHistorySavedDescription: "{date} tarihinden beri {size}",
+      monitorHistoryClear: "Temizle",
+      monitorHistoryClearTitle: "Kayıtlı geçmiş temizlensin mi?",
+      monitorHistoryClearDescription: "Kaydedilen tüm ölçümler silinir. Bu işlem geri alınamaz.",
+      monitorHistoryError: "Monitör geçmişi güncellenemedi",
       monitorWindowUnit: "dk",
       showFloatingWindow: "Kayan pencereyi göster",
       showFloatingWindowDescription:
@@ -4102,6 +4171,8 @@ export const tr = {
         title: "GPU aygıtları",
         memory: "GPU belleği",
         sharedWithSystemRam: "Sistem RAM'iyle paylaşılıyor",
+        noGgufKernels:
+          "GGUF modelleri bu kartı kullanmaz: yüklü llama.cpp motorunda bu kart için kod yok.",
         estimatedAvailable: "Tahmini kullanılabilir: {value}",
         alsoSystemRam: "Sistem RAM'inden {value} kadar daha ödünç alabilir",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} derlemesi",
@@ -4220,7 +4291,7 @@ export const tr = {
         keepResident: "Modeli GPU belleğinde tut",
         keepResidentDescription: "İstemler arasında VRAM'de kalır.",
         keepResidentHint:
-          "Model yüklü kaldığı sürece ağırlıkları sistem RAM'ine geri vermez. Boşta otomatik bellekten kaldırmayı kapatır; ağırlıklar ana bilgisayar RAM'inde bulunduğunda (birleşik bellek veya kısmi GPU aktarımı) işletim sisteminin bunları disk belleğine atıp bir sonraki isteminizde yeniden yüklememesi için --mlock seçeneğini de iletir.",
+          "Model yüklü kaldığı sürece ağırlıkları sistem RAM'ine geri vermez. Boşta otomatik bellekten kaldırmayı kapatır; ağırlıklar ana bilgisayar RAM'inde bulunduğunda (birleşik bellek veya kısmi GPU aktarımı) işletim sisteminin bunları disk belleğine atıp bir sonraki isteminizde yeniden yüklememesi için --mlock seçeneğini de iletir. Bilgisayar uyku moduna geçtiğinde Windows yine de modeli RAM'e taşıyabilir.",
         noRamReserve: "Model için sistem RAM'i ayırma",
         noRamReserveDescription:
           "Model ağırlıkları için tutulan ana bilgisayar RAM'ini azaltın.",
@@ -5087,7 +5158,7 @@ export const tr = {
         sectionTitle: "Yedekle ve geri yükle",
         make: "Şimdi yedekle",
         makeDescription: "Sohbetleri, yüklenen dosyaları, belge aramasını, Kitaplığınızı ve ayarları tek bir dosyada saklar.",
-        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, parolalar ve oturum açma bilgileri dahil değildir.",
+        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, bağlantı olan beceriler, kurulu paketler, parolalar ve oturum açma bilgileri dahil değildir.",
         makeAction: "Yedekle",
         running: "Yedekleniyor… %{percent}",
         checking: "Denetleniyor… %{percent}",
@@ -5109,7 +5180,7 @@ export const tr = {
         automatic: "Otomatik",
         restore: "Geri yükle",
         restoreTitle: "Bu yedek geri yüklensin mi?",
-        restoreDescription: "Unsloth bir sonraki açılışında sohbetlerinizin, dosyalarınızın ve ayarlarınızın yerini alır. Dosyalar varsayılan klasörlere geri yüklenir. Özel depolama klasörlerindeki dosyalar yerlerinde kalır.",
+        restoreDescription: "Unsloth bir sonraki açılışında sohbetlerinizin, dosyalarınızın ve ayarlarınızın yerini alır. Dosyalar varsayılan klasörlere geri yüklenir. Özel depolama klasörlerindeki dosyalar yerlerinde kalır. Bu bilgisayardaki daha sıkı sınırlar, örneğin onaylar ve web siteleri için olanlar, korunur.",
         pending: "{name} yedeğini geri yüklemek için Unsloth'u yeniden başlatın.",
         cancelRestore: "Geri yüklemeyi iptal et",
         restored: "{name} geri yüklendi. Önceki verileriniz {folder} içinde. Özel depolama klasörlerindeki dosyalar hâlâ yerlerinde.",
@@ -5157,6 +5228,11 @@ export const tr = {
         label: "Araçları bu bilgisayarda asla çalıştırma",
         description:
           "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
+      },
+      holdMcpTools: {
+        label: "MCP araç listesini sabit tut",
+        description:
+          "Yeni eşleşen MCP araçlarını mesajınızdan sonra ekler, böylece sunucu tüm sohbeti yeniden okumaz. Model araçları atlıyor veya yanlış aracı çağırıyorsa bunu kapatın.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",
@@ -5928,12 +6004,12 @@ export const tr = {
       streaming: {
         label: "Akışı etkinleştir",
         description:
-          "Hugging Face metin veri kümelerini indirmek yerine akış olarak alın.",
+          "Önce tüm verileri indirmek veya hazırlamak yerine, metin veri kümelerini eğitim sırasında Hugging Face'ten veya yerel dosyalardan okuyun.",
         unavailable: "Akış kullanılamıyor. Etkinleştirmek için:",
         completionsUnavailable: "Veri kümesi akışı etkinken kullanılamaz.",
         blockers: {
           source:
-            "Bir Hugging Face veri kümesi kullanın (yerel yükleme veya S3 kaynağı değil).",
+            "Bir Hugging Face veri kümesi veya yerel bir veri kümesi kullanın (S3 kaynağı değil).",
           maxSteps:
             "Maksimum Adım değerini 0'dan büyük ayarlayın — akış veri kümelerinin uzunluğu bilinmez.",
           trainOnCompletions:
@@ -5977,6 +6053,17 @@ export const tr = {
       endPlaceholder: "Son",
       clear: "Temizle",
       dropFileOrClick: "Dosyayı bırakın veya yüklemek için tıklayın",
+      addLocalLabel: "Yerel bir dosya veya klasör kullan",
+      dropOrChoose: "Dosya veya klasör bırakın ya da seçin",
+      inPlaceDetails:
+        "Bulunduğu yerde, kopyalanmadan ve boyutu ne olursa olsun kullanılır. PDF, DOCX ve TXT eğitime hazır veri kümeleri değildir; önce bunları Learning Recipes içinde dönüştürün.",
+      chooseFolder: "Klasör seç",
+      chooseTitle: "Veri kümesi seç",
+      chooseConfirm: "Seç",
+      chooseEvalFile: "Değerlendirme dosyası seç",
+      chooseLargeFile: "Kopyalamadan kullanmak için {file} dosyasını burada seçin.",
+      datasetAdded: "Veri kümesi eklendi",
+      usedInPlace: "{file} bulunduğu yerde kullanılıyor. Hiçbir şey kopyalanmadı.",
       uploadDetails: "Yükleme ayrıntıları",
       uploadDetailsTooltip:
         "Dosya başına en fazla {limit}. PDF, DOCX ve TXT eğitime hazır veri kümeleri değildir; bu nedenle önce bunları Öğrenme Tarifleri'nde dönüştürün.",
@@ -6188,6 +6275,7 @@ export const tr = {
         "Aşırı öğrenmeyi azaltmak için LoRA katmanlarının dropout olasılığı.",
       visionLayers: "Görüntü katmanları",
       languageLayers: "Dil katmanları",
+      audioLayers: "Ses katmanları",
       attentionModules: "Dikkat modülleri",
       mlpModules: "MLP modülleri",
       targetModules: "Hedef Modüller",
@@ -6357,6 +6445,10 @@ export const tr = {
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        audioLoraTargetRequired:
+          "Eğitilecek bir şey yok. Dil veya ses katmanlarını ve dikkat veya MLP modüllerini açın.",
+        imageLoraTargetRequired:
+          "Eğitilecek bir şey yok. Görüntü veya dil katmanlarını ve dikkat veya MLP modüllerini açın.",
         cptLoraTargetRequired:
           "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:
@@ -6927,6 +7019,11 @@ export const tr = {
       knowledgeBaseHint: "Yeni sohbetlerin yanıt vermeden önce aradığı belgeler.",
       noKnowledgeBase: "Yok",
       missingKnowledgeBase: "Artık var olmayan bir bilgi tabanı",
+      folder: "Klasör",
+      folderHint: "Yeni sohbetler bu projenin dosyalarını, kaynaklarını ve çalışma klasörünü paylaşır.",
+      noFolder: "Yok",
+      newFolder: "Yeni klasör",
+      missingFolder: "Artık var olmayan bir klasör",
       replyLanguage: "Yanıt dili",
       replyLanguageHint: "Her mesajın dilinde yanıt vermek için boş bırakın.",
       replyLanguagePlaceholder: "Örneğin: İspanyolca",
@@ -7052,6 +7149,7 @@ export const tr = {
       descriptionPlaceholder: "{{char}} emekli bir deniz feneri bekçisidir ve...",
       greetings: "Karşılamalar",
       greetingsHint: "Yeni bir sohbetin nasıl açıldığı.",
+      greetingsOpenWith: "Yeni sohbetler “{greeting}” ile açılır. Altındaki oklar diğerlerine geçer.",
       mainGreeting: "Ana",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Karşılama ekle",
@@ -7686,6 +7784,7 @@ export const tr = {
     selectItem: "Seç: {name}",
     selection: {
       startChat: "Sohbet başlat",
+      joinClips: "Klipleri birleştir",
       move: "Taşı",
       selectAll: "Tümünü seç",
       countOfTotal: "{total} öğeden {count} tanesi seçildi",
@@ -7697,6 +7796,7 @@ export const tr = {
       chatWithModel: "Bu modelle sohbet et",
       editImage: "Görseli düzenle",
       makeVideo: "Video oluştur",
+      joinBefore: "Önceki kliple birleştir",
       addToFavorites: "Sık Kullanılanlara ekle",
       regenerateTitle: "Başlığı yeniden oluştur",
       removeFromFavorites: "Sık Kullanılanlardan kaldır",
@@ -7911,6 +8011,7 @@ export const tr = {
         "{count} dosya, bunları okuyabilen bir model yüklendiğinde eklenecek.",
       openFilesFailed: "Dosyalar açılamadı",
       editImageFailed: "Görsel düzenleme için açılamadı",
+      notChatModel: "{name} bir sohbet modeli değil",
       speechModel: "{name} bir konuşma modelidir",
       speechModelDescription: "Bunu Ses sayfasındaki model menüsünden seçin.",
       noMediaLink: "Sunucu bu dosyayı oynatmak için bir bağlantı döndürmedi.",
@@ -8219,6 +8320,7 @@ export const tr = {
     filesIntro: "Devam ederseniz bilgisayarınızda çalışabilecek Python dosyaları:",
     nothingFlagged:
       "Otomatik tarayıcımız endişe verici bir dosya işaretlemedi, ancak lütfen yine de kontrol edin.",
+    notChecked: "Ayarlar > Güvenlik bölümünde özel kod denetimi kapalı olduğu için bu kod denetlenmedi.",
     unscannedTitle: "Model dosyaları taranamadı",
     unscannedBody: "{model}, yüklenirken kod çalıştırabilen pickle ağırlıkları içeriyor ve bunlar için kötü amaçlı yazılım taraması yok, bu yüzden yüklenemiyor. {note}",
     unscannedIntro: "Taranamayan dosyalar:",
@@ -8231,6 +8333,11 @@ export const tr = {
     notOnModelScopeBody: "{model}, ModelScope'ta yok, bu yüzden güvenlik denetimleri çalıştırılamadı ve oradan yüklenemiyor. Kullanmak için Ayarlar'dan model kaynağını Hugging Face olarak değiştirin.",
     checksFailedTitle: "Güvenlik denetimleri çalıştırılamadı",
     checksFailedBody: "{model}, {source} kaynağından okunamadı, bu yüzden güvenlik denetimleri tamamlanamadı ve yüklenemiyor. Bağlantınızı ve belirtecinizi kontrol edip yeniden deneyin. {note}",
+    ggufTitle: "Bu model dosyası işaretlendi",
+    ggufBlockedTitle: "Model dosyası engellendi",
+    ggufBody: "{model}, normal bir model dosyasında olmayan bir şey içeriyor. {note}",
+    ggufBlockedNote: "Modelin size zararlı programları indiren veya başlatan komutlar vermesine yol açabilir, bu yüzden yüklenemez. Bu modeli kullanmak için kendi sohbet şablonunuzu ayarlayın.",
+    loadAnyway: "Yine de yükle",
     enableAndContinue: "Etkinleştir ve devam et",
   },
   tour: {
@@ -8273,7 +8380,7 @@ export const tr = {
     checking: "Denetleniyor...",
     installPrompt: "Unsloth'u kurmak için Başlayın'a tıklayın.",
     getStarted: "Başlayın",
-    chatOnly: "Yalnızca sohbet: daha küçük kurulum, eğitim yok",
+    includeTraining: "Eğitimi de yükle (yaklaşık 5 GB). Daha sonra ekleyebilirsiniz.",
     installLocation: "Kurulum konumu:",
     changeLocation: "Değiştir",
     useDefaultLocation: "Varsayılanı kullan",
@@ -8313,6 +8420,7 @@ export const tr = {
         "Bu makinenin GPU'su için PyTorch ve kütüphaneleri indiriliyor. Bu işlem birkaç dakika sürebilir.",
       wontTakeLong: "Bu uzun sürmeyecek.",
       upgradeFailed: "Tam kuruluma yükseltilemedi",
+      keepCurrent: "Unsloth'u bu olmadan kullanmaya devam et",
       updateFailed: "Güncelleme başarısız oldu",
     },
     closing: "Unsloth Desktop kapatılıyor...",
@@ -8574,6 +8682,7 @@ export const tr = {
       ram: "{size} GB RAM",
       chat: "Sohbet",
       train: "Eğitim",
+      trainLater: "Eğitim (sonra eklenebilir)",
       image: "Görsel üretimi",
       video: "Video üretimi",
     },
@@ -8709,6 +8818,7 @@ export const tr = {
         "Bir yanıt üretilirken veya istem sırası etkinken yalnızca metin istemleri ve hazır ekler sıraya alınabilir.",
       modelLoading: "Bir model yükleniyor",
       modelLoadingDescription: "Bitmesini bekleyin veya önce iptal edin.",
+      changesKept: "{model} için yaptığınız değişiklikler korunuyor ve modeli yüklediğinizde geri gelir.",
       finishDictatingBeforeList: "Liste çalıştırmadan önce dikteyi bitirin",
       waitForTranscriptionBeforeList:
         "Liste çalıştırmadan önce metne dönüştürmenin bitmesini bekleyin",
@@ -8727,6 +8837,8 @@ export const tr = {
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
       queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için sırayı sürdürün.",
+      messageNotSent: "Mesaj gönderilmedi",
+      documentFailedDescription: "{name} işlenemedi. Yine de bu dosya olmadan gönderebilirsiniz.",
       messageNotQueued: "Mesaj sıraya alınmadı",
       messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",
       queueStartFailed: "İstem sırası başlatılamadı",
@@ -8762,6 +8874,9 @@ export const tr = {
       retrySend: "Lütfen yeniden göndermeyi deneyin.",
       waitingForResponse: "Mevcut yanıtın bitmesi bekleniyor",
       waitingForImages: "Bırakılan görseller bekleniyor",
+      waitingForPhoto: "Fotoğrafınız hazırlanıyor…",
+      editedPhotoNotKept:
+        "Bu tarayıcı düzenlenen fotoğrafınızı saklayamıyor. Sayfayı yeniden yüklemeden önce mesajı gönderin veya fotoğrafı daha sonra yeniden ekleyin.",
       waitingForAudio: "Bırakılan ses bekleniyor",
       waitingForVideo: "Bırakılan video bekleniyor",
       waitingForSettings: "Bu sohbetin ayarları yükleniyor",
@@ -8891,7 +9006,7 @@ export const tr = {
       mtpPartialOffload:
         "MTP açıkken bu modelin bir bölümünün CPU'da çalışması gerekirdi; orada MTP'nin ek durumu, taslak üretiminin kazandırdığından daha pahalıya gelir. Bu yüzden Otomatik, bu yüklemede MTP'yi kapattı. Geri almak için GPU'da tüm katmanlara yer açın veya zorlamak için Ayarlar'da MTP'yi seçin.",
       drafterNoVram:
-        "Bu model VRAM'e sığıyor ancak {drafter} taslakçısı sığmıyor. Bu yüzden Otomatik, bağlam pencerenizi korudu ve bu yüklemede {drafter} özelliğini kapattı. Daha küçük bir bağlamla zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
+        "VRAM'de bu modelin ve bağlamının yanında {drafter} taslakçısı için yer yok. Bu yüzden Otomatik, bağlam pencerenizi korudu ve bu yüklemede {drafter} özelliğini kapattı. Daha küçük bir bağlamla zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
       drafterMoeSpill:
         "Bu modelin uzmanlarının (expert) bir bölümü zaten sistem RAM'inden çalışıyor; {drafter} taslakçısının VRAM kullanımı daha fazlasını oraya taşır ve kod çözmeyi taslakçısız duruma göre yavaşlatır. Otomatik, bu yüklemede {drafter} özelliğini kapattı. Zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
       runtimeError:
@@ -9835,6 +9950,7 @@ export const tr = {
       noModels: "Model yok",
       ggufMlxOnly: "Bu cihaz yalnızca GGUF ve MLX modellerini çalıştırır.",
       ggufOnly: "Bu cihaz yalnızca GGUF modellerini çalıştırır.",
+      needsFullInstall: "Bu kurulum GGUF modellerini çalıştırır. Safetensors modelleri tam kurulum gerektirir.",
     },
     connections: {
       fallbackName: "Sağlayıcı",
@@ -9945,7 +10061,7 @@ export const tr = {
     },
     announcement: {
       title: "Yeni yan panelle tanışın",
-      createTitle: "Görsel, ses ve video, yeniden tasarlandı",
+      createTitle: "Unsloth Creative Studio ile tanışın",
       learnMore: "Daha fazla bilgi",
       description: "Web'de gezinin, dosyaları açın ve her adımı sohbetinizin hemen yanında izleyin.",
       editsTitle: "İnceleyin, commit ve push edin",
@@ -9982,6 +10098,13 @@ export const tr = {
       updating: "Güncelleniyor…",
     },
     deleteImpact: {
+      localCounting: "Bu modele ait dosyalar kontrol ediliyor…",
+      localFiles: "Silinecek dosyalar: {count} ({size})",
+      localKept: "Bu modelin parçası değil, klasörde kalır: {names}",
+      foreign: "Bu klasörde Unsloth’tan gelmeyen dosyalar da var: {names}. Onlar da silinir.",
+      foreignMore: "{names} ve {count} tane daha",
+      foreignFolder: "{name} (klasör, {count} dosya)",
+      foreignFolderOne: "{name} (klasör, 1 dosya)",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",
@@ -9990,8 +10113,11 @@ export const tr = {
       deleteAll: "{count} modelin tümünü sil",
       folder: "Klasör: {path}",
       reclaimed: "{size} disk alanı boşaltır.",
+      ownParts: "Buna bu modelin {assets} içindeki dosyaları da dahildir ({size}).",
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",
       freeable: "Bu işlem ayrıca başka hiçbir şeyin ihtiyaç duymadığı {size} paylaşılan varlık ({assets}) bırakır. Bunları Cihazda sekmesindeki Alan boşalt ile kaldırın.",
+      unread: "Unsloth şu anda {path} konumunu okuyamıyor. Oradaki bir model bu dosyalara ihtiyaç duyabilir.",
+      ownFiles: "{names} kendi klasörlerinizden birinde. Bu klasörü model klasörlerinden kaldırırsanız Unsloth onu da hesaba katmaz.",
     },
     transport: {
       title: "Farklı aktarım modu",
@@ -10058,6 +10184,7 @@ export const tr = {
   chatExtras: {
     edits: {
       note: "Sohbetin düzenleme çağrılarından, diskten okunmadı",
+      scopeNote: "Bu sohbetin düzenlediği dosyalar. Yalnızca komutlarla değişen dosyalar listelenmez.",
       filesOne: "1 dosya",
       files: "{count} dosya",
       added: "Bu sohbet oluşturdu",
@@ -10083,6 +10210,7 @@ export const tr = {
       filter: "Dosyaları filtrele",
       noMatch: "Eşleşen dosya yok",
       binary: "İkili dosya, karşılaştırılacak metin yok",
+      noLines: "Bu değişiklik satır satır gösterilemiyor",
       loadFailed: "Bu değişiklik yüklenemedi",
       firstFiles: "İlk {count} dosya gösteriliyor",
       onlyRenamed: "Yeniden adlandırıldı, başka değişiklik yok",
@@ -10346,6 +10474,7 @@ export const tr = {
         saved: "Bu model için kaydedildi",
         unsaved: "Kaydedilmemiş değişiklikler",
         willForget: "Kaydedilen ayarlar unutulacak",
+        afterLoad: "Model yüklenince kaydedilecek",
       },
     },
     browserUse: {
@@ -10611,6 +10740,8 @@ export const tr = {
       memoryOffHint: "Açmak tüm sohbetlerinizi etkiler.",
       apps: "Uygulamalar ve MCP sunucuları",
       appsHint: "Bu projedeki sohbetlerin neleri kullanabileceğini seçin.",
+      appsOwn: "Bu projeye özel uygulamaları kullan",
+      appsOwnHint: "Buradaki yeni sohbetler aşağıda seçilen uygulamalarla başlar. Diğer sohbetler etkilenmez.",
       appsNone: "Henüz açık uygulama veya MCP sunucusu yok.",
       useMemory: "Belleği kullan",
       useMemoryHint: "Buradaki sohbetler yararlı ayrıntıları bir dahaki sefere hatırlar.",

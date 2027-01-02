@@ -600,6 +600,7 @@ export async function adoptResidentModel(props: any): Promise<void> {
   const selectedCheckpoint: string | null = state.params?.checkpoint ?? null;
   const previousGgufVariant: string | null = state.activeGgufVariant ?? null;
   const pendingConfig: any = undefined;
+__PICKED_GPU_IDS__
   // The residency decision, which this file does not measure: the caller seeds the
   // status it wants adopted. resident-model-match.test.ts covers the real predicate.
   const adoptable = (_status: any): boolean => true;
@@ -746,7 +747,11 @@ def _harness_source() -> str:
             ),
         )
     )
-    resident = HARNESS_RESIDENT.replace("__FAST_PATH__", _resident_fast_path())
+    picked_gpu_ids = "const pickedGpuIds = pendingConfig?.selectedGpuIds;"
+    assert picked_gpu_ids in read(RUNTIME)
+    resident = HARNESS_RESIDENT.replace("__FAST_PATH__", _resident_fast_path()).replace(
+        "__PICKED_GPU_IDS__", f"  {picked_gpu_ids}"
+    )
     status_poll = HARNESS_STATUS_POLL.replace("__STATUS_POLL_TAIL__", _status_poll_adoption_tail())
     history = HARNESS_HISTORY.replace("__RESTORE__", _history_usage_restore())
     return (

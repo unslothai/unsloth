@@ -10,10 +10,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { ReactElement } from "react";
-import { useRecipeStudioStore } from "../../stores/recipe-studio";
+import { useAvailableVariableEntries } from "../../hooks/use-config-names";
 import type { ExpressionConfig, ExpressionDtype } from "../../types";
 import { findInvalidJinjaReferences } from "../../utils/refs";
-import { getAvailableVariableEntries } from "../../utils/variables";
 import { AvailableReferencesInline } from "../shared/available-references-inline";
 import { InlineField } from "./inline-field";
 
@@ -28,8 +27,7 @@ export function InlineExpression({
   config,
   onUpdate,
 }: InlineExpressionProps): ReactElement {
-  const configs = useRecipeStudioStore((state) => state.configs);
-  const vars = getAvailableVariableEntries(configs, config.id);
+  const vars = useAvailableVariableEntries(config.id);
   const invalidRefs = findInvalidJinjaReferences(
     config.expr,
     vars.map((entry) => entry.name),

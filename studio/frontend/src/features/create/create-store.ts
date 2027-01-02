@@ -15,13 +15,18 @@ export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
 export type ToolMenu = "hover" | "open" | "closed";
 
+export type PanelRoom = "over" | "beside" | "wide";
+
 export type SingleKind = Exclude<WallMedia, "audio">;
 
 interface CreateView {
   tileHeight: number;
   setTileHeight: (tileHeight: number) => void;
-  panelOpen: boolean;
-  setPanelOpen: (panelOpen: boolean) => void;
+  panelOpen: boolean | null;
+  panelOver: boolean;
+  setPanelOpen: (open: boolean) => void;
+  panelRoom: PanelRoom;
+  setPanelRoom: (room: PanelRoom) => void;
   advancedOpen: boolean;
   setAdvancedOpen: (advancedOpen: boolean) => void;
   starred: boolean;
@@ -38,12 +43,16 @@ interface CreateView {
   setStacked: (stacked: boolean) => void;
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
+  rounded: boolean;
+  setRounded: (rounded: boolean) => void;
   toolMenu: ToolMenu;
   audioToolMenu: ToolMenu;
   sorts: Record<WallMedia, MediaSort>;
   setSort: (kind: WallMedia, sort: MediaSort) => void;
   single: Record<SingleKind, boolean>;
   setSingle: (kind: SingleKind, on: boolean) => void;
+  singleShown: Record<SingleKind, boolean>;
+  setSingleShown: (kind: SingleKind, shown: boolean) => void;
   subject: Record<SingleKind, string | null>;
   setSubject: (kind: SingleKind, id: string | null) => void;
   showNew: () => void;
@@ -59,13 +68,42 @@ interface CreateView {
   setDictating: (dictating: boolean) => void;
 }
 
+export const panelShown = ({
+  panelRoom,
+  panelOver,
+  panelOpen,
+}: Pick<CreateView, "panelRoom" | "panelOver" | "panelOpen">): boolean =>
+  panelRoom === "over" ? panelOver : (panelOpen ?? panelRoom === "wide");
+
+export function migrateCreateView(stored: unknown, version: number) {
+  // Version 4 turned `single` on for everyone, and had a hidden side menu.
+  const dropped = (name: string, value: unknown) =>
+    value === "hidden" ||
+    name === "stripHidden" ||
+    (name === "single" && version === 4) ||
+    (name === "panelOpen" && version < 4 && !value) ||
+    (name === "tileHeight" && version < 3);
+  return Object.fromEntries(
+    Object.entries(stored ?? {}).filter(([name, value]) => !dropped(name, value)),
+  ) as unknown as CreateView;
+}
+
 export const useCreateView = create<CreateView>()(
   persist(
     (set) => ({
       tileHeight: TILE_HEIGHT.initial,
       setTileHeight: (tileHeight) => set({ tileHeight }),
-      panelOpen: false,
-      setPanelOpen: (panelOpen) => set({ panelOpen }),
+      panelOpen: null,
+      panelOver: false,
+      setPanelOpen: (open) =>
+        set(({ panelRoom }) =>
+          panelRoom === "over" ? { panelOver: open } : { panelOpen: open },
+        ),
+      panelRoom: "beside",
+      setPanelRoom: (panelRoom) =>
+        set((now) =>
+          now.panelRoom === panelRoom ? now : { panelRoom, panelOver: false },
+        ),
       advancedOpen: false,
       setAdvancedOpen: (advancedOpen) => set({ advancedOpen }),
       starred: false,
@@ -89,6 +127,8 @@ export const useCreateView = create<CreateView>()(
       setStacked: (stacked) => set({ stacked }),
       fullWidth: false,
       setFullWidth: (fullWidth) => set({ fullWidth }),
+      rounded: true,
+      setRounded: (rounded) => set({ rounded }),
       toolMenu: "hover",
       audioToolMenu: "open",
       sorts: { image: NEWEST_FIRST, video: NEWEST_FIRST, audio: NEWEST_FIRST },
@@ -99,6 +139,11 @@ export const useCreateView = create<CreateView>()(
         set(({ single }) => ({
           single: { ...single, [kind]: on },
           picked: NO_SELECTION,
+        })),
+      singleShown: { image: false, video: false },
+      setSingleShown: (kind, shown) =>
+        set(({ singleShown }) => ({
+          singleShown: { ...singleShown, [kind]: shown },
         })),
       subject: { image: null, video: null },
       setSubject: (kind, id) =>
@@ -127,12 +172,8 @@ export const useCreateView = create<CreateView>()(
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,
-      version: 3,
-      // Every visit stored the size, so an old one was not chosen.
-      migrate: (stored) => ({
-        ...(stored as CreateView),
-        tileHeight: TILE_HEIGHT.initial,
-      }),
+      version: 5,
+      migrate: migrateCreateView,
       partialize: ({
         tileHeight,
         panelOpen,
@@ -143,6 +184,7 @@ export const useCreateView = create<CreateView>()(
         audioToolMenu,
         sorts,
         single,
+        rounded,
       }) => ({
         tileHeight,
         panelOpen,
@@ -153,6 +195,7 @@ export const useCreateView = create<CreateView>()(
         audioToolMenu,
         sorts,
         single,
+        rounded,
       }),
     },
   ),

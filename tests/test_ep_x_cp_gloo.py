@@ -9,7 +9,14 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ep_layout_runs as runs  # noqa: E402
 from test_cp_low_precision_gloo import _distance  # noqa: E402
-from test_parallel_cp_compose_gloo import SEQ, _close, _ref, _same_rows, _spawn  # noqa: E402
+from test_parallel_cp_compose_gloo import (  # noqa: E402
+    SEQ,
+    _close,
+    _needs_expert_lora,
+    _ref,
+    _same_rows,
+    _spawn,
+)
 
 import transformers  # noqa: E402
 
@@ -36,6 +43,7 @@ def test_ep_x_cp_qwen3_moe_lora_matches_one_process(world, ep, aux):
         if aux
         else _ref(2 * world // cp, **kw)
     )
+    _needs_expert_lora(ref)
     results = _spawn("train", world, {"UNSLOTH_EP_SIZE": str(ep)}, bs = 2, cp = cp, **kw)
     _same_rows(results, ref, what = (world, ep, aux))
     for rank, res in enumerate(results):
@@ -58,6 +66,7 @@ def test_ep_x_cp_with_packed_experts_matches_one_process(base, world):
     experts._requirements()
     kw = dict(arch = "qwen3_moe_wide", mode = "lora", base = base)
     ref = _ref(world, **kw)
+    _needs_expert_lora(ref)
     results = _spawn("train", world, {"UNSLOTH_EP_SIZE": "2"}, bs = 2, cp = 2, **kw)
     _same_rows(results, ref, what = (base, world))
     assert ref["base_calls"]["layers"] == 4 and ref["base_calls"]["calls"] > 0
@@ -155,6 +164,8 @@ def test_ep_x_cp_moe_family_lora_matches_one_process(arch):
     if arch == "gpt_oss":
         kw["attn"] = "eager"
     ref = _ref(2, **kw)
+    if arch != "gpt_oss":
+        _needs_expert_lora(ref)
     results = _spawn("train", 2, {"UNSLOTH_EP_SIZE": "2"}, bs = 2, cp = cp, **kw)
     _same_rows(results, ref, what = arch)
     for rank, res in enumerate(results):

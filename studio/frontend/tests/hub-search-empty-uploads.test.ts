@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
+import { hubRepoIsGguf, isGgufLike } from "../src/features/hub/lib/model-identifiers.ts";
 import { classifyUnslothSupport } from "../src/features/hub/lib/unsloth-support.ts";
 import { ggufRepoParams } from "../src/lib/model-size.ts";
 
@@ -15,13 +16,14 @@ const start = source.indexOf("function makeMapModel(");
 assert.notEqual(start, -1);
 const end = source.indexOf("\n}\n", start) + 2;
 const makeMapModel = new Function(
-  "classifyUnslothSupport", "EMBEDDING_TAGS", "isGgufLike", "estimateSizeFromDtypes", "detectBaseModel", "ggufRepoParams",
+  "classifyUnslothSupport", "EMBEDDING_TAGS", "isGgufLike", "hubRepoIsGguf", "estimateSizeFromDtypes", "detectBaseModel", "ggufRepoParams",
   ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText +
     "; return makeMapModel;",
 )(
   classifyUnslothSupport,
   new Set<string>(),
-  (id: string) => /-gguf$/i.test(id),
+  isGgufLike,
+  hubRepoIsGguf,
   () => undefined,
   () => null,
   ggufRepoParams,

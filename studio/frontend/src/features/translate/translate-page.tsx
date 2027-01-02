@@ -203,6 +203,7 @@ import {
   templateOptions,
 } from "./translate-text";
 import { useDictation, useReadAloud } from "./use-translate-voice";
+import { isImeKey } from "@/lib/ime-key";
 
 const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
@@ -1823,7 +1824,8 @@ export function TranslatePage() {
                     if (
                       event.key === "Enter" &&
                       (event.metaKey || event.ctrlKey) &&
-                      !busy
+                      !busy &&
+                      !isImeKey(event.nativeEvent)
                     ) {
                       event.preventDefault();
                       void startTranslate();

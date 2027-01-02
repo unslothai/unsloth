@@ -79,6 +79,7 @@ function setup(
   anyOrigin = false,
   browserReads: (url: string) => boolean = () => false,
   siteCookies = false,
+  blocking: { refuses: (url: string) => boolean; nowhere: () => string } | null = null,
 ) {
   let now = 0;
   // The script patches Response body readers; a subclass keeps that out of other tests.
@@ -110,7 +111,7 @@ function setup(
   const cfg = { url: pageUrl, anyOrigin, siteCookies, cookieWrites: 0 };
   runInNewContext(source, {
     window, Date: { now: () => now }, Response: PageResponse, Symbol, Object, Set,
-    cfg, post: (message: Record<string, unknown>) => posted.push(message), resolve, parent,
+    cfg, blocking, post: (message: Record<string, unknown>) => posted.push(message), resolve, parent,
     document: { baseURI: base }, URL, Request, Headers, Blob, Event, ProgressEvent, DOMException, AbortController,
     setTimeout, clearTimeout, Document: PageDocument, XMLSerializer: PageXMLSerializer, URLSearchParams,
     FormData, ArrayBuffer,
@@ -670,4 +671,25 @@ test("an XHR always follows redirects, as the browser's does", async () => {
   xhr.send();
   await tick();
   assert.equal(t.posted[0].redirect, "follow");
+});
+
+test("a request to a listed host fails as an unreachable one does, and never leaves", async () => {
+  const blocking = { refuses: (url: string) => url.includes("//ads.example/"), nowhere: () => "blob:null/blocked" };
+  const t = setup(NativeXHR, "https://app.example.com/", false, () => true, false, blocking);
+  await assert.rejects(t.window.fetch("https://ads.example/bid"), { name: "TypeError", message: "Failed to fetch" });
+  await assert.rejects(t.window.fetch(new Request("https://ads.example/bid") as unknown as string), { name: "TypeError" });
+  assert.equal(t.native.length, 0);
+  assert.equal(t.pending(0), 0);
+  const xhr = new t.window.XMLHttpRequest();
+  xhr.open("GET", "https://ads.example/bid", true);
+  assert.deepEqual(xhr.calls, [["open", "GET", "blob:null/blocked", true]]);
+  const own = setup(NativeXHR, "https://ads.example/", false, () => false, true, blocking);
+  const ownXhr = new own.window.XMLHttpRequest();
+  ownXhr.open("POST", "https://ads.example/track", true);
+  ownXhr.send("x");
+  await tick();
+  assert.equal(own.posted.length, 0);
+  const other = new t.window.XMLHttpRequest();
+  other.open("GET", "https://cdn.example/data.json");
+  assert.deepEqual(other.calls, [["open", "GET", "https://cdn.example/data.json"]]);
 });

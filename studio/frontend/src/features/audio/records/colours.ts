@@ -37,3 +37,9 @@ export function hashOf(text: string): number {
     hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return hash >>> 0;
 }
+
+// The hash gives these two, close together in the voice list, the same colours.
+const PICKED = new Map([["Anna", 4], ["Bill Boerst", 8]]);
+
+export const colourFor = (name: string): number =>
+  PICKED.get(name) ?? hashOf(name) % COLOURS.length;

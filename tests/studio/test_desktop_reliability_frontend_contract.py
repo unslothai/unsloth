@@ -268,16 +268,19 @@ def test_media_galleries_save_natively_with_feedback():
     assert "if (src && !isTauri)" in download
     assert "blob.type !== `image/${format}`" in reencode
     assert "isDownloadCancelled(error)" in download
-    assert "const savedFileName = await downloadFile(" in download
-    assert "if (savedFileName !== undefined)" in download
-    assert 'toast.success("Image saved", { description: savedFileName });' in download
+    assert "toast.success(" not in download
     assert 'document.createElement("a")' not in download
 
     assert "return downloadFile(blob, exportFilename(video, format), blob.type);" in video_page
-    assert "const savedFileName = await downloadVideo(" in video_download
-    assert "if (savedFileName !== undefined)" in video_download
-    assert 'toast.success("Video saved", { description: savedFileName });' in video_download
+    assert "await downloadVideo(" in video_download
+    assert "toast.success(" not in video_download
     assert "function saveLink(" not in video_page
+
+    # Every native save reports itself once, from the shell, so no page shows a second toast.
+    saved_toast = _ui_source(FRONTEND / "lib/saved-file-toast.ts")
+    saved_files = (REPO / "studio/src-tauri/src/saved_files.rs").read_text(encoding = "utf-8")
+    assert 'listen<SavedFile>("file-saved"' in saved_toast
+    assert 'const SAVED_EVENT: &str = "file-saved";' in saved_files
 
 
 def test_audio_clips_and_stems_save_natively():
@@ -288,9 +291,9 @@ def test_audio_clips_and_stems_save_natively():
 
     # desktop re-reads blob URLs because the page CSP blocks fetch()
     assert 'isTauri && url.startsWith("blob:")' in save_audio
-    assert "await downloadBlobStreaming(blob, filename)" in save_audio
-    assert "savedFileName = await downloadUrl(url, filename);" in save_audio
-    assert 'toast.success("Audio saved", { description: savedFileName });' in save_audio
+    assert "? downloadBlobStreaming(blob, filename)" in save_audio
+    assert "await downloadUrl(url, filename);" in save_audio
+    assert "toast.success(" not in save_audio
     assert "if (isDownloadCancelled(error)) return;" in save_audio
     for page in ("hooks/use-audio-gallery.tsx", "records/record-download.ts"):
         assert "saveAudio(" in _ui_source(FRONTEND / "features/audio" / page)
@@ -2054,6 +2057,9 @@ def test_create_header_and_panel_leave_room_for_titlebar_controls():
     assert "var(--studio-window-control-inset,0px)" in right
     for part in (header, panel):
         assert "paddingRight: `calc(${HEADER_RIGHT})`" in part
+    search = layout.split("function WallSearch(", 1)[1].split("\n}\n", 1)[0]
+    assert "shouldUseNativeMacWindowTitlebar()" in header.split("data-window-buttons=", 1)[1]
+    assert "in-data-window-buttons:left-(--studio-collapsed-chat-controls-inset)" in search
 
 
 def test_a_stopped_repair_update_is_recorded_as_canceled_not_failed():
@@ -2190,17 +2196,23 @@ def test_the_top_bar_height_follows_the_ui_scale():
     assert re.search(r"6px \*\s+var\(--ui-space-scale, 1\)", create_top)
 
 
-def test_the_media_rail_fallback_is_the_width_hook_fallback():
+def test_every_media_page_sets_the_rail_width_its_panels_read():
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
-    default = re.search(r"const MEDIA_RAIL_WIDTH_DEFAULT = (\d+);", hook).group(1)
-    for panel in (CREATE_LAYOUT, DIFFUSION_TRAIN_PANEL):
-        fallbacks = re.findall(r"var\(--media-rail-width,(\d+)px\)", _ui_source(panel))
-        assert fallbacks and set(fallbacks) == {default}, (panel, fallbacks)
+    assert re.search(r'rootStyle: \{ "--media-rail-width": `\$\{rail\.width \* scale\}px` \}', hook)
+    fallbacks = {}
+    for path in sorted(FRONTEND.rglob("*.tsx")):
+        for width in re.findall(r"var\(--media-rail-width,(?:calc\()?(\d+)px", _ui_source(path)):
+            fallbacks.setdefault(width, []).append(path.name)
+    assert len(fallbacks) == 1, fallbacks
+    readers = {name for names in fallbacks.values() for name in names}
+    assert {CREATE_LAYOUT.name, DIFFUSION_TRAIN_PANEL.name} <= readers
+    shares = set()
     for kind, page in (("images", IMAGES_PAGE), ("video", VIDEO_PAGE), ("audio", AUDIO_PAGE)):
         block = hook.split(f"  {kind}: createPanelWidthStore(", 1)[1].split("}),", 1)[0]
-        assert "fallback: MEDIA_RAIL_WIDTH_DEFAULT," in block, (kind, block)
+        shares.add(re.search(r"share: ([\d.]+),", block).group(1))
         source = page.read_text(encoding = "utf-8")
         assert f'useMediaRailWidth("{kind}")' in source, page
         root = source.split('{...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}', 1)
         assert len(root) == 2, page
         assert "style={railRootStyle}" in root[1].split(">", 1)[0], page
+    assert len(shares) == 1, shares

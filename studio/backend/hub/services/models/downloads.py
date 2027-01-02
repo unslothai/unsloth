@@ -319,7 +319,7 @@ async def _refuse_stale_scoped_download(
 def _reject_unrunnable_media_gguf(repo_id: str) -> None:
     from utils.hardware import hardware as hw
 
-    if not hw.DETECTION_COMPLETE.is_set():
+    if not hw.torch_was_asked():
         return
     try:
         from core.inference.diffusion_engine_router import native_gguf_only, native_package_refusal

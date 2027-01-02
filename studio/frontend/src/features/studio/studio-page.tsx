@@ -5,6 +5,7 @@ import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { usePlatformStore } from "@/config/env";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -91,6 +92,7 @@ export function StudioPage(): ReactElement {
   // The guard let this load on a guess; leave once the host is confirmed unable to train.
   useEffect(() => {
     if (capabilitiesUnknown || !trainUnavailable) return;
+    if (usePlatformStore.getState().chatOnlyReason === "no_torch") openFullInstall("/studio");
     void navigate({ to: "/chat", replace: true });
   }, [capabilitiesUnknown, trainUnavailable, navigate]);
   const hfToken = useHfTokenStore((s) => s.token);

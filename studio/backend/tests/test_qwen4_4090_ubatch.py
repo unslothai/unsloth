@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_tuning  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("qwen4_4090_ubatch")
@@ -31,6 +32,8 @@ def keeps(monkeypatch):
         backend = "cuda",
         link = 31.5,
         env = None,
+        architecture = "qwen4exp",
+        picked_q8 = False,
         **kw,
     ):
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: linux)
@@ -43,14 +46,16 @@ def keeps(monkeypatch):
             LlamaCppBackend, "_planned_gpus_host_link", classmethod(lambda c, g: link)
         )
         plan = dict(
-            architecture = "qwen4exp",
             model_path = Q4,
             detected_gpus = [(0, free_mib)],
             gpu_indices = None,
             tensor_parallel = False,
             binary = "llama-server",
         )
-        return LlamaCppBackend()._qwen4_4090_keeps_ubatch_2048(**{**plan, **kw}, env = env or {})
+        backend_under_test = LlamaCppBackend()
+        backend_under_test._architecture = architecture
+        setup = load_tuning.QWEN4_PICKED_Q8 if picked_q8 else load_tuning.QWEN4_4090
+        return backend_under_test._timed_on(setup, **{**plan, **kw}, env = env or {})
 
     return ask
 
@@ -181,6 +186,32 @@ def test_other_launches_do_not_move(plans, cell):
 
 def test_the_untimed_cell_starts_four_chats(plans):
     assert H.flag(plans["q8_4chats"][0][2], "--parallel") == "4"
+
+
+@pytest.fixture(scope = "module")
+def flaky(tmp_path_factory):
+    """8-bit K/V picked on an x8 link, which is read again each time, with one link reading failing."""
+    H.needs_fork()
+    q8 = {**_card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0"), "width": 8}
+    profiles = {f"read{n}": {**q8, "link_reads_fail": [n]} for n in range(7)}
+    ids = {k: f"cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|{k}" for k in profiles}
+    (rows,) = H.plan_variants(
+        tmp_path_factory.mktemp("flaky"),
+        [(list(ids.values()), {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        profiles,
+    )
+    return {k: rows[i] for k, i in ids.items()}
+
+
+def test_a_failed_link_reading_does_not_undo_picked_8_bit_kv(flaky):
+    # Readings count from 1, so none fails in read0. The first one is what allows 2048.
+    settled = flaky["read0"]
+    assert H.flag(settled[2], "--ubatch-size") == "2048"
+    assert "LLAMA_MOE_PROMPT_CHAIN" in settled[0]["env_added"]
+    assert H.flag(flaky["read1"][2], "--ubatch-size") == "1536"
+    for n in range(2, 7):
+        row = flaky[f"read{n}"]
+        assert row[2] == settled[2] and row[0]["env_added"] == settled[0]["env_added"], n
 
 
 @pytest.fixture(scope = "module")

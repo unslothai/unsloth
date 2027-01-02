@@ -55,7 +55,7 @@ const { useChatPreferencesStore } = await import(
 const { PLUS_MENU_LAYOUT, PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
 );
-const { useGlobalSystemPromptStore } = await import(
+const { GLOBAL_SYSTEM_PROMPT_KEY, useGlobalSystemPromptStore } = await import(
   "../src/features/chat/stores/global-system-prompt-store.ts"
 );
 const { useCharacterPreferences } = await import(
@@ -72,7 +72,7 @@ const { useInterfaceScaleStore } = await import(
   "../src/features/settings/stores/interface-scale-store.ts"
 );
 const { BROWSER_ACCOUNT_KEY } = await import("../src/lib/account-transition.ts");
-const { forcePending, markPending, readPending } = await import(
+const { forcePending, markPending, readPending, writePending } = await import(
   "../src/features/settings/lib/client-prefs-pending.ts"
 );
 
@@ -500,7 +500,7 @@ test("a global system prompt saved before syncing is uploaded once", async () =>
   await settle();
   stop();
   assert.deepEqual(puts, [
-    { globalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
+    { globalSystemPrompt: {}, baseGlobalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
   ]);
 });
 
@@ -528,6 +528,38 @@ test("a field edit not yet sent survives a reload as that field alone", async ()
   assert.equal(chat.showReplyTimes, true);
   assert.deepEqual(puts, [{ chat: { sendShortcut: "mod-enter" } }]);
   assert.equal(readPending().chat, false);
+});
+
+for (const migration of [false, true]) {
+  test(`pending prompt intent survives reload (migration=${migration})`, async () => {
+    freshBrowser();
+    useGlobalSystemPromptStore.setState({ systemPrompt: "Local" });
+    if (migration) {
+      account = empty;
+      const stop = startClientPreferencesSync();
+      await elapse(100);
+      stop();
+    } else {
+      markPending(["globalSystemPrompt"], ["systemPrompt"]);
+    }
+    account = { ...empty, globalSystemPrompt: { systemPrompt: "Remote" } };
+    const stop = startClientPreferencesSync();
+    await settle();
+    stop();
+    assert.deepEqual(puts[0].globalSystemPrompt, migration ? {} : { systemPrompt: "Local" });
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, migration ? "Remote" : "Local");
+  });
+}
+
+test("resetting preferences clears both prompt fields on the account after reload", async () => {
+  freshBrowser();
+  markPending(["globalSystemPrompt"], true);
+  account = { ...empty, globalSystemPrompt: { systemPrompt: "Old", systemVariables: "{}" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ globalSystemPrompt: { systemPrompt: "", systemVariables: "" } }]);
+  assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "");
 });
 
 test("resetting preferences still sends every chat field at its default", async () => {
@@ -666,4 +698,460 @@ test("the server accepts every window material, lens and scope this build can sa
   assert.deepEqual(["solid", ...glass].sort(), [...MATERIALS].sort());
   assert.deepEqual(literal(/lens: Optional\[Literal\[([^\]]+)\]\]/).sort(), [...LENS_MODES].sort());
   assert.deepEqual(literal(/scope: Optional\[Literal\[([^\]]+)\]\]/).sort(), [...SCOPES].sort());
+});
+
+test("a restored backup resets missing synced preferences and drops stale pending edits", async () => {
+  for (const prompt of [null, { systemPrompt: "Before" }]) {
+    freshBrowser();
+    account = { ...empty, restoreId: "restored", globalSystemPrompt: prompt, chat: { showReplyTimes: true } };
+    useGlobalSystemPromptStore.getState().setGlobalSystemPrompt({
+      systemPrompt: "After",
+      systemVariables: "stale",
+    });
+    useChatPreferencesStore.setState({ filesPanelCollapsed: true, followUpBehavior: "steer" });
+    markPending(["globalSystemPrompt", "chat"], true);
+    const stop = startClientPreferencesSync();
+    await settle();
+    const chat = useChatPreferencesStore.getState();
+    assert.equal(chat.filesPanelCollapsed, true);
+    assert.equal(chat.followUpBehavior, "queue");
+    assert.equal(chat.showReplyTimes, true);
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, prompt?.systemPrompt ?? "");
+    assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "");
+    assert.deepEqual(puts, []);
+    stop();
+    useChatPreferencesStore.setState({ showReplyTimes: false });
+    markPending(["chat"], ["showReplyTimes"]);
+    const again = startClientPreferencesSync();
+    await settle();
+    again();
+    assert.deepEqual(puts, [{ chat: { showReplyTimes: false } }]);
+  }
+});
+
+test("a reset before the first restore read finishes only applies to that backup", async () => {
+  for (const resetRestoreId of ["earlier", "backup"]) {
+    freshBrowser();
+    account = { ...empty, restoreId: "backup", globalSystemPrompt: { systemPrompt: "Restored" } };
+    writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 1, resetRestoreId });
+    const stop = startClientPreferencesSync();
+    await settle();
+    stop();
+    const reset = resetRestoreId === "backup";
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, reset ? "" : "Restored");
+    assert.deepEqual(puts, reset ? [{ globalSystemPrompt: { systemPrompt: "", systemVariables: "" } }] : []);
+  }
+});
+
+test("a reset in another window during the first restore read survives its reload", async () => {
+  freshBrowser();
+  useGlobalSystemPromptStore.setState({ systemPrompt: "Local" });
+  writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 1 });
+  account = { ...empty, restoreId: "backup", globalSystemPrompt: { systemPrompt: "Restored" } };
+  const stop = startClientPreferencesSync();
+  store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+  writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 2 });
+  fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY, newValue: null });
+  await settle();
+  stop();
+  assert.equal(readPending().globalSystemPrompt, true);
+  const reload = startClientPreferencesSync();
+  await settle();
+  reload();
+  assert.deepEqual(puts, [{ globalSystemPrompt: { systemPrompt: "", systemVariables: "" } }]);
+});
+
+test("an edit made while restored preferences load survives the restore", async () => {
+  freshBrowser();
+  account = { ...empty, restoreId: "restored" };
+  const stop = startClientPreferencesSync();
+  useChatPreferencesStore.getState().setSendShortcut("mod-enter");
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ chat: { sendShortcut: "mod-enter" } }]);
+});
+
+test("focusing Studio refreshes just the prompt without writing it back", async () => {
+  freshBrowser();
+  account = { ...empty, globalSystemPrompt: { systemPrompt: "Before" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  account = {
+    ...empty,
+    globalSystemPrompt: { systemPrompt: "Elsewhere", systemVariables: "{}" },
+    chat: { showReplyTimes: true },
+  };
+  fireWindowEvent("focus", {});
+  await settle();
+  assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Elsewhere");
+  assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "{}");
+  assert.equal(useChatPreferencesStore.getState().showReplyTimes, false);
+  assert.deepEqual(puts, []);
+  useChatPreferencesStore.getState().setShowReplyTimes(true);
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ chat: { showReplyTimes: true } }]);
+});
+
+const original = { systemPrompt: "Before", systemVariables: "" };
+const updated = { ...original, systemPrompt: "After" };
+
+test("a refresh started during initialization wins even when it finishes last", async () => {
+  freshBrowser();
+  const { refreshGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const realFetch = globalThis.fetch;
+  const reads: ((response: Response) => void)[] = [];
+  globalThis.fetch = () => new Promise((resolve) => reads.push(resolve));
+  const stop = startClientPreferencesSync();
+  try {
+    const refreshing = refreshGlobalPrompt();
+    reads[0](Response.json({ ...empty, globalSystemPrompt: original }));
+    await settle();
+    reads[1](Response.json({ ...empty, globalSystemPrompt: updated }));
+    await refreshing;
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+  } finally {
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+for (const conflict of [false, true]) {
+  test(`migration keeps another device's prompt and fills missing variables (conflict=${conflict})`, async () => {
+    freshBrowser();
+    const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+    const local = { ...original, systemVariables: "{}" };
+    useGlobalSystemPromptStore.setState(local);
+    const realFetch = globalThis.fetch;
+    let server: Partial<typeof original> | null = null;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.method === "PUT") {
+        const { globalSystemPrompt: patch, baseGlobalSystemPrompt: base } = JSON.parse(String(init.body));
+        if (patch.systemPrompt === "Draft") return new Response(null, { status: 409 });
+        server = { ...base, ...server, ...patch };
+      }
+      return Response.json({ ...empty, globalSystemPrompt: server });
+    };
+    const stop = startClientPreferencesSync();
+    try {
+      await elapse(100);
+      server = { systemPrompt: "Elsewhere" };
+      if (conflict) {
+        const changed = await saveGlobalPrompt({ ...local, systemPrompt: "Draft" }, local);
+        assert.equal(changed?.systemPrompt, "Elsewhere");
+      }
+      await settle();
+      assert.deepEqual(server, { systemPrompt: "Elsewhere", systemVariables: "{}" });
+      assert.equal(readPending().globalSystemPrompt, false);
+    } finally {
+      globalThis.fetch = realFetch;
+      stop();
+    }
+  });
+}
+
+test("a late migration cannot acknowledge another window's pending reset", async () => {
+  freshBrowser();
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  let migrating = false;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method !== "PUT") return Response.json(empty);
+    migrating = true;
+    await reply;
+    return Response.json({ ...empty, globalSystemPrompt: original });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await settle();
+    assert.equal(migrating, true);
+    store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+    markPending(["globalSystemPrompt"], true);
+    fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY, newValue: null });
+    await elapse(1);
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "");
+    release();
+    await settle();
+    assert.equal(readPending().globalSystemPrompt, true);
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+test("a save in another window during a migration does not block later refreshes", async () => {
+  freshBrowser();
+  const { refreshGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  let server: typeof original | null = null;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") {
+      await reply;
+      return Response.json({ ...empty, globalSystemPrompt: original });
+    }
+    return Response.json({ ...empty, globalSystemPrompt: server });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await settle();
+    store.set(GLOBAL_SYSTEM_PROMPT_KEY, JSON.stringify({ state: updated, version: 0 }));
+    fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
+    await elapse(1);
+    release();
+    await settle();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+    assert.equal(readPending().globalSystemPrompt, false);
+    server = { ...original, systemPrompt: "Later" };
+    await refreshGlobalPrompt();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Later");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+for (const other of ["reset", "reload"] as const) {
+  test(`a prompt save respects another window's ${other} before the reply`, async () => {
+    freshBrowser();
+    const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+    useGlobalSystemPromptStore.setState(original);
+    if (other === "reload") markPending(["globalSystemPrompt"], ["systemPrompt"], true);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.method === "PUT") {
+        if (other === "reset") {
+          // Its storage event has not arrived yet.
+          store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+          writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 2 });
+        } else {
+          fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
+          await elapse(1);
+        }
+      }
+      return Response.json({ ...empty, globalSystemPrompt: updated });
+    };
+    try {
+      assert.equal(await saveGlobalPrompt({ systemPrompt: "After" }, original), null);
+      assert.equal(store.has(GLOBAL_SYSTEM_PROMPT_KEY), other === "reload");
+      assert.equal(readPending().globalSystemPrompt, other === "reset");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+}
+
+test("a queued prompt save does not acknowledge another window's newer reset", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(original);
+  account = { ...empty, globalSystemPrompt: updated };
+  const saving = saveGlobalPrompt({ systemPrompt: "After" }, original);
+  store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+  writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 2 });
+  await saving;
+  assert.deepEqual(puts, [{ globalSystemPrompt: { systemPrompt: "After" }, baseGlobalSystemPrompt: original }]);
+  assert.equal(readPending().globalSystemPrompt, true);
+  assert.equal(store.has(GLOBAL_SYSTEM_PROMPT_KEY), false);
+});
+
+test("a migration discovered mid-save cannot mask the confirmed prompt", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const local = { ...original, systemVariables: "{}" };
+  const saved = { ...local, systemPrompt: "Saved" };
+  useGlobalSystemPromptStore.setState(local);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  globalThis.fetch = async (_url, init) => {
+    if (first) {
+      first = false;
+      return Response.json({ ...empty, globalSystemPrompt: { systemPrompt: "Before" } });
+    }
+    if (init?.method === "PUT") await gate;
+    return Response.json({ ...empty, globalSystemPrompt: saved });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    const saving = saveGlobalPrompt({ systemPrompt: "Saved" }, local);
+    await elapse(100);
+    assert.equal(readPending().promptMigration, true);
+    release();
+    await saving;
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Saved");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+test("a debounced migration cannot overwrite a direct save awaiting its reply", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  let server = "";
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method !== "PUT") return Response.json(empty);
+    const body = JSON.parse(String(init.body));
+    server = body.globalSystemPrompt.systemPrompt;
+    const result = Response.json({ ...empty, globalSystemPrompt: body.globalSystemPrompt });
+    if (body.baseGlobalSystemPrompt) await reply;
+    return result;
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await elapse(100);
+    assert.ok(readPending().globalSystemPrompt);
+    const saving = saveGlobalPrompt(updated, original);
+    await settle();
+    release();
+    await saving;
+    await settle();
+    assert.equal(server, "After");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+test("an explicit revert to the draft base still checks for a conflicting edit", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(updated);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") {
+      const patch = JSON.parse(String(init.body)).globalSystemPrompt;
+      if (patch.systemPrompt === original.systemPrompt) return new Response(null, { status: 409 });
+    }
+    return Response.json({ ...empty, globalSystemPrompt: updated });
+  };
+  try {
+    assert.deepEqual(await saveGlobalPrompt({ systemPrompt: original.systemPrompt }, original), updated);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a partial prompt save finishes a pending reset instead of restoring old variables", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const blank = { systemPrompt: "", systemVariables: "" };
+  markPending(["globalSystemPrompt"], true);
+  const realFetch = globalThis.fetch;
+  let server = { ...blank, systemVariables: '{"old":1}' };
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") server = { ...server, ...JSON.parse(String(init.body)).globalSystemPrompt };
+    return Response.json({ ...empty, globalSystemPrompt: server });
+  };
+  try {
+    await saveGlobalPrompt({ systemPrompt: updated.systemPrompt }, blank);
+    assert.deepEqual(server, updated);
+    assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "");
+    assert.equal(readPending().globalSystemPrompt, false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a direct save retires a failed migration before the next refresh or background write", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt, refreshGlobalPrompt } = await import(
+    "../src/features/settings/hooks/use-device-settings-sync.ts"
+  );
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) =>
+    init?.method === "PUT" ? Response.error() : Response.json(empty);
+  const stop = startClientPreferencesSync();
+  try {
+    await settle();
+    assert.ok(readPending().globalSystemPrompt);
+    globalThis.fetch = realFetch;
+    account = { ...empty, globalSystemPrompt: updated };
+    await saveGlobalPrompt(updated, original);
+    account = { ...empty, globalSystemPrompt: original };
+    await refreshGlobalPrompt();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Before");
+    useChatPreferencesStore.getState().setSendShortcut("mod-enter");
+    await settle();
+    assert.deepEqual(puts.slice(1), [{ chat: { sendShortcut: "mod-enter" } }]);
+  } finally {
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+for (const update of ["save", "storage", "refresh", "migration", "partial", "late save", "revert"] as const) {
+  test(`a delayed prompt response cannot undo ${update}`, async () => {
+    freshBrowser();
+    account = { ...empty, globalSystemPrompt: updated };
+    const local = update === "migration";
+    if (update === "partial") {
+      account = { ...empty, globalSystemPrompt: { systemPrompt: "After" } };
+      useGlobalSystemPromptStore.setState({ systemVariables: "{}" });
+    }
+    if (local) {
+      account = empty;
+      useGlobalSystemPromptStore.setState(updated);
+    }
+    const { saveGlobalPrompt, refreshGlobalPrompt } = await import(
+      "../src/features/settings/hooks/use-device-settings-sync.ts"
+    );
+    const realFetch = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    globalThis.fetch = async () => {
+      globalThis.fetch = realFetch;
+      await gate;
+      return Response.json({ ...empty, globalSystemPrompt: local ? null : original });
+    };
+    const late = update === "late save" || update === "revert";
+    if (update === "revert") useGlobalSystemPromptStore.setState(updated);
+    const saving = late ? saveGlobalPrompt(original, { ...original, systemPrompt: "" }) : null;
+    const stop = late ? () => {} : startClientPreferencesSync();
+    try {
+      if (update === "save") await saveGlobalPrompt(updated, original);
+      else if (update === "storage" || update === "late save") {
+        store.set(GLOBAL_SYSTEM_PROMPT_KEY, JSON.stringify({ state: updated, version: 0 }));
+        fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
+      } else {
+        if (late) await elapse(1);
+        await refreshGlobalPrompt();
+      }
+      release();
+      await saving;
+      await settle();
+      assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+      if (local) assert.deepEqual(puts, [{ globalSystemPrompt: {}, baseGlobalSystemPrompt: updated }]);
+      if (update === "partial") assert.deepEqual(puts, [{ globalSystemPrompt: {}, baseGlobalSystemPrompt: { systemVariables: "{}" } }]);
+    } finally {
+      globalThis.fetch = realFetch;
+      stop();
+    }
+  });
+}
+
+test("a restored account without a Translate selection uses the default instead of seeding a stale pick", async () => {
+  freshBrowser();
+  const { loadTranslateModel } = await import("../src/features/translate/history-api.ts");
+  const { DEFAULT_TRANSLATE_MODEL } = await import("../src/features/translate/models.ts");
+  account = empty;
+  assert.equal(await loadTranslateModel(), null);
+  account = { ...empty, restoreId: "restored" };
+  assert.deepEqual(await loadTranslateModel(), { modelId: DEFAULT_TRANSLATE_MODEL });
 });

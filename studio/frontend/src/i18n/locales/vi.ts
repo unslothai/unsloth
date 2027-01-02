@@ -85,6 +85,11 @@ export const vi = {
     lensMagnify: "Phóng to",
     lensShrink: "Thu nhỏ",
   },
+  savedFile: {
+    copy: "Đã lưu một bản sao vào {folder}",
+    named: "Đã lưu {name} vào {folder}",
+    many: "Đã lưu {count} tệp vào {folder}",
+  },
   linkMenu: {
     openInBrowser: "Mở trong trình duyệt Unsloth",
     openExternal: "Mở trong trình duyệt bên ngoài",
@@ -169,7 +174,7 @@ export const vi = {
     sizeUnknown: "Không thể kiểm tra bản tải xuống. Hãy kiểm tra kết nối rồi mở lại.",
     downloaded: "Đã tải xuống",
     fits: "Phù hợp với máy tính này",
-    fitsWithMemory: "Chạy được ở đây, dùng thêm bộ nhớ hệ thống",
+    fitsWithMemory: "Phù hợp nhưng chậm hơn một chút",
     download: "Tải xuống",
     load: "Tải",
     downloading: "Đang tải xuống {model}",
@@ -177,6 +182,7 @@ export const vi = {
     modelReady: "{model} đã sẵn sàng chỉnh sửa",
     failedModel: "Không thể chuẩn bị {model}",
     moreModels: "Chỉnh sửa với mọi mô hình và cài đặt",
+    getAnother: "Tải mô hình khác",
     thisComputer: "Máy tính này",
     connected: "Đã kết nối",
     addReference: "Thêm hình ảnh tham chiếu",
@@ -227,6 +233,7 @@ export const vi = {
     noResult: "Mô hình không trả về hình ảnh. Hãy thử lại.",
     loadFailed: "Không thể tải {model}. Hãy mở mô hình một lần ở trang Hình ảnh rồi thử lại.",
     cannotEdit: "{model} chỉ có thể tạo hình ảnh mới. Hãy chọn mô hình khác để chỉnh sửa hình ảnh này.",
+    pickGone: "{model} hiện không khả dụng. Hãy chọn mô hình khác cho lần chỉnh sửa này.",
     notExtended: "Không thể mở rộng hình ảnh",
     notExtendedHint: "Mô hình để trống các cạnh mới. Không có gì thay đổi.",
     notExtendedPaid: "Mô hình để trống các cạnh mới. Nhà cung cấp vẫn tính phí cho đơn đặt này. Hình ảnh sẽ xuất hiện trong thư viện của bạn sau vài phút với dấu “{mark}”.",
@@ -499,9 +506,15 @@ export const vi = {
       "Khi bạn mở liên kết trong thẻ mới bằng ⌘ hoặc Ctrl, hiển thị thẻ đó thay vì mở ở chế độ nền.",
     switchToNewTabsNative:
       "Trong ứng dụng máy tính, trang luôn mở thẻ mới ở phía trước.",
-    blockAdsSetting: "Chặn quảng cáo",
+    blockAdsSetting: "Chặn quảng cáo và trình theo dõi",
     blockAdsSettingDescription:
-      "Trang bỏ qua các máy chủ quảng cáo, cửa sổ bật lên và chuyển hướng đã biết (EasyList). Tắt nếu một trang web không hoạt động.",
+      "Trang trong trình duyệt tích hợp bỏ qua các máy chủ quảng cáo, theo dõi và cửa sổ bật lên đã biết. Tắt nếu một trang web không hoạt động.",
+    blockHarmfulSetting: "Chặn trang web gây hại",
+    blockHarmfulSettingDescription:
+      "Trang trong trình duyệt tích hợp không thể truy cập các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
+    blockHarmfulOffTitle: "Tắt chặn trang web gây hại?",
+    blockHarmfulOffDescription:
+      "Khi đó, trang trong trình duyệt tích hợp có thể tải từ các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
     defaultZoomSetting: "Mức thu phóng mặc định",
     defaultZoomSettingDescription:
       "Kích thước hiển thị của trang khi mở. Đặt lại mức thu phóng của trang sẽ trở về giá trị này.",
@@ -888,6 +901,7 @@ export const vi = {
     ask: "{tool} muốn kết nối với {host}.",
     upload: "{tool} đã gửi {size} tới {host} và muốn gửi thêm.",
     page: "Mô hình muốn mở {host}.",
+    pickSites: "Cho phép cho tin nhắn này:",
     allow: "Cho phép trong cuộc trò chuyện này",
     always: "Luôn cho phép",
     deny: "Từ chối",
@@ -1238,6 +1252,17 @@ export const vi = {
     title: "Mô hình đang chạy chậm lại",
     description:
       "Một chương trình khác đang dùng bộ nhớ của card đồ họa. Hãy đóng chương trình đó để lấy lại tốc độ tối đa.",
+    ownDescription:
+      "Một mô hình Unsloth khác, chẳng hạn mô hình giọng nói, đang dùng bộ nhớ của card đồ họa. Hãy gỡ mô hình đó khỏi bộ nhớ hoặc chạy nó trên CPU, rồi tải lại mô hình trò chuyện.",
+    reloadDescription:
+      "Bộ nhớ của card đồ họa đã trống trở lại, nhưng một phần mô hình vẫn nằm trong RAM hệ thống. Hãy tải lại mô hình để lấy lại tốc độ tối đa.",
+    pictureTitle: "Hình ảnh hiện đang chậm",
+    pictureDescription:
+      "Một chương trình khác đang dùng bộ nhớ của card đồ họa nên thiếu {mib} MiB để đọc hình ảnh trên đó. Hãy đóng chương trình đó, hình ảnh tiếp theo sẽ nhanh trở lại.",
+    pictureOwnDescription:
+      "Một mô hình Unsloth khác đang dùng bộ nhớ của card đồ họa nên thiếu {mib} MiB để đọc hình ảnh trên đó. Hãy gỡ mô hình đó khỏi bộ nhớ, hình ảnh tiếp theo sẽ nhanh trở lại.",
+    pictureNoRoomDescription:
+      "Phần đọc hình ảnh của mô hình này không vừa trên card đồ họa bên cạnh mô hình: thiếu {mib} MiB. Bộ xử lý đọc hình ảnh thay thế.",
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",
@@ -1402,6 +1427,8 @@ export const vi = {
     cancel: "Hủy",
     close: "Đóng",
     delete: "Xóa",
+    remove: "Xóa",
+    discard: "Hủy bỏ",
     done: "Xong",
     error: "Lỗi",
     export: "Xuất",
@@ -1497,6 +1524,8 @@ export const vi = {
       translate: "Dịch",
       characters: "Nhân vật",
       monitor: "Giám sát",
+      usage: "Mức sử dụng",
+      usageDetails: "Xem chi tiết sử dụng",
       assistants: "Trợ lý",
       imagesDescription: "Tạo hình ảnh",
       videoDescription: "Tạo video",
@@ -2451,6 +2480,10 @@ export const vi = {
           label: "Tìm kiếm cuộc trò chuyện",
           description: "Mở hộp thoại tìm kiếm cuộc trò chuyện",
         },
+        openAudioTools: {
+          label: "Công cụ âm thanh",
+          description: "Mở danh sách tất cả công cụ âm thanh",
+        },
         openMcpServers: {
           label: "Máy chủ MCP",
           description: "Cấu hình máy chủ MCP cho cuộc trò chuyện này",
@@ -2683,6 +2716,7 @@ export const vi = {
     },
     sandbox: {
       title: "Bảo mật",
+      turnOff: "Tắt",
       description:
         "Lệnh gọi công cụ Python và Terminal có chạy bên trong sandbox của hệ điều hành trên máy tính này hay không.",
       docs: "Tài liệu",
@@ -2790,6 +2824,23 @@ export const vi = {
       trustedFoldersAdd: "Thêm thư mục",
       trustedFoldersChooseTitle: "Chọn thư mục tin cậy",
       trustedFoldersInvalidPathError: "Không thể thêm các thư mục có đường dẫn chứa ký tự xuống dòng hoặc khoảng trắng ở đầu hoặc cuối.",
+      modelChecks: {
+        title: "Kiểm tra mô hình",
+        gguf: {
+          label: "Kiểm tra mẫu trò chuyện GGUF",
+          description: "Trước khi tải GGUF, tìm các lệnh ẩn trong mẫu trò chuyện và các tệp ẩn phía sau trọng số.",
+          offTitle: "Tắt kiểm tra GGUF?",
+          offDescription: "Khi đó, các tệp GGUF bị gắn cờ sẽ được tải mà không có cảnh báo. Mẫu trò chuyện độc hại có thể khiến mô hình chạy lệnh qua các công cụ của nó.",
+        },
+        remoteCode: {
+          label: "Kiểm tra mã tùy chỉnh của mô hình",
+          description: "Quét mã Python mà một số mô hình safetensors cần (trust_remote_code) trước khi mã có thể chạy.",
+          offTitle: "Tắt kiểm tra mã tùy chỉnh?",
+          offDescription: "Mã độc hại sẽ không còn bị gắn cờ hoặc chặn, và nó có thể làm mọi việc mà bạn làm được trên máy tính này. Unsloth vẫn hỏi trước khi chạy mã của mô hình.",
+        },
+        loadError: "Không thể tải phần kiểm tra mô hình.",
+        saveError: "Không thể lưu phần kiểm tra mô hình.",
+      },
       network: {
         title: "Mạng",
         modeLabel: "Những gì mô hình được truy cập",
@@ -2864,9 +2915,7 @@ export const vi = {
       downloadingAllLogs: "Đang đóng gói nhật ký...",
       exportMaskedNote:
         "Thông tin xác thực được che trong các tệp đã xuất. Nhật ký rất lớn chỉ giữ lại các dòng gần đây nhất, và một số nhật ký có thể bị bỏ qua hoàn toàn; xem EXPORT_WARNINGS.txt trong tệp nén.",
-      downloadedTo: "Đã lưu vào {path}",
       downloadedToBrowser: "Đã bắt đầu tải xuống.",
-      showInFolder: "Hiện trong thư mục",
       openLogsFolder: "Mở thư mục nhật ký",
       openLogsFolderFailed: "Không thể mở thư mục nhật ký.",
       exportFailed: "Không thể tải xuống nhật ký.",
@@ -2954,8 +3003,16 @@ export const vi = {
           "Giới hạn nhỏ hơn dùng ít bộ nhớ hơn. Bản ghi không vừa cần giới hạn cao hơn hoặc Tự động. Áp dụng cho Qwen3-ASR trong Giọng nói và Chép lời.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU khi có sẵn",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM của CPU",
-        sttDeviceAutoDescription: "Dùng GPU nếu có, nếu không thì dùng CPU.",
+        sttDeviceAutoDescription:
+          "Dùng GPU khi còn chỗ bên cạnh mô hình trò chuyện, nếu không thì dùng CPU.",
+        sttDeviceGpuDescription:
+          "Luôn dùng GPU. Nếu mô hình trò chuyện đã chiếm hết, trò chuyện sẽ chậm hơn nhiều.",
+        sttDeviceBesideChat:
+          "Hiện chạy trên CPU vì mô hình trò chuyện đang dùng bộ nhớ GPU. Chọn GPU để thay đổi.",
+        sttDeviceSlowOnCpu:
+          "Mô hình này chạy chậm trên CPU và có thể mất gấp nhiều lần độ dài bản ghi. Mô hình nhỏ hơn nhanh hơn nhiều.",
         sttDeviceCpuDescription:
           "Giữ mô hình trong RAM hệ thống. Chép lời chậm hơn, nhưng không dùng bộ nhớ GPU.",
         sttModelSearchPlaceholder: "Tìm kiếm bất kỳ mô hình nào trên HF",
@@ -3182,6 +3239,7 @@ export const vi = {
         datasetsDescription: "Chuẩn bị Datasets và các thư viện phụ thuộc để xem trước và xử lý dữ liệu.",
         mediaLabel: "Mô hình hình ảnh và video",
         mediaDescription: "Chuẩn bị Diffusers và các thư viện phụ thuộc dùng chung của mô hình.",
+        mediaAutomatic: "Tự động bật vì một mô hình hình ảnh hoặc video đã được tải trong 14 ngày qua.",
         advanced: "Nâng cao",
         quantizationLabel: "Kiểm tra trước lượng tử hóa hình ảnh",
         quantizationDescription: "Kiểm tra khả năng hỗ trợ trước lần đầu tải mô hình hình ảnh đã lượng tử hóa. Có thể tạm thời làm tăng mức sử dụng RAM.",
@@ -3239,7 +3297,7 @@ export const vi = {
           "Tải về GGUF được chỉ định trong yêu cầu API nếu chưa được tải xuống. Khi đó bất kỳ ai có khóa API đều có thể sử dụng dung lượng ổ đĩa và băng thông.",
         idleUnload: "Tự động gỡ khi không hoạt động",
         idleUnloadDescription:
-          "Giải phóng VRAM sau số giây không hoạt động này. 0 giữ mô hình được nạp, tối thiểu 60.",
+          "Giải phóng VRAM sau số giây không hoạt động này. Tin nhắn tiếp theo sẽ nạp lại mô hình. 0 giữ mô hình được nạp, tối thiểu 60.",
         idleSecondsAriaLabel: "Số giây không hoạt động trước khi tự động gỡ",
         mediaEnable: "Chuyển mô hình hình ảnh và video theo yêu cầu",
         mediaEnableDescription:
@@ -3252,15 +3310,13 @@ export const vi = {
           "Số giây không hoạt động trước khi tự động gỡ mô hình hình ảnh và video",
         mediaIdlePaused:
           "Tạm dừng khi “Giữ mô hình trong bộ nhớ GPU” đang bật.",
-        idleNeedsEnable: "Hãy bật “Chuyển mô hình theo yêu cầu” trước.",
-        idleActiveViaEnv: "Đang hoạt động qua UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Không thể tải cài đặt tự động chuyển mô hình.",
         saveError: "Không thể lưu cài đặt tự động chuyển mô hình.",
         idleError: "Nhập 0 để giữ mô hình được nạp, hoặc ít nhất 60 giây.",
         idleUnsaved: "Chưa được lưu.",
         keepKv: "Giữ ngữ cảnh trò chuyện qua các lần gỡ",
         keepKvDescription:
-          "Lưu KV cache trước khi gỡ do không hoạt động, hoặc trước khi một mô hình hình ảnh hay video chiếm GPU, để các cuộc trò chuyện được tiếp tục không phải đọc lại lịch sử. Tối đa 10 GB trên ổ đĩa.",
+          "Lưu KV cache trước khi gỡ do không hoạt động, hoặc trước khi một mô hình hình ảnh hay video chiếm GPU, để các cuộc trò chuyện được tiếp tục không phải đọc lại lịch sử. Tối đa 32 GB trên ổ đĩa.",
         keepKvKeywords:
           "bộ nhớ đệm ngữ cảnh hoán đổi tiếp tục hình ảnh kv cache context swap resume image video",
         apiOnly: "Chỉ gỡ các mô hình được nạp bởi API",
@@ -3585,20 +3641,26 @@ export const vi = {
       fullInstall: {
         label: "Loại cài đặt",
         description:
-          "Chỉ trò chuyện (GGUF). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
+          "Bản cài đặt nhẹ (GGUF). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
         descriptionMlx:
-          "Chỉ trò chuyện (GGUF/MLX). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
+          "Bản cài đặt nhẹ (GGUF/MLX). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
         descriptionCpu:
-          "Chỉ trò chuyện (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
+          "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
-        confirmTitle: "Nâng cấp lên bản cài đặt đầy đủ?",
+        enableFast: "Bật tạo nhanh",
+        confirmTitle: "Cần cài đặt PyTorch",
         confirmDescription:
-          "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
-        confirmDescriptionMlx:
-          "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF/MLX. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
         confirmDescriptionCpu:
-          "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF. Không tìm thấy GPU được hỗ trợ trên máy này, nên bản cài đặt đầy đủ bổ sung PyTorch cho CPU, cho phép huấn luyện trên CPU. Huấn luyện trên CPU chậm hơn nhiều so với trên GPU. Quá trình này cần ít nhất 5 GB dung lượng ổ đĩa và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
-        confirmAction: "Nâng cấp",
+          "Huấn luyện trên CPU của máy tính này cần PyTorch, vốn cần 5 GB dung lượng đĩa. Cách này chậm hơn nhiều so với card đồ họa.",
+        runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
+        modelTitle: "Mô hình này cần PyTorch",
+        modelDescription:
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
+        modelDescriptionNoGguf:
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
+        useGguf: "Dùng GGUF",
+        install: "Cài đặt",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -3610,8 +3672,6 @@ export const vi = {
         confirmTitle: "Sửa chữa bản cài đặt này?",
         confirmDescription:
           "Dừng máy chủ và chạy lại trình cài đặt, thao tác này sẽ cài đặt lại PyTorch cho GPU của máy này ở phiên bản mới nhất được hỗ trợ. Cuộc trò chuyện và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
-        confirmDescriptionChatOnly:
-          "Dừng máy chủ và chạy lại trình cài đặt. Đây là bản cài đặt Chỉ trò chuyện, nên trình cài đặt cũng sẽ nâng cấp nó lên bản cài đặt đầy đủ với PyTorch, tổng cộng vài gigabyte. Cuộc trò chuyện và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
         confirmAction: "Sửa chữa ngay",
         recommendedTorch:
           "Nên sửa chữa: bản cài đặt này có PyTorch {torch}, cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ.",
@@ -4046,6 +4106,15 @@ export const vi = {
       monitorWindowOff: "Tắt",
       monitorRefresh: "Tần suất làm mới",
       monitorRefreshDescription: "Tần suất chậm hơn dùng ít CPU và mạng hơn qua kết nối từ xa.",
+      monitorHistoryShort: "Ghi lịch sử",
+      monitorHistory: "Ghi lịch sử trong nền",
+      monitorHistoryDescription: "Đo mỗi {seconds} giây khi Unsloth đang chạy, kể cả khi không mở trình giám sát nào, và giữ trong {days} ngày. Dùng một chút CPU và có thể khiến GPU của một số laptop không ngủ được.",
+      monitorHistorySaved: "Lịch sử đã lưu",
+      monitorHistorySavedDescription: "{size} từ {date}",
+      monitorHistoryClear: "Xóa",
+      monitorHistoryClearTitle: "Xóa lịch sử đã lưu?",
+      monitorHistoryClearDescription: "Mọi số liệu đã ghi sẽ bị xóa. Không thể hoàn tác thao tác này.",
+      monitorHistoryError: "Không thể cập nhật lịch sử giám sát",
       monitorWindowUnit: "phút",
       showFloatingWindow: "Hiển thị cửa sổ nổi",
       showFloatingWindowDescription:
@@ -4110,6 +4179,8 @@ export const vi = {
         title: "Thiết bị GPU",
         memory: "Bộ nhớ GPU",
         sharedWithSystemRam: "Dùng chung với RAM hệ thống",
+        noGgufKernels:
+          "Các mô hình GGUF không dùng card này: engine llama.cpp đã cài không có mã cho card này.",
         estimatedAvailable: "Ước tính còn trống: {value}",
         alsoSystemRam: "Có thể mượn thêm tối đa {value} RAM hệ thống",
         llamaCppBuild: "Unsloth optimized llama.cpp bản {backend}",
@@ -4224,7 +4295,7 @@ export const vi = {
         keepResident: "Giữ mô hình trong bộ nhớ GPU",
         keepResidentDescription: "Giữ trong VRAM giữa các lời nhắc.",
         keepResidentHint:
-          "Không trả trọng số về RAM hệ thống khi mô hình vẫn đang được nạp. Tắt tính năng tự động gỡ khi nhàn rỗi, và khi trọng số nằm trong RAM của máy chủ (bộ nhớ hợp nhất, hoặc chỉ một phần được chuyển sang GPU) thì cũng truyền --mlock để hệ điều hành không thể đẩy chúng ra bộ nhớ hoán đổi rồi tải lại ở lời nhắc tiếp theo của bạn.",
+          "Không trả trọng số về RAM hệ thống khi mô hình vẫn đang được nạp. Tắt tính năng tự động gỡ khi nhàn rỗi, và khi trọng số nằm trong RAM của máy chủ (bộ nhớ hợp nhất, hoặc chỉ một phần được chuyển sang GPU) thì cũng truyền --mlock để hệ điều hành không thể đẩy chúng ra bộ nhớ hoán đổi rồi tải lại ở lời nhắc tiếp theo của bạn. Windows vẫn có thể chuyển mô hình sang RAM khi máy tính vào chế độ ngủ.",
         noRamReserve: "Không dành riêng RAM hệ thống cho mô hình",
         noRamReserveDescription:
           "Giảm RAM của máy chủ bị giữ cho trọng số mô hình.",
@@ -5088,7 +5159,7 @@ export const vi = {
         sectionTitle: "Sao lưu và khôi phục",
         make: "Sao lưu ngay",
         makeDescription: "Lưu các cuộc trò chuyện, tệp đã tải lên, tìm kiếm tài liệu, Thư viện và cài đặt vào một tệp.",
-        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, mật khẩu và phiên đăng nhập.",
+        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, kỹ năng là liên kết, gói đã cài đặt, mật khẩu và phiên đăng nhập.",
         makeAction: "Sao lưu",
         running: "Đang sao lưu… {percent}%",
         checking: "Đang kiểm tra… {percent}%",
@@ -5110,7 +5181,7 @@ export const vi = {
         automatic: "Tự động",
         restore: "Khôi phục",
         restoreTitle: "Khôi phục bản sao lưu này?",
-        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
+        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí. Các giới hạn chặt hơn trên máy tính này, như phê duyệt và truy cập trang web, vẫn được giữ nguyên.",
         pending: "Khởi động lại Unsloth để khôi phục {name}.",
         cancelRestore: "Hủy khôi phục",
         restored: "Đã khôi phục {name}. Dữ liệu trước đó của bạn nằm trong {folder}. Các tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
@@ -5158,6 +5229,11 @@ export const vi = {
         label: "Không bao giờ chạy công cụ trên máy tính này",
         description:
           "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
+      },
+      holdMcpTools: {
+        label: "Giữ nguyên danh sách công cụ MCP",
+        description:
+          "Thêm các công cụ MCP mới khớp vào sau tin nhắn của bạn, để máy chủ không phải đọc lại toàn bộ cuộc trò chuyện. Hãy tắt nếu mô hình bỏ sót công cụ hoặc gọi sai công cụ.",
       },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",
@@ -5928,13 +6004,13 @@ export const vi = {
       streaming: {
         label: "Bật truyền trực tuyến",
         description:
-          "Truyền trực tuyến tập dữ liệu văn bản Hugging Face thay vì tải xuống.",
+          "Đọc tập dữ liệu văn bản từ Hugging Face hoặc tệp cục bộ trong khi huấn luyện, thay vì tải xuống hay chuẩn bị toàn bộ dữ liệu trước.",
         unavailable: "Không thể truyền trực tuyến. Để bật:",
         completionsUnavailable:
           "Không khả dụng khi đang bật truyền trực tuyến tập dữ liệu.",
         blockers: {
           source:
-            "Dùng tập dữ liệu Hugging Face (không phải tệp tải lên cục bộ hay nguồn S3).",
+            "Dùng tập dữ liệu Hugging Face hoặc cục bộ (không phải nguồn S3).",
           maxSteps:
             "Đặt Số bước tối đa > 0 — tập dữ liệu truyền trực tuyến không có độ dài xác định.",
           trainOnCompletions: "Tắt “Chỉ phần trả lời của trợ lý”.",
@@ -5977,6 +6053,17 @@ export const vi = {
       endPlaceholder: "Kết thúc",
       clear: "Xóa",
       dropFileOrClick: "Thả tệp hoặc nhấp để tải lên",
+      addLocalLabel: "Dùng tệp hoặc thư mục trên máy",
+      dropOrChoose: "Thả hoặc chọn tệp hay thư mục",
+      inPlaceDetails:
+        "Được dùng ngay tại chỗ, không sao chép và không giới hạn kích thước. PDF, DOCX và TXT không phải là bộ dữ liệu sẵn sàng để huấn luyện, hãy chuyển đổi chúng trong Learning Recipes trước.",
+      chooseFolder: "Chọn thư mục",
+      chooseTitle: "Chọn bộ dữ liệu",
+      chooseConfirm: "Chọn",
+      chooseEvalFile: "Chọn tệp đánh giá",
+      chooseLargeFile: "Chọn {file} tại đây để dùng mà không cần sao chép.",
+      datasetAdded: "Đã thêm bộ dữ liệu",
+      usedInPlace: "{file} được dùng ngay tại chỗ. Không có gì được sao chép.",
       uploadDetails: "Chi tiết tải lên",
       uploadDetailsTooltip:
         "Tối đa {limit} mỗi tệp. PDF, DOCX và TXT không phải tập dữ liệu sẵn sàng để huấn luyện, vì vậy hãy chuyển đổi chúng trong Learning Recipes trước.",
@@ -6186,6 +6273,7 @@ export const vi = {
       dropoutTooltip: "Xác suất dropout cho các lớp LoRA để giảm quá khớp.",
       visionLayers: "Lớp thị giác",
       languageLayers: "Lớp ngôn ngữ",
+      audioLayers: "Lớp âm thanh",
       attentionModules: "Mô-đun attention",
       mlpModules: "Mô-đun MLP",
       targetModules: "Mô-đun đích",
@@ -6351,6 +6439,10 @@ export const vi = {
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        audioLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp ngôn ngữ hoặc lớp âm thanh, và mô-đun attention hoặc MLP.",
+        imageLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp thị giác hoặc lớp ngôn ngữ, và mô-đun attention hoặc MLP.",
         cptLoraTargetRequired:
           "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
@@ -6924,6 +7016,11 @@ export const vi = {
       knowledgeBaseHint: "Tài liệu mà các cuộc trò chuyện mới tìm kiếm trước khi trả lời.",
       noKnowledgeBase: "Không có",
       missingKnowledgeBase: "Một cơ sở kiến thức không còn tồn tại",
+      folder: "Thư mục",
+      folderHint: "Các cuộc trò chuyện mới dùng chung tệp, nguồn và thư mục làm việc của dự án này.",
+      noFolder: "Không có",
+      newFolder: "Thư mục mới",
+      missingFolder: "Một thư mục không còn tồn tại",
       replyLanguage: "Ngôn ngữ trả lời",
       replyLanguageHint: "Để trống để trả lời bằng ngôn ngữ của từng tin nhắn.",
       replyLanguagePlaceholder: "Ví dụ: tiếng Tây Ban Nha",
@@ -7049,6 +7146,7 @@ export const vi = {
       descriptionPlaceholder: "{{char}} là một người gác hải đăng đã nghỉ hưu, người...",
       greetings: "Lời chào",
       greetingsHint: "Cách một cuộc trò chuyện mới mở đầu.",
+      greetingsOpenWith: "Cuộc trò chuyện mới mở đầu bằng “{greeting}”. Dùng các mũi tên bên dưới để chuyển sang lời chào khác.",
       mainGreeting: "Chính",
       alternateGreeting: "Phụ {number}",
       addGreeting: "Thêm lời chào",
@@ -7681,6 +7779,7 @@ export const vi = {
     selectItem: "Chọn {name}",
     selection: {
       startChat: "Bắt đầu trò chuyện",
+      joinClips: "Ghép clip",
       move: "Di chuyển",
       selectAll: "Chọn tất cả",
       countOfTotal: "Đã chọn {count} trên {total}",
@@ -7692,6 +7791,7 @@ export const vi = {
       chatWithModel: "Trò chuyện với mô hình này",
       editImage: "Sửa hình ảnh",
       makeVideo: "Tạo video",
+      joinBefore: "Ghép với clip trước đó",
       addToFavorites: "Thêm vào Yêu thích",
       regenerateTitle: "Tạo lại tiêu đề",
       removeFromFavorites: "Xóa khỏi Yêu thích",
@@ -7909,6 +8009,7 @@ export const vi = {
         "{count} tệp sẽ được đính kèm khi một mô hình đọc được chúng được nạp.",
       openFilesFailed: "Không thể mở các tệp",
       editImageFailed: "Không thể mở hình ảnh để chỉnh sửa",
+      notChatModel: "{name} không phải là mô hình trò chuyện",
       speechModel: "{name} là mô hình giọng nói",
       speechModelDescription:
         "Hãy chọn mô hình này từ menu mô hình trên trang Âm thanh.",
@@ -8223,6 +8324,7 @@ export const vi = {
     filesIntro: "Các tệp Python có thể chạy trên máy tính của bạn nếu bạn tiếp tục:",
     nothingFlagged:
       "Trình quét tự động của chúng tôi không phát hiện tệp đáng lo ngại nào, nhưng vui lòng kiểm tra lại.",
+    notChecked: "Mã này chưa được kiểm tra vì kiểm tra mã tùy chỉnh đang tắt trong Cài đặt > Bảo mật.",
     unscannedTitle: "Không thể quét các tệp mô hình",
     unscannedBody: "{model} có trọng số pickle, loại tệp có thể chạy mã khi tải, và không có kết quả quét phần mềm độc hại cho chúng nên không thể tải. {note}",
     unscannedIntro: "Các tệp không thể quét:",
@@ -8235,6 +8337,11 @@ export const vi = {
     notOnModelScopeBody: "{model} không có trên ModelScope nên không thể chạy kiểm tra bảo mật và không thể tải từ đó. Hãy chuyển nguồn mô hình sang Hugging Face trong Cài đặt để sử dụng.",
     checksFailedTitle: "Không thể chạy kiểm tra bảo mật",
     checksFailedBody: "Không thể đọc {model} từ {source} nên không thể hoàn tất kiểm tra bảo mật và không thể tải. Hãy kiểm tra kết nối và token rồi thử lại. {note}",
+    ggufTitle: "Tệp mô hình này đã bị gắn cờ",
+    ggufBlockedTitle: "Đã chặn tệp mô hình",
+    ggufBody: "{model} chứa thứ mà một tệp mô hình bình thường không có. {note}",
+    ggufBlockedNote: "Nó có thể khiến mô hình đưa ra các lệnh tải xuống hoặc khởi chạy chương trình độc hại, nên không thể tải. Để dùng mô hình này, hãy đặt mẫu trò chuyện của riêng bạn.",
+    loadAnyway: "Vẫn tải",
     enableAndContinue: "Bật và tiếp tục",
   },
   tour: {
@@ -8276,7 +8383,7 @@ export const vi = {
     checking: "Đang kiểm tra...",
     installPrompt: "Để cài đặt Unsloth, hãy nhấp vào Bắt đầu.",
     getStarted: "Bắt đầu",
-    chatOnly: "Chỉ trò chuyện: bản cài đặt nhỏ hơn, không có huấn luyện",
+    includeTraining: "Cài đặt cả huấn luyện (khoảng 5 GB). Bạn có thể thêm sau.",
     installLocation: "Vị trí cài đặt:",
     changeLocation: "Thay đổi",
     useDefaultLocation: "Dùng mặc định",
@@ -8316,6 +8423,7 @@ export const vi = {
         "Đang tải xuống PyTorch và các thư viện của nó cho GPU của máy này. Quá trình này có thể mất vài phút.",
       wontTakeLong: "Sẽ không mất nhiều thời gian.",
       upgradeFailed: "Không thể nâng cấp lên bản cài đặt đầy đủ",
+      keepCurrent: "Tiếp tục dùng Unsloth mà không nâng cấp",
       updateFailed: "Cập nhật thất bại",
     },
     closing: "Đang đóng Unsloth Desktop...",
@@ -8574,6 +8682,7 @@ export const vi = {
       ram: "{size} GB RAM",
       chat: "Trò chuyện",
       train: "Huấn luyện",
+      trainLater: "Huấn luyện (thêm sau)",
       image: "Tạo ảnh",
       video: "Tạo video",
     },
@@ -8709,6 +8818,7 @@ export const vi = {
         "Chỉ có thể đưa lời nhắc dạng văn bản và tệp đính kèm đã sẵn sàng vào hàng đợi khi phản hồi đang chạy hoặc hàng đợi lời nhắc đang hoạt động.",
       modelLoading: "Một mô hình đang được nạp",
       modelLoadingDescription: "Hãy chờ nạp xong hoặc hủy trước.",
+      changesKept: "Các thay đổi của bạn cho {model} vẫn được giữ và sẽ trở lại khi bạn nạp mô hình này.",
       finishDictatingBeforeList: "Hãy đọc chính tả xong trước khi chạy danh sách",
       waitForTranscriptionBeforeList: "Hãy chờ chép lời xong trước khi chạy danh sách",
       removeAttachmentBeforeList: "Hãy xóa tệp đính kèm đang chờ trước khi chạy danh sách",
@@ -8727,6 +8837,8 @@ export const vi = {
       queueStoppedDescription: "Một bước so sánh thất bại; các lời nhắc còn lại chưa được gửi.",
       queueProgress: "Lời nhắc {current} / {total}",
       queuePausedDescription: "Không thể gửi lời nhắc tiếp theo. Tiếp tục hàng đợi để thử lại.",
+      messageNotSent: "Tin nhắn chưa được gửi",
+      documentFailedDescription: "Không thể xử lý {name}. Bạn vẫn có thể gửi mà không cần tệp này.",
       messageNotQueued: "Tin nhắn chưa được đưa vào hàng đợi",
       messageNotQueuedDescription: "Cuộc trò chuyện hoặc cài đặt đã thay đổi. Hãy gửi lại.",
       queueStartFailed: "Không thể bắt đầu hàng đợi lời nhắc",
@@ -8762,6 +8874,9 @@ export const vi = {
       retrySend: "Vui lòng thử gửi lại.",
       waitingForResponse: "Đang chờ phản hồi hiện tại hoàn tất",
       waitingForImages: "Đang chờ hình ảnh đã thả",
+      waitingForPhoto: "Đang chuẩn bị ảnh của bạn…",
+      editedPhotoNotKept:
+        "Trình duyệt này không thể giữ lại ảnh bạn đã chỉnh sửa. Hãy gửi tin nhắn trước khi tải lại trang, hoặc đính kèm lại ảnh sau.",
       waitingForAudio: "Đang chờ âm thanh đã thả",
       waitingForVideo: "Đang chờ video đã thả",
       waitingForSettings: "Đang tải cài đặt của cuộc trò chuyện này",
@@ -8892,7 +9007,7 @@ export const vi = {
       mtpPartialOffload:
         "Khi bật MTP, một phần mô hình này sẽ phải chạy trên CPU, nơi trạng thái bổ sung của MTP tốn kém hơn lợi ích mà việc tạo nháp mang lại, nên chế độ Tự động đã tắt MTP cho lần nạp này. Hãy dành đủ chỗ trên GPU cho mọi lớp để bật lại, hoặc chọn MTP trong Cài đặt để buộc bật.",
       drafterNoVram:
-        "Mô hình này vừa với VRAM nhưng mô hình nháp {drafter} của nó thì không, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
+        "VRAM không còn chỗ cho mô hình nháp {drafter} bên cạnh mô hình này và ngữ cảnh của nó, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
       drafterMoeSpill:
         "Một phần các expert của mô hình này đã chạy từ RAM hệ thống, và VRAM dành cho mô hình nháp {drafter} sẽ đẩy thêm expert sang đó, khiến việc giải mã chậm hơn so với khi không dùng. Chế độ Tự động đã tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật.",
       runtimeError:
@@ -9839,6 +9954,7 @@ export const vi = {
       noModels: "Không có mô hình",
       ggufMlxOnly: "Thiết bị này chỉ chạy mô hình GGUF và MLX.",
       ggufOnly: "Thiết bị này chỉ chạy mô hình GGUF.",
+      needsFullInstall: "Bản cài đặt này chạy mô hình GGUF. Mô hình Safetensors cần bản cài đặt đầy đủ.",
     },
     connections: {
       fallbackName: "Nhà cung cấp",
@@ -9949,7 +10065,7 @@ export const vi = {
     },
     announcement: {
       title: "Làm quen với bảng bên mới",
-      createTitle: "Hình ảnh, âm thanh và video, hoàn toàn mới",
+      createTitle: "Làm quen với Unsloth Creative Studio",
       learnMore: "Tìm hiểu thêm",
       description: "Duyệt web, mở tệp và theo dõi từng bước, ngay bên cạnh cuộc trò chuyện.",
       editsTitle: "Xem lại, commit và push",
@@ -9986,6 +10102,13 @@ export const vi = {
       updating: "Đang cập nhật…",
     },
     deleteImpact: {
+      localCounting: "Đang kiểm tra các tệp thuộc mô hình này…",
+      localFiles: "Tệp sẽ bị xóa: {count} ({size})",
+      localKept: "Không thuộc mô hình này, vẫn ở lại trong thư mục: {names}",
+      foreign: "Thư mục này còn có các tệp không phải của Unsloth: {names}. Chúng cũng sẽ bị xóa.",
+      foreignMore: "{names} và {count} mục khác",
+      foreignFolder: "{name} (thư mục, {count} tệp)",
+      foreignFolderOne: "{name} (thư mục, 1 tệp)",
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",
@@ -9994,8 +10117,11 @@ export const vi = {
       deleteAll: "Xóa tất cả {count}",
       folder: "Thư mục: {path}",
       reclaimed: "Giải phóng {size} dung lượng ổ đĩa.",
+      ownParts: "Bao gồm các tệp của mô hình này trong {assets} ({size}).",
       retained: "{size} tài nguyên dùng chung vẫn ở trên ổ đĩa: {assets} vẫn được {models} cần đến.",
       freeable: "Thao tác này cũng để lại {size} tài nguyên dùng chung ({assets}) không còn gì cần đến. Hãy xóa chúng bằng Giải phóng dung lượng trong thẻ Trên thiết bị.",
+      unread: "Hiện Unsloth không đọc được {path}. Một mô hình ở đó có thể cần các tệp này.",
+      ownFiles: "{names} nằm trong một thư mục của bạn. Unsloth cũng không tính tệp này nữa khi bạn gỡ thư mục đó khỏi các thư mục mô hình.",
     },
     transport: {
       title: "Chế độ truyền tải khác",
@@ -10062,6 +10188,7 @@ export const vi = {
   chatExtras: {
     edits: {
       note: "Từ các lệnh gọi chỉnh sửa của cuộc trò chuyện, không đọc từ ổ đĩa",
+      scopeNote: "Các tệp mà cuộc trò chuyện này đã chỉnh sửa. Tệp chỉ bị lệnh thay đổi không được liệt kê.",
       filesOne: "1 tệp",
       files: "{count} tệp",
       added: "Do cuộc trò chuyện này tạo",
@@ -10087,6 +10214,7 @@ export const vi = {
       filter: "Lọc tệp",
       noMatch: "Không có tệp nào khớp",
       binary: "Tệp nhị phân, không có văn bản để so sánh",
+      noLines: "Không thể hiển thị thay đổi này theo từng dòng",
       loadFailed: "Không thể tải thay đổi này",
       firstFiles: "Đang hiển thị {count} tệp đầu tiên",
       onlyRenamed: "Đã đổi tên, không có thay đổi nào khác",
@@ -10350,6 +10478,7 @@ export const vi = {
         saved: "Đã lưu cho mô hình này",
         unsaved: "Thay đổi chưa lưu",
         willForget: "Cài đặt đã lưu sẽ bị quên",
+        afterLoad: "Sẽ được lưu khi mô hình nạp xong",
       },
     },
     browserUse: {
@@ -10615,6 +10744,8 @@ export const vi = {
       memoryOffHint: "Bật lên sẽ áp dụng cho mọi cuộc trò chuyện của bạn.",
       apps: "Ứng dụng và máy chủ MCP",
       appsHint: "Chọn những gì các cuộc trò chuyện của dự án này được dùng.",
+      appsOwn: "Dùng ứng dụng riêng của dự án này",
+      appsOwnHint: "Cuộc trò chuyện mới ở đây bắt đầu với các ứng dụng chọn bên dưới. Các cuộc trò chuyện khác không bị ảnh hưởng.",
       appsNone: "Chưa bật ứng dụng hay máy chủ MCP nào.",
       useMemory: "Dùng bộ nhớ",
       useMemoryHint: "Các cuộc trò chuyện ở đây ghi nhớ chi tiết hữu ích cho lần sau.",

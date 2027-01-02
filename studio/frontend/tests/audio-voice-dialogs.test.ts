@@ -34,6 +34,20 @@ const load = (path: string, stubs: Record<string, unknown> = {}) =>
     ),
   );
 
+test("voice avatars keep the first complete character in both art styles", async () => {
+  for (const plain of [true, false]) {
+    const { Voice } = load("simple/look.tsx", {
+      "@/features/library/settings-store": { useLibrarySettingsStore: () => plain },
+      "../records/colours": await import("../src/features/audio/records/colours.ts"),
+    });
+    for (const initial of ["👩‍🚀", "👋🏽", "🇳🇿", "e\u0301", "a"]) {
+      const avatar = open(Voice, () => ({ name: `  ${initial} Voice`, size: 44 }));
+      await avatar.settle();
+      assert.equal(avatar.find("span")[0].props.children, initial.toUpperCase());
+    }
+  }
+});
+
 async function dialog(part: (props: Props) => unknown, props: Props) {
   let closed = 0;
   const close = () => {
@@ -77,3 +91,51 @@ test("a press outside or Escape does not throw away a recording for a new voice"
   d.find("SaveVoiceForm")[0].props.onCancel();
   assert.equal(d.closed(), 1);
 });
+
+function voiceForms(save: () => Promise<unknown>) {
+  const stubs = {
+    "../records/voice-gender": { genderIn: () => null, withGender: () => [] },
+    "../stores/audio-voices-store": {
+      useAudioVoicesStore: Object.assign(() => false, {
+        getState: () => ({ loaded: true, save }),
+      }),
+    },
+  };
+  const forms = load("components/save-voice-dialog.tsx", stubs);
+  const { AddVoice } = load("simple/voices.tsx", {
+    ...stubs,
+    "../components/save-voice-dialog": forms,
+    "../records/record-name": { nameOfSource: () => "Emma" },
+  });
+  return { AddVoice, SaveVoiceDialog: forms.SaveVoiceDialog };
+}
+
+for (const mode of ["edit", "copy"]) {
+  test(`a late ${mode} only closes its own voice form`, async () => {
+    let finish: (voice: object) => void = () => assert.fail("save not started");
+    const save = () => new Promise<object>((done) => { finish = done; });
+    const { AddVoice, SaveVoiceDialog } = voiceForms(save);
+    for (const detached of [false, true]) {
+      const added: unknown[] = [];
+      const d = mode === "edit"
+        ? await dialog(SaveVoiceDialog, {
+            mode,
+            initial: { name: "Emma", transcript: "", language: "" },
+            onSubmit: save,
+          })
+        : await dialog(AddVoice, { clips: [], onAdded: (voice: unknown) => added.push(voice) });
+      if (mode === "copy") {
+        d.find("SourceBox")[0].props.onChange({ kind: "input", id: "a", name: "Emma.wav" });
+        await d.settle();
+      }
+      const form = { isConnected: true };
+      d.find("form")[0].props.onSubmit({ currentTarget: form, preventDefault() {} });
+      form.isConnected = !detached;
+      const saved = { id: "emma" };
+      finish(saved);
+      await d.settle();
+      assert.equal(d.closed(), detached ? 0 : 1);
+      assert.deepEqual(added, mode === "copy" && !detached ? [saved] : []);
+    }
+  });
+}

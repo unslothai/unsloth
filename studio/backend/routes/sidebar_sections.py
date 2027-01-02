@@ -4,10 +4,12 @@
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import ConfigDict, Field, FiniteFloat, model_validator
 
 from auth.authentication import get_current_subject
 from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
+from utils.lazy_model import BaseModel
+from utils.valid_unicode import valid_unicode
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 SectionId = Annotated[str, Field(min_length = 1, max_length = 1024)]
@@ -48,6 +50,9 @@ class LayoutEdit(BaseModel):
     base: Optional[Layout]
     layout: Layout
     orderMoves: list[OrderMove] = Field(default_factory = list)
+
+    # The page cuts long names, perhaps inside an emoji.
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
 
 
 @router.get("/sidebar-sections", response_model = Layout, response_model_exclude_none = True)

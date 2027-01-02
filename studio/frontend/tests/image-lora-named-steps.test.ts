@@ -48,6 +48,13 @@ test("other LoRAs keep the model's recipe", () => {
   }
 });
 
+test("a muted speed LoRA does not set the steps of a picked model", () => {
+  const model = { steps: 50, guidance: 4 };
+  const muted = { id: "Qwen-Image-Lightning-4steps", weight: 0 };
+  assert.deepEqual(pickRecipe(model, [muted], []), model);
+  assert.deepEqual(pickRecipe(model, [muted, { id: "Qwen-Image-8steps", weight: 1 }], []), { steps: 8, guidance: 1 });
+});
+
 test("a local file is read by its name, and a listed recipe wins over the name", () => {
   const row: DiffusionLoraInfo = {
     id: "Qwen-Image-2.1-turbo-6step-1a2b3c4d",

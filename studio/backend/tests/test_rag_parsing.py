@@ -1765,6 +1765,44 @@ def test_html_inputs_with_unknown_type_are_text_fields(tmp_path):
     assert text == "Phone: 555 0100\nSent: Friday\nGo:"
 
 
+def test_html_number_and_date_inputs_keep_visible_values(tmp_path):
+    shown = [
+        ("number", "3"),
+        ("number", "-2.5e3"),
+        ("number", "-.50"),
+        ("DATE", "2026-03-04"),
+        ("date", "2000-02-29"),
+        ("time", "14:30"),
+        ("month", "2026-03"),
+        ("week", "2026-W10"),
+        ("week", "Week 10"),
+        ("datetime-local", "2026-03-04T14:30"),
+        ("datetime-local", "2024-02-29 14:30:05.010"),
+    ]
+    blank = [
+        ("number", "1,000"),
+        ("number", "3 "),
+        ("number", "1e999"),
+        ("date", "03/04/2026"),
+        ("date", "0000-01-01"),
+        ("date", "1900-02-29"),
+        ("date", "2026-04-31"),
+        ("time", "2:30"),
+        ("datetime-local", "2026-02-30T14:30"),
+        ("datetime-local", "2026-03-04T14:30Z"),
+    ]
+    text = _parse_html(
+        tmp_path,
+        "".join(
+            f'<p>Field:<input type="{kind}" value="{value}"></p>' for kind, value in shown + blank
+        )
+        + '<p>Field:<input type="number" value="7" hidden></p>',
+    )
+    assert text.split("\n") == [f"Field: {value}" for _, value in shown] + ["Field:"] * (
+        len(blank) + 1
+    )
+
+
 def test_html_list_numbers_stay_in_their_cell(tmp_path):
     text = _parse_html(tmp_path, '<table><tr><td><ol><li><img src="x"></td><td>B</td></tr></table>')
     assert text == "1. | B"

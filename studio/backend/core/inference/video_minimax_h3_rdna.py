@@ -10,6 +10,8 @@ import sys
 import time
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 H3_VIDEO_RDNA_ENV = "UNSLOTH_H3_VIDEO_RDNA_W8A8"
 H3_VIDEO_FAMILY = "minimax-h3"
 RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151, gfx1200 and gfx1201)"
@@ -200,6 +202,7 @@ def load_h3_video_rdna_transformer(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file keeps the caller's load
+        raise_if_load_stopped()
         from .diffusion_batched import is_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
         from .video_minimax_h3 import H3_TRANSFORMER_BF16_GB

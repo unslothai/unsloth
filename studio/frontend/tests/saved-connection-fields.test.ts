@@ -31,6 +31,7 @@ test("a full server row maps every shared field", () => {
       compaction_mode: "rolling",
       request_usage: true,
       remote_tools_only: true,
+      hold_mcp_tools: true,
       shared: true,
     }),
     {
@@ -47,6 +48,7 @@ test("a full server row maps every shared field", () => {
       compactionMode: "rolling",
       requestUsage: true,
       remoteToolsOnly: true,
+      holdMcpTools: true,
       hasApiKey: true,
       shared: true,
       updatedAt: Date.parse(ROW.updated_at),

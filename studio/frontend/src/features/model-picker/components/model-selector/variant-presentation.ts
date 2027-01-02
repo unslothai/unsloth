@@ -6,6 +6,7 @@ type PresentableGgufVariant = {
   quant: string;
   display_label?: string | null;
   size_bytes: number;
+  task_default?: boolean;
 };
 
 export type GgufVariantPresentationGroup<T extends PresentableGgufVariant> = {
@@ -15,8 +16,10 @@ export type GgufVariantPresentationGroup<T extends PresentableGgufVariant> = {
   variants: T[];
 };
 
-// `.gguf` optional: an H3 quant key is the file stem; lazy quant group so the suffix wins.
-const H3_FILENAME = /^minimax_h3_(fl2va|ref2va)(?:_pruned)?-(.+?)(?:\.gguf)?$/i;
+const H3_FILENAME =
+  /(?:^|[-_. ])(?:minimax[-_. ]?)?h3[-_. ]+(fl2va|ref2va)(?![a-z0-9])(?:[-_. ]pruned(?![a-z0-9]))?[-_. ]+(.+?)(?:\.gguf)?$/i;
+const H3_TASKS = [/(?:^|[-_. ])fl2va?(?![a-z0-9])/i, /(?:^|[-_. ])ref2va?(?![a-z0-9])/i];
+const PRUNED = /(?:^|[-_. ])pruned(?![a-z0-9])/i;
 const GGUF_SHARD_SUFFIX = /-\d{5}-of-\d{5}$/i;
 const PATH_SEPARATOR = /[\\/]/;
 
@@ -35,14 +38,14 @@ type H3Presentation = {
 function h3PresentationFor(name: string): H3Presentation | null {
   const leaf = name.split(PATH_SEPARATOR).at(-1) ?? name;
   const match = H3_FILENAME.exec(leaf);
-  if (!match) {
+  if (!match || H3_TASKS.every((task) => task.test(leaf))) {
     return null;
   }
   return {
     group:
       match[1].toLowerCase() === "ref2va" ? "reference-media" : "text-frames",
     quantLabel: match[2].replace(GGUF_SHARD_SUFFIX, ""),
-    build: leaf.toLowerCase().includes("_pruned-") ? "Pruned" : "Full",
+    build: PRUNED.test(leaf) ? "Pruned" : "Full",
   };
 }
 
@@ -50,6 +53,18 @@ function h3Presentation(
   variant: PresentableGgufVariant,
 ): H3Presentation | null {
   return h3PresentationFor(variant.filename);
+}
+
+export type H3Task = "fl2va" | "ref2va";
+
+/** The one task a MiniMax-H3 video file can do; undefined for any other file. */
+export function h3TaskOfFile(filename: string | null | undefined): H3Task | undefined {
+  const h3 = h3PresentationFor(filename ?? "");
+  return h3 ? (h3.group === "reference-media" ? "ref2va" : "fl2va") : undefined;
+}
+
+export function isUnusableH3Quant(filename: string): boolean {
+  return h3PresentationFor(filename)?.quantLabel.toLowerCase() === "q2_k";
 }
 
 const QUANT_TOKEN_RE = /^(?:ud-)?(?:bf16|f16|f32|q\d\w*|iq\d\w*|tq\d\w*)$/i;
@@ -133,14 +148,21 @@ export function groupGgufVariantsForPicker<T extends PresentableGgufVariant>(
     {
       key: "text-frames",
       title: "Text / first and last frames",
-      description:
-        "Generate from a prompt, optionally using first and last frame images.",
+      description: `Generate from a prompt, optionally using first and last frame images.${
+        textFrames.some((variant) => isUnusableH3Quant(variant.filename))
+          ? " Q2_K gives a broken picture; choose UD-Q2_K_XL or larger."
+          : ""
+      }`,
       variants: textFrames,
     },
     {
       key: "reference-media",
       title: "Reference media",
-      description: "Generate using reference images, video, or audio.",
+      description: `Add a reference picture or video. Sound is optional.${
+        referenceMedia.some((variant) => isUnusableH3Quant(variant.filename))
+          ? " Q2_K gives a broken picture and noise for sound; choose Q3_K or larger."
+          : ""
+      }`,
       variants: referenceMedia,
     },
   ].filter((group) => group.variants.length > 0);
@@ -150,42 +172,14 @@ export function preferredGgufVariantByGroup<T extends PresentableGgufVariant>(
   groups: readonly GgufVariantPresentationGroup<T>[],
   defaultVariant: string | null,
 ): Map<string, T | null> {
-  const allVariants = groups.flatMap((group) => group.variants);
-  const defaultDetail = allVariants.find(
-    (variant) => variant.quant === defaultVariant,
-  );
-  const defaultPresentation = defaultDetail
-    ? h3Presentation(defaultDetail)
-    : null;
-
+  // The server picks MiniMax-H3's file per task, so a load that names none takes the same one.
   return new Map(
-    groups.map((group) => {
-      const exactDefault = group.variants.find(
-        (variant) => variant.quant === defaultVariant,
-      );
-      if (exactDefault || !defaultDetail) {
-        return [group.key, exactDefault ?? null];
-      }
-      const semanticCounterpart = defaultPresentation
-        ? group.variants.find((variant) => {
-            const presentation = h3Presentation(variant);
-            return (
-              presentation?.quantLabel.toLowerCase() ===
-                defaultPresentation.quantLabel.toLowerCase() &&
-              presentation.build === defaultPresentation.build
-            );
-          })
-        : undefined;
-      if (semanticCounterpart) {
-        return [group.key, semanticCounterpart];
-      }
-      const nearestSize = [...group.variants].sort(
-        (left, right) =>
-          Math.abs(left.size_bytes - defaultDetail.size_bytes) -
-          Math.abs(right.size_bytes - defaultDetail.size_bytes),
-      )[0];
-      return [group.key, nearestSize ?? null];
-    }),
+    groups.map((group) => [
+      group.key,
+      group.variants.find((variant) => variant.task_default) ??
+        group.variants.find((variant) => variant.quant === defaultVariant) ??
+        null,
+    ]),
   );
 }
 

@@ -1293,6 +1293,12 @@ class TestValidateRefusesDuringTraining(unittest.TestCase):
         )
         cfg = _model_cfg(identifier = "unsloth/model-GGUF", display_name = "model-GGUF", is_gguf = True)
         captured = {}
+
+        def forwarded(cards):
+            with patch.object(self.route, "_gpu_card_count", lambda *_a, **_k: cards):
+                asyncio.run(self.route.validate_model(request, current_subject = "u"))
+            return captured["request"].gpu_memory_mode
+
         with (
             patch.object(
                 self.route,
@@ -1307,8 +1313,8 @@ class TestValidateRefusesDuringTraining(unittest.TestCase):
                 lambda config, request, **kw: captured.update(request = request, **kw),
             ),
         ):
-            asyncio.run(self.route.validate_model(request, current_subject = "u"))
-        self.assertEqual(captured["request"].gpu_memory_mode, "manual")
+            self.assertEqual(forwarded(1), "auto")
+            self.assertEqual(forwarded(2), "manual")
 
     def test_validate_forwards_inherited_extras_and_parallel_to_guard(self):
         from models.inference import ValidateModelRequest

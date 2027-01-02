@@ -117,7 +117,13 @@ def test_cold_router_compiles_fullgraph(replay):
     finally:
         rr._STATE.in_forward, rr._STATE.current = False, None
     assert torch.equal(ids.long(), forced.long())
-    expected = torch.softmax(logits.detach().float().gather(-1, forced.long()), -1)
+    chosen = logits.detach().float().gather(-1, forced.long())
+    if torch.allclose(logits.detach().float().sum(-1), torch.ones(len(logits)), atol = 1e-4):
+        expected = chosen / chosen.sum(
+            -1, keepdim = True
+        )  # Transformers 5.5 returns the softmax itself
+    else:
+        expected = torch.softmax(chosen, -1)
     torch.testing.assert_close(weights.detach().float(), expected, rtol = 1e-5, atol = 1e-6)
     assert x.grad is not None and bool(x.grad.abs().sum() > 0)
 
@@ -286,8 +292,13 @@ def test_sigmoid_correction_bias_routers(replay, model_type):
     for router in routers:
         router.weight.data.normal_(0, 0.5)
     ids = [5, 6, 7, 30, 31, 32]
+    returned = []
+    handle = routers[0].register_forward_hook(lambda module, args, out: returned.append(out))
     with torch.no_grad():
         natural = model(input_ids = torch.tensor([ids])).logits
+    handle.remove()
+    if not isinstance(returned[0], tuple):
+        pytest.skip(f"the {model_type} router of this transformers returns no experts")
     name = type(routers[0]).__name__
     if not _zoo_has_sigmoid_formulas():
         with pytest.warns(

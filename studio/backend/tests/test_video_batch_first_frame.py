@@ -206,8 +206,8 @@ def test_an_out_of_memory_first_frame_batch_renders_each_clip_with_its_own_frame
     monkeypatch.setattr(WanImageToVideoPipeline, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat", RED), ("a dog", 2, "b-dog", BLUE)])
     assert calls == [2, 1, 1]
-    assert (base._frames(saved, "b-cat") == base._frames(saved, "solo-cat")).all()
-    assert (base._frames(saved, "b-dog") == base._frames(saved, "solo-dog")).all()
+    base._assert_same_clip(saved, "b-cat", "solo-cat")
+    base._assert_same_clip(saved, "b-dog", "solo-dog")
 
 
 def test_a_first_frame_batches_only_on_the_families_that_take_one_per_clip():

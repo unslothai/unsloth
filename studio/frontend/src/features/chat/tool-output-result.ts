@@ -11,7 +11,7 @@ const OMITTED_GAP = "\n... [output omitted] ...\n";
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
 
 // Backend indents these only in result.
-const SENTINEL_LINE = /^(__FOLDER__:|__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
+const SENTINEL_LINE = /^(__TABLE__:|__FOLDER__:|__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
 
 function defuseSentinels(text: string): string {
   return text.replace(SENTINEL_LINE, " $1");

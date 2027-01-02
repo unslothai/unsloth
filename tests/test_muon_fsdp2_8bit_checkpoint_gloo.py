@@ -220,6 +220,9 @@ def _launch(world, case):
         return [torch.load(os.path.join(tmp, f"r{r}.pt")) for r in range(world)]
 
 
+pytestmark = pytest.mark.xdist_group("test_muon_fsdp2_8bit_checkpoint_gloo")
+
+
 @pytest.fixture(scope = "module")
 def saved():
     # "e" is float32 sharded but 8-bit in one process, so one-process resumes need a checkpoint without it.

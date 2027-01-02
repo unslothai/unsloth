@@ -231,6 +231,20 @@ test("a saved edit drops the previous Gemini continuation replay", () => {
   assert.deepEqual(messages[0].message.metadata.custom, { localView: true, revision: 1 });
 });
 
+test("a reply edited in another window takes over what that window kept of Claude's tool steps", () => {
+  const step = (signature: string) => ({ toolu_1: [{ type: "thinking", signature }] });
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  const message = { ...runtime, metadata: { ...runtime.metadata, custom: { claudeSteps: step("old") } } };
+  for (const claudeSteps of [undefined, step("new")]) {
+    const { messages } = reconcileOrdinarySavedMessagesInExport(
+      { messages: [{ parentId: "user-1", message }] },
+      [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1, claudeSteps } }],
+      { editingMessageId: null },
+    );
+    assert.deepEqual(messages[0].message.metadata.custom.claudeSteps, claudeSteps);
+  }
+});
+
 test("a read from before a local edit cannot restore the longer reply", () => {
   const runtime = assistantRuntime("assistant-1", "Blue is a color.");
   const message = { ...runtime, metadata: { ...runtime.metadata, custom: { revision: 1 } } };

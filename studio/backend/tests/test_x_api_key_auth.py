@@ -18,6 +18,7 @@ from auth.authentication import (
     get_current_subject,
 )
 from auth.x_api_key import XApiKeyMiddleware, bearer_from_x_api_key
+from utils.api_errors import install_api_error_handlers
 from utils.keyless_api_access import (
     KEYLESS_ADMISSION_STATE_KEY,
     KeylessToolPolicyMiddleware,
@@ -111,6 +112,18 @@ def test_x_api_key_with_empty_bearer_still_authenticates():
 def test_without_a_valid_key_is_still_refused(headers):
     _api_key()
     assert _client().get("/v1/models", headers = headers).status_code == 401
+
+
+@pytest.mark.parametrize("scope", ["off", "inference", "full"])
+def test_an_unusable_bearer_is_named_as_the_credential_not_model_tokens(scope):
+    set_keyless_api_access(scope)
+    client = _client()
+    install_api_error_handlers(client.app)
+    response = client.get("/v1/models", headers = {"Authorization": "Bearer not"})
+    assert response.status_code == 401, response.text
+    error = response.json()["error"]
+    assert error["type"] == "authentication_error"
+    assert error["message"] == "Invalid Bearer token in Authorization header"
 
 
 def test_bearer_wins_over_x_api_key():

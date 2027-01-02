@@ -5,6 +5,7 @@
 
 import { stripAnsi, tailToolOutput } from "@/lib/strip-ansi";
 import { useMemo, useState } from "react";
+import { ToolOutputText } from "./tool-output-text";
 
 
 export function ToolResultOutput({ text }: { text: string }) {
@@ -28,7 +29,7 @@ export function ToolResultOutput({ text }: { text: string }) {
         </button>
       )}
       <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
-        {showAll ? cleaned : tail.visible}
+        <ToolOutputText text={showAll ? cleaned : tail.visible} />
       </pre>
     </>
   );

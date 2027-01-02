@@ -316,3 +316,115 @@ def test_a_copy_that_is_given_up_leaves_the_card(monkeypatch, how):
         assert first() is None
     finally:
         gc.enable()
+
+
+FILES = {"style": (1, 4), "other": (2, 4), "small": (3, 2)}
+
+
+def _with_files(monkeypatch, tmp_path, two_cards):
+    from safetensors.torch import save_file
+
+    engine, pipe, router = _engine(monkeypatch, two_cards = two_cards)
+    if two_cards:
+        build = router.replica_factory
+
+        def build_apart():
+            copy = build()
+            for param in copy.parameters():
+                param.data = param.data.clone()
+            return copy
+
+        router.replica_factory = build_apart
+    layers = D.lora_slot._layers(pipe.transformer)
+    for name, (seed, rank) in FILES.items():
+        torch.manual_seed(seed)
+        tensors = {}
+        for layer, m in layers.items():
+            a, b = m.lora_A["style"].weight, m.lora_B["style"].weight
+            tensors[f"diffusion_model.{layer}.lora_A.weight"] = torch.randn(rank, a.shape[1]) * 0.3
+            tensors[f"diffusion_model.{layer}.lora_B.weight"] = torch.randn(b.shape[0], rank) * 0.3
+            tensors[f"diffusion_model.{layer}.alpha"] = torch.tensor(float(rank))
+        save_file(tensors, str(tmp_path / f"{name}.safetensors"))
+    monkeypatch.setattr(
+        engine,
+        "_resolve_lora_set",
+        lambda specs, **_kw: tuple(
+            (n, str(tmp_path / f"{n}.safetensors"), float(w)) for n, w in specs
+        ),
+    )
+    return engine, pipe, router
+
+
+SWAPS = [[("other", 0.8)], [("other", 0.5)], [("small", 1.0)], [], [("style", 0.8)]]
+
+
+def _factors(module):
+    return {n: m.lora_A["style"].weight.data_ptr() for n, m in D.lora_slot._layers(module).items()}
+
+
+def test_another_lora_is_written_into_the_copy_too(monkeypatch, tmp_path):
+    alone, _pipe, _none = _with_files(monkeypatch, tmp_path, False)
+    want = _sweep(alone, SWAPS, batch_size = 2)
+    assert not (want[0] == want[4]).all()
+    engine, pipe, router = _with_files(monkeypatch, tmp_path, True)
+    _sweep(engine, SWAPS[:1], batch_size = 2)
+    copy, where = router.replica, _factors(router.replica)
+    router.stats["replica_rebuilds"] = 0
+    got = []
+    for loras in SWAPS:
+        pairs = router.stats["pairs_parallel"]
+        got += _sweep(engine, [loras], batch_size = 2)
+        assert router.stats["pairs_parallel"] > pairs, loras
+    assert router.stats["replica_rebuilds"] == 0 and router.replica is copy
+    assert _factors(copy) == where and not set(where.values()) & set(
+        _factors(pipe.transformer).values()
+    )
+    _equal(got, want)
+
+
+@pytest.mark.parametrize("why", ["error", "another shape", "switch"])
+def test_a_copy_that_cannot_take_another_lora_is_built_again(monkeypatch, tmp_path, why):
+    alone, _pipe, _none = _with_files(monkeypatch, tmp_path, False)
+    engine, _pipe, router = _with_files(monkeypatch, tmp_path, True)
+    for each in (engine, alone):
+        _sweep(each, SWAPS[1:2], batch_size = 2)
+    router.stats["replica_rebuilds"] = 0
+    if why == "switch":
+        monkeypatch.setenv(SWITCH, "0")
+    elif why == "another shape":
+        layer = _lora_layers(router.replica)[-1]
+        layer.lora_A["style"].weight = torch.nn.Parameter(torch.zeros(5, 7))
+    else:
+
+        def half(*_args):
+            for layer in _lora_layers(router.replica)[:1]:
+                layer.lora_B["style"].weight.data.mul_(9.0)
+            raise RuntimeError("no memory")
+
+        monkeypatch.setattr(D.lora_slot, "write_copy", half)
+    got = _sweep(engine, SWAPS[2:3], batch_size = 2)
+    assert router.stats["replica_rebuilds"] == 1 and router.disabled_reason is None
+    _equal(got, _sweep(alone, SWAPS[2:3], batch_size = 2))
+
+
+def test_pairs_go_on_when_the_dropped_copy_still_fills_the_card(monkeypatch):
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)
+    first = _hold_like_a_real_copy(router)
+    need = mg.replica_need_mib(pipe.transformer, None)
+    monkeypatch.setattr(mg, "replica_need_mib", lambda *_a, **_k: need + 6_800)
+    monkeypatch.setattr(mg, "_replica_reserve_mib", lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        router,
+        "_secondary_free_total_mib",
+        lambda: (11_779 if first() is None else 5_289, 12_288),
+    )
+    gc.collect()
+    gc.disable()
+    try:
+        assert mg.invalidate_cfg_replica(pipe, "the LoRA adapters changed")
+        pairs = router.stats["pairs_parallel"]
+        _sweep(engine, GRID[:1], batch_size = 2)
+    finally:
+        gc.enable()
+    assert router.stats["pairs_parallel"] > pairs, router.stats

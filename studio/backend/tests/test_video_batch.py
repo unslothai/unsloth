@@ -291,6 +291,25 @@ def test_each_batched_clip_matches_its_solo_render(monkeypatch, saved):
     )
 
 
+def test_every_clip_of_a_batch_gets_the_models_negative_prompt_or_its_own(monkeypatch, saved):
+    backend = _backend(monkeypatch)
+    default = backend._state.family.default_negative_prompt
+    assert default
+    backend.begin_generate(
+        prompt = "a cat", seed = 1, video_id = "lead", batch_open = True, negative_prompt = "", **_SHAPE
+    )
+    backend.begin_generate(prompt = "a dog", seed = 2, video_id = "blank", join = True, **_SHAPE)
+    backend.begin_generate(
+        prompt = "a fox", seed = 3, video_id = "own", join = True, negative_prompt = "rain", **_SHAPE
+    )
+    assert backend.seal_batch() == 3
+    _wait_idle(backend)
+    recorded = {name: saved[name][1]["negative_prompt"] for name in ("lead", "blank", "own")}
+    assert recorded == {"lead": "", "blank": default, "own": "rain"}
+    _solo(backend, "a dog", 2, "solo", negative_prompt = default)
+    _assert_same_clip(saved, "blank", "solo")
+
+
 @pytest.mark.parametrize("target_row", [0, 1, 2])
 def test_a_neighbours_prompt_and_seed_never_change_a_clip(monkeypatch, saved, target_row):
     """Fixed execution shape (three rows); only the neighbours change."""
@@ -357,7 +376,7 @@ def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, sav
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", None, "b-dog")])
     assert calls[0] == ["a cat", "a dog"] and calls[1:] == ["a cat", "a dog"]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
     # Unseeded: the rerun replays the seed drawn for the batch, and the recipe returns it.
     assert set(saved) == {"solo-cat", "solo-dog", "b-cat", "b-dog"}
     assert isinstance(saved["b-dog"][1]["seed"], int)
@@ -591,8 +610,8 @@ def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
     assert calls == ["a cat", "a dog"]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
 
 
 def _hold_steps(monkeypatch, backend):
@@ -815,6 +834,7 @@ class _TwoCardCalls:
             card = "partner" if threading.current_thread().name == "unsloth-vae-split" else "load"
             self.count[card] += 1
             if self.count[card] == 1:
+                self.together.wait()  # each card is past its stop check
                 if card == where:
                     then()
                 self.together.wait()
@@ -1871,3 +1891,63 @@ def test_unload_during_a_clip_frees_both_wan_experts(monkeypatch, step):
         go_on.set()
         torn_down.set()
         gc.enable()
+
+
+def _too_large_beside_a_chat(backend, monkeypatch, unload):
+    """The transformer runs out of memory until ``unload`` took the chat model away."""
+    from core.inference import gpu_residency
+
+    chat = {"loaded": True}
+
+    def forward(*_a, **_k):
+        if chat["loaded"]:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    def make_room(owner, stop):
+        assert owner == "video"
+        chat["loaded"] = False
+        return unload(stop)
+
+    backend._state.pipe.transformer.register_forward_pre_hook(forward)
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_media", make_room)
+
+
+@pytest.mark.parametrize("batch_open", [True, False])
+def test_a_clip_alone_starts_again_once_the_chat_model_made_room(monkeypatch, saved, batch_open):
+    backend = _backend(monkeypatch)
+    _solo(backend, "a red fox", 11, "plain")
+    asked = []
+    _too_large_beside_a_chat(backend, monkeypatch, lambda _stop: asked.append(1) or True)
+    if batch_open:
+        _batch(backend, [("a red fox", 11, "again")])
+    else:
+        _solo(backend, "a red fox", 11, "again")
+    assert asked == [1]
+    assert set(saved) == {"plain", "again"}
+    _assert_same_clip(saved, "again", "plain")
+    assert backend._active_generate_cancel is None
+
+
+@pytest.mark.parametrize("batch_open", [True, False])
+@pytest.mark.parametrize("unloaded", [True, False])
+def test_a_stop_while_the_chat_model_makes_room_ends_the_clip(
+    monkeypatch, saved, batch_open, unloaded
+):
+    backend = _backend(monkeypatch)
+    heard = []
+
+    def stop_now(stop):
+        account = video_module.current_account_id()
+        heard.append(backend.cancel_generate(expected_video_id = "stopped", expected_account = account))
+        assert stop.is_set()
+        return unloaded
+
+    _too_large_beside_a_chat(backend, monkeypatch, stop_now)
+    if batch_open:
+        _batch(backend, [("a red fox", 11, "stopped")])
+    else:
+        _solo(backend, "a red fox", 11, "stopped")
+    assert heard == [True]
+    assert saved == {}
+    assert backend._gen["error"] == VIDEO_CANCELLED_MSG
+    assert backend._active_generate_cancel is None

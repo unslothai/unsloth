@@ -435,6 +435,138 @@ def test_text_encoder_loader_decodes_grouped_layers(tmp_path):
     assert C.resident_bytes(path) > 0
 
 
+def _int4(weight, group = GROUP):
+    h = build_convrot_hadamard(group)
+    w = (weight.float().reshape(weight.shape[0], -1, group) @ h.T).reshape(weight.shape)
+    scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-10) / 7.0
+    q = torch.round(w / scale).clamp(-8, 7).to(torch.int8)
+    q[0, :16] = torch.arange(-8, 8, dtype = torch.int8)
+    packed = (q[:, 0::2] & 0x0F) | ((q[:, 1::2] & 0x0F) << 4)
+    return packed.contiguous(), scale.reshape(-1), q
+
+
+def _int4_conf(group = GROUP):
+    return _conf(format = "convrot_w4a4", convrot_groupsize = group)
+
+
+@pytest.mark.parametrize("k, group", [(2688, 64), (5376, 64), (512, 64), (48, 16), (72, 8)])
+def test_plain_int4_codes_decode_the_same_as_a_packed_layer(k, group):
+    codes = torch.randint(-128, 128, (9, k // 2), dtype = torch.int8)
+    qdata, steps, book = gi.plain_int4_parts(codes)
+    assert qdata is codes and steps.shape == (9, k // group) and gi.plain_int4_group(k) == group
+    assert torch.equal(
+        gi.decode_int8_torch(qdata, steps, book, group, 4), cq.unpack_int4_rows(codes)
+    )
+
+
+def test_plain_int4_fits_every_tile_of_the_fused_gemm_that_takes_4_bits():
+    from core.inference import diffusion_grouped_int8_gemm as fg
+    for k in (2688, 5376, 7168, 14336):
+        qdata, steps, book = gi.plain_int4_parts(torch.zeros(4, k // 2, dtype = torch.int8))
+        xq = torch.zeros(20, k, dtype = torch.int8)
+        for _rows, tile, bits in (*fg._FALLBACK_TILES, *fg._ARCH_TILES[(8, 9)]):
+            if 4 in bits:
+                assert fg.covered(xq, qdata, steps, book, 4, gi.plain_int4_group(k), tile)
+
+
+@pytest.fixture
+def int4_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    torch.manual_seed(11)
+    dense, tensors, codes = _Tiny(), {}, {}
+    for b, block in enumerate(dense.blocks):
+        qkv = torch.cat([block.to_q.weight, block.to_k.weight, block.to_v.weight]).detach()
+        for name, weight, bias in (
+            (
+                f"blocks.{b}.qkv",
+                qkv,
+                torch.cat([block.to_q.bias, block.to_k.bias, block.to_v.bias]),
+            ),
+            (f"blocks.{b}.out", block.to_out.weight.detach(), block.to_out.bias),
+            (
+                f"blocks.{b}.adaLN_modulation.0",
+                block.adaLN_modulation[0].weight.detach(),
+                block.adaLN_modulation[0].bias,
+            ),
+        ):
+            tensors[f"{name}.weight"], tensors[f"{name}.weight_scale"], codes[name] = _int4(weight)
+            tensors[f"{name}.bias"] = bias.detach().clone()
+            tensors[f"{name}.comfy_quant"] = _int4_conf()
+    tensors["norm.weight"] = dense.norm.weight.detach().clone()
+    tensors["norm.bias"] = dense.norm.bias.detach().clone()
+    return _save(tmp_path / "tiny_int4.safetensors", tensors), tensors, codes
+
+
+def test_an_int4_file_has_the_same_weights_packed_and_unpacked(int4_file):
+    path, tensors, codes = int4_file
+    packed = _load(path, int8_backend = "native", grouped_packed = True)
+    plain = _load(path, int8_backend = "native", grouped_packed = False)
+    info = packed._unsloth_comfy_quant
+    assert info["grouped_packed"] == 8 and info["dequantized"] == 2
+    assert plain._unsloth_comfy_quant["int8"] == 8 and gi.grouped_packed_layers(plain) == 0
+    qkv, scale = tensors["blocks.1.qkv.weight"], tensors["blocks.1.qkv.weight_scale"]
+    for i, name in enumerate(("to_q", "to_k", "to_v")):
+        a, b = getattr(packed.blocks[1], name), getattr(plain.blocks[1], name)
+        rows = slice(i * DIM, (i + 1) * DIM)
+        assert gi.is_grouped_linear(a) and torch.equal(a.weight_packed, qkv[rows])
+        assert torch.equal(a.decoded_int8(), codes["blocks.1.qkv"][rows])
+        assert torch.equal(a.decoded_int8(), b.weight_q)
+        assert torch.equal(a.weight_s_channel.view(torch.float32), scale[rows])
+        assert torch.equal(b.weight_scale.view(torch.float32), scale[rows])
+        assert torch.equal(a.bias, b.bias)
+    for a, b in zip(packed.blocks, plain.blocks):
+        assert torch.equal(a.adaLN_modulation[0].weight, b.adaLN_modulation[0].weight)
+    assert gi.grouped_form_note(packed).startswith("; W4A4 kept packed (8 layers")
+    assert "W4A4 decoded to int8 at load" in gi.grouped_form_note(plain)
+
+
+def test_an_int4_file_is_priced_as_it_is_kept(tmp_path):
+    packed, scale, _ = _int4(torch.randn(2048, 2048))
+    path = _save(
+        tmp_path / "big.safetensors",
+        {"a.weight": packed, "a.weight_scale": scale, "a.comfy_quant": _int4_conf()},
+    )
+    kw = dict(keep_int8 = True, keep_fp8 = False)
+    assert cq.comfy_resident_mib(path, grouped_packed = True, **kw) == 3
+    assert cq.comfy_resident_mib(path, **kw) == 5
+    assert cq.comfy_resident_mib(path, keep_int8 = False, keep_fp8 = False) == 9
+
+
+def test_text_encoder_loader_unpacks_int4_layers(tmp_path):
+    transformers = pytest.importorskip("transformers")
+    import core.inference.diffusion_comfy_components as C
+
+    cfg = transformers.Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 256,
+        intermediate_size = 512,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 128,
+    )
+    out = {f"model.{k}": v for k, v in transformers.Qwen3Model(cfg).state_dict().items()}
+    stem = "model.layers.0.mlp.down_proj"
+    packed, scale, codes = _int4(out[stem + ".weight"])
+    out.update(
+        {
+            stem + ".weight": packed,
+            stem + ".weight_scale": scale,
+            stem + ".comfy_quant": _int4_conf(),
+        }
+    )
+    enc = C.build_text_encoder(
+        _save(tmp_path / "qwen_3_int4.safetensors", out),
+        encoder_cls = transformers.Qwen3Model,
+        config = cfg,
+        dtype = torch.float32,
+    )
+    x = torch.randn(3, 512)
+    want = nn.functional.linear(x, cq._dequant(codes, scale, GROUP, torch.float32))
+    got = enc.layers[0].mlp.down_proj(x)
+    assert nn.functional.cosine_similarity(got.flatten(), want.flatten(), dim = 0) > 0.9999
+
+
 def test_forced_packed_keep_without_an_int8_runtime(grouped_file):
     path, _dense, tensors = grouped_file
     model = _load(path, int8_backend = None, grouped_packed = True)
@@ -656,6 +788,82 @@ def test_race_candidates_follow_the_card_decisions(monkeypatch):
     assert [r for r, _ in layer._routes(x.half())] == ["int8", "dense"]
 
 
+def _race_on(
+    monkeypatch,
+    layer,
+    x,
+    capability,
+    rocm = False,
+    gemm = (128, 128, 64, 8, 4, 4),
+    int8 = lambda: None,
+):
+    from core.inference import diffusion_int8_gemm as g
+    from core.inference import rocm_bf16
+
+    ran = []
+    gi._RACE.clear()
+    gi._NO_DENSE.clear()
+    monkeypatch.setattr(g, "_DEVICE_CFG", {x.device.index: gemm})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *_a: rocm)
+
+    class Clock:
+        def __init__(self, **_kw):
+            pass
+
+        record = synchronize = lambda self: None
+
+        def elapsed_time(self, _end):
+            return {"int8": 2.0, "dense": 1.0, "fused": 3.0}[ran[-1]]
+
+    monkeypatch.setattr(torch.cuda, "Event", Clock)
+    for name in ("dense", "fused"):
+        monkeypatch.setattr(layer, f"_{name}", lambda x, name = name: ran.append(name))
+    monkeypatch.setattr(layer, "_int8", lambda x: (ran.append("int8"), int8()))
+    monkeypatch.setattr(layer, "_fused_covers", lambda x: True)
+    pick = layer._race(x)
+    gi._RACE.clear()
+    gi._NO_DENSE.clear()
+    return pick, set(ran)
+
+
+def test_dense_is_not_raced_where_int8_was_faster_at_every_size(monkeypatch):
+    layer = _cpu_layer()
+    x = torch.randn(32, 512, dtype = torch.bfloat16)
+    layer._tuned, layer._rotq, layer._fused_ok = True, True, False
+    for card in ((8, 6), (12, 0)):
+        assert _race_on(monkeypatch, layer, x, card) == ("int8", {"int8"})
+    both = {"int8", "dense"}
+    assert _race_on(monkeypatch, layer, x, (8, 9)) == ("dense", both)
+    assert _race_on(monkeypatch, layer, x, (12, 0), rocm = True) == ("dense", both)
+    assert _race_on(monkeypatch, layer, x.half(), (12, 0)) == ("dense", both)
+    layer._tuned = False
+    assert _race_on(monkeypatch, layer, x, (12, 0))[0] == "dense"
+    layer._tuned, layer._fused_ok = True, True
+    assert _race_on(monkeypatch, layer, x, (12, 0)) == ("int8", {"int8", "fused"})
+
+
+def test_dense_is_raced_again_when_the_tuned_gemm_does_not_run(monkeypatch):
+    from core.inference import diffusion_int8_gemm as g
+
+    layer = _cpu_layer()
+    x = torch.randn(32, 512, dtype = torch.bfloat16)
+    layer._tuned, layer._rotq, layer._fused_ok = True, True, False
+    both = ("dense", {"int8", "dense"})
+    for card in ((8, 6), (12, 0)):
+        assert _race_on(monkeypatch, layer, x, card, gemm = None) == both
+        failed = lambda: g._DEVICE_CFG.update({x.device.index: None})  # noqa: E731
+        assert _race_on(monkeypatch, layer, x, card, int8 = failed) == both
+
+        def raises():
+            raise RuntimeError("int8")
+
+        assert _race_on(monkeypatch, layer, x, card, int8 = raises) == both
+    layer.out_features = 72
+    assert _race_on(monkeypatch, layer, x, (8, 6)) == both
+
+
 def test_card_decisions_are_cached_and_honour_the_kill_switches(monkeypatch):
     import core.inference.diffusion_convrot_quant as cr
 
@@ -708,6 +916,26 @@ def test_fused_route_only_where_a_tile_covers_the_rows(monkeypatch):
     assert not layer._fused_covers(small)
     monkeypatch.setitem(gi._FUSED, None, None)
     assert not layer._fused_covers(small)
+
+
+@pytest.mark.parametrize("bits", [4, 6])
+def test_a_short_half_of_a_split_gives_the_same_tokens_as_one_card(monkeypatch, bits):
+    from core.inference.diffusion_native_quant import token_halves
+
+    layer = _cpu_layer(bits)
+    layer._mode, layer._tuned = "int8", False
+    monkeypatch.setattr(layer, "_int8_ok", lambda x: x.numel() // layer.in_features >= 17)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    x = torch.randn(1, 32, 512)
+    layer.rot_h = layer.rot_h.float()
+    whole = layer(x)
+    plain = torch.cat([layer(half) for half in x.chunk(2, 1)], 1)
+    with token_halves():
+        split = torch.cat([layer(half) for half in x.chunk(2, 1)], 1)
+        layer._mode = "dense"
+        assert torch.equal(layer(x[:, :16]), plain[:, :16])
+    assert torch.equal(split, whole)
+    assert not torch.equal(plain, whole)
 
 
 def test_compiled_default_route_without_a_race(monkeypatch):

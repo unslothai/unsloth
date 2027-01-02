@@ -67,7 +67,7 @@ from utils import encryption_support, network_settings
 from utils.encryption_support import EncryptionUnavailable
 from utils.paths import studio_db_path
 
-assert tries and not authentication.jwt.algorithms.has_crypto
+assert not tries and not authentication.jwt.algorithms.has_crypto
 
 SECRET, NAME = "s" * 48, auth.DEFAULT_ADMIN_USERNAME
 

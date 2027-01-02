@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import importlib.util
 import json
 import re
 import sys
@@ -36,6 +38,9 @@ _stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
@@ -169,6 +174,105 @@ def test_a_checkpoint_of_the_full_model_resumes_on_the_full_model(tmp_path):
     assert not checkpoint_allows_text_only(str(tmp_path / "missing"))
 
 
+@pytest.mark.parametrize("record", ["valid", "another save's", "broken", "a list", None])
+def test_only_a_valid_pissa_record_follows_the_new_names(tmp_path, record):
+    import hashlib
+
+    from core.training.text_only_load import name_layers_as_full_model
+
+    folder = _adapter(tmp_path / "text", ["model.layers.0.self_attn.q_proj"])
+    weights, path = folder / "adapter_model.safetensors", folder / "unsloth_lora_init.json"
+    sha = lambda: hashlib.sha256(weights.read_bytes()).hexdigest()
+    before = sha()
+    written = {
+        "valid": json.dumps({"pissa": "unsloth_randomized_svd", "sha256": before}),
+        "another save's": json.dumps({"pissa": "unsloth_randomized_svd", "sha256": "0" * 64}),
+        "broken": '{"pissa": "unslo',
+        "a list": json.dumps([before]),
+    }.get(record)
+    if written is not None:
+        path.write_text(written)
+
+    assert name_layers_as_full_model(folder)
+    assert sha() != before
+    if record == "valid":
+        kept = {"pissa": "unsloth_randomized_svd", "sha256": sha()}
+        assert json.loads(path.read_text()) == kept
+    elif written is None:
+        assert not path.exists()
+    else:
+        assert path.read_text() == written
+    assert not list(folder.glob("*.tmp"))
+
+
+def test_a_finished_pissa_run_reloads_on_the_base_it_was_trained_on(tmp_path):
+    """Gemma 3 trained on text: the decoder alone is trained, then the run folder is loaded into the full model."""
+    transformers = pytest.importorskip("transformers")
+    peft = pytest.importorskip("peft")
+    torch = pytest.importorskip("torch")
+    if isinstance(transformers, types.ModuleType) and not hasattr(
+        transformers, "Gemma3ForCausalLM"
+    ):
+        pytest.skip("needs Gemma 3")
+    from pathlib import Path
+
+    from core.training.text_only_load import name_layers_as_full_model
+
+    core = Path(__file__).resolve().parents[3] / "unsloth" / "models" / "lora_init.py"
+    spec = importlib.util.spec_from_file_location("_studio_lora_init", core)
+    lora_init = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lora_init)
+
+    text = dict(
+        vocab_size = 64, hidden_size = 64, intermediate_size = 128, num_hidden_layers = 2, num_attention_heads = 4,
+        num_key_value_heads = 2, head_dim = 16, pad_token_id = 0, eos_token_id = 1, bos_token_id = 2,
+    )  # fmt: skip
+    vision = dict(
+        hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2,
+        image_size = 28, patch_size = 14,
+    )  # fmt: skip
+    config = transformers.Gemma3Config(
+        text_config = text, vision_config = vision, mm_tokens_per_image = 4, image_token_index = 63,
+        boi_token_index = 61, eoi_token_index = 62,
+    )  # fmt: skip
+    torch.manual_seed(0)
+    full = transformers.Gemma3ForConditionalGeneration(config).to(torch.bfloat16)
+    decoder = transformers.Gemma3ForCausalLM(config.text_config).to(torch.bfloat16)
+    source = next(m for n, m in full.named_modules() if n.endswith("language_model"))
+    decoder.model.load_state_dict(source.state_dict())
+
+    targets = ["q_proj", "v_proj", "down_proj"]
+    settings = peft.LoraConfig(r = 4, lora_alpha = 4, target_modules = targets, init_lora_weights = "pissa")
+    with lora_init.fast_lora_init(force = True) as fast:
+        model = peft.get_peft_model(decoder, settings)
+    assert fast["pissa"]
+    lora_init.record_fast_pissa(model)
+    trained_on = {
+        n.split("model.layers.")[-1]: p.detach().clone()
+        for n, p in model.named_parameters()
+        if n.endswith("base_layer.weight")
+    }
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.add_(torch.randn_like(p) * 0.01)
+    folder = tmp_path / "run"
+    model.save_pretrained(str(folder))
+    assert name_layers_as_full_model(folder, "gemma3_text")
+
+    used_fast = lora_init.adapter_used_fast_pissa(str(folder))
+    with lora_init.fast_lora_init(force = True) if used_fast else contextlib.nullcontext():
+        loaded = peft.PeftModel.from_pretrained(full, str(folder))
+    got = {
+        n.split("layers.")[-1]: p
+        for n, p in loaded.named_parameters()
+        if n.endswith("base_layer.weight") and "vision" not in n
+    }
+    assert len(got) == len(trained_on) == 6
+    assert used_fast
+    assert all(torch.equal(got[name], p) for name, p in trained_on.items())
+
+
 def test_the_worker_asks_for_the_text_decoder():
     import inspect
 
@@ -292,6 +396,9 @@ def _tiny(name):
             depth = 1, hidden_size = 16, intermediate_size = 24, num_heads = 2, out_hidden_size = 32
         )
     config = getattr(transformers, f"{name}Config")(text_config = text, vision_config = vision)
+    config.text_config.use_cache = (
+        False  # Transformers 5.5 asks the cache for a linear attention layer
+    )
     full = getattr(transformers, f"{name}ForConditionalGeneration")(config).float().eval()
     decoder = getattr(transformers, f"{name}ForCausalLM")(config.text_config).float().eval()
     if name == "Llama4":

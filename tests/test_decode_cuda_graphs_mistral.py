@@ -71,7 +71,7 @@ def _no_eager(runtime):
 
 def test_mistral_decode_step_takes_the_graph_path_by_default(runtime):
     runtime.setattr(G, "_DEFAULT_OK", True)
-    runtime.setattr(G, "_STUDIO_DEFAULT_OK", True)  # Native Windows keeps the scope default off.
+    runtime.setattr(G, "_STUDIO_DEFAULT_OK", True)
     calls = _spy(runtime)
     _no_eager(runtime)
     model = _tiny_mistral()

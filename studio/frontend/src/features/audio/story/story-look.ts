@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-import { COLOURS, hashOf } from "../records/colours.ts";
+import { COLOURS, colourFor } from "../records/colours.ts";
 import type { StoryCharacter } from "./story-text.ts";
 
 export function castColours(
@@ -12,7 +12,7 @@ export function castColours(
   const taken = new Set<number>();
   for (const { id, name } of cast) {
     if (colours.has(id)) continue;
-    let at = hashOf(name) % COLOURS.length;
+    let at = colourFor(name);
     while (taken.has(at)) at = (at + 1) % COLOURS.length;
     colours.set(id, at);
     taken.add(at);

@@ -353,10 +353,12 @@ export const ModelCard = memo(function ModelCard({
       </div>
       <div className="mt-auto flex items-end justify-between gap-2 pt-2.5">
         <div className="hub-trending-stats flex min-w-0 items-center gap-2.5 pb-[calc(3px*var(--ui-space-scale,1))]">
-          <StatChip
-            icon={Download01Icon}
-            value={formatCompact(row.result.downloads)}
-          />
+          {row.result.downloads > 0 && (
+            <StatChip
+              icon={Download01Icon}
+              value={formatCompact(row.result.downloads)}
+            />
+          )}
           <StatChip
             icon={FavouriteIcon}
             value={formatCompact(row.result.likes)}

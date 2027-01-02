@@ -24,6 +24,12 @@ test("a history pick fills the transcript only with speech, not a Music descript
   assert.equal(clipReference({ ...clip, prompt: "take.wav" }).name, "take.wav");
 });
 
+const EDIT_TRANSCRIPTION = /useReferenceTranscribe\(\{[^}]*purpose: "edit"/;
+
+test("Edit Words identifies its temporary transcription", () => {
+  assert.match(readSrc("features/audio/hooks/use-edit-generation.ts"), EDIT_TRANSCRIPTION);
+});
+
 test("a new recording cancels the previous one's transcription", () => {
   const hook = readSrc("features/audio/hooks/use-edit-generation.ts");
   assert.match(

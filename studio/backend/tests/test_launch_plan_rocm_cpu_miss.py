@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 
@@ -19,26 +17,20 @@ CELL = "rocm-linux|%s" + ONLY
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    from _launch_plan_harness import needs_fork
+    import _launch_plan_harness as H
 
-    needs_fork()
+    H.needs_fork()
     out = tmp_path_factory.mktemp("rocm_cpu_miss") / "plan.json"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--only",
             ONLY,
             "--out",
             str(out),
             "-j",
             "4",
-        ],
-        capture_output = True,
-        text = True,
-        timeout = 1800,
+        ]
     )
-    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     with open(out) as f:
         return json.load(f)["results"]
 

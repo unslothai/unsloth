@@ -608,6 +608,7 @@ def load_h3_quantized_text_encoder(
             )
         return encoder
     except Exception as exc:  # noqa: BLE001 -- fall back to the released bfloat16 encoder
+        raise_if_load_stopped()
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
@@ -1366,15 +1367,19 @@ def keep_h3_te_resident(
         undo = _undo_list(target)  # marks the share as managed: later calls top it up
         if need <= 0:
             return 0
+        room = _h3_clip_room_mib(target, freed_heap_mib)
+        unlocked = _unlocked_blocks_mib(denoiser)
+        if unlocked:
+            room = _H3_CLIP_RAM_MIB  # less than the full clip need pushes these blocks out, or the server into swap
         if available is not None:
-            available = max(0, int(available) - _unlocked_blocks_mib(denoiser))
+            available = max(0, int(available) - unlocked)
         share, why = encoder_resident_share_mib(
             need,
             host_total_mib = total,
             host_available_mib = available,
             host_commit_mib = commit,
             min_share_mib = min(need, _H3_TE_RESIDENT_MIN_MIB),
-            runtime_mib = _h3_clip_room_mib(target, freed_heap_mib),
+            runtime_mib = room,
         )
         if share <= 0:
             if logger is not None:

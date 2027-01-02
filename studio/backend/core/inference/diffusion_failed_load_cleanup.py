@@ -14,6 +14,8 @@ import time
 import traceback
 from typing import Any, Callable, Optional
 
+from utils.hardware import lost_card
+
 DEFERRED_FAILURE_CLEANUP_ENV = "UNSLOTH_DIFFUSION_ROCM_DEFERRED_FAILURE_CLEANUP"
 
 _DEFERRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -97,13 +99,17 @@ def wait_idle(logger: Any = None, timeout: Optional[float] = WAIT_IDLE_TIMEOUT_S
 
 
 def clear_exception_frames(exc: BaseException) -> None:
+    lost = lost_card.card_lost()
     errors, seen = [exc], set()
     while errors:
         error = errors.pop()
         if id(error) in seen:
             continue
         seen.add(id(error))
-        traceback.clear_frames(error.__traceback__)
+        if lost:
+            lost_card.keep(error.__traceback__)
+        else:
+            traceback.clear_frames(error.__traceback__)
         errors.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
 
 

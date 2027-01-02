@@ -26,6 +26,7 @@ import {
 } from "@/features/chat";
 import { toastError } from "@/shared/toast";
 import { CopyBtn } from "./tool-code-cell";
+import { ToolOutputText } from "./tool-output-text";
 
 const TAIL_LINES = BACKGROUND_TAIL_LINES;
 
@@ -53,7 +54,7 @@ function TailPane({ text }: { text: string }) {
       }}
       className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs"
     >
-      {text}
+      <ToolOutputText text={text} />
     </pre>
   );
 }

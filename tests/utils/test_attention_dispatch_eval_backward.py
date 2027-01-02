@@ -44,7 +44,7 @@ def _run(monkeypatch, requires_grad, grad_enabled):
 
 @pytest.mark.parametrize(
     "requires_grad, grad_enabled, ndim",
-    [(False, True, 4), (False, False, 5), (True, True, 4)],
+    [(False, True, 4), (False, False, 5), (True, True, 4), (True, False, 4)],
 )
 def test_xformers_gqa_layout_follows_backward(monkeypatch, requires_grad, grad_enabled, ndim):
     assert _run(monkeypatch, requires_grad, grad_enabled) == ndim

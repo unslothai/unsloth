@@ -831,24 +831,31 @@ def _chart_lines(root: ET.Element) -> list[str]:
     lines = _drawing_lines(root)
     date_flag = root.find(_q("c", "date1904"))
     date1904 = date_flag is not None and date_flag.get("val", "1") in ("1", "true")
-    names, series_categories, series_stored, values = [], [], [], []
+    series_data = []
+    shared_x = {}
+    separate = False
+    labels = {}
+    value_tag = _q("c", "v")
     for series in root.iter(_q("c", "ser")):
-        name = series.find(f"{_q('c', 'tx')}//{_q('c', 'v')}")
-        names.append(name.text or "" if name is not None else "")
-        categories, stored, points = {}, {}, {}
-        # Scatter and bubble charts cache xVal/yVal instead of cat/val.
-        for axes, store in ((("cat", "xVal"), categories), (("val", "yVal"), points)):
+        name = series.findtext(f"{_q('c', 'tx')}//{value_tag}", "")
+        categories, stored, points, sizes = {}, {}, {}, {}
+        for axes, store in (
+            (("cat", "xVal"), categories),
+            (("val", "yVal"), points),
+            (("bubbleSize",), sizes),
+        ):
             for axis in axes:
                 kind = None
                 if store is categories:
                     code = series.findtext(f"{_q('c', axis)}//{_q('c', 'formatCode')}", "")
                     kind = _cell_plan(0, code)[0]
                 for point in series.iterfind(f"{_q('c', axis)}//{_q('c', 'pt')}"):
-                    v = point.find(_q("c", "v"))
-                    text = v.text or "" if v is not None else ""
+                    text = point.findtext(value_tag, "")
                     idx = int(point.get("idx", "0") or 0)
                     if store is categories:
-                        stored[idx] = " ".join(filter(None, (text, stored.get(idx))))
+                        stored[idx] = (
+                            " ".join(filter(None, (text, stored[idx]))) if idx in stored else text
+                        )
                     if kind and text:
                         try:
                             serial = float(text)
@@ -857,24 +864,30 @@ def _chart_lines(root: ET.Element) -> list[str]:
                         if math.isfinite(serial):
                             text = _serial_text(serial, kind, date1904)
                     # Multi-level categories repeat an idx per c:lvl, innermost level first.
-                    store[idx] = " ".join(filter(None, (text, store.get(idx))))
-        series_categories.append(categories)
-        series_stored.append(stored)
-        values.append(points)
-    # Compare as stored: formatting can map distinct X values to one label.
-    if len({tuple(sorted(c.items())) for c in series_stored if c}) > 1:
-        for name, categories, points in zip(names, series_categories, values):
-            lines += [name] if name else []
-            for idx in sorted(set(categories) | set(points)):
-                line = _row([categories.get(idx, ""), points.get(idx, "")])
+                    if idx in store:
+                        text = " ".join(filter(None, (text, store[idx])))
+                    store[idx] = text
+        series_data.append((name, categories, points, sizes))
+        # Compare as stored: formatting can map distinct X values to one label.
+        shared_x = shared_x or stored
+        if sizes or (stored and stored != shared_x):
+            separate = True
+        if not labels and categories != stored:
+            labels = categories
+    if separate:
+        for name, categories, points, sizes in series_data:
+            if name:
+                lines.append(name)
+            if sizes:
+                lines.append("X | Y | Bubble size")
+            for idx in sorted(set(categories).union(points, sizes)):
+                line = _row([categories.get(idx, ""), points.get(idx, ""), sizes.get(idx, "")])
                 if line:
                     lines.append(line)
         return lines
-    # Prefer labels that a cache format rewrote, whatever the series order.
-    categories = next(
-        (c for c, s in zip(series_categories, series_stored) if c != s),
-        next((c for c in series_categories if c), {}),
-    )
+    categories = labels or shared_x
+    names = [name for name, _, _, _ in series_data]
+    values = [points for _, _, points, _ in series_data]
     if any(names) and len(names) > 1:
         lines.append(_row(["", *names]).lstrip(" |"))
     for idx in sorted(set(categories) | {i for points in values for i in points}):
@@ -967,6 +980,7 @@ def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> 
 
 
 _ODF_HIDEABLE = frozenset(_q("text", tag) for tag in ("section", "p", "h"))
+_ODF_TEXT_BOX = _q("draw", "text-box")
 
 
 def _odf_hidden_fields(node: ET.Element):
@@ -999,6 +1013,9 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             parts.append("\t")
         elif tag == _q("text", "line-break"):
             parts.append("\n")
+        elif tag == _ODF_TEXT_BOX:
+            if lines := _odf_blocks(child, budget):
+                parts.extend(("\n", "\n".join(lines), "\n"))
         elif tag == _q("text", "note"):
             body = child.find(_q("text", "note-body"))
             lines = _odf_blocks(body, budget) if body is not None else []
@@ -1400,13 +1417,13 @@ def _rtf_text(data: str) -> str:
     fonts = _rtf_font_codecs(data)
     document_codepage, default_font = "cp1252", None
     codepage = document_codepage
-    stack: list[tuple[bool, int, bool, str, bool, list[str]]] = []
+    stack: list[tuple[bool, int, bool, bool, str, bool, list[str]]] = []
     skip, uc, to_skip = False, 1, 0
     in_table = False
     sink = out
     notes: list[list[str]] = []
     note_refs: list[tuple[int, int]] = []
-    deleted = False
+    deleted = hidden = False
     ignorable = False
     upr = False  # the next group is \upr's ANSI branch
 
@@ -1436,21 +1453,21 @@ def _rtf_text(data: str) -> str:
             flush()
             if len(stack) >= _RTF_MAX_DEPTH:
                 raise ValueError("RTF groups are nested too deeply")
-            stack.append((skip, uc, deleted, codepage, in_table, sink))
+            stack.append((skip, uc, deleted, hidden, codepage, in_table, sink))
             ignorable = False
             if upr:
                 # \upr{ANSI}{\*\ud{Unicode}}: the Unicode branch follows.
                 skip, upr = True, False
         elif brace == "}":
             flush()
-            skip, uc, deleted, codepage, in_table, sink = (
-                stack.pop() if stack else (False, 1, False, codepage, False, out)
+            skip, uc, deleted, hidden, codepage, in_table, sink = (
+                stack.pop() if stack else (False, 1, False, False, codepage, False, out)
             )
             upr = False
         elif symbol is not None:
             if symbol == "*":
                 ignorable = True
-            elif skip or deleted:
+            elif skip or deleted or hidden:
                 pass
             elif symbol in "\\{}":
                 # Kept with pending bytes: it can end a double-byte character.
@@ -1480,20 +1497,24 @@ def _rtf_text(data: str) -> str:
                 uc = int(arg)
             elif word == "deleted":
                 deleted = arg != "0"
+            elif word == "v":
+                hidden = arg != "0"
             elif word == "upr":
                 upr = True
             elif word == "ud":
                 ignorable = False
             elif word == "plain":
                 flush()
-                deleted = False
+                deleted = hidden = False
                 codepage = fonts.get(default_font, document_codepage)
             elif word == "footnote" and not skip:
                 # Also {\*\footnote, as LibreOffice writes it.
                 flush()
                 ignorable = False
-                if deleted:
-                    skip = True  # the \plain in a note would end the deletion
+                if deleted or hidden:
+                    if note_refs and note_refs[-1][1] == len(notes):
+                        note_refs.pop()
+                    skip = True  # A note can reset character formatting with \plain.
                     continue
                 sink = []
                 notes.append(sink)
@@ -1509,24 +1530,24 @@ def _rtf_text(data: str) -> str:
             elif word == "u" and arg:
                 flush()
                 code = int(arg)
-                if not deleted:
+                if not (deleted or hidden):
                     sink.append(chr(code + 65536 if code < 0 else code))
                 to_skip = uc
             elif word in ("intbl", "pard"):
                 in_table = word == "intbl"
-            elif word == "chftn" and sink is out and not deleted:
+            elif word == "chftn" and sink is out and not (deleted or hidden):
                 flush()
                 note_refs.append((len(out), len(notes)))
                 out.append("")
-            elif word in _RTF_BREAKS:
+            elif word in _RTF_BREAKS and (not hidden or word in ("cell", "nestcell", "row")):
                 flush()
                 if word in ("cell", "nestcell") and sink[-1:] == [" "]:
                     sink.pop()  # the \par that ended the cell's last paragraph
                 sink.append(" " if word == "par" and in_table else _RTF_BREAKS[word])
         elif hex_byte is not None:
-            if not (skip or deleted):
+            if not (skip or deleted or hidden):
                 pending.append(int(hex_byte, 16))
-        elif text is not None and not (skip or deleted):
+        elif text is not None and not (skip or deleted or hidden):
             # Literal 8-bit text is in the document code page, like \'hh escapes.
             pending += text.encode("latin-1")
     flush()

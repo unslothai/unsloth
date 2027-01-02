@@ -173,3 +173,20 @@ def test_tp_trainer_with_bf16_stored_frozen_projections_matches_one_process():
         assert res["tp"], res
         assert res["losses"] == pytest.approx(ref["losses"], rel = 1e-4), (res, ref)
         assert res["grad_norms"] == pytest.approx(ref["grad_norms"], rel = 1e-3), (res, ref)
+
+
+@pytest.mark.parametrize("size", ["UNSLOTH_TP_SIZE", "UNSLOTH_CP_SIZE"])
+def test_router_loss_that_zoo_weights_by_tokens_is_counted_whole(size):
+    """Regression: TRL < 1.15 left the router term to the forward, which divided it by the peers twice."""
+    pytest.importorskip("trl")
+    if size == "UNSLOTH_CP_SIZE":  # refused with one module per expert
+        pytest.importorskip("transformers", minversion = "5.0")
+    zoo = {"UNSLOTH_CPU_ROUTER_AUX_GA": "1"}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (ref,) = _launch(1, 1, tmp, zoo)
+        results = _launch(2, 1, tmp, {**zoo, size: "2"})
+    for res in results:
+        assert res["tp"] == (size == "UNSLOTH_TP_SIZE"), res
+        assert res["losses"] == pytest.approx(ref["losses"], rel = 1e-4), (res, ref)
+        assert res["grad_norms"] == pytest.approx(ref["grad_norms"], rel = 1e-3), (res, ref)

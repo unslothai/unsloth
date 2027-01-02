@@ -166,10 +166,10 @@ def test_with_nothing_to_unload_the_refusal_reads_the_cards_free_memory(monkeypa
         ("voxtral_tts", 3, 7.3, True),
         ("chatterbox", 3, 7.3, True),
         ("neutts", 3, 7.3, False),
-        ("vibevoice", 3, 7.3, False),
-        # #22049: VibeVoice 7B Q8_0 on a 24 GB card with nothing else loaded.
-        ("vibevoice", 9.855, 23.0, True),
-        ("vibevoice", 9.855, 20.0, False),
+        ("vibevoice", 3, 7.3, True),
+        ("vibevoice", 3, 6.5, False),
+        ("vibevoice", 9.855, 20.3, True),
+        ("vibevoice", 9.855, 16.4, False),
         ("qwen3_tts", 1.854, 7.17, True),
         ("qwen3_tts", 1.854, 6.7, False),
         ("qwen3_tts", 2.624, 7.17, False),
@@ -202,6 +202,37 @@ def test_placement_uses_the_family_estimate(monkeypatch, family, size_gb, free_g
     placement = _preflight(None, availability = availability, prepared = prepared, model = model)
     assert placement.resolved_gpu_ids == [0]
     assert placement.native_required_gb == af.estimate_resident_gb(size, family) < free_gb
+
+
+@pytest.mark.parametrize(
+    "family, free_gb, on_cpu, gpus, warns",
+    [
+        ("vibevoice", 4.3, False, [0], True),
+        ("vibevoice", 13.0, False, [0], False),
+        ("vibevoice", 4.3, True, [0], False),
+        ("vibevoice", 4.3, False, None, False),
+        ("vibevoice", 4.3, False, [1], False),
+        ("vibevoice", None, False, [0], False),
+        ("neutts", 4.3, False, [0], False),
+    ],
+)
+def test_the_long_script_warning_reads_the_memory_left_after_the_load(
+    monkeypatch, family, free_gb, on_cpu, gpus, warns
+):
+    model = dataclasses.replace(_model(sizes = (3,)), family = family)
+    config = SimpleNamespace(audio_cpp = model)
+    placement = ri._LoadPlacement(None, gpus, False, False, 6.6, {0: 24.0})
+    entry = {"audio_type": "audiocpp_tts", "audio_cpu": on_cpu}
+    backend = SimpleNamespace(active_model_name = model.id, models = {model.id: entry})
+
+    def probe():
+        if free_gb is None:
+            raise OSError("GPU reading unavailable")
+        return {0: (free_gb, 24.0)}
+
+    monkeypatch.setattr(ri, "_visible_gpu_memory_gb", probe)
+    warning = asyncio.run(ri._long_script_memory_warning(config, placement, backend))
+    assert (warning is not None) is warns
 
 
 @pytest.mark.parametrize(

@@ -72,6 +72,7 @@ export function ttsDraftKey(field: TtsDraftField, workflow: TtsWorkflow): string
 }
 
 export function useSpeechGeneration({
+  submittedScript,
   workflow,
   status,
   runGeneration,
@@ -81,6 +82,7 @@ export function useSpeechGeneration({
   setSelectedId,
   connection,
 }: {
+  submittedScript?: string;
   workflow: TtsWorkflow;
   runGeneration: RunGeneration;
   connection: SpeakConnection | null;
@@ -286,16 +288,17 @@ export function useSpeechGeneration({
     },
     [setAudioInstructions, audioOptionsModel, workflow],
   );
+  const script = submittedScript ?? prompt;
   const toolRequest = useMemo(
     () =>
       collectToolRequest(
         toolPanels,
         toolValues,
-        { text: prompt },
+        { text: script },
         toolContext,
         audioOptionSpecs,
       ),
-    [toolPanels, toolValues, prompt, toolContext, audioOptionSpecs],
+    [toolPanels, toolValues, script, toolContext, audioOptionSpecs],
   );
   const claimedOptions = useMemo(
     () => claimedOptionNames(toolPanels),
@@ -307,7 +310,7 @@ export function useSpeechGeneration({
   );
 
   const handleGenerate = useCallback(async () => {
-    const text = prompt.trim();
+    const text = script.trim();
     if (!text && !lyricsOptional) return;
     const instructions = audioInstructions.trim();
     const { two } = useSpeechTakes.getState();
@@ -356,6 +359,7 @@ export function useSpeechGeneration({
         const language = (
           toolRequest.patch.language ?? (mossLocalGeneration ? audioLanguage : "")
         ).trim();
+        const asked = musicGeneration ? instructions : (toolRequest.patch.instructions ?? "");
         const makeOne = async (take: TakeFields, index: number, last: boolean) => {
         if (savedVoice || connection) {
           const response = connection
@@ -376,9 +380,7 @@ export function useSpeechGeneration({
                   workflow: "speak",
                   text,
                   instructions:
-                    instructionsKind !== null && instructions
-                      ? instructions
-                      : null,
+                    instructionsKind !== null && asked ? asked : null,
                   language: language || null,
                   inputs: { reference: savedVoice },
                   options: seedForTake(requestOptions, index),
@@ -401,8 +403,8 @@ export function useSpeechGeneration({
             : mossFrameLimit !== null
               ? mossTtsFramesForSeconds(mossMaxSeconds, mossFrameLimit)
               : maxTokens,
-          ...(instructionsKind !== null && instructions
-            ? { audio_instructions: instructions }
+          ...(instructionsKind !== null && asked
+            ? { audio_instructions: asked }
             : {}),
           ...(language ? { audio_language: language } : {}),
           ...(Object.keys(requestOptions).length > 0
@@ -457,6 +459,7 @@ export function useSpeechGeneration({
   }, [
     workflow,
     prompt,
+    script,
     audioInstructions,
     audioLanguage,
     musicGeneration,

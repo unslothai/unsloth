@@ -34,6 +34,7 @@ import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtim
 import { useSelectionQuotes } from "../quotes/selection-quotes-store";
 import {
   SideChatOriginContext,
+  followMainThread,
   setMainChat,
   takeSideChatQuotes,
   useSideChatInbox,
@@ -81,6 +82,12 @@ export function MainThreadBridge() {
       setMainChat(null);
     };
   }, [aui, shown]);
+  const chat = useBrowserStore((state) => state.chat);
+  const itemId = useAuiState(({ threadListItem }) => threadListItem.id);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  useEffect(() => {
+    if (shown) followMainThread(chat, itemId, threadId ?? null);
+  }, [shown, chat, itemId, threadId]);
   return null;
 }
 
@@ -513,9 +520,11 @@ function SideChatView({ active, tabId, chat, onPickerOpen }: { active: boolean; 
       >
         <SideChatEmpty tabId={tabId} chat={chat} />
         <SideChatBar tabId={tabId} chat={chat} />
-        <ComposerModelPickerContext.Provider value={pickerSource}>
-          <Thread hideWelcome={true} />
-        </ComposerModelPickerContext.Provider>
+        <SurfaceTabIdContext.Provider value={tabId}>
+          <ComposerModelPickerContext.Provider value={pickerSource}>
+            <Thread hideWelcome={true} />
+          </ComposerModelPickerContext.Provider>
+        </SurfaceTabIdContext.Provider>
       </div>
     </ChatActiveContext.Provider>
   );

@@ -16,6 +16,7 @@ gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
 _TESTS = str(Path(__file__).resolve().parent)
 if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
+from _whole_model_files import write_whole  # noqa: E402
 from test_diffusion_int8_attention_dispatch import _clean, card  # noqa: E402, F401 - fixtures by name
 from test_video_backend import (  # noqa: E402, F401
     _assume_the_restricted_load_is_available,
@@ -200,7 +201,7 @@ def test_the_load_looks_again_after_the_marks(
     monkeypatch.setattr(video_ltx25, "load_ltx25_transformer", lambda *_a, **_k: _FakeTransformer())
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_k: {"compiled_dequant": True})
     name = "ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf"
-    (tmp_path / name).write_bytes(b"weights")
+    write_whole(tmp_path / name)
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),

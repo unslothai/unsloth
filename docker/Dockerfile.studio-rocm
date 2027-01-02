@@ -53,14 +53,22 @@ ARG BASE_IMAGE=unsloth/unsloth-rocm:latest
 # no jupyterlab, so jlpm is installed into this stage's venv, at the final stage's pin.
 FROM ${BASE_IMAGE} AS labext-builder
 ENV DEBIAN_FRONTEND=noninteractive
-# JupyterLab 4.6 needs Node >=20; Ubuntu 24.04 ships 18, so pull Node 20 LTS from
-# NodeSource. This stage is thrown away, so the apt sources never reach runtime.
+# JupyterLab 4.6 needs Node >=20; Ubuntu 24.04 ships 18, so take Node 20 LTS from nodejs.org, checked against its sha256.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl gnupg git \
- && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
- && rm -rf /var/lib/apt/lists/*
-RUN /opt/unsloth-venv/bin/uv pip install --python /opt/unsloth-venv/bin/python "jupyterlab==4.6.4"
+ && apt-get install -y --no-install-recommends ca-certificates curl git \
+ && rm -rf /var/lib/apt/lists/* \
+ && case "$(dpkg --print-architecture)" in \
+        amd64) NODE=x64; SUM=19e56f0825510207dd904f087fe52faa0a4eb6b2aab5f0ea7a33830d04888b8b ;; \
+        arm64) NODE=arm64; SUM=47ef73d543ecf6eb19435f6c03a0ac4809b3bf0dd6b26c7c571efc2a6572a74d ;; \
+        *) echo "ERROR: no Node archive for this architecture" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/node.tar.gz "https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-${NODE}.tar.gz" \
+ && echo "${SUM}  /tmp/node.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+ && rm /tmp/node.tar.gz
+RUN --mount=type=bind,source=uv_wait.py,target=/tmp/uv_wait.py \
+    python3 /tmp/uv_wait.py -- \
+        /opt/unsloth-venv/bin/uv pip install --python /opt/unsloth-venv/bin/python "jupyterlab==4.6.4"
 COPY jupyter/unsloth_labext /opt/labext-src
 RUN cd /opt/labext-src \
  && /opt/unsloth-venv/bin/jlpm install --immutable \
@@ -116,10 +124,12 @@ RUN apt-get update \
 # Pure Python plus decord (amd64 only, which this image is), but the resolve runs
 # against pypi alone, where a torch it chose to move would be a CUDA wheel, and
 # librosa pulls numba, which constrains numpy; both are asserted unmoved.
-RUN set -eux \
+RUN --mount=type=bind,source=uv_wait.py,target=/tmp/uv_wait.py \
+    set -eux \
  && BASE_TORCH="$(/opt/unsloth-venv/bin/python -c "from importlib.metadata import version; print(version('torch'))")" \
  && BASE_NUMPY="$(/opt/unsloth-venv/bin/python -c "from importlib.metadata import version; print(version('numpy'))")" \
- && /opt/unsloth-venv/bin/uv pip install --python /opt/unsloth-venv/bin/python \
+ && python3 /tmp/uv_wait.py -- \
+    /opt/unsloth-venv/bin/uv pip install --python /opt/unsloth-venv/bin/python \
         "jupyterlab==4.6.4" "notebook==7.6.3" "ipywidgets==8.1.8" "matplotlib==3.11.0" \
         "soundfile==0.14.0" "evaluate==0.4.6" "jiwer==4.0.0" "tensorboard==2.20.0" \
         "langid==1.1.6" "easydict==1.13" "omegaconf==2.3.1" "einx==0.4.3" \
@@ -143,7 +153,14 @@ COPY studio_home.sh /usr/local/bin/unsloth-studio-home
 # kernels) into the Studio venv that the base deliberately leaves out.
 #
 # fetch+checkout FETCH_HEAD, not `clone --branch`: CI passes a commit SHA.
-RUN set -eux \
+# uv_wait.py: install.sh takes only PyPI packages public for 3 days, or named by the pins in the files listed.
+# The uv and npm caches are BuildKit cache mounts: a rebuild after a new commit, which always misses this layer, reuses
+# ~15 GB of wheels, and neither cache lands in the image. copy: the mount is another filesystem than the venvs.
+# Only install.sh gets the mount's path; the marker it records goes back to the image's UV_CACHE_DIR.
+RUN --mount=type=cache,id=unsloth-studio-rocm-uv,target=/var/cache/unsloth-studio-uv,sharing=locked \
+    --mount=type=cache,id=unsloth-studio-rocm-npm,target=/root/.npm,sharing=locked \
+    --mount=type=bind,source=uv_wait.py,target=/tmp/uv_wait.py \
+    set -eux \
  && . /etc/unsloth-rocm-build \
  && mkdir -p "${UNSLOTH_STUDIO_HOME}" \
  && git init -q "${UNSLOTH_STUDIO_HOME}/src" \
@@ -160,7 +177,11 @@ RUN set -eux \
     UNSLOTH_SKIP_WHISPER_INSTALL=1 \
     UNSLOTH_PYTHON=3.12 \
     UNSLOTH_ALLOW_CPU=1 \
-    bash install.sh --local \
+    UV_CACHE_DIR=/var/cache/unsloth-studio-uv \
+    UV_LINK_MODE=copy \
+    python3 /tmp/uv_wait.py install.sh pyproject.toml studio/install_python_stack.py studio/backend/requirements/*.txt \
+        "git+https://github.com/unslothai/unsloth-zoo@${UNSLOTH_STUDIO_ZOO_REF}" -- bash install.sh --local \
+ && if [ -f "${UNSLOTH_STUDIO_HOME}/cache/uv-cache-dir" ]; then printf '%s\n' "${UV_CACHE_DIR}" > "${UNSLOTH_STUDIO_HOME}/cache/uv-cache-dir"; fi \
     # Assert the ROCm leaf, not the exact version: Studio's installer pins
     # torch>=2.11,<2.12 while the base resolves whatever the ROCm index serves
     # (2.12.1 today), so equality is unreachable here. The CUDA image can demand it

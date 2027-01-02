@@ -5,8 +5,9 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 
 import { listGgufVariants } from "@/features/chat/api/chat-api";
-import { AUDIO_CPP_REPO } from "../audio-cpp-catalog";
+import { AUDIO_CPP_REPO, listingForTool } from "../audio-cpp-catalog";
 import { pickLabel } from "../page-models";
+import type { AudioTool } from "../model-tools";
 import type { SimpleJob } from "../simple/jobs";
 import type { AudioWorkflowId } from "../workflows";
 
@@ -81,19 +82,29 @@ export const JOB_STARTERS: Record<SimpleJob, readonly Starter[]> = {
   ],
 };
 
-const sizes = new Map<string, { bytes: number; here: boolean }>();
-const asked = new Set<string>();
+type Listing = Awaited<ReturnType<typeof listGgufVariants>>;
+const listings = new Map<string, Listing | null>();
 const useReadings = create<{ n: number }>(() => ({ n: 0 }));
 
 export function readStarterSizesAgain() {
-  sizes.clear();
-  asked.clear();
+  listings.clear();
   useReadings.setState(({ n }) => ({ n: n + 1 }));
 }
 
-export const starterSizeKnown = (id: string) => sizes.has(id) || asked.has(id);
+export const starterSizeKnown = (id: string) => listings.has(id);
 
-export function useStarterSizes(starters: readonly Starter[], wanted: boolean) {
+const sizeIn = (listing: Listing, tool: AudioTool) => {
+  const { variants, default_variant } = listingForTool(listing, tool);
+  const first = variants.find(({ quant }) => quant === default_variant) ?? variants[0];
+  const bytes = first?.download_size_bytes ?? first?.size_bytes;
+  return bytes ? { bytes, here: variants.some(({ downloaded }) => downloaded) } : null;
+};
+
+export function useStarterSizes(
+  starters: readonly Pick<Starter, "id">[],
+  tool: AudioTool,
+  wanted: boolean,
+) {
   const [, redraw] = useState(0);
   const reading = useReadings(({ n }) => n);
   const key = starters.map(({ id }) => id).join();
@@ -101,32 +112,24 @@ export function useStarterSizes(starters: readonly Starter[], wanted: boolean) {
   useEffect(() => {
     if (!wanted) return;
     const request = new AbortController();
-    const answered = (id: string) => {
-      asked.add(id);
+    const answered = (id: string, listing: Listing | null) => {
+      listings.set(id, listing);
       if (!request.signal.aborted) redraw((n) => n + 1);
     };
     for (const { id } of starters) {
-      if (sizes.has(id)) continue;
+      if (listings.get(id)) continue;
       void listGgufVariants(id, undefined, { signal: request.signal }).then(
-        ({ variants, default_variant }) => {
-          const first =
-            variants.find(({ quant }) => quant === default_variant) ??
-            variants[0];
-          const bytes = first?.download_size_bytes ?? first?.size_bytes;
-          if (bytes)
-            sizes.set(id, {
-              bytes,
-              here: variants.some(({ downloaded }) => downloaded),
-            });
-          answered(id);
-        },
-        () => request.signal.aborted || answered(id),
+        (listing) => answered(id, listing),
+        () => request.signal.aborted || answered(id, null),
       );
     }
     return () => request.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, wanted, reading]);
-  return sizes;
+  return (id: string) => {
+    const listing = listings.get(id);
+    return listing ? sizeIn(listing, tool) : null;
+  };
 }
 
 export const sizeText = (bytes: number) =>

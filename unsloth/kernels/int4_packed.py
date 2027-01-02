@@ -12,6 +12,7 @@ import triton
 import triton.language as tl
 
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "Int4QuantState",
@@ -900,7 +901,7 @@ def _fast_args(packed, qs):
             _FAST_CHECKED[key] = bool(
                 ((got - ref).abs().max() <= 1e-2 * ref.abs().max() + 1e-3).item()
             )
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             # Transient: caching it would keep the slow path for the whole process.
             raise
         except RuntimeError:

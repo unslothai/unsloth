@@ -348,6 +348,8 @@ function setup({ payload = { columns: ["a"] } as unknown, updatedAt = 2000 } = {
       setWorkflowName: (v: string) => void;
       persistRecipe: () => Promise<void>;
       saveLoading: boolean;
+      initialRecipeReady: boolean;
+      loadError: string | null;
     };
   }>(new URL("../src/features/recipe-studio/hooks/use-recipe-persistence.ts", import.meta.url), {
     react: hooks,
@@ -378,10 +380,10 @@ function setup({ payload = { columns: ["a"] } as unknown, updatedAt = 2000 } = {
     },
     "../utils/share-recipe": { recipeForSharing: (payload: unknown) => payload },
     "../utils/import": {
-      importRecipePayload: (json: string) => ({
-        snapshot: { payload: JSON.parse(json) },
-        errors: [],
-      }),
+      importRecipePayload: (json: string) =>
+        JSON.parse(json).broken
+          ? { snapshot: null, errors: ["Column a: unsupported column_type."] }
+          : { snapshot: { payload: JSON.parse(json) }, errors: [] },
     },
   });
 
@@ -585,6 +587,23 @@ test("no edit, a dev double mount, or leaving sends nothing", async () => {
   const s = setup();
   s.editor.strictRemount();
   await settle();
+  await s.fire("pagehide");
+  s.editor.unmount();
+  await settle();
+  assert.equal(s.server.puts.length, 0);
+});
+
+test("a recipe that does not open shows why and is never saved over", async () => {
+  const s = setup({ payload: { broken: true } });
+  await settle();
+  assert.deepEqual(s.errors, ["Could not open recipe"]);
+  assert.equal(s.editor.value.loadError, "Column a: unsupported column_type.");
+  assert.equal(s.editor.value.initialRecipeReady, false);
+  await s.edit({ columns: ["new"] });
+  await s.fireDebounce();
+  await s.rename("Renamed");
+  await s.fireDebounce();
+  await s.editor.value.persistRecipe();
   await s.fire("pagehide");
   s.editor.unmount();
   await settle();

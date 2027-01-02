@@ -26,6 +26,7 @@ from studio_mcp.outputs import (
     PlanLoadResult,
     UnloadAllResult,
     UnloadResult,
+    VideoLimits,
 )
 from studio_mcp.tools import (
     DESTRUCTIVE,
@@ -35,6 +36,7 @@ from studio_mcp.tools import (
     integer,
     opt_text,
     route_json,
+    size_names,
     strings,
     try_json,
 )
@@ -132,7 +134,7 @@ TRAINING_DEFAULT_KEYS = {
 }
 
 
-CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source")
+CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source", "video_limits")
 
 
 def kind_of(entry: dict) -> str:
@@ -186,6 +188,23 @@ def fits(size_bytes: Optional[int], free: Optional[float]) -> Optional[bool]:
     return size_bytes / 1e9 <= free
 
 
+def _video_limits(row: dict) -> Optional[VideoLimits]:
+    limits = as_dict(row.get("video_limits"))
+    step, offset, low, high = (
+        integer(limits.get(name))
+        for name in ("frame_step", "frame_offset", "min_num_frames", "max_num_frames")
+    )
+    if not limits or None in (step, offset, low):
+        return None
+    between = limits.get("fps_range")
+    rates = limits.get("fps_choices") or [limits.get("fps")]
+    return VideoLimits(
+        size_presets = size_names(limits.get("resolution_presets")),
+        frame_counts = f"{step} * k + {offset}, from {low}" + (f" to {high}" if high else ""),
+        fps = f"{between[0]} to {between[1]}" if between else ", ".join(map(str, rates)),
+    )
+
+
 async def _catalog_part(path: str, label: str, others: Optional[str]) -> list:
     try:
         listing = await route_json("GET", path)
@@ -236,6 +255,7 @@ async def _catalog(
                 low_vram = low_vram,
                 fits_now = fits(size, free),
                 source = "catalog",
+                video_limits = _video_limits(row),
             )
         )
     for row in audio:
@@ -327,10 +347,28 @@ async def _full_id(model: str, catalog: Any) -> str:
     return (await catalog.catalog_id() or model) if _bare(model) else model
 
 
+def _offered_kind(model: str) -> Optional[str]:
+    """The kind of a repo id Studio offers. The catalog lists one build of a model: not the maker's id beside our mirror, nor every GGUF."""
+    from core.inference.diffusion_families import prequant_only_repo_ids
+    from core.inference.media_offers import _models
+    from core.inference.video_families import fp8_repo_model
+
+    repo = model_downloads._split(model, None)[0]
+    if "/" not in repo or model_downloads._looks_local(repo):
+        return None
+    repo = repo.lower()
+    for offer in _models():
+        if repo in offer.ids:
+            return "video" if offer.video else "image"
+    if fp8_repo_model(repo):
+        return "video"
+    return "image" if repo in prequant_only_repo_ids() else None
+
+
 async def _inferred_kind(
     caller: Caller, model: str, catalog: Callable[[], Awaitable[Optional[str]]]
 ) -> ModelKind:
-    found = await catalog()
+    found = await catalog() or await asyncio.to_thread(_offered_kind, model)
     if found:
         return found
     rows = as_dict(await _bounded_json(caller, "/v1/models")).get("data")
@@ -404,13 +442,52 @@ async def _chat_may_load(
             )
 
 
+def _h3_gguf_on_card(repo: str, filename: Optional[str]) -> bool:
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+    from core.inference.sd_cpp_args import forces_cpu_backend
+    from core.inference.video import h3_gguf_engine
+    from core.inference.video_sd_cpp import h3_target
+
+    device = h3_target(resolve_diffusion_device_target()).device
+    if device == "cpu":
+        device, _engine = h3_gguf_engine(repo, filename, new_load = True)
+    return device != "cpu" and not forces_cpu_backend(device)
+
+
+def _is_h3_gguf(owner: str, repo: str) -> bool:
+    from core.inference.gpu_arbiter import VIDEO
+    from core.inference.video_families import detect_video_family
+    from core.inference.video_minimax_h3 import is_h3_native
+
+    return (
+        owner == VIDEO
+        and placement.is_gguf(repo, None)
+        and is_h3_native(detect_video_family(repo), "gguf")
+    )
+
+
+def _h3_gguf_unloads_chat(owner: str, repo: str, filename: Optional[str]) -> Optional[bool]:
+    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
+    from core.inference import gpu_arbiter
+    from utils.hardware import get_visible_gpu_count
+    from utils.multi_model_settings import get_multi_model_mode
+
+    if not _h3_gguf_on_card(repo, filename) or not gpu_arbiter.would_evict(owner):
+        return False
+    if get_visible_gpu_count() > 1:
+        return None
+    # Always unloads only a chat claim that holds nothing.
+    return get_multi_model_mode() != "always" or not gpu_arbiter.would_evict(owner, policy = "always")
+
+
 async def _refuse_certain_chat_unload(
+    caller: Caller,
     kind: str,
     model: str,
+    variant: Optional[str],
     *,
     download: bool = False,
 ) -> None:
-    """Before a download, refuse a load the route would refuse with keep-multiple Off."""
     if kind not in loading.MEDIA_ROUTES:
         return
     from core.inference.ensure_model import (
@@ -419,16 +496,33 @@ async def _refuse_certain_chat_unload(
         media_load_keeps_chat,
     )
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.torch_free import torch_absent
     from utils.multi_model_settings import get_multi_model_mode
 
+    if torch_absent() and not placement.is_gguf(model, None):
+        return  # The download plan reports the missing PyTorch; no setting helps.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
+        unsized = None
+        repo, quant = model_downloads._split(model, variant)
+        if await asyncio.to_thread(_is_h3_gguf, owner, repo):
+            # The route's device pick depends on the file.
+            entry = await loading._gguf_filename(caller, repo, quant)
+            filename = entry["filename"] if entry else None
+            unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, repo, filename)
         mode = await asyncio.to_thread(get_multi_model_mode)
-        keeps = mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        keeps = (
+            not unsized
+            if unsized is not None
+            else mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        )
     except Exception:  # noqa: BLE001 - unread: the route decides
         return
     if keeps:
         return
+    if unsized:
+        # No setting helps: say what does, also with Off.
+        raise ToolError(chat_kept_refusal(kind, model, None, priced = False).detail)
     if download:
         raise ToolError(
             f"This chat does not download '{model}': {MULTI_MODEL_SETTING} is Off, so it could not load it "
@@ -439,12 +533,11 @@ async def _refuse_certain_chat_unload(
 
 async def _refuse_llm_kind_for_media(model: str, catalog: Any) -> None:
     """An llm load of an image, video or STT model would fail only after unloading others."""
-    found = await catalog()
+    found = await catalog() or await asyncio.to_thread(_offered_kind, model)
     if found in ("image", "video", "stt"):
         noun = problems.WHAT.get(found, "model")
         raise ToolError(
-            f"'{model}' is {'an' if noun[0] in 'aeiou' else 'a'} {noun} in the Unsloth Studio catalog, not a "
-            f"chat model: call load_model(model='{model}', kind='{found}'), or leave kind out."
+            f"'{model}' is {'an' if noun[0] in 'aeiou' else 'a'} {noun}, not a chat model: call load_model(model='{model}', kind='{found}'), or leave kind out."
         )
 
 
@@ -558,7 +651,7 @@ async def list_models(
     A model without a task is listed as "llm" (embedding and some text-to-speech models)<<load_model: ; give load_model its kind>>.
     ``model``: only that model, or any Hugging Face repo id, with its training defaults (gated repo: X-Unsloth-HF-Token header).
     ``workflow``: only audio models that can do it, such as "separate".
-    source="catalog": image, video and audio models to download, with size_bytes, low_vram and fits_now (fits one GPU's free memory; null when unknown). It has no LLMs<<load_model: : load those by Hugging Face id>>."""
+    source="catalog": image, video and audio models to download, with size_bytes, low_vram, fits_now (fits one GPU's free memory; null when unknown) and, for video, the sizes and lengths it takes. It has no LLMs<<load_model: : load those by Hugging Face id>>."""
     if source == "catalog":
         models = await _catalog(kind, loaded_only, workflow)
         models = [
@@ -719,7 +812,7 @@ async def load_model(
         if model:
             model, variant = model_downloads._split(model, variant)
         if caller.profile.catalog_only:
-            await _refuse_certain_chat_unload(kind, model)
+            await _refuse_certain_chat_unload(caller, kind, model, variant)
             await model_downloads.start(
                 caller, ctx, model = model, kind = kind, variant = variant, hf_token = None, knobs = knobs
             )
@@ -868,7 +961,7 @@ async def download_model(
         caller, resolved, model, catalog, refused = {"hf_token": hf_token}, kinds = False
     )
     if caller.profile.catalog_only:
-        await _refuse_certain_chat_unload(resolved, model, download = True)
+        await _refuse_certain_chat_unload(caller, resolved, model, variant, download = True)
     knobs = placement.media_knobs(
         resolved,
         memory_mode = memory_mode,

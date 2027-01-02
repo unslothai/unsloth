@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
@@ -44,6 +46,9 @@ import {
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
 import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
 import { readSrc } from "./helpers/kit.ts";
+
+register("./bundler-resolver.mjs", import.meta.url);
+const { withoutProjectPassages } = await import("../src/features/chat/utils/reply-source-markdown.ts");
 
 type Exporters = {
   rememberSideChatProject: (
@@ -163,7 +168,7 @@ function loadExporters(
       slice(ADAPTER, "async function resolveProjectInstructions(", "// Answered once per thread"),
       slice(ADAPTER, "export async function resolveProjectId(", "async function resolveSandboxSessionId("),
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
-      slice(DIALOG, "async function buildThreadContent(", "function csvHeader("),
+      slice(DIALOG, "async function buildThreadContent(", "export async function exportBulkConversationsMerged("),
       slice(DIALOG, "// One JSONL line per conversation", "/** Download the fine-tuning JSONL"),
       "globalThis.__exporters = { rememberSideChatProject, resolveChatInstructions, buildFineTuneJsonl, exportConversationRawJsonl, exportConversationMessagesJsonl, exportConversationShareGPT, exportConversationCsv, exportConversationMarkdown, buildConversationMarkdownForThread, buildThreadContent, saveConversationAsProjectSource };",
     ].join("\n"),
@@ -208,8 +213,12 @@ function loadExporters(
     savedBranchHead: () => undefined,
     orderByParentChain,
     characterChatTranscript,
+    numberedSourceMarks,
+    withoutSourceMarks,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
+    withoutProjectPassages,
+    filesOutsideProject: async () => new Set(["kb"]),
     toolCallReplayArguments,
     codexLocalToolRoundId,
     startsNewCodexToolRound,
@@ -537,4 +546,105 @@ test("saving a chat to project sources leaves its system prompt out", async () =
   assert.equal(sources.length, 1);
   assert.ok(!sources[0].includes("## System"));
   assert.ok(sources[0].includes("Where is my refund?"));
+});
+
+test("a chat saved to project sources names the project's files, and only its exports copy them", async () => {
+  const PASSAGE = "Refunds take 14 days.";
+  const search = {
+    type: "tool-call",
+    toolCallId: "call_1",
+    toolName: "search_knowledge_base",
+    args: { query: "refund" },
+    result: `<chunk id="1" source="policy.md">\n${PASSAGE}\n</chunk>\n__RAG_SOURCES__:${JSON.stringify([
+      { citationId: 1, documentId: "own", filename: "policy.md", text: PASSAGE },
+      { citationId: 2, documentId: "kb", filename: "tone.md", text: "Stay polite." },
+    ])}`,
+  };
+  const stored = turns("support").map((message) =>
+    message.role === "assistant" ? { ...message, content: [search, ...message.content] } : message,
+  );
+  const sources: string[] = [];
+  const downloads: string[] = [];
+  const exporters = loadExporters(["support"], downloads, sources, {
+    listStoredChatMessages: async () => stored,
+  });
+
+  await exporters.saveConversationAsProjectSource("support", "billing", "Support");
+  assert.match(sources[0], /Ticket closed\./);
+  assert.match(sources[0], /\[1\] policy\.md\n\[2\] tone\.md\nStay polite\./);
+  assert.ok(!sources[0].includes(PASSAGE) && !sources[0].includes("__RAG_SOURCES__"));
+
+  await exporters.exportConversationMarkdown("support");
+  assert.ok(downloads[0].includes(PASSAGE));
+});
+
+test("Markdown exports and project sources keep code that looks like a source mark", async () => {
+  const code = "```py\nprint(values[source:3])\n```";
+  const [user, assistant] = ["user", "assistant"].map((role) =>
+    turns("plain").find((message) => message.role === role),
+  );
+  const stored = [
+    {
+      ...user,
+      content: [{ type: "text", text: "Why is values[source:3] empty?" }],
+      attachments: [{ content: [{ type: "text", text: "rows = values[source:4]" }] }],
+    },
+    { ...assistant, content: [{ type: "text", text: `${code}\n\nRent 【source:2】.` }] },
+  ];
+  const sources: string[] = [];
+  const downloads: string[] = [];
+  const exporters = loadExporters(["plain"], downloads, sources, {
+    listStoredChatMessages: async () => stored,
+  });
+  await exporters.exportConversationMarkdown("plain");
+  await exporters.saveConversationAsProjectSource("plain", "billing", "Plain");
+  for (const text of [downloads[0], sources[0]]) {
+    assert.ok(text.includes("Why is values[source:3] empty?"));
+    assert.ok(text.includes("rows = values[source:4]"));
+    assert.ok(text.includes(`${code}\n\nRent [2].`));
+  }
+});
+
+test("text exports of a cited reply carry no raw source marks, and code stays as written", async () => {
+  const code = "```py\nprint(values[source:3])\n```";
+  const [user, assistant] = ["user", "assistant"].map((role) =>
+    turns("plain").find((message) => message.role === role),
+  );
+  const stored = [
+    { ...user, content: [{ type: "text", text: "What does 【source:2】 mean?" }] },
+    {
+      ...assistant,
+      content: [
+        { type: "reasoning", text: "The lease 【source:2】 says so." },
+        { type: "text", text: `Rent is 900 【source:2】. See:\n\n${code}` },
+      ],
+    },
+  ];
+  const downloads: string[] = [];
+  const exporters = loadExporters(["plain"], downloads, [], {
+    listStoredChatMessages: async () => stored,
+  });
+  const written = async (run: (threadId: string) => Promise<void>) => {
+    await run("plain");
+    return downloads.pop() ?? "";
+  };
+  const asked = "What does 【source:2】 mean?";
+
+  const { conversations } = JSON.parse(await written(exporters.exportConversationShareGPT));
+  assert.equal(conversations[0].value, asked);
+  assert.equal(
+    conversations[1].value,
+    `[thinking]\nThe lease says so.\n[/thinking]\n\nRent is 900. See:\n\n${code}`,
+  );
+  for (const format of ["openai", "sharegpt", "alpaca"]) {
+    const [line] = (await exporters.buildFineTuneJsonl(format)).lines;
+    assert.ok(line.includes(asked) && line.includes(JSON.stringify(`Rent is 900. See:\n\n${code}`)));
+  }
+  for (const run of [exporters.exportConversationCsv, exporters.exportConversationMarkdown]) {
+    const text = await written(run);
+    assert.ok(text.includes(asked) && text.includes(code));
+    assert.ok(text.includes("The lease [2] says so.") && text.includes("Rent is 900 [2]. See:"));
+  }
+  for (const run of [exporters.exportConversationRawJsonl, exporters.exportConversationMessagesJsonl])
+    assert.ok((await written(run)).includes("Rent is 900 【source:2】."));
 });

@@ -40,3 +40,7 @@ from .lora_merge import patch_peft_lora_merge as _patch_peft_lora_merge
 
 _patch_peft_lora_merge()
 del _patch_peft_lora_merge
+from ._mixed_adapters import patch_peft_mixed_batches as _patch_peft_mixed_batches
+
+_patch_peft_mixed_batches()
+del _patch_peft_mixed_batches

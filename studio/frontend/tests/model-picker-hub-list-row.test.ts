@@ -6,6 +6,8 @@ import test from "node:test";
 
 import {
   AUDIO_CATALOG,
+  IMAGE_CATALOG,
+  curatedRowLabelFor,
   curatedTotalParamsFor,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { paramsFromId } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
@@ -96,6 +98,9 @@ function rowIn(list: (typeof LISTS)[number], id: string, over = {}) {
     mediaGpuGb: () => undefined,
     rowNote: undefined,
     focusFirstChildOption: () => true,
+    askRowDownload: null,
+    rowDownloads: new Map(),
+    downloadRowRef: undefined,
     ...over,
   });
   return render(id, list);
@@ -151,6 +156,15 @@ test("an open row draws the shared quant list under its own option key", () => {
     });
     assert.equal(rowIn(list, "org/model-GGUF").children[1], false);
   }
+});
+
+test("a page that plans its downloads gives every row its size, but not a catalog row that has one", () => {
+  const known = { bytes: 49.8e9 };
+  const row = (over: object) => rowIn("recommended", "org/a", { askRowDownload: () => null, ...over }).children[0].props;
+  assert.equal(row({ rowDownloads: new Map([["org/a", known]]) }).download, known);
+  assert.equal(row({}).download, null, "keeps its place until the size is known");
+  assert.equal(row({ moreById: new Map([["org/a", { name: "A" }]]) }).download, undefined);
+  assert.equal(row({ askRowDownload: null }).download, undefined);
 });
 
 test("every Hub list is drawn by the shared row", () => {
@@ -331,4 +345,24 @@ test("Update from an On Device row falls back to the row's own cache", () => {
     PICKERS,
     /updateGgufVariant\(\s*c\.repo_id,\s*quant,\s*expectedBytes,\s*cachePath \?\? c\.cache_path,?\s*\)/,
   );
+});
+
+test("a media row names what differs, not the precision its repository stores", () => {
+  const row = (diffusionLoad: boolean) =>
+    evaluate("curatedRow", {
+      catalog: IMAGE_CATALOG,
+      curatedRowLabelFor,
+      hostClass: "dense-quant",
+      denseQuantSchemes: ["int8", "fp8"],
+      slowRows: undefined,
+      mediaOffers: null,
+      diffusionLoad,
+    });
+  const media = row(true);
+  assert.deepEqual(media("unsloth/Qwen-Image-2.1"), { name: "Qwen-Image 2.1 (Fast FP8)", tags: [], stored: "BF16" });
+  assert.deepEqual(media("unsloth/Z-Image-Turbo-unsloth-bnb-4bit").tags, ["bnb-4bit"]);
+  assert.deepEqual(row(false)("unsloth/Qwen-Image-2.1").tags, ["BF16"]);
+  const rows = IMAGE_CATALOG.flatMap((group) => group.artifacts.map(({ repoId }) => media(repoId)));
+  const seen = rows.map(({ name, tags }) => `${name.replace(/ \((Fast FP8|Slow)\)$/, "")} ${tags}`);
+  assert.equal(new Set(seen).size, seen.length, "no two rows read alike");
 });

@@ -1123,19 +1123,22 @@ function textBudget(limit: number) {
 export async function extractOfficeAttachmentText(
   file: File,
   label: "XLSX" | "PPTX",
+  signal?: AbortSignal,
 ): Promise<string> {
   assertDocumentAttachmentSize(file, label);
-  const [{ MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, readPptx, readXlsx }, buffer] = await Promise.all([
+  const [{ MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, readPptx, readXlsx, slices }, buffer] = await Promise.all([
     import("@/components/file-viewer/office"),
     file.arrayBuffer(),
   ]);
   const bytes = new Uint8Array(buffer);
   const budget = textBudget(MAX_OFFICE_TEXT_BYTES);
   const parts: string[] = [];
+  const slice = slices(signal);
   if (label === "PPTX") {
-    const deck = readPptx(bytes, { images: false, notes: true, keepHidden: true });
+    const deck = await readPptx(bytes, { images: false, notes: true, keepHidden: true, signal });
     for (const slide of deck.slides) {
       if (budget.cut) break;
+      await slice();
       const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
         for (const p of box.paragraphs ?? []) lines.push(budget.take(p.number ? `${p.number} ${p.text}` : p.text));
@@ -1149,11 +1152,12 @@ export async function extractOfficeAttachmentText(
       parts.push(`[Truncated: only the first ${deck.slides.length} slides are included.]`);
     }
   } else {
-    for (const sheet of await readXlsx(bytes, undefined, { keepHidden: true })) {
+    for (const sheet of await readXlsx(bytes, undefined, { keepHidden: true, signal })) {
       if (budget.cut) break;
       const lines = [budget.take(`Sheet: ${sheet.name}`)];
       for (const row of sheet.rows) {
         if (!row || budget.cut) continue;
+        await slice();
         const line = Array.from(row, (cell) => budget.take(cell?.plain ?? cell?.text ?? "")).join("\t").trimEnd();
         if (line) lines.push(line);
       }

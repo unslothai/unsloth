@@ -163,7 +163,9 @@ def test_cancel_during_staging_rolls_back(ds_root):
     cancelled.set()
     files = [UploadFile(io.BytesIO(_png_bytes()), filename = "a.png")]
     with pytest.raises(asyncio.CancelledError):
-        training._store_diffusion_dataset_upload(folder, "newset", files, True, lock, cancelled)
+        training._store_diffusion_dataset_upload(
+            folder, "newset", files, True, False, lock, cancelled
+        )
     assert not lock.locked()
     assert not folder.exists()
 

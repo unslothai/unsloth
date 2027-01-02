@@ -53,13 +53,13 @@ test("a Ryzen AI Max with 128 GB is offered the rows it was run on", () => {
 test("the full MiniMax rows are Fast and lead, their GGUF rows are Slow and trail", () => {
   const label = (id: string, catalog: typeof VIDEO_CATALOG) => curatedRowLabelFor(id, catalog, "accelerated")?.name;
   assert.equal(label(H3, VIDEO_CATALOG), "MiniMax H3 (Fast)");
-  assert.equal(label("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG), "MiniMax-H3-GGUF (Slow)");
+  assert.equal(label("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG), "MiniMax H3 GGUF (Slow)");
   assert.equal(label(LTX, VIDEO_CATALOG), "LTX 2.5 distilled (Diffusers)");
   const ltxGguf = "unsloth/LTX-2.5-GGUF";
   // media_row_speed.py: about as fast as the full row on this chip.
   const slowRows = { [ltxGguf.toLowerCase()]: false };
-  assert.equal(curatedRowLabelFor(ltxGguf, VIDEO_CATALOG, "accelerated", [], slowRows)?.name, "LTX-2.5-GGUF");
-  assert.equal(label("unsloth/MiniMax-H3-Image-GGUF", IMAGE_CATALOG), "MiniMax-H3-Image-GGUF (Slow)");
+  assert.equal(curatedRowLabelFor(ltxGguf, VIDEO_CATALOG, "accelerated", [], slowRows)?.name, "LTX 2.5 GGUF");
+  assert.equal(label("unsloth/MiniMax-H3-Image-GGUF", IMAGE_CATALOG), "MiniMax-H3-Image GGUF (Slow)");
   const tier = videoRecommendedTierFor(VIDEO_CATALOG, "accelerated");
   assert.equal(tier?.({ id: H3 }), "lead");
   assert.equal(tier?.({ id: "unsloth/MiniMax-H3-GGUF", isGguf: true }), "trail");
@@ -76,4 +76,30 @@ test("less shared memory, a card of its own or an unmeasured chip still says no"
 test("the other rows of that PC stay as they were", () => {
   for (const id of ["Lightricks/LTX-2.5", "Lightricks/LTX-2.3", "Lightricks/LTX-2", "Wan-AI/Wan2.2-T2V-A14B-Diffusers"])
     assert.equal(curatedPickerFit(id, VIDEO_CATALOG, budget(100))?.status, "exceeds");
+});
+
+test("a Windows PC that keeps 32 of 128 GB is offered LTX-2.5 only", () => {
+  const extraOffloadFitTiers = normalizeReportedOffloadFitTiers({
+    "lightricks/ltx-2.5-diffusers": [
+      { gpu_gb: 100, system_ram_gb: 0, requires_quantised_streaming: false, shared_memory: true },
+    ],
+  });
+  const pc = budget(107.9, { extraOffloadFitTiers });
+  assert.equal(curatedPickerFit(LTX, VIDEO_CATALOG, pc)?.status, null);
+  assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, pc)?.status, "exceeds");
+});
+
+test("a row offered by its measured memory names the RAM it needs", () => {
+  const turbo = "Qwen/Qwen-Image-2.1-Turbo";
+  const fit = curatedPickerFit(turbo, IMAGE_CATALOG, {
+    gpuGb: 12,
+    systemRamGb: 10,
+    denseQuantSchemes: ["int8", "fp8"],
+    quantisedStreaming: true,
+    extraOffloadFitTiers: normalizeReportedOffloadFitTiers({
+      [turbo.toLowerCase()]: [{ gpu_gb: 11.5, system_ram_gb: 10, requires_quantised_streaming: true }],
+    }),
+  });
+  assert.equal(fit?.status, "offload");
+  assert.equal(fit && "ramGb" in fit ? fit.ramGb : undefined, 10);
 });

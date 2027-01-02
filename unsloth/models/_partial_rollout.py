@@ -283,7 +283,7 @@ def _single_turn_parameters(trainer_class):
         names = list(inspect.signature(fn).parameters)[1:]
     except (TypeError, ValueError):
         return None
-    if names[:3] != ["prompt_ids", "images", "multimodal_fields"]:
+    if names[:2] != ["prompt_ids", "images"]:
         return None
     return names
 
@@ -409,7 +409,9 @@ def _call_single_turn(trainer, prompt_ids, images, multimodal_fields):
     kwargs = {}
     if "num_generations" in names:
         kwargs["num_generations"] = trainer.num_generations
-    return trainer._generate_single_turn(prompt_ids, images, multimodal_fields, **kwargs)
+    # TRL 1.21 dropped multimodal_fields.
+    fields = [multimodal_fields] if "multimodal_fields" in names else []
+    return trainer._generate_single_turn(prompt_ids, images, *fields, **kwargs)
 
 
 def _tokenize_rows(trainer, rows):
@@ -420,7 +422,8 @@ def _tokenize_rows(trainer, rows):
     except ImportError:
         pass
     trainer._unsloth_batch_tools = grpo_batch_tools([row.input for row in rows])
-    return trainer._tokenize_prompts(prompts)
+    prompt_ids, images, *fields = trainer._tokenize_prompts(prompts)
+    return prompt_ids, images, fields[0] if fields else {}
 
 
 def _generate_rows(trainer, state, groups, target, max_age):
@@ -501,7 +504,7 @@ def _generate_rows(trainer, state, groups, target, max_age):
 def _replay(rows, tail):
     """Stage 2 stand-in for _generate_single_turn: the trained rows, full completions, in order."""
 
-    def replay(prompt_ids, images, multimodal_fields, *args, **kwargs):
+    def replay(prompt_ids, images, *args, **kwargs):
         if len(prompt_ids) != len(rows) or any(
             list(a) != b.prompt_ids for a, b in zip(prompt_ids, rows)
         ):

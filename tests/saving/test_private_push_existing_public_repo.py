@@ -68,6 +68,8 @@ class _Hub:
 
     def create(self, private, exist_ok):
         self.calls.append("create_repo")
+        if self.existing == "error" and not exist_ok:
+            raise OSError("network down")
         if self.existing in (None, "error"):
             self.private_now = bool(private)
             self.existing_after = True
@@ -124,13 +126,15 @@ CASES = [
     (True, None, False),
     (False, "public", False),
     (None, "public", False),
-    (True, "error", False),  # lookup failure keeps the old behaviour
+    (True, "error", True),  # nobody can say that it is private
+    (None, "error", False),
 ]
 
 
 def _check(h, refused, run):
     if refused:
-        with pytest.raises(RuntimeError, match = "already exists and is public"):
+        reason = "did not say whether" if h.existing == "error" else "already exists and is public"
+        with pytest.raises(RuntimeError, match = reason):
             run()
         assert h.uploads() == [], h.calls
     else:
@@ -245,7 +249,7 @@ def test_dataset_names_not_written_to_public_repo(hub, monkeypatch, fn, private,
         _model(h), "u/repo", "t", *extra, private = private, datasets = ["org/private-data"]
     )
     if refused:
-        with pytest.raises(RuntimeError, match = "already exists and is public"):
+        with pytest.raises(RuntimeError, match = "already exists and is public|did not say whether"):
             run()
         assert "metadata_update" not in h.calls, h.calls
     else:

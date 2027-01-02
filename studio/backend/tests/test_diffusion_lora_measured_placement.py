@@ -153,12 +153,14 @@ def _load_key(pipe) -> str:
 
 
 def _place(cards, pipe):
-    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", cards[0].free_mib, cards[0].total_mib)
+    memory = dm.DeviceMemory(
+        "cuda", "cuda", "discrete_vram", cards[0].torch_free_mib, cards[0].torch_total_mib
+    )
     flat = _flat_plan(
         KLEIN_FLAT,
         "flux.2-klein",
         budget_mib = dm._safe_device_budget_mib(memory),
-        total_mib = cards[0].total_mib,
+        total_mib = cards[0].torch_total_mib,
     )
     refined = dm.refine_plan_from_loaded_weights(
         pipe, flat, family = "flux.2-klein", speed_mode = "default", model = _load_model(pipe), **LABELS

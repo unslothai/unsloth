@@ -8,6 +8,7 @@ import {
 } from "@/config/training";
 import { getLocale, translate } from "@/i18n";
 import type { DatasetFormat } from "@/types/training";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
 import { isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   BrowseDatasetSelection,
@@ -42,7 +43,7 @@ export function datasetSelectionStreamingPatch(
 export function datasetSourceInvariantPatch(
   state: Pick<TrainingConfigState, "datasetSource" | "datasetStreaming">,
 ): Partial<Pick<TrainingConfigState, "datasetStreaming">> {
-  return state.datasetSource !== "huggingface" && state.datasetStreaming
+  return state.datasetSource === "s3" && state.datasetStreaming
     ? { datasetStreaming: false }
     : {};
 }
@@ -103,6 +104,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   isVisionModel: false,
   isEmbeddingModel: false,
   isAudioModel: false,
+  isAudioInputModel: false,
   audioCapabilityUnknown: false,
   isLoadingModelDefaults: false,
   modelDefaultsError: null,
@@ -110,6 +112,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   advancedSettingsBaseline: null,
   trainOnCompletionsDefaultPendingFor: null,
   trainingToggleChoices: {},
+  warmupRatio: EMBEDDING_WARMUP_RATIO,
   isCheckingDataset: false,
   isDatasetImage: null,
   datasetTotalRows: null,
@@ -121,16 +124,24 @@ export const initialTrainingConfigState: TrainingConfigState = {
   drafterCapability: null,
   grpo: DEFAULT_GRPO_CONFIG,
   preference: DEFAULT_PREFERENCE_CONFIG,
+  targetModulesTyped: false,
   ...DEFAULT_HYPERPARAMS,
 };
 export function hasSeparateStreamingEvalSplit(
   state: Pick<
     TrainingConfigState,
-    "evalSteps" | "datasetSplit" | "datasetEvalSplit"
+    | "evalSteps"
+    | "datasetSource"
+    | "datasetSplit"
+    | "datasetEvalSplit"
+    | "uploadedEvalFile"
   >,
 ): boolean {
   if (state.evalSteps <= 0) {
     return true;
+  }
+  if (state.datasetSource === "upload") {
+    return !!state.uploadedEvalFile;
   }
   const trainSplit = state.datasetSplit || "train";
   return !!state.datasetEvalSplit && state.datasetEvalSplit !== trainSplit;

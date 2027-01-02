@@ -130,14 +130,18 @@ steps = []
 generate = trainer._generate_and_score_completions
 
 
-def recorded_generate(*args, **kwargs):
-    output = generate(*args, **kwargs)
+def recorded_generate(inputs, *args, **kwargs):
+    asked = [x["prompt"] for x in inputs]
+    output = generate(inputs, *args, **kwargs)
     metrics = trainer._metrics["train"]
     steps.append(
         dict(
+            asked = asked,
             scored_adv = output["advantages"].tolist(),
             reward_func_std = metrics["rewards/reward/std"][-1],
             tokens_seen = trainer.state.num_input_tokens_seen,
+            table = [list(trainer._logs["prompt"]), list(trainer._logs["completion"])],
+            table_rewards = list(trainer._logs["rewards"]["reward"]),
         )
     )
     return output

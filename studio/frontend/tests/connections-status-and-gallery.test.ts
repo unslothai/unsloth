@@ -207,23 +207,27 @@ test("the gallery leads with popular providers and always offers the self-hosted
   const groups = buildConnectionGallery(REGISTRY);
   assert.deepEqual(
     groups.map((group) => group.id),
-    ["popular", "more", "even-more", "local"],
+    ["popular", "more", "even-more"],
   );
   assert.deepEqual(
     groups[0].items.map((item) => item.providerType),
     ["openai_codex", "openai", "anthropic", "deepseek", "unsloth_studio", "custom"],
   );
   assert.deepEqual(
-    groups[3].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama"],
-  );
-  assert.deepEqual(
     groups[1].items.map((item) => item.name),
-    ["OpenCode", "Amazon Bedrock"],
+    ["OpenCode", "llama.cpp", "vLLM", "SGLang", "Ollama", "Amazon Bedrock"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
     ["Azure OpenAI", "Google Vertex AI", "TypeSafe"],
+  );
+});
+
+test("your own servers follow Z.ai", () => {
+  const registry = [...REGISTRY, entry("zai", "Z.ai"), entry("xai", "xAI")];
+  assert.deepEqual(
+    buildConnectionGallery(registry)[1].items.map((item) => item.providerType),
+    ["opencode", "zai", "llama_cpp", "vllm", "sglang", "ollama", "xai", "bedrock"],
   );
 });
 
@@ -261,7 +265,7 @@ test("gallery search ignores punctuation and drops empty groups", () => {
       group.id,
       group.items.map((item) => item.providerType),
     ]),
-    [["local", ["llama_cpp"]]],
+    [["more", ["llama_cpp"]]],
   );
   assert.deepEqual(
     buildConnectionGallery(REGISTRY, "Open AI").flatMap((group) =>

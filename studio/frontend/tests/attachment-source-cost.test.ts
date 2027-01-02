@@ -190,7 +190,13 @@ test("the pdf adapter refuses an oversized file at add, with a toast, and a fail
     "extractDocxAttachmentText(file)",
     "throw new Error(",
   );
-  inOrder(bodyOf("ReadDocumentAdapter"), "add({ file }", "addWhileReading(file, this.texts, () => this.read(file))");
+  inOrder(
+    bodyOf("ReadDocumentAdapter"),
+    "add({ file }",
+    "addWhileReading(file, this.texts, (signal) => this.read(file, signal))",
+    "remove(",
+    "dropReading(this.texts, attachment.id)",
+  );
   inOrder(readSrc("features/chat/add-while-reading.ts"), "await reading", "catch (cause)", "toast.error(failure.message)");
 });
 

@@ -217,6 +217,41 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
         conn.close()
 
 
+def test_identical_files_in_folders_and_loose_stay_separate_documents(
+    rag_home, stub_embeddings, tmp_path
+):
+    from unittest.mock import patch
+
+    scope = store.kb_scope("K1")
+
+    def upload(name):
+        path = _write(tmp_path, "cast.txt", "alpha bravo charlie")
+        doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, name, path)
+        _drain(job_id)
+        _wait_completed(job_id)
+        return doc_id
+
+    one = upload("Book/one/cast.txt")
+    with patch.object(store, "prefetch_donor_vectors", wraps = store.prefetch_donor_vectors) as read:
+        two = upload("Book/two/cast.txt")
+        assert upload("Book/one/cast.txt") == one
+    loose = upload("cast.txt")
+    assert upload("renamed.txt") == loose
+    conn = rag_db.get_connection()
+    try:
+        docs = store.list_documents(conn, scope)
+        hits = store.search_lexical(conn, scope, "bravo", 5, document_id = two)
+    finally:
+        conn.close()
+    assert sorted(d["filename"] for d in docs) == [
+        "Book/one/cast.txt",
+        "Book/two/cast.txt",
+        "cast.txt",
+    ]
+    assert hits
+    read.assert_called_once()
+
+
 def test_start_ingestion_accepts_precomputed_content_hash(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
@@ -283,7 +318,14 @@ def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
     monkeypatch.setattr(rag_routes, "open", recording_open, raising = False)
 
     # Called directly, unpassed Form/File params keep truthy FastAPI sentinels; pass every one.
-    call = dict(file = _Up(), native_path_lease = None, ocr = None, caption = None, subject = "test")
+    call = dict(
+        file = _Up(),
+        native_path_lease = None,
+        relative_path = "Book/one/notes.txt",
+        ocr = None,
+        caption = None,
+        subject = "test",
+    )
     if owner == "knowledge_base":
         conn = rag_db.get_connection()
         try:
@@ -297,6 +339,7 @@ def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
         monkeypatch.setattr(studio_db, "get_chat_project", lambda value: {"id": value})
         result = rag_routes.upload_project_document("P1", **call)
 
+    assert result["filename"] == "Book/one/notes.txt"
     _drain(result["jobId"])
     _wait_completed(result["jobId"])
 

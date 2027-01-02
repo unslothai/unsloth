@@ -1013,3 +1013,131 @@ def test_a_token_refusal_makes_the_hosted_prequant_unreachable(hub, monkeypatch)
     kwargs = {"base_repo": base, "hf_token": "hf_x"}
     assert DiffusionBackend._hosted_prequant_reachable(None, fam, "int8", kwargs) is False
     assert hub.downloads == []
+
+
+_KLEIN_OTHERS = ("FLUX.2-klein-9B", "FLUX.2-klein-base-9B", "FLUX.2-klein-base-4B")
+
+
+@pytest.mark.parametrize("name", _KLEIN_OTHERS)
+@pytest.mark.parametrize("owner", ["black-forest-labs", "unsloth"])
+def test_no_other_klein_model_is_offered_the_4b_file(name, owner):
+    from core.inference.diffusion_families import detect_family
+
+    base = f"{owner}/{name}"
+    fam = detect_family(base)
+    for scheme in ("int8", "fp8"):
+        assert pq.resolve_prequant_source(fam, scheme, base_repo = base) is None
+        kept = pq.resolve_prequant_source(fam, scheme, base_repo = f"{owner}/FLUX.2-klein-4B")
+        assert kept.location == "unsloth/FLUX.2-klein-4B-FP8"
+
+
+def test_a_variant_with_files_of_its_own_keeps_them():
+    from core.inference.diffusion_families import detect_family
+    for base, repo in (
+        ("Qwen/Qwen-Image-2512", "unsloth/Qwen-Image-2512-FP8"),
+        ("Qwen/Qwen-Image-2.1-Turbo", "unsloth/Qwen-Image-2.1-Turbo-FP8"),
+        ("black-forest-labs/FLUX.1-dev", "unsloth/FLUX.1-dev-FP8"),
+    ):
+        found = pq.resolve_prequant_source(detect_family(base), "int8", base_repo = base)
+        assert found.location == repo
+
+
+@pytest.fixture
+def slow_hub(hub, monkeypatch):
+    import huggingface_hub
+
+    from core.inference.hub_reachability import only_looks
+
+    answer = huggingface_hub.get_hf_file_metadata
+    hub.asked = []
+
+    def metadata(url, **kwargs):
+        hub.asked.append(only_looks.get())
+        if only_looks.get():
+            raise TimeoutError("the Hub is slow")
+        return answer(url, **kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
+    return hub
+
+
+def test_a_slow_hub_never_makes_a_load_fetch_a_file_it_refuses(slow_hub):
+    repo, name = "unsloth/Qwen-Image-2512-FP8", "Qwen-Image-2512-INT8.safetensors"
+    _write_safetensors(_repo_file(slow_hub, repo, name), _qwen_int8_meta(_STALE_INT8_EXCLUDES))
+    # Planning does not wait for the Hub, and its open question is not remembered as an answer.
+    assert pq.hosted_prequant_refusal(_source(repo, name), "int8") is None
+    assert slow_hub.asked == [True]
+    assert _load(_source(repo, name)) is None
+    assert slow_hub.asked == [True, True, False]
+    assert slow_hub.downloads == [] and slow_hub.server.full_gets == 0
+
+
+def test_a_slow_hub_never_makes_a_load_stage_a_file_it_refuses(slow_hub):
+    from core.inference.diffusion_families import detect_family
+
+    base = "Qwen/Qwen-Image-2512"
+    fam = detect_family(base)
+    src = pq.resolve_prequant_source(fam, "int8", base_repo = base)
+    stale = next(n for n in pq.candidate_filenames_of(src) if n.endswith("INT8.safetensors"))
+    _write_safetensors(
+        _repo_file(slow_hub, src.location, stale), _qwen_int8_meta(_STALE_INT8_EXCLUDES)
+    )
+    assert pq.usable_prequant_source(fam, "int8", base_repo = base) is not None
+    with pq.download_follows():
+        assert pq.usable_prequant_source(fam, "int8", base_repo = base) is None
+
+
+def test_a_header_that_broke_off_is_read_again_before_the_download(hub, monkeypatch):
+    from core.inference import prequant_header_probe as probe
+
+    repo, name = "unsloth/Qwen-Image-2512-FP8", "Qwen-Image-2512-INT8.safetensors"
+    _write_safetensors(_repo_file(hub, repo, name), _qwen_int8_meta(_STALE_INT8_EXCLUDES))
+    whole = probe._hub_range_reader
+
+    def breaks_off(*_args):
+        def read(start, end):
+            raise TimeoutError("header probe deadline")
+
+        return read
+
+    monkeypatch.setattr(probe, "_hub_range_reader", breaks_off)
+    planned = pq.hosted_prequant_refusal(
+        _source(repo, name), "int8", base = "Qwen/Qwen-Image-2512", min_features = 512
+    )
+    assert planned is None
+    monkeypatch.setattr(probe, "_hub_range_reader", whole)
+    assert _load(_source(repo, name)) is None
+    assert hub.downloads == []
+
+
+def test_a_hub_that_never_answers_still_lets_the_named_file_through(hub, monkeypatch):
+    import huggingface_hub
+
+    asked: list = []
+
+    def dead(url, **kwargs):
+        asked.append(url)
+        raise TimeoutError("no answer")
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", dead)
+    name = "Qwen-Image-2512-INT8.safetensors"
+    _load(_source("unsloth/Qwen-Image-2512-FP8", name))
+    assert len(asked) == 2 and hub.downloads == [name]
+
+
+def test_a_file_in_another_format_is_asked_about_once(hub, monkeypatch):
+    import huggingface_hub
+    from safetensors.torch import save_file
+
+    repo, name = "org/odd", "odd-INT8.safetensors"
+    save_file({"a.weight": torch.zeros(4, 4)}, str(_repo_file(hub, repo, name)))
+    answer, asked = huggingface_hub.get_hf_file_metadata, []
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda url, **kwargs: asked.append(url) or answer(url, **kwargs),
+    )
+    with pq.download_follows():
+        for _ in range(3):
+            assert pq.hosted_prequant_refusal(_source(repo, name), "int8") is None
+    assert len(asked) == 1

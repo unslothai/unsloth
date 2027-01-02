@@ -1496,6 +1496,7 @@ def _run_print_cloudflare_line(
         "_cloudflare_url": cloudflare_url,
         "_public_reachable": public_reachable,
         "_cloudflare_requested": cloudflare_requested,
+        "_cloudflare_pending": False,
         "_cloudflare_flag": cloudflare_flag,
         "print": lambda *a, **k: captured.append(" ".join(str(x) for x in a)),
     }
@@ -2161,3 +2162,227 @@ def test_verify_public_url_logs_a_wrong_answer_from_the_hostname(monkeypatch, ca
     assert len(messages) == 1
     assert "edge probe: could not resolve trycloudflare.com" in messages[0]
     assert "hostname probe: HTTP 200 without Studio's health reply" in messages[0]
+
+
+class _SlowNameTunnel:
+    made: list = []
+
+    def __init__(self, *_args, **_kwargs):
+        self.url, self.error, self.running = "https://words.trycloudflare.com", None, True
+        self.made.append(self)
+
+    def start(self):
+        pass
+
+    def wait_for_ready(self, _timeout):
+        return self.url
+
+    def is_running(self):
+        return self.running
+
+    def stop(self):
+        self.running = False
+        return True
+
+    def set_on_exit(self, _callback):
+        pass
+
+    def _publish_if_running(self, callback):
+        callback()
+        return True
+
+
+@pytest.fixture
+def slow_name(monkeypatch):
+    monkeypatch.setattr(_SlowNameTunnel, "made", [])
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct, "CloudflareTunnel", _SlowNameTunnel)
+    monkeypatch.setattr(ct, "verify_public_url", lambda _url: False)
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["2606:4700::1", "104.16.0.1"])
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 0.0)
+    monkeypatch.setattr(ct, "_name_exists", lambda _host: True)
+    yield _SlowNameTunnel.made
+    ct.stop_studio_tunnel()
+
+
+def test_a_slow_name_keeps_the_same_tunnel_until_it_answers(monkeypatch, slow_name):
+    # One good answer, then an error again: only two good ones in a row count.
+    answers = iter([None, False, None, True, None, False, None, True, None, True])
+    seen, waits = [], []
+
+    def _probe(_address, host, *_a):
+        seen.append((host, ct.get_studio_tunnel_status()))
+        return next(answers)
+
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    url = ct.start_studio_tunnel(8080, address_wait = 60, on_address_wait = lambda: waits.append(1))
+    assert url == "https://words.trycloudflare.com"
+    assert next(answers, "all asked") == "all asked"
+    assert len(slow_name) == 1 and slow_name[0].running and waits == [1]
+    assert {host for host, _status in seen} == {"words.trycloudflare.com"}
+    assert all(
+        s["state"] == "starting" and s["waiting_for_address"] and s["url"] is None for _h, s in seen
+    )
+    status = ct.get_studio_tunnel_status()
+    assert (status["state"], status["waiting_for_address"]) == ("online", False)
+
+
+@pytest.mark.parametrize("doh", ["answers", "blocked"])
+def test_the_edge_is_not_asked_for_a_name_that_does_not_exist_yet(monkeypatch, slow_name, doh):
+    exists, asked = iter([False, False, True, True]), []
+
+    def _name_exists(_host):
+        if doh == "blocked":
+            raise OSError("no route")
+        return next(exists)
+
+    def _probe(_address, host, *_a):
+        asked.append(host)
+        return host == "words.trycloudflare.com"
+
+    monkeypatch.setattr(ct, "_name_exists", _name_exists)
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    assert ct.start_studio_tunnel(8080, address_wait = 60) == "https://words.trycloudflare.com"
+    early = [] if doh == "blocked" else ["trycloudflare.com"] * 4
+    assert asked == early + ["words.trycloudflare.com"] * 4
+
+
+def test_a_stop_ends_the_wait_for_a_slow_name(monkeypatch, slow_name):
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 60.0)
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("asked after a stop"))
+    waiting, result = _real_threading.Event(), []
+    worker = _real_threading.Thread(
+        target = lambda: result.append(
+            ct.start_studio_tunnel(8080, address_wait = 600, on_address_wait = waiting.set)
+        )
+    )
+    worker.start()
+    assert waiting.wait(10)
+
+    def _slow_stop():
+        worker.join(10)
+        slow_name[0].running = False
+        return True
+
+    slow_name[0].stop = _slow_stop
+    ct.stop_studio_tunnel()
+    assert not worker.is_alive() and result == [None] and not slow_name[0].running
+    status = ct.get_studio_tunnel_status()
+    assert (status["state"], status["error"], status["waiting_for_address"]) == ("off", None, False)
+
+
+@pytest.mark.parametrize("reason", ["deadline", "blocked", "exited"])
+def test_the_wait_for_a_slow_name_ends_as_an_error(monkeypatch, slow_name, reason):
+    asked = []
+
+    def _probe(*_a):
+        asked.append(1)
+        slow_name[0].running = reason != "exited"
+        return None if reason == "blocked" else False
+
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    wait = 0.2 if reason == "deadline" else 600
+    assert ct.start_studio_tunnel(8080, address_wait = wait) is None
+    status = ct.get_studio_tunnel_status()
+    assert (status["state"], status["error"]) == ("error", "Cloudflare URL was not reachable")
+    assert status["waiting_for_address"] is False and len(slow_name) == 1
+    if reason == "blocked":
+        assert len(asked) == 2 * ct._ADDRESS_MAX_UNREACHABLE
+
+
+def test_a_stop_during_the_wait_is_the_only_one_that_closes_the_tunnel(monkeypatch, slow_name):
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 60.0)
+    waiting, closers = _real_threading.Event(), []
+    worker = _real_threading.Thread(
+        target = lambda: ct.start_studio_tunnel(8080, address_wait = 600, on_address_wait = waiting.set)
+    )
+    worker.start()
+    assert waiting.wait(10)
+    slow_name[0].stop = lambda: closers.append(_real_threading.current_thread()) or True
+    ct.stop_studio_tunnel()
+    worker.join(10)
+    assert closers == [_real_threading.current_thread()]
+
+
+def test_a_stop_while_the_url_is_checked_is_the_only_one_that_closes_the_tunnel(
+    monkeypatch, slow_name
+):
+    checking, closers = _real_threading.Event(), []
+
+    def _verify(_url):
+        checking.set()
+        ct._cancel_retry.wait(10)
+        return False
+
+    monkeypatch.setattr(ct, "verify_public_url", _verify)
+    worker = _real_threading.Thread(target = lambda: ct.start_studio_tunnel(8080, address_wait = 600))
+    worker.start()
+    assert checking.wait(10)
+
+    def _stop():
+        closers.append(_real_threading.current_thread())
+        worker.join(10)
+        return True
+
+    slow_name[0].stop = _stop
+    ct.stop_studio_tunnel()
+    worker.join(10)
+    assert closers == [_real_threading.current_thread()]
+
+
+@pytest.mark.parametrize("refusal", ["502 Bad Gateway", "403 Forbidden"])
+def test_the_wait_goes_through_the_proxy_when_the_edge_is_not_reachable(
+    monkeypatch, slow_name, refusal
+):
+    import http.server
+    import urllib.request
+
+    asked = []
+
+    class _Proxy(http.server.BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            asked.append(self.path)
+            code, reason = refusal.split(" ", 1)
+            self.send_response(int(code), reason)
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Proxy)
+    _real_threading.Thread(target = server.serve_forever, daemon = True).start()
+    proxy = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy})
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: None)
+    real_probe = ct._probe_hostname
+    monkeypatch.setattr(
+        ct, "_probe_hostname", lambda url: (True, "") if len(asked) >= 9 else real_probe(url)
+    )
+    try:
+        url = ct.start_studio_tunnel(8080, address_wait = 60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    blocked = refusal.startswith("403")
+    assert url == (None if blocked else "https://words.trycloudflare.com")
+    assert len(asked) == (ct._ADDRESS_MAX_UNREACHABLE if blocked else 9)
+
+
+@pytest.mark.parametrize("code, expected", [(530, False), (502, False), (403, None), (407, None)])
+def test_a_proxy_block_page_is_not_a_slow_name(monkeypatch, code, expected):
+    import urllib.error
+    import urllib.request
+
+    def _open(req, **_kw):
+        raise urllib.error.HTTPError(req.full_url, code, "answer", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _open)
+    assert ct._probe_hostname("https://words.trycloudflare.com")[0] is expected
+
+
+def test_without_a_wait_a_slow_name_still_fails_at_once(monkeypatch, slow_name):
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("waited"))
+    assert ct.start_studio_tunnel(8080) is None
+    assert ct.get_studio_tunnel_status()["error"] == "Cloudflare URL was not reachable"

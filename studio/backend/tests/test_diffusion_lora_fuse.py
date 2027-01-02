@@ -85,11 +85,13 @@ def engine(monkeypatch):
     from core.inference import diffusion_lora
 
     monkeypatch.setattr(diffusion_lora, "lora_unavailable_reason", lambda **k: None)
-    monkeypatch.setattr(dmod, "_lora_file_sigs", lambda desired: ("sig",))
+    monkeypatch.setattr(
+        dmod, "_lora_file_sigs", lambda desired: {p: (1, 1) for _n, p, _w in desired}
+    )
     backend = object.__new__(dmod.DiffusionBackend)
     unet = _unet_with_lora()
     pipe = _Pipe(unet = unet, calls = [], _unsloth_loras = (("px", "/x/px.safetensors", 1.0),))
-    setattr(pipe, dmod._LORA_FILE_SIGS_ATTR, ("sig",))
+    setattr(pipe, dmod._LORA_FILE_SIGS_ATTR, {"/x/px.safetensors": (1, 1)})
     state = types.SimpleNamespace(
         pipe = pipe,
         family = None,

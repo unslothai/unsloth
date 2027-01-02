@@ -77,12 +77,16 @@ def _page_peaks(samples: np.ndarray, bars: int = 240) -> list[float]:
 
 
 def _peaks_of(data: bytes, tmp_path) -> list[float]:
+    return _outline_of(data, tmp_path)[0]
+
+
+def _outline_of(data: bytes, tmp_path) -> tuple[list[float], float]:
     from core.inference import audio_peaks
 
     path = tmp_path / f"{hashlib.sha256(data).hexdigest()}.bin"
     path.write_bytes(data)
     with open(path, "rb") as handle:
-        return audio_peaks.file_peaks(handle)
+        return audio_peaks.file_outline(handle)
 
 
 @pytest.mark.parametrize("frames", [0, 1, 7, 239, 240, 241, 999, 48000])
@@ -111,6 +115,37 @@ def test_a_streamed_wav_with_no_real_length_still_fills_every_bar(tmp_path):
     at = data.index(b"data") + 4
     data[at : at + 4] = struct.pack("<I", 0x7FFFFF00)
     assert _peaks_of(bytes(data), tmp_path)[:239] == [1.0] * 239
+
+
+def _live_webm(seconds: int, rate: int = 48000) -> bytes:
+    """As a browser's MediaRecorder writes it: no length in the header."""
+    import av
+
+    out = io.BytesIO()
+    with av.open(out, "w", format = "webm", options = {"live": "1"}) as container:
+        stream = container.add_stream("libopus", rate = rate, layout = "mono")
+        tone = (np.sin(np.arange(rate * seconds) / 9) * 9000).astype("<i2")
+        frame = av.AudioFrame.from_ndarray(tone.reshape(1, -1), format = "s16", layout = "mono")
+        frame.sample_rate = rate
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode(None))
+    return out.getvalue()
+
+
+def test_the_seconds_are_the_ones_that_play_not_the_ones_in_the_header(tmp_path):
+    import av
+
+    webm = _live_webm(4)
+    with av.open(io.BytesIO(webm)) as container:
+        assert container.duration is None
+    assert _outline_of(webm, tmp_path)[1] == pytest.approx(4, abs = 0.05)
+    plain = _pcm(np.full((8000, 1), 9000))
+    art = b"LIST" + struct.pack("<I", 48000) + bytes(48000)
+    for wav in (plain, plain[:12] + art + plain[12:]):
+        streamed = bytearray(wav)
+        at = wav.index(b"data") + 4
+        streamed[at : at + 4] = struct.pack("<I", 0x7FFFFF00)
+        assert _outline_of(wav, tmp_path)[1] == _outline_of(bytes(streamed), tmp_path)[1] == 1.0
 
 
 def test_a_file_that_is_not_audio_is_refused(tmp_path):

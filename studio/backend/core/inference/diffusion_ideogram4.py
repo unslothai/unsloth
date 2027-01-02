@@ -507,6 +507,13 @@ def _fp8_storage_env() -> Optional[bool]:
     return None
 
 
+def ideogram4_stored_saving_mib(dit_bf16_mib: int) -> int:
+    """What the DiT takes less with its fp8 Linears stored; 0 if the setting keeps it widened."""
+    if _fp8_storage_env() is False:
+        return 0
+    return int(dit_bf16_mib * (1.0 - _STORED_CODES_FRACTION - _STORED_WIDENED_FRACTION))
+
+
 def ideogram4_host_plan(
     *,
     dit_bf16_mib: int,
@@ -516,6 +523,7 @@ def ideogram4_host_plan(
     host_available_mib: Optional[int],
     lora_active: bool = False,
     compute_width: float = 1.0,
+    planned_stored: bool = False,
 ) -> tuple[bool, Optional[str], str]:
     """dit_bf16_mib is the bf16 size; text_encoder_mib and vae_mib are already at the compute dtype."""
     from .diffusion_small_host import (
@@ -533,6 +541,12 @@ def ideogram4_host_plan(
     forced = _fp8_storage_env()
     if forced is not None and not (forced and lora_active):
         return forced, None, f"{FP8_STORAGE_ENV}={'1' if forced else '0'}"
+    if planned_stored and not lora_active:
+        room = host_available_mib is None or stored + reserve <= int(host_available_mib)
+        refuse = None
+        if not room and not host_ram_check_disabled():
+            refuse = _refusal(stored, reserve, int(host_available_mib), "even the fp8-stored load")
+        return True, refuse, "the memory plan counts the DiT at its stored fp8 size"
     if host_available_mib is None:
         return False, None, "host RAM unreadable: widening at load"
     available = int(host_available_mib)
@@ -676,7 +690,7 @@ def load_ideogram4_transformer(
         )
     check_cancelled()
     if stored:
-        from .diffusion_comfy_quant import FP8_STORED_ATTR
+        from .diffusion_comfy_quant import FP8_STORED_ATTR, FP8_STORED_TAKES_LORA_ATTR
         from .diffusion_native_quant import NATIVE_FP8, native_linear_class
 
         cls = native_linear_class()
@@ -710,6 +724,7 @@ def load_ideogram4_transformer(
         _round_position_table(model, table)  # Ideogram 4.6 restores its exact table instead
     if stored:
         setattr(model, FP8_STORED_ATTR, len(stored))
+        setattr(model, FP8_STORED_TAKES_LORA_ATTR, True)
         logger.info(
             "diffusion.ideogram4: %s/%s keeps %d fp8 Linears as stored codes, widened per call to %s",
             repo_id,

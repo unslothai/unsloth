@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 from .media_decode_phase import denoise_phase
 
 logger = get_logger(__name__)
@@ -457,6 +458,10 @@ def load_ltx25_transformer(
     state = load_single_file_checkpoint(str(checkpoint_path))
     dit_state = _ltx23_pre_convert({k: v for k, v in state.items() if ltx23_is_dit_key(k)})
     del state
+    row = dit_state.get("keyframes_abs_pos_embedding")
+    if is_gguf and row is not None and row.ndim == 1:
+        # Some GGUF writers drop the leading 1 of this [1, width] row, and diffusers compares the shapes.
+        dit_state["keyframes_abs_pos_embedding"] = row.unsqueeze(0)
     if any(k.endswith((".weight_scale", ".input_scale")) for k in dit_state):
         raise ValueError(
             "This LTX-2.5 checkpoint stores scaled fp8 weights, which this loader does not dequantize. Use the bf16 "
@@ -504,13 +509,13 @@ def load_ltx25_comfy_transformer(
 ) -> Any:
     from diffusers import LTX2VideoTransformer3DModel
 
-    from .diffusion_comfy_quant import load_comfy_quant_transformer
+    from .diffusion_comfy_quant import load_comfy_quant_transformer, scan_part
     from .video_ltx2 import _ltx23_pre_convert, ltx23_is_dit_key
 
     return load_comfy_quant_transformer(
         LTX2VideoTransformer3DModel,
         str(checkpoint_path),
-        scan,
+        scan_part(scan, ltx23_is_dit_key),
         {
             "torch_dtype": torch_dtype,
             "config": _transformer_config_source(base_repo),
@@ -713,8 +718,8 @@ def _read_tensors(path: str, keep: Callable[[str], bool]) -> dict[str, Any]:
         install_exact_dequant()
         install_gguf_mmap()
         return {k: v for k, v in load_single_file_checkpoint(str(path)).items() if keep(k)}
-    from safetensors import safe_open
-    with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(path)) as handle:
         return {key: handle.get_tensor(key) for key in handle.keys() if keep(key)}
 
 
@@ -726,6 +731,7 @@ def assemble_ltx25_single_file_pipeline(
     torch_dtype: Any,
     hf_token: Optional[str],
     local_files_only: bool = False,
+    comfy_scan: Any = None,
 ) -> Any:
     """Text encoder and tokenizer stay None (worker-owned); attach_to_pipeline loads the upsampler."""
     from .ltx2_import_compat import ensure_ltx2_pipelines_importable
@@ -744,20 +750,23 @@ def assemble_ltx25_single_file_pipeline(
     )
     from diffusers.pipelines.ltx2.connectors import LTX2TextConnectors
 
-    connector_state = {
-        _checkpoint_group(key)[1]: value
-        for key, value in _read_tensors(
-            str(checkpoint_path), lambda key: _checkpoint_group(key)[0] == "connectors"
-        ).items()
-    }
+    def _is_connector(key: str) -> bool:
+        return _checkpoint_group(key)[0] == "connectors"
+
+    connector_state = _read_tensors(str(checkpoint_path), _is_connector)
+    if comfy_scan is not None:
+        from .diffusion_comfy_quant import widen_component
+        widen_component(
+            connector_state, checkpoint_path, comfy_scan, _is_connector, torch_dtype, logger
+        )
+    connector_state = {_checkpoint_group(key)[1]: value for key, value in connector_state.items()}
     if not connector_state:
         raise ValueError(f"'{Path(str(checkpoint_path)).name}' carries no LTX-2.5 text connectors.")
     if any(
         name.endswith((".weight_scale", ".input_scale", ".comfy_quant")) for name in connector_state
     ):
         raise ValueError(
-            "This LTX-2.5 file stores its text connectors quantized, which the single-file assembly does not "
-            "dequantize. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the bf16 DiT or a GGUF "
+            "This LTX-2.5 file stores its text connectors quantized in a way Unsloth cannot read. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the bf16 DiT or a GGUF "
             "quant."
         )
     encoder_path = ltx25_companion_path(base, LTX25_SINGLE_TEXT_ENCODER, hf_token, local_files_only)
@@ -902,6 +911,16 @@ def connectors_off_the_card(pipe: Any, device: Any):
         yield
     finally:
         vars(pipe)["connectors"] = connectors
+    # diffusers 0.44 moves the prompt to where it believes the connectors run: the hook names the card, not the
+    # device of their resting weights. It moves nothing itself.
+    pipeline = sys.modules.get(type(pipe).__module__)
+    if hasattr(pipeline, "get_module_execution_device") and not hasattr(connectors, "_hf_hook"):
+        from accelerate.hooks import ModelHook, add_hook_to_module
+
+        hook = ModelHook()
+        hook.execution_device = device
+        add_hook_to_module(connectors, hook)
+
     layers = 0
     for module in connectors.modules():
         if any(t is not None for t in (*module._parameters.values(), *module._buffers.values())):
@@ -1311,7 +1330,12 @@ def _parkable_components(pipe: Any, device: Any) -> list:
     return out
 
 
-def _park_host_copy(module: Any, tensors: list, pipe: Any) -> Optional[list]:
+def _park_host_copy(
+    module: Any,
+    tensors: list,
+    pipe: Any,
+    name: str = "a companion",
+) -> Optional[list]:
     """Pinned where the host-RAM reserve allows, else pageable; None if it cannot fit."""
     import torch
 
@@ -1340,6 +1364,14 @@ def _park_host_copy(module: Any, tensors: list, pipe: Any) -> Optional[list]:
         available = min(int(available), int(commit))
     reserve = max(_PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * _PIN_RESERVE_FRACTION))
     if (int(available) << 20) - need < reserve:
+        logger.info(
+            "video.ltx25_te: %s (%d MiB) stays on the card for the prompt encode: a copy in RAM must leave %d MiB "
+            "free, and %d MiB are free now",
+            name,
+            need >> 20,
+            reserve >> 20,
+            int(available),
+        )
         return None
     slab = registered_pinned_empty(need)
     views = []
@@ -1453,7 +1485,7 @@ def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable
             if left <= 0:
                 break
             tensors = _module_tensors(module)
-            hosts = _park_host_copy(module, tensors, pipe)
+            hosts = _park_host_copy(module, tensors, pipe, name)
             if hosts is None:
                 continue
             for (_table, _key, tensor), host in zip(tensors, hosts):
@@ -1843,6 +1875,8 @@ class Ltx25TextEncoderClient:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
                 if msg.get("type") in ("embeds", "own_card_lost") and msg.get("id") == seq:
+                    if msg.get("embed_host_mib") and msg.get("stream_fit_need_mib"):
+                        self.info["stream_fit_need_mib"] = int(msg["stream_fit_need_mib"])
                     self._inflight = None
                     return msg
         except TextEncoderWorkerError:
@@ -2594,6 +2628,7 @@ def attach_to_pipeline(
             local_files_only = local_files_only,
         )
     except Exception as exc:  # noqa: BLE001
+        raise_if_load_stopped()
         if not dev:
             raise
         logger.warning(

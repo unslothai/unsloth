@@ -77,6 +77,56 @@ def test_other_launches_stay_as_they_are(cmd, own):
     assert lc._cuda_own_context_argv(cmd, own) == cmd
 
 
+@pytest.mark.parametrize(
+    "sms, own",
+    [
+        (14, 200),
+        (20, 216),
+        (24, 228),
+        (36, 261),
+        (48, 295),
+        (70, 356),
+        (125, 510),
+        (128, OWN),
+        (170, OWN),
+        (192, OWN),
+        (0, OWN),
+        (None, OWN),
+    ],
+)
+def test_the_own_context_grows_with_the_chip(monkeypatch, sms, own):
+    assert lc._cuda_own_context_room_mib(9000, 0, sms) == own
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert lc._cuda_own_context_room_mib(9000, 0, sms) == lc._CUDA_FIT_OWN_CONTEXT_WSL_MIB
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_small_chip_beside_another_program_keeps_more_of_its_cache(tmp_path):
+    import _launch_plan_harness as harness
+
+    cards = {"v6": (6141 - 1036, 3800, 20, 216), "v8": (8152 - 1036, 5608, 24, 228)}
+    profiles = {}
+    for vram, (cuda, free, sms, _own) in cards.items():
+        card = {"free_mib": free, "cuda_free_mib": cuda}
+        profiles |= {
+            vram: {**card, "cuda_sm_count": sms},
+            f"{vram}big": {**card, "cuda_sm_count": 170},
+        }
+        profiles |= {f"{vram}none": card}
+    cell = "cuda-win|qwen4_35b_a3b_q4kxl|{}|g4|r64|{}{}"
+    kinds = ("", "big", "none")
+    sizes = {"v6": "v06", "v8": "v08"}
+    cells = [cell.format(sizes[v], v, k) for v in cards for k in kinds]
+    [plans] = harness.plan_variants(tmp_path, [(cells, {"CUDA_VISIBLE_DEVICES": "0"})], profiles)
+    for vram, (_cuda, _free, _sms, own) in cards.items():
+        small, big, unknown = (plans[cell.format(sizes[vram], vram, k)] for k in kinds)
+        assert big[2] == unknown[2] and small[0]["env_added"] == big[0]["env_added"]
+        assert float(_fit_target(big[2])) - float(_fit_target(small[2])) == OWN - own
+        assert [a for a in small[2] if a != _fit_target(small[2])] == [
+            a for a in big[2] if a != _fit_target(big[2])
+        ]
+
+
 @pytest.mark.parametrize("wsl", [False, True])
 @pytest.mark.parametrize("pending", [0, 768])
 @pytest.mark.parametrize("free", [1, 1512, 2048, 2300, 2560, 9000])

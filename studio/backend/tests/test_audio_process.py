@@ -225,6 +225,38 @@ def test_a_background_repeats_without_a_seam():
     assert joined[399] < 3 * np.sort(joined)[-20]
 
 
+def test_a_background_is_made_once_for_every_listen_and_the_save(tmp_path, monkeypatch):
+    made = []  # No other test uses 8100 Hz.
+
+    def rain(
+        rng,
+        rate,
+        channels,
+        make = audio_process._BACKGROUND_MAKERS["rain"],
+    ):
+        made.append((rate, channels))
+        return make(rng, rate, channels)
+
+    monkeypatch.setitem(audio_process._BACKGROUND_MAKERS, "rain", rain)
+    src = _write(tmp_path / "in.wav", _sine(1, 440, rate = 8100), 8100)
+    results = []
+    for name in ("listen.wav", "again.wav", "saved.wav"):
+        audio_process.process(src, tmp_path / name, {"background": "rain"})
+        results.append((tmp_path / name).read_bytes())
+    assert made == [(8100, 1)]
+    assert len(set(results)) == 1
+    assert not audio_process._background("rain", 8100, 1)._tile.flags.writeable
+
+
+def test_a_very_large_background_is_not_kept(monkeypatch):
+    monkeypatch.setattr(audio_process, "_KEPT_LOOP_SAMPLES", 8000 * audio_process._LOOP_SECONDS)
+    audio_process._kept_background.cache_clear()
+    audio_process._background("hum", 8000, 2)
+    assert audio_process._kept_background.cache_info().currsize == 0
+    audio_process._background("hum", 8000, 1)
+    assert audio_process._kept_background.cache_info().currsize == 1
+
+
 def test_a_float_stem_is_read_too(tmp_path):
     samples = _noise(1.0, channels = 2).astype(np.float32)
     with av.open(str(tmp_path / "stem.wav"), "w") as out:

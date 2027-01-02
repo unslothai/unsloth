@@ -873,6 +873,7 @@ def test_a_windows_window_is_named_as_the_start_menu_names_its_app(desktop, monk
         or types.SimpleNamespace(returncode = 0, stdout = listing),
     )
     monkeypatch.setattr(windows, "_description", lambda path: "Windows Command Processor")
+    windows._start_names()
     assert windows._app_name(r"C:\Windows\System32\cmd.exe") == "Command Prompt"
     assert windows._start_names()["powershell.exe"] == "Windows PowerShell"
     assert windows._app_name(r"C:\tools\other.exe") == "Windows Command Processor"

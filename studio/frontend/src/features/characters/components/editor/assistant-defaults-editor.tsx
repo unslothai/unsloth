@@ -13,6 +13,7 @@ import type { KnowledgeBase } from "@/features/rag/types/rag";
 import { useT } from "@/i18n";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { BulbIcon } from "@/lib/bulb-icon";
+import { Folder02Icon } from "@/lib/folder-icons";
 import { FileSearchIcon } from "@/lib/hugeicons-derived";
 import {
   CodeIcon,
@@ -29,6 +30,7 @@ import { MAX_CONTEXT_MESSAGES } from "../../draft";
 import type { AssistantSettings } from "../../types";
 import { NumericValueInput, snapSliderToStep } from "@/features/model-picker/components/numeric-value-input";
 import { ClampedNumberInput } from "../clamped-number-input";
+import { AssistantFolderSelect } from "./assistant-folder-select";
 import { ThinkingNote } from "@/features/chat/components/thinking-note";
 import { useLoadedThinking } from "@/features/chat/hooks/use-loaded-thinking";
 import {
@@ -62,6 +64,7 @@ type Optional = keyof typeof START;
 
 interface SettingsProps {
   assistant: AssistantSettings;
+  name?: string;
   onChange: (assistant: AssistantSettings) => void;
 }
 
@@ -158,6 +161,14 @@ export function AssistantContextSettings(props: SettingsProps) {
             ))}
           </SelectContent>
         </Select>
+      </Field>
+      <Field icon={<HugeiconsIcon icon={Folder02Icon} strokeWidth={2} className={ASSISTANT_ROW_ICON} />} label={t("characters.assistants.folder")} hint={t("characters.assistants.folderHint")}>
+        <AssistantFolderSelect
+          value={assistant.projectId}
+          name={props.name ?? ""}
+          compact={settings}
+          onChange={(projectId) => set({ projectId })}
+        />
       </Field>
       <Field icon={rowIcon(AiTranslateIcon)} label={t("characters.assistants.replyLanguage")} hint={t("characters.assistants.replyLanguageHint")}>
         <Input

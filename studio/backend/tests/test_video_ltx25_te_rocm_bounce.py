@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 import warnings
 
 import numpy as np
@@ -12,6 +13,11 @@ import pytest
 import torch
 
 from core.inference import video_ltx25_te_worker as worker
+
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "mapped files are read from /proc/self/maps"
+)
 
 
 @pytest.fixture
@@ -48,6 +54,7 @@ def _module(views):
     return m
 
 
+@linux_only
 def test_mapped_weights_go_through_the_buffer_bit_exact(monkeypatch, mapped):
     _rocm(monkeypatch)
     plain, views = mapped
@@ -86,6 +93,7 @@ def test_wanted_only_on_rocm_cuda_devices_and_the_kill_switch(monkeypatch):
     import core.inference.rocm_bf16 as rocm_bf16
 
     monkeypatch.delenv(worker.ROCM_BOUNCE_ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch: True)
     assert worker._rocm_bounce_wanted("cuda") is True
     assert worker._rocm_bounce_wanted("cuda:1") is True
@@ -98,8 +106,6 @@ def test_wanted_only_on_rocm_cuda_devices_and_the_kill_switch(monkeypatch):
 
 
 def test_a_dgx_spark_always_uses_the_buffer(monkeypatch):
-    import sys
-
     from core.inference import host_pinning
 
     monkeypatch.delenv(worker.ROCM_BOUNCE_ENV, raising = False)
@@ -117,7 +123,7 @@ def test_a_dgx_spark_always_uses_the_buffer(monkeypatch):
     assert worker._bounce_for_encode(None, "cuda") is False
 
 
-@pytest.mark.parametrize("bounce", [True, False])
+@pytest.mark.parametrize("bounce", [pytest.param(True, marks = linux_only), False])
 def test_a_whole_onload_on_a_dgx_spark_reaches_the_buffer(monkeypatch, mapped, bounce):
     _, views = mapped
     monkeypatch.setattr(worker, "_bounce_for_encode", lambda *_a: bounce)

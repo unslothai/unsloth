@@ -286,6 +286,22 @@ def test_chat_completions_forwards_a_connection_model(v1):
     assert v1.allowed == [True]
 
 
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/messages", "/v1/responses"])
+def test_the_monitor_knows_which_connection_answered(v1, monkeypatch, path, stream):
+    import routes.inference as inf
+    from core.inference.api_monitor import ApiMonitor
+
+    receipts = []
+    monkeypatch.setattr(inf, "api_monitor", ApiMonitor(terminal_callback = receipts.append))
+    asked = {"input": "hi"} if path == "/v1/responses" else _messages_body(tools = [])
+    resp = v1.post(path, json = {**asked, "model": CONNECTION_MODEL, "stream": stream})
+    assert resp.status_code == 200, resp.text
+    [receipt] = receipts
+    assert (receipt.provider_id, receipt.provider_model) == ("c1", "models/gemini-2.5-flash")
+    assert receipt.prompt_tokens == 11
+
+
 def test_responses_streams_a_connection_model_for_codex(v1):
     tool = {
         "type": "function",

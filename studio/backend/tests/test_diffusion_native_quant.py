@@ -1223,6 +1223,7 @@ def test_stream_group_offload_puts_native_weight_buffers_back_on_the_host():
     group = object.__new__(go.ModuleGroup)
     group.modules, group.parameters, group.buffers = [layer], [], []
     group.stream, group.record_stream = object(), True
+    group.keep_cpu_copies = True
     group.cpu_param_dict = dict(host)
     for tensor in list(layer.buffers()) + list(layer.parameters()):
         tensor.data = tensor.data.clone()

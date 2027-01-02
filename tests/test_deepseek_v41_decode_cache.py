@@ -437,6 +437,29 @@ def test_a_recording_never_outlives_its_generate_call(monkeypatch):
     assert dict(stats["refused"]) == {"not in generate": 1}
 
 
+def test_generate_on_a_mac_can_return_the_cache(monkeypatch):
+    from transformers.generation import utils
+
+    if not hasattr(utils, "DeferredStopCheck"):
+        pytest.skip("this transformers never defers the stop check")
+    supported, answers = utils.DeferredStopCheck.is_supported, []
+
+    def on_mps(device, *args, **kwargs):
+        answers.append(supported(torch.device("mps"), *args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr(utils.DeferredStopCheck, "is_supported", staticmethod(on_mps))
+    ids, mask = _batch((9, 9))
+    out = _model().generate(
+        input_ids = ids,
+        attention_mask = mask,
+        max_new_tokens = 3,
+        min_new_tokens = 3,
+        return_dict_in_generate = True,
+    )
+    assert out.sequences.shape[1] == ids.shape[1] + 3 and answers == [False]
+
+
 def test_a_long_answer_records_again_when_its_rows_are_full(monkeypatch):
     from unsloth.models.deepseek_v41 import decode_cache
 

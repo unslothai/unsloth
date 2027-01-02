@@ -4,6 +4,7 @@
 import { useEffect, useRef } from "react";
 import { translate } from "@/i18n";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { toast } from "@/lib/toast";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
@@ -163,6 +164,38 @@ export function useAudioHandoff({
     routeSearch.loadId,
     routeSearch.gguf,
     routeSearch.item,
+    handleModelSelect,
+    navigateSelf,
+    openAddress,
+  ]);
+
+  const handedPick = useHandedMediaPick("audio");
+  useEffect(() => {
+    if (!(active && routeResolved && handedPick)) return;
+    if (!takeMediaPick(handedPick)) return;
+    const { id, meta, audioTools } = handedPick;
+    const workflow = audioWorkflowForPick({
+      id,
+      task: meta.pipelineTag,
+      audioType: meta.audioType,
+      audioTools,
+    });
+    if (busyRef.current !== null || (workflow !== null && !openAddress(workflow, id))) {
+      toast.info("Audio is busy", {
+        description: "Wait until it is done, then choose Run again.",
+      });
+      return;
+    }
+    void handleModelSelect(id, meta);
+    const settled = workflow ?? committedWorkflow;
+    lastSyncedWorkflow.current = settled;
+    void navigateSelf({ to: "/audio", search: { workflow: settled }, replace: true });
+  }, [
+    active,
+    routeResolved,
+    handedPick,
+    busyRef,
+    committedWorkflow,
     handleModelSelect,
     navigateSelf,
     openAddress,

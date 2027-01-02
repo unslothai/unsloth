@@ -6,7 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import type { VoiceCard } from "../records/voice-cards";
-import { ON_ROW, PlayMark, Voice } from "./look";
+import { ANY_WAY, ON_ROW, PlayMark, Voice } from "./look";
 import { PICK } from "./popup-list";
 
 export function VoiceOption({
@@ -60,10 +60,10 @@ export function VoiceOption({
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left outline-none after:absolute after:inset-0 after:rounded-[16px] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring disabled:cursor-default disabled:opacity-50"
       >
         <span className="grid min-w-0 flex-1">
-          <span className="truncate text-ui-14 font-medium">
+          <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-14 font-medium")}>
             {voice?.name ?? "Its own voice"}
           </span>
-          <span className="truncate text-ui-13 text-muted-foreground">
+          <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-13 text-muted-foreground")}>
             {voice?.line ?? "Whatever the model chooses"}
           </span>
         </span>

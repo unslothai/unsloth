@@ -8,6 +8,7 @@ import contextvars
 import queue
 import threading
 import weakref
+from collections.abc import AsyncGenerator
 
 _IDLE_EXIT_S = 30.0
 
@@ -85,3 +86,23 @@ class ThreadStepper:
                 self._running = True
             self._requests.put(request)
         return await future
+
+
+def stepper(gen):
+    if not isinstance(gen, AsyncGenerator):
+        return ThreadStepper(gen).next
+
+    async def step(default):
+        return await anext(gen, default)
+
+    return step
+
+
+async def close_generator(gen) -> None:
+    if isinstance(gen, AsyncGenerator):
+        await gen.aclose()
+        return
+    try:
+        await asyncio.to_thread(gen.close)
+    except (RuntimeError, ValueError):
+        pass

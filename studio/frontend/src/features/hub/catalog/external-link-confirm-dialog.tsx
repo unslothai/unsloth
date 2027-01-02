@@ -15,7 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { openLink } from "@/lib/open-link";
 import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { useExternalLinkConfirm } from "../stores/external-link-confirm";
 import {
   rememberLinkHost,
@@ -30,7 +30,7 @@ function hostOf(url: string): string {
   }
 }
 
-export function ExternalLinkConfirmDialog() {
+export const ExternalLinkConfirmDialog = memo(function ExternalLinkConfirmDialog() {
   const pendingUrl = useExternalLinkConfirm((s) => s.pendingUrl);
   const dismiss = useExternalLinkConfirm((s) => s.dismiss);
   const open = pendingUrl !== null;
@@ -108,4 +108,4 @@ export function ExternalLinkConfirmDialog() {
       </AlertDialogContent>
     </AlertDialog>
   );
-}
+});

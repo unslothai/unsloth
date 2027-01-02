@@ -158,8 +158,10 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 def install() -> None:
     from utils.security.fsspec_reference import install as guard_references
+    from utils.security.parquet_brotli import install as guard_brotli_parquet
 
     guard_references()
+    guard_brotli_parquet()
     for name in _PATCHES:
         if name in sys.modules:
             _patch(sys.modules[name])

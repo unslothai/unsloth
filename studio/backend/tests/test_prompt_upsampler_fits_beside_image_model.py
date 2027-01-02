@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
+from types import SimpleNamespace
+
 import pytest
 
 from core.inference import flux3_prompt_upsampler as pup
@@ -11,6 +14,7 @@ from ._sparse_file import extend_sparse
 
 GIB = 1024**3
 PARTIAL_ENV = "UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD"
+READ_THE_CARD = pup._accelerator_memory_mib
 
 
 class _Popened(Exception):
@@ -85,6 +89,32 @@ def test_a_generate_starts_a_server_that_fits(gpu):
     with pytest.raises(_Popened):
         _spawn_for_generate(model)
     assert _ngl(state["argv"][-1]) == 99
+
+
+@pytest.mark.parametrize("free, fits", [(3000, False), (6000, False), (9000, True)])
+def test_with_pytorch_the_page_is_told_what_the_start_will_do(gpu, monkeypatch, free, fits):
+    import torch
+
+    from core.inference import diffusion_engine_router
+    from utils import hardware
+
+    state, model = gpu
+    monkeypatch.setattr(pup, "_accelerator_memory_mib", READ_THE_CARD)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "device", lambda _ordinal: contextlib.nullcontext())
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda _i: SimpleNamespace(integrated = False)
+    )
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: (free << 20, 12 << 30))
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: None)
+    monkeypatch.setattr(pup, "find_llama_server_binary", lambda: "/x/llama-server")
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
+    assert pup.memory_status(6 * GIB) == {"fits": None}, "the page may not create a CUDA context"
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    memory = pup.memory_status(6 * GIB)
+    assert memory["fits"] is fits and memory["free_bytes"] == free << 20
+    with pytest.raises(_Popened if fits else pup.UpsamplerUnavailableError):
+        _spawn_for_generate(model)
 
 
 def test_a_preview_and_the_opt_in_keep_the_split_start(gpu, monkeypatch):

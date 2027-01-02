@@ -69,7 +69,8 @@ test("a block's own wrap button overrides the setting in both directions", () =>
 test("Expand code lifts one block's cap and is offered only while the block overflows", () => {
   const actions = readSrc("components/assistant-ui/markdown-text.tsx");
   assert.match(actions, /\{wrappable && \(overflowing \|\| expanded\) && <button/);
-  assert.match(actions, /parentElement\?\.toggleAttribute\("data-code-expanded", next\)/);
+  assert.match(actions, /setCodeBlockExpanded\(actionsRef\.current, next\)/);
+  assert.match(readSrc("components/assistant-ui/code-block-expand.ts"), /toggleAttribute\("data-code-expanded", expanded\)/);
   assert.match(actions, /expanded \? "Collapse code" : "Expand code"/);
   const css = readSrc("index.css");
   assert.match(css, /\[data-code-expanded\] \[data-streamdown="code-block-body"\] \{\s*max-height: none;\s*mask-image: none;/);

@@ -3,8 +3,10 @@
 
 import {
   AUDIO_CPP_AUDIO_TYPES,
+  type AudioCppTool,
   audioCppModelFor,
-  isCloneOnlyFamilyId,
+  audioCppToolsFor,
+  workflowOfTool,
 } from "./audio-cpp-catalog";
 import {
   type AudioWorkflowId,
@@ -112,22 +114,24 @@ export function audioWorkflowForPick(pick: {
   id: string;
   task?: string | null;
   audioType?: string | null;
+  audioTools?: readonly string[] | null;
 }): AudioWorkflowId | null {
-  if (pick.task === "audio-to-audio") return "separate";
-  const workflow = audioWorkflowForTask(pick.task);
-  if (workflow !== null && workflow !== "speak") {
-    return workflow;
+  const asked =
+    pick.task === "audio-to-audio" ? "separate" : audioWorkflowForTask(pick.task);
+  const seed = audioCppModelFor(pick.id);
+  const tools = pick.audioTools?.length
+    ? (pick.audioTools as readonly AudioCppTool[])
+    : seed
+      ? audioCppToolsFor(seed)
+      : [];
+  const runs = tools.map(workflowOfTool).filter(isAudioWorkflowId);
+  if (runs.length > 0) {
+    if (asked !== null && runs.includes(asked)) return asked;
+    return runs.includes("speak") ? "speak" : runs[0];
   }
-  const catalog = audioCppModelFor(pick.id);
-  if (MUSIC_AUDIO_TYPES.has(pick.audioType ?? "") || catalog?.task === "music") {
-    return "music";
-  }
-  if (catalog?.workflows) {
-    return catalog.workflows.includes("speak")
-      ? workflow
-      : (catalog.workflows[0] ?? workflow);
-  }
-  return workflow === "speak" && isCloneOnlyFamilyId(pick.id) ? "clone" : workflow;
+  return (asked ?? "speak") === "speak" && MUSIC_AUDIO_TYPES.has(pick.audioType ?? "")
+    ? "music"
+    : asked;
 }
 
 export function audioPickSearch(
@@ -137,6 +141,7 @@ export function audioPickSearch(
     ggufVariant?: string | null;
     task?: string | null;
     audioType?: string | null;
+    audioTools?: readonly string[] | null;
     loadId?: string | null;
     isGguf?: boolean | null;
   },
@@ -155,6 +160,7 @@ export function audioPickSearch(
         id,
         task: pick.task,
         audioType: pick.audioType,
+        audioTools: pick.audioTools,
       }) ?? undefined,
   };
 }

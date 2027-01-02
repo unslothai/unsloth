@@ -20,7 +20,10 @@ from _nvfp4_fixtures import (  # noqa: E402
     nvfp4_tensors,
 )
 
-from unsloth.import_fixes import fix_compressed_tensors_model_setup  # noqa: E402
+from unsloth.import_fixes import (  # noqa: E402
+    _ct_heads_differ_per_layer,
+    fix_compressed_tensors_model_setup,
+)
 
 _LANGUAGE = "model.language_model.layers."
 
@@ -243,7 +246,11 @@ def test_every_tensor_of_the_file_has_a_place_but_the_cache_scales(kind, request
     # Unsloth fills the experts itself, so they are not counted as dropped.
     dropped = {name for name in dropped if ".experts." not in name}
     cache = {name for name in names if name.endswith((".k_scale", ".v_scale"))}
-    assert dropped == cache and len(cache) == 4
+    assert len(cache) == 4
+    if _ct_heads_differ_per_layer(model):
+        assert dropped == cache
+    else:  # the library can set up the cache here, so its scales are read
+        assert not dropped and cache <= set(dict(model.named_parameters()))
 
 
 def test_a_packed_embedding_keeps_its_scale(e2b_checkpoint):
@@ -351,12 +358,80 @@ def test_a_layer_of_two_groups_loads_in_the_format_of_the_file(checkpoint, packe
     assert layers[1].mlp.up_proj.weight.dtype == torch.float8_e4m3fn
 
 
+@pytest.mark.parametrize("written_by_an_older_version", [False, True])
+@pytest.mark.parametrize("full_finetuning", [True, False])
+def test_a_model_saved_in_16bit_loads_again(
+    tmp_path, full_finetuning, written_by_an_older_version, monkeypatch
+):
+    from compressed_tensors.utils.match import is_match
+    from unsloth.models import loader_utils
+
+    monkeypatch.setattr(loader_utils, "_nvfp4_module_routable", lambda module: False)
+    folder, _ = _checkpoint(tmp_path, "e2b")
+    model, _ = _load(folder)
+    loader_utils._prepare_compressed_tensors_model(model, full_finetuning = full_finetuning)
+    layer = model.model.language_model.layers[1].mlp.up_proj
+    with torch.no_grad():
+        layer.weight.add_(0.5)  # a training step
+    model.save_pretrained(tmp_path / "saved")
+    path = tmp_path / "saved" / "config.json"
+    saved = json.loads(path.read_text())
+    groups = saved["quantization_config"]["config_groups"]
+    for name, module in model.named_modules():
+        if isinstance(module, torch.nn.Linear) and "language_model" in name:
+            named = [g for g, s in groups.items() if is_match(name, module, s["targets"])]
+            assert len(named) == (".mlp." in name or ".self_attn." in name), name
+    if written_by_an_older_version:
+        old = json.loads((folder / "config.json").read_text())["quantization_config"]
+        for group, scheme in groups.items():
+            scheme["targets"] = old["config_groups"][group]["targets"]
+        path.write_text(json.dumps(saved))
+    again, info = _load(tmp_path / "saved")
+    assert not info["missing_keys"] and not info["mismatched_keys"]
+    state = again.state_dict()
+    for name, value in model.state_dict().items():
+        if name.endswith(".weight"):
+            assert torch.equal(state[name].float(), value.float()), name
+
+
+@pytest.mark.parametrize(
+    "own, other, shared, want",
+    [
+        ("re:.*b$", "re:.*", ("x.b",), "re:(?!.*b$)(?:.*)"),
+        # The pattern of the right group also takes a layer of the other one.
+        ("re:.*", "re:x.*", ("x.b",), r"re:(?!x\.b$)(?:x.*)"),
+        ("re:.*b$", r"re:x\.a|x\.b|.*c$", ("x.b",), r"re:(?!.*b$)(?:x\.a|x\.b|.*c$)"),
+        ("Linear", "re:x.*", ("x.a", "x.b"), r"re:(?!x\.a$|x\.b$)(?:x.*)"),
+    ],
+)
+def test_a_layer_is_named_in_one_group_only(own, other, shared, want):
+    from types import SimpleNamespace
+
+    from compressed_tensors.utils.match import is_match
+    from unsloth.import_fixes import _ct_name_layers_once
+
+    root = torch.nn.Module()
+    root.x = torch.nn.ModuleDict({name: torch.nn.Linear(2, 2) for name in "abc"})
+    groups = {"first": SimpleNamespace(targets = [other]), "second": SimpleNamespace(targets = [own])}
+    layers = [(n, m) for n, m in root.named_modules() if isinstance(m, torch.nn.Linear)]
+    before = {name for name, module in layers if is_match(name, module, other)}
+    _ct_name_layers_once(
+        root, SimpleNamespace(config_groups = groups), {"second": (list(shared), set())}
+    )
+    assert groups["first"].targets == [want] and groups["second"].targets == [own]
+    after = {name for name, module in layers if is_match(name, module, want)}
+    assert after == before - set(shared)
+
+
 def test_the_cache_scheme_leaves_gemma4_but_not_its_config(checkpoint, packed_experts):
     folder, _ = checkpoint
     model, _ = _load(folder)
     attention = model.model.language_model.layers[0].self_attn
-    assert not attention._forward_pre_hooks
-    assert getattr(attention, "quantization_scheme", None) is None
+    if _ct_heads_differ_per_layer(model):
+        assert not attention._forward_pre_hooks
+        assert getattr(attention, "quantization_scheme", None) is None
+    else:
+        assert attention.k_scale.item() == pytest.approx(0.02, rel = 1e-2)
     # The config still says what the file holds: exports and other engines read it.
     assert model.config.quantization_config.quantization_config.kv_cache_scheme is not None
 
@@ -459,6 +534,29 @@ def test_the_file_decides_the_group_only_where_it_disagrees(tmp_path, stored, pr
     assert bits == [8, 8 if stored == "fp8" else 4]
 
 
+def test_the_config_to_save_needs_no_second_look_at_the_file(tmp_path, monkeypatch):
+    from compressed_tensors.utils.match import is_match
+    from safetensors.torch import save_file
+    from unsloth import import_fixes
+
+    name = "model.layers.0.mlp.up_proj"
+    codes, scale = fp8_channel_tensors(torch.randn(16, 16))
+    save_file({f"{name}.weight": codes, f"{name}.weight_scale": scale}, tmp_path / "x.safetensors")
+    reads, read = [], import_fixes._ct_layers_in_file
+    monkeypatch.setattr(import_fixes, "_ct_layers_in_file", lambda *a: reads.append(a) or read(*a))
+    root = _tree(name, "model.layers.1.mlp.up_proj")
+    fp8 = dict(_FP8_GROUP, targets = [r"re:.*layers\.0\..*"])
+    nvfp4 = dict(_NVFP4_GROUP, targets = [r"re:.*\.mlp\..*"])
+    config = _setup_config({"group_0": fp8, "group_1": nvfp4})
+    files = [str(tmp_path / "x.safetensors")]
+    assert import_fixes._ct_config_for_unsloth(root, config, files, config) is not config
+    assert len(reads) == 1
+    targets = config.config_groups["group_1"].targets
+    found = [is_match(n, m, targets) for n, m in root.named_modules() if n.endswith("up_proj")]
+    assert found == [False, True]
+    assert import_fixes._ct_config_for_unsloth(root, config, files) is config and len(reads) == 1
+
+
 def test_an_ignored_tower_that_is_not_loaded_leaves_the_text_layers_quantized():
     from unsloth.import_fixes import _ct_config_for_unsloth
 
@@ -466,3 +564,16 @@ def test_an_ignored_tower_that_is_not_loaded_leaves_the_text_layers_quantized():
     ignore = [f"model.{tower}.{layer}" for tower in ("vision_tower", "audio_tower", "mtp")]
     config = _setup_config({"group_0": _FP8_GROUP}, ignore)
     assert _ct_config_for_unsloth(_tree(f"model.{layer}"), config) is config
+
+
+def test_transformers_4_with_the_stub_for_peft_is_left_alone(monkeypatch):
+    import transformers
+
+    from unsloth import import_fixes
+    from unsloth.models.packed_expert_loader import install_packed_expert_loading
+
+    if int(transformers.__version__.split(".")[0]) >= 5:
+        pytest.skip("transformers 5 has the real module")
+    stub = import_fixes._build_transformers_core_model_loading_stub()
+    monkeypatch.setitem(sys.modules, "transformers.core_model_loading", stub)
+    assert install_packed_expert_loading() is False

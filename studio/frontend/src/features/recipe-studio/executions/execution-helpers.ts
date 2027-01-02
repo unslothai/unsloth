@@ -11,8 +11,26 @@ import type { RecipePayload } from "../utils/payload/types";
 
 export const DATASET_PAGE_SIZE = 20;
 
+const seedRowTexts = new WeakMap<object, string>();
+const SEED_ROWS = "\u0000seed-rows";
+const SEED_ROWS_FIELD = `"seed_preview_rows":${JSON.stringify(SEED_ROWS)}`;
+
+/** Seed rows can hold full-size pictures, so their text is made once. */
 export function buildSignature(name: string, payload: RecipePayload): string {
-  return JSON.stringify({ name, payload });
+  const rows = payload.ui?.seed_preview_rows;
+  if (!rows?.length) {
+    return JSON.stringify({ name, payload });
+  }
+  let text = seedRowTexts.get(rows);
+  if (text === undefined) {
+    text = JSON.stringify(rows);
+    seedRowTexts.set(rows, text);
+  }
+  const [before, after] = JSON.stringify({
+    name,
+    payload: { ...payload, ui: { ...payload.ui, seed_preview_rows: SEED_ROWS } },
+  }).split(SEED_ROWS_FIELD);
+  return `${before}"seed_preview_rows":${text}${after}`;
 }
 
 export function formatSavedLabel(savedAt: number | null): string {
@@ -131,12 +149,18 @@ export function hasCompleteLocalDataset(execution: RecipeExecutionRecord): boole
   );
 }
 
+function onlyStrings(lines: string[]): string[] {
+  return lines.every((line) => typeof line === "string")
+    ? lines
+    : lines.filter((line) => typeof line === "string");
+}
+
 export function withExecutionDefaults(
   record: RecipeExecutionRecord,
 ): RecipeExecutionRecord {
   const dataset = Array.isArray(record.dataset) ? record.dataset : [];
   const logLines = Array.isArray(record.log_lines)
-    ? record.log_lines.filter((line): line is string => typeof line === "string")
+    ? onlyStrings(record.log_lines)
     : [];
   const datasetPageSize =
     typeof record.datasetPageSize === "number" && record.datasetPageSize > 0

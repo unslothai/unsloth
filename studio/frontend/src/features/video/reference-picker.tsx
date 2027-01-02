@@ -177,7 +177,11 @@ export function ReferenceMediaPicker({
         type="file"
         accept={REFERENCE_PICKER_ACCEPT[kind]}
         className="hidden"
-        onChange={(e) => void readFile(e.target.files?.[0])}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          void readFile(file);
+        }}
       />
     </button>
   );

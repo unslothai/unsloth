@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_tuning  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 Q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
@@ -38,12 +39,15 @@ def _keeps(
     tp = False,
     env = None,
 ):
-    return LlamaCppBackend._qwen4_10gb_keeps_ubatch_1024(
-        architecture = arch,
+    backend = LlamaCppBackend()
+    backend._architecture = arch
+    return backend._timed_on(
+        load_tuning.QWEN4_10GB,
         model_path = model,
         detected_gpus = detected if detected is not None else [(0, free_mib)],
         gpu_indices = gpu_indices,
         tensor_parallel = tp,
+        binary = None,
         env = env or {},
     )
 
@@ -77,8 +81,8 @@ def test_a_gen4_10gb_card_is_unmeasured_and_keeps_1536(links):
 def test_kill_switch_keeps_1536(links):
     links({0: GEN3_X16})
     for value in ("0", "off", "false", "no"):
-        assert not _keeps(9928, env = {lc._QWEN4_10GB_UBATCH_ENV: value})
-    assert _keeps(9928, env = {lc._QWEN4_10GB_UBATCH_ENV: "1"})
+        assert not _keeps(9928, env = {load_tuning.QWEN4_10GB.switch: value})
+    assert _keeps(9928, env = {load_tuning.QWEN4_10GB.switch: "1"})
 
 
 @pytest.mark.parametrize(
@@ -108,8 +112,8 @@ def test_an_unreadable_link_or_ordinal_ids_keep_1536(links):
 
 
 def test_only_1536_is_skipped():
-    assert lc._QWEN4_10GB_UBATCH_SKIP == 1536
-    assert lc._QWEN4_10GB_UBATCH_SKIP in lc._MOE_SPILL_PARTIAL_N_UBATCHES
+    assert load_tuning.QWEN4_10GB_SKIP_UBATCH == 1536
+    assert load_tuning.QWEN4_10GB_SKIP_UBATCH in lc._MOE_SPILL_PARTIAL_N_UBATCHES
     assert min(lc._MOE_SPILL_PARTIAL_N_UBATCHES) == 1024
 
 

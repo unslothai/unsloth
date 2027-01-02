@@ -95,6 +95,18 @@ def test_short_rocm_host_keeps_the_connectors_on_the_card_when_lent_blocks_cover
     assert events[-1] == "blocks back" and "unpark" not in events
 
 
+@pytest.mark.parametrize("on_host, parks", [(1920, False), (0, True)])
+def test_the_price_of_the_last_prompt_replaces_the_one_from_the_start(lend, on_host, parks):
+    _state, events, run = lend
+    client = _client()
+    said = {"type": "embeds", "id": 3, "embed_host_mib": on_host, "stream_fit_need_mib": 2508}
+    client._get = lambda *_a, **_k: dict(said)
+    v25.Ltx25TextEncoderClient._reply(client, 3, None, "the prompt")
+    _state["rooms"] = [1015, 3584]
+    assert run(client) is not None
+    assert any(e[0] == "park" for e in events if isinstance(e, tuple)) is parks
+
+
 def test_first_render_with_nothing_resident_needs_no_lease_at_all(lend):
     state, events, run = lend
     state["held"], state["rooms"] = 0, [6020]

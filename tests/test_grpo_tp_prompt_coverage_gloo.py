@@ -90,52 +90,96 @@ def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc, mode):
         ), misaligned
 
 
-def _fake_sampler_case(
-    trainer_name,
-    sampler_cls,
-    split = False,
+def _block(
+    read,
+    copies = 1,
     dp = 1,
-    bs = 1,
-    steps = 2,
+    each = 2,
+    repeats = 2,
+    split = False,
+    sampler_cls = None,
+    train = True,
+    **attributes,
 ):
+    """The prompts in one repeated block after the loader of a layout with `copies` ranks per replica is prepared."""
     from unsloth.models import tp_native
 
-    args = types.SimpleNamespace(
-        num_generations = 2,
-        steps_per_generation = steps,
-        per_device_train_batch_size = bs,
-        generation_batch_size = bs * steps * 2 * dp,
+    sampler = (sampler_cls or type("AnySampler", (), {"__module__": "trl.any"}))()
+    if sampler_cls is None:
+        # As TRL sizes it: every rank reads its own rows.
+        sampler.batch_size = read * copies * dp // each
+        sampler.mini_repeat_count, sampler.repeat_count = each, repeats
+    if train:
+        sampler._unsloth_tp_train = train  # as the train sampler of a tp / pp trainer is marked
+    vars(sampler).update(attributes)
+    tp_native._tp_repeated_rows(types.SimpleNamespace(sampler = sampler, batch_size = read), dp, split)
+    return getattr(sampler, "batch_size", None)
+
+
+def test_repeated_rows_follow_what_the_replicas_read():
+    # No trainer or sampler is known by name: the loader's batch and the block decide.
+    assert _block(2, copies = 1) == 1
+    assert _block(2, copies = 2) == 1
+    assert _block(2, copies = 2, dp = 2) == 2
+    assert _block(4, copies = 4) == 2
+    assert _block(1, copies = 2, dp = 2) == 1  # a group over two replicas
+    assert _block(4, copies = 2, dp = 2, split = True) == 2
+    assert _block(2, copies = 2, batch_size = 1) == 1  # sized for the layout already
+    assert _block(4, copies = 2, repeats = 1, batch_size = 1) == 1  # evaluation
+    # Half a group per batch: right while every rollout reads another part of the block.
+    assert _block(1, copies = 2) == 1
+    assert _block(1, copies = 4) == 2
+    with pytest.raises(ValueError, match = "gradient_accumulation_steps = 1"):
+        _block(1, copies = 4, repeats = 4)
+    new = type("NewSampler", (), {"__module__": "trl.trainer.utils"})
+    with pytest.raises(NotImplementedError, match = "NewSampler is not tested"):
+        _block(2, copies = 2, sampler_cls = new)
+    assert (
+        _block(
+            2,
+            copies = 2,
+            sampler_cls = type("Own", (new,), {}),
+            batch_size = 2,
+            repeat_count = 2,
+            mini_repeat_count = 2,
+        )
+        == 1
     )
-    trainer = type(trainer_name, (), {})()
-    trainer.args = args
-    trainer.accelerator = types.SimpleNamespace(split_batches = split)
-    sampler = sampler_cls()
-    sampler.mini_repeat_count = 2
-    sampler.batch_size = args.generation_batch_size // 2
-    return tp_native._tp_grpo_repeat_sampler(trainer, sampler, dp)
+    # Not marked: evaluation, SFT, DPO and the user's own samplers stay as they are, whatever their shape.
+    assert _block(2, copies = 2, train = False) == 2
+    assert _block(2, copies = 2, train = False, batch_size = 7) == 7
+    assert _block(2, copies = 2, train = False, sampler_cls = new) is None
+    # auto_find_batch_size: the loader reads half, or nine tenths, of what TRL sized the block for.
+    assert _block(2, copies = 2, batch_size = 4) == 1
+    assert _block(2, copies = 2, batch_size = 4, repeats = 1) == 1
+    assert _block(6, copies = 2, batch_size = 8) == 3
 
 
-def _trl_repeat_sampler():
-    utils = pytest.importorskip(
-        "trl.trainer.utils", reason = "the resize targets TRL's RepeatSampler"
-    )
-    return type("RepeatSampler", (), {"__module__": utils.__name__})
+def test_group_mean_trainers_need_whole_groups_on_each_rank():
+    from unsloth.models import tp_native
 
+    def check(
+        bs,
+        steps,
+        dp = 1,
+        split = False,
+        name = "UnslothGRPOTrainer",
+        **attributes,
+    ):
+        trainer = type(name, (), {})()
+        trainer.args = types.SimpleNamespace(
+            num_generations = 2, steps_per_generation = steps, per_device_train_batch_size = bs
+        )
+        trainer.accelerator = types.SimpleNamespace(split_batches = split)
+        vars(trainer).update(attributes)
+        tp_native._tp_refuse_split_groups(trainer, dp)
 
-def test_resize_follows_subclassed_repeat_sampler_and_split_batches():
-    base = _trl_repeat_sampler()
-    npr = type("_UnslothNPRSampler", (base,), {})
-    assert _fake_sampler_case("UnslothGRPOTrainer", npr).batch_size == 1
-    assert _fake_sampler_case("UnslothRLOOTrainer", base, dp = 2).batch_size == 2
-    # split_batches: one batch of 4 rows dealt over 2 replicas, 2 prompts per block.
-    assert _fake_sampler_case("UnslothGRPOTrainer", base, split = True, dp = 2, bs = 2).batch_size == 2
-    with pytest.raises(ValueError, match = "multiple of num_generations"):
-        _fake_sampler_case("UnslothGRPOTrainer", base, split = True, dp = 2, bs = 1)
-
-
-def test_resize_leaves_non_group_trainers_alone():
-    base = _trl_repeat_sampler()
-    # SDFT shares the sampler but has no group mean: no resize, no refusal.
-    assert _fake_sampler_case("UnslothSDFTTrainer", base, steps = 1).batch_size == 1
-    with pytest.raises(ValueError, match = "multiple of num_generations"):
-        _fake_sampler_case("UnslothGRPOTrainer", base, steps = 1)
+    check(1, 2)
+    check(2, 2, dp = 2, split = True)
+    check(1, 1, name = "SDFTTrainer")  # no group mean
+    check(1, 1, rollout_func = print)  # pipeline stages alone: the replicas gather the group
+    shared = dict(use_vllm = True, _unsloth_tp_shared_vllm = True)
+    for own in ({}, shared, {"name": "RLOOTrainer"}):
+        for case in (dict(bs = 1, steps = 1), dict(bs = 1, steps = 2, dp = 2, split = True)):
+            with pytest.raises(ValueError, match = "multiple of num_generations"):
+                check(**case, **own)

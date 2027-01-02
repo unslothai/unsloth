@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { ConvertBlockerInput } from "../src/features/audio/convert-policy.ts";
 import type { AudioConvertCaps } from "../src/features/chat/types/api.ts";
+import { sourceLengthNote } from "../src/features/audio/audio-run-request.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -311,7 +312,10 @@ test("Convert's reload notice reads a status refreshed after a Clone run, a stop
 
 test("the Convert source card states Convert's own length cap", () => {
   const boxes = readSrc("features/audio/simple/tool-boxes.tsx");
-  assert.match(boxes, /seconds=\{caps\?\.source_max_seconds \?\? 300\}/);
+  assert.match(boxes, /const sourceSeconds = caps\?\.source_max_seconds \?\? 300;/);
+  assert.match(boxes, /seconds=\{sourceSeconds\}\s*note=\{sourceLengthNote\(sourceSeconds\)\}/);
+  const note = sourceLengthNote(300);
+  assert.deepEqual([note(null), note(300.4), note(480)], [null, null, "Only the first 5 minutes are used."]);
 });
 
 test("Use again re-uploads a conversion's kept source instead of its expiring upload id", () => {
@@ -337,7 +341,7 @@ test("Use again re-uploads a conversion's kept source instead of its expiring up
   const api = readSrc("features/audio/api.ts");
   assert.match(
     api,
-    /export async function audioInputAlive\(inputId: string\)[\s\S]{0,300}?headers: \{ Range: "bytes=0-0" \} \}[\s\S]{0,160}?return response\.status !== 404;/,
+    /export async function audioFileAlive\([\s\S]{0,200}?headers: \{ Range: "bytes=0-0" \},[\s\S]{0,200}?return response\.status !== 404;/,
   );
   assert.doesNotMatch(api, /method: "HEAD"/);
 });

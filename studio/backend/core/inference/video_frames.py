@@ -148,6 +148,16 @@ def default_video_track(container: Any, switch: str) -> int:
     return picture_track(container)
 
 
+def frame_rotation(frame: Any, stream: Any) -> int:
+    """PyAV's counterclockwise degrees. A bare left-right mirror reads as 180, turning the clip upside down."""
+    rotation = int(getattr(frame, "rotation", 0) or 0) % 360
+    if rotation != 180:
+        return rotation
+    from core.training.diffusion_h3_clips import display_rotation_degrees
+
+    return display_rotation_degrees(frame, stream)
+
+
 def pixel_aspect(stream: Any) -> float:
     """Under 1% off counts as square: re-encoded web clips are tagged that way."""
     ratio = float(getattr(stream, "sample_aspect_ratio", None) or 1.0)

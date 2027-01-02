@@ -129,6 +129,8 @@ def _install_stream_transport(monkeypatch, calls):
         return real_client(transport = transport, timeout = kwargs.get("timeout", 600))
 
     monkeypatch.setattr(inf_mod.httpx, "AsyncClient", _client)
+    # After this wait Studio starts the reply before llama-server answers: a busy test PC takes over 0.1 s.
+    monkeypatch.setattr(inf_mod, "_OPENAI_PASSTHROUGH_PREHEADER_STATUS_WINDOW_S", 30.0)
 
 
 def _payload():

@@ -199,15 +199,15 @@ test("the H3 pipeline row names its precision again", () => {
       "dense-quant",
       ["fp8"],
     )?.name,
-    "MiniMax-H3-GGUF (Slow)",
+    "MiniMax H3 GGUF (Slow)",
   );
 });
 
 test("every diffusion GGUF row beside another row is tagged Slow until the backend answers", () => {
   for (const [repoId, catalog, name] of [
-    ["unsloth/Z-Image-Turbo-GGUF", IMAGE_CATALOG, "Z-Image-Turbo-GGUF (Slow)"],
-    ["unsloth/FLUX.1-schnell-GGUF", IMAGE_CATALOG, "FLUX.1-schnell-GGUF (Slow)"],
-    ["unsloth/LTX-2.3-GGUF", VIDEO_CATALOG, "LTX-2.3-GGUF (Slow)"],
+    ["unsloth/Z-Image-Turbo-GGUF", IMAGE_CATALOG, "Z-Image-Turbo GGUF (Slow)"],
+    ["unsloth/FLUX.1-schnell-GGUF", IMAGE_CATALOG, "FLUX.1 schnell GGUF (Slow)"],
+    ["unsloth/LTX-2.3-GGUF", VIDEO_CATALOG, "LTX 2.3 GGUF (Slow)"],
   ] as const) {
     assert.equal(
       curatedRowLabelFor(repoId, catalog, "dense-quant", ["fp8"])?.name,

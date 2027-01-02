@@ -402,3 +402,13 @@ test("Recommended's like thresholds weigh ModelScope's lower counts up to Huggin
     resetHfEndpoints();
   }
 });
+
+test("the model page runs on the processor what the picker lists there, and says that it is slow", async () => {
+  const page = await readSrcAsync("features/hub/catalog/model-inspector.tsx");
+  assert.match(page, /const loadsCpuCheckpoints = usePlatformStore\(\(s\) => s\.isCpuTrainingHost\(\)\);/);
+  const rule = page.match(/const cpuRunsHere =[\s\S]*?;/)?.[0] ?? "";
+  for (const part of ["loadsCpuCheckpoints &&", "!runsOnMediaRuntime &&", "!runsAsMlx &&", "!isEmbeddingOnly(model) &&", "loadsOnTorchCpu({"]) {
+    assert.ok(rule.includes(part), `${part} is missing in ${rule}`);
+  }
+  assert.match(page, /showSlowOnCpu = limitedHost && runsOnCpu;[\s\S]*?label="Slow without a GPU, GGUF is the better choice"/);
+});

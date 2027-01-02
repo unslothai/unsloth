@@ -18,9 +18,9 @@ class _TorchAoConfig:
 
 
 @pytest.mark.parametrize("failure", ["merge", "reload", "save", None])
-@pytest.mark.parametrize("push", [False, True])
+@pytest.mark.parametrize("push, classifier", [(False, False), (True, False), (True, True)])
 def test_torchao_staging_is_cleaned_without_touching_the_user_directory(
-    monkeypatch, tmp_path, failure, push
+    monkeypatch, tmp_path, failure, push, classifier
 ):
     monkeypatch.chdir(tmp_path)
     destination = tmp_path / "model"
@@ -44,7 +44,13 @@ def test_torchao_staging_is_cleaned_without_touching_the_user_directory(
         if failure == "save":
             raise RuntimeError("failed save")
 
+    class Qwen3ForSequenceClassification:
+        pass
+
     class Adapter:
+        def get_base_model(self):
+            return Qwen3ForSequenceClassification() if classifier else self
+
         # The merged QAT-LoRA export check walks model.modules(); a real PeftModel has them.
         def modules(self):
             return iter(())
@@ -69,8 +75,16 @@ def test_torchao_staging_is_cleaned_without_touching_the_user_directory(
     monkeypatch.setattr(transformers, "TorchAoConfig", _TorchAoConfig)
     monkeypatch.setattr(save_mod, "PeftModel", Adapter)
     monkeypatch.setattr(save_mod, "unsloth_generic_save", merge_adapter)
+
+    def reload_as_lm(path, **kwargs):
+        assert not classifier, "a causal LM would drop the score head"
+        return reload(path, **kwargs)
+
     monkeypatch.setattr(
-        transformers, "AutoModelForCausalLM", SimpleNamespace(from_pretrained = reload)
+        transformers, "AutoModelForCausalLM", SimpleNamespace(from_pretrained = reload_as_lm)
+    )
+    monkeypatch.setattr(
+        transformers, "AutoModelForSequenceClassification", SimpleNamespace(from_pretrained = reload)
     )
 
     def save_tokenizer(*args, **kwargs):

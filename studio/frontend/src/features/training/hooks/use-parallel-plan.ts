@@ -2,7 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect } from "react";
-import { buildTrainingStartPayload } from "../api/mappers";
+import { getCachedSystemInfo } from "@/hooks/use-system";
+import {
+  buildTrainingStartPayload,
+  offloadPayload,
+  trainingGpuIndices,
+} from "../api/mappers";
 import {
   fetchParallelCapabilities,
   fetchParallelPlan,
@@ -12,6 +17,7 @@ import {
   parallelRequestFields,
   showsGpuSection,
 } from "../lib/parallel-plan";
+import { loraTargetModules } from "../lib/training-methods";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 import { useTrainingParallelStore } from "../stores/training-parallel-store";
 import type { ParallelOverride } from "../types/parallel";
@@ -50,13 +56,23 @@ export function buildParallelPlanRequest(
   const { capabilities } = useTrainingParallelStore.getState();
   const request: Record<string, unknown> = {};
   for (const field of PLAN_FIELDS) request[field] = payload[field];
+  if (config.trainingMethod === "grpo") request.use_vllm = config.grpo.useVllm;
   const fields = parallelRequestFields(override, capabilities);
   request.offload_layers = offloadForLayout(
     request.offload_layers as number | "auto",
     fields,
     capabilities,
   );
-  return { ...request, ...fields };
+  const { offload_vram_gb, offload_vram_gb_per_device } = offloadPayload(
+    config,
+    trainingGpuIndices(getCachedSystemInfo()?.gpu),
+  );
+  return {
+    ...request,
+    offload_vram_gb,
+    offload_vram_gb_per_device,
+    ...fields,
+  };
 }
 
 export function useParallelPlan(systemGpuCount: number): void {
@@ -66,13 +82,17 @@ export function useParallelPlan(systemGpuCount: number): void {
       ? JSON.stringify([
           s.selectedModel,
           s.trainingMethod,
+          s.preference.method,
+          s.grpo.useVllm,
           s.batchSize,
           s.contextLength,
           s.loraRank,
-          s.targetModules,
+          loraTargetModules(s, false),
           s.gradientCheckpointing,
           s.optimizerType,
           s.offloadLayers,
+          s.offloadVramGb,
+          s.offloadVramGbPerDevice,
           s.packing,
           s.isDatasetImage,
           s.isDatasetAudio,

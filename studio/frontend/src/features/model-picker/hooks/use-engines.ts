@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { type EngineStatus, listEngines, changeEngine } from "../api/engines";
 
 import {
@@ -14,7 +14,10 @@ import { startVisibilityPoll } from "@/features/hub/download-manager/visibility-
 import { engineDisplayName } from "../../../lib/managed-engine.ts";
 import { enginePollDelayMs } from "./engine-poll-delay";
 
-export function useEngines(enabled = true, background = false) {
+export const EnginesInViewContext = createContext(true);
+
+export function useEngines(enabled = true, unseen = false) {
+  const background = !useContext(EnginesInViewContext) || unseen;
   const [engines, setEngines] = useState<EngineStatus[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -56,7 +59,9 @@ export function useEngines(enabled = true, background = false) {
               );
             }
           }
-          setEngines(result);
+          setEngines((last) =>
+            JSON.stringify(last) === JSON.stringify(result) ? last : result,
+          );
           setError("");
         }
       } catch (err) {

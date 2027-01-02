@@ -37,6 +37,10 @@ _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _STEP_COUNT = re.compile(
     r"(?<![a-z0-9.])([1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d))"
 )
+_JOINED_COUNT = re.compile(
+    r"(schnell|dmd|lightning|lcm|turbo|hyper|flash|distilled)"
+    r"(?=(?:[1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d)))"
+)
 _NEGATED = re.compile(r"(?<![a-z0-9])(?:de|un|non|no|not|pre|cfg|guidance)[^a-z0-9]+$")
 _PLAIN_WORDS = ("hyper", "flash")
 _NAME_ENDS = (
@@ -68,7 +72,7 @@ def _segment_steps(segment: str, kind: str) -> Optional[int]:
         if lower.endswith(suffix):
             segment = segment[: -len(suffix)]
             break
-    name = _CAMEL_CASE.sub("-", segment).lower()
+    name = _JOINED_COUNT.sub(r"\1-", _CAMEL_CASE.sub("-", segment).lower())
     count = _STEP_COUNT.search(name)
     if count:
         return int(count[1])

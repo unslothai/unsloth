@@ -210,6 +210,55 @@ def test_cuda_ordinals_keep_the_default_share(monkeypatch, pci_indices):
     assert LlamaCppBackend._spill_cache_share_cuda([0]) == lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
 
 
+def test_one_load_asks_for_the_host_links_once(monkeypatch):
+    from core.inference import llama_cpp
+    from utils.hardware import gpu_query
+
+    whole, half = "0, 4, 16, 16\n1, 3, 8, 8\n", "0, 4, 16, 16\n1, [N/A], 8, 8\n"
+    answers, asked = [], []
+
+    def run(argv, **_kwargs):
+        asked.append(argv)
+        out = answers.pop(0)
+        return subprocess.CompletedProcess(argv, 0 if out else 9, stdout = out, stderr = "")
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    links = LlamaCppBackend._nvidia_host_links
+    both = pytest.approx({0: 31.504, 1: 7.88})
+    answers += ["", half, whole]
+    with llama_cpp._load_probe_memo_scope():
+        assert links() == {}
+        assert links() == pytest.approx({0: 31.504})
+        links().clear()
+        assert links() == links() == both
+        assert len(asked) == 3
+    answers += ["0, 3, 8, 8\n", whole, whole]
+    with llama_cpp._load_probe_memo_scope():
+        assert links() == links() == pytest.approx({0: 7.88})
+    assert links() == links() == both
+    assert len(asked) == 6
+
+
+def test_a_link_narrower_than_its_maximum_is_asked_for_again(monkeypatch):
+    from utils.hardware import gpu_query
+
+    resting, unread, working = "0, 4, 16, 4\n", "0, 4, 16, [N/A]\n", "0, 4, 16, 16\n"
+    answers, asked = [unread, resting, resting, working], []
+
+    def run(argv, **_kwargs):
+        asked.append(argv[1])
+        return subprocess.CompletedProcess(argv, 0, stdout = answers.pop(0), stderr = "")
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    links = LlamaCppBackend._nvidia_host_links
+    with lc._load_probe_memo_scope():
+        assert links() == pytest.approx({0: 31.504})
+        assert links() == links() == pytest.approx({0: 7.876})
+        assert links() == links() == pytest.approx({0: 31.504})
+    assert len(asked) == 4
+    assert all("pcie.link.gen.max" in q and "gen.current" not in q for q in asked)
+
+
 def test_the_host_links_are_read_per_gpu(monkeypatch):
     from utils.hardware import gpu_query
 
