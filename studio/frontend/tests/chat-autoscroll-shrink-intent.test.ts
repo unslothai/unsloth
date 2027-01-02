@@ -257,3 +257,15 @@ test("a reply that settles shorter on a hidden page leaves no blank space under 
   assert.equal(view.spacer(), 0);
   assert.equal(view.distance(), 0);
 });
+
+test("the stabilizer property uses universal syntax so WebKit does not double-scale webview zoom", () => {
+  const css = readSrc("index.css");
+  assert.match(
+    css,
+    /@property --aui-scroll-stabilizer \{\s*syntax: "\*";\s*inherits: false;\s*\}/,
+  );
+  assert.match(
+    css,
+    /\.aui-stream-viewport > \.aui-scroll-stabilizer \{\s*(?:\/\*[\s\S]*?\*\/\s*)?flex: none;\s*height: var\(--aui-scroll-stabilizer, 0px\);/,
+  );
+});
