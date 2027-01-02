@@ -104,6 +104,8 @@ def make(tmp_path, monkeypatch):
     import transformers.trainer as module
 
     monkeypatch.setattr(module, "skip_first_batches", module.skip_first_batches)
+    # Asked on Windows only, and it imports from unsloth, which this copy of the module is not part of.
+    monkeypatch.setattr(prefetch, "_steps_stay_on_the_card", lambda trainer: False)
 
     class Prefetching(Trainer):
         evaluation_loop = inspect.unwrap(Trainer.evaluation_loop)

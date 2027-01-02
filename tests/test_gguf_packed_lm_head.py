@@ -339,6 +339,7 @@ def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_p
         (True, "gfx1201", None, True, True),
         (True, "gfx1151", None, True, True),
         (True, "gfx1200", None, True, True),
+        (True, "gfx1151", None, False, False),
         (True, "gfx1200", None, False, False),
         (True, "gfx1100", None, True, False),
         (True, "gfx1201", "0", True, False),

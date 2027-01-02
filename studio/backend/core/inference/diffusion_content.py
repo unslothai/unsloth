@@ -61,6 +61,11 @@ class CheckpointInfo:
     variant: Optional[str] = None  # flux.1-schnell vs flux.1-dev
     # denoiser + text encoder(s) + VAE in one file (an SDXL checkpoint, or its stable-diffusion.cpp GGUF)
     whole_pipeline: bool = False
+    hint: str = ""
+
+
+TELA_FILE = "a model file made for the program tela, in a format of its own"
+TELA_HINT = "Pick an INT8, FP8, W4A8 or W4A4 ConvRot file of this model instead."
 
 
 def family_page(family: Optional[str]) -> Optional[str]:
@@ -289,6 +294,14 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     } <= tops:
         return _dit("moss-image", "a MOSS-Image diffusion transformer", "comfy")
 
+    if {"embed_image_indicator", "llm_cond_proj", "adaln_proj", "layers"} <= tops:
+        newer = "ref_latent_proj" in tops
+        return _dit(
+            "ideogram-4.6" if newer else "ideogram-4",
+            f"an Ideogram {'4.6' if newer else '4'} diffusion transformer",
+            "diffusers" if "layers.0.attention.to_q.weight" in s else "comfy",
+        )
+
     if {"blocks", "llm_adapter", "x_embedder", "t_embedder", "final_layer"} <= tops:
         return _dit("anima", "an Anima diffusion transformer", "comfy")
 
@@ -502,6 +515,11 @@ _TE_GGUF_ARCHS = frozenset(
 def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) -> CheckpointInfo:
     if not shapes:
         return CheckpointInfo(ROLE_UNKNOWN, what = "an empty or unreadable checkpoint")
+    if str((meta or {}).get("format") or "").startswith("tela_"):
+        info = classify_tensors({k: v for k, v in shapes.items() if not _LORA_RE.search(k)})
+        if info.role in NON_DIT_ROLES:
+            return info
+        return CheckpointInfo(ROLE_DIT, what = TELA_FILE, hint = TELA_HINT)
     keys = list(shapes)
     if any(_LORA_RE.search(k) for k in keys):
         return CheckpointInfo(ROLE_LORA, what = "a LoRA adapter")
@@ -595,7 +613,15 @@ def inspect_checkpoint(path: str) -> CheckpointInfo:
     if reader is not None:
         try:
             parsed = reader(str(path))
-        except (OSError, ValueError, TypeError, struct.error, MemoryError, RecursionError):
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            OverflowError,
+            struct.error,
+            MemoryError,
+            RecursionError,
+        ):
             parsed = None
         info = (
             classify_tensors(*parsed)
@@ -664,7 +690,7 @@ def refusal_for(path: str, page: str) -> Optional[str]:
             f"(diffusion_models/, unet/ or checkpoints/) instead."
         )
     if info.role == ROLE_DIT and not info.family:
-        return f"'{name}' is {info.what}, which Unsloth cannot load."
+        return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
     if info.role == ROLE_DIT and info.family and info.page and info.page != page:
         other = "Video" if info.page == PAGE_VIDEO else "Image"
         return f"'{name}' is {info.what} ({info.family}); load it from the {other} page."

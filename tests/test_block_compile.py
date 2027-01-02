@@ -2695,6 +2695,7 @@ def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
 
 
 def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
+    pytest.importorskip("triton")
     M = _load()
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 

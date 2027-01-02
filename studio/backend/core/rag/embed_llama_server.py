@@ -695,9 +695,13 @@ class LlamaServerBackend:
             else:
                 # Unresolved parent: keeps symlinked installs' first LD_LIBRARY_PATH entry.
                 from utils.prebuilt.runtime_libs import oneapi_lib_dirs
+
                 self._add_linux_cuda_libs(
                     env, str(Path(binary).parent), oneapi_lib_dirs(_binary_lib_dir(binary))
                 )
+                from core.inference.llama_cpp import keep_cublas_pool_small
+
+                keep_cublas_pool_small(env, Path(_binary_lib_dir(binary)))
             _pinned = self._arch_gated_gpu_ids(binary)
             if _pinned:
                 from core.inference.llama_cpp import LlamaCppBackend

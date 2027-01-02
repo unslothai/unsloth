@@ -37,6 +37,7 @@ def every_card(monkeypatch):
     monkeypatch.setattr(IL, "_FAST_DGRAD_OFF", set())
     monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
     monkeypatch.setattr(IL, "_tma_tail", lambda tiles, device: False)
+    monkeypatch.setattr(IL, "_TMA_LARGE_CARD_ROWS", 0)
     IL.reset_int8_lora_stats()
     yield cap
     IL.reset_int8_lora_stats()
@@ -218,6 +219,7 @@ def test_a_tma_kernel_that_fails_falls_back(monkeypatch, every_card, how):
         def broken(*args, **kwargs):
             raise RuntimeError("no descriptor")
 
+        monkeypatch.setattr(IL, "_TMA_FIELDS", {})
         monkeypatch.setattr(IL.TensorDescriptor, "from_tensor", staticmethod(broken))
     else:
         monkeypatch.setattr(IL, "_close", lambda out, ref: False)

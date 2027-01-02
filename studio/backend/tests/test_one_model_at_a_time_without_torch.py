@@ -174,6 +174,7 @@ def studio(monkeypatch, tmp_path):
     ):
         monkeypatch.setattr(router, name, answer)
     monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    monkeypatch.setattr(sd_cpp_engine, "_llama_server_binary", lambda: None)
     monkeypatch.setattr(sd_cpp_backend, "find_sd_server_binary", lambda: "/x/sd-server")
     monkeypatch.setattr(sd_cpp_backend, "find_sd_cpp_binary", lambda: "/x/sd-cli")
     # Pictures with their weights on the card; test_when_they_fit_without_torch.py has the other plan.
