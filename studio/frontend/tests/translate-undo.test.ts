@@ -282,6 +282,67 @@ test("only replacing the whole file drops its name, and native Undo and Redo fol
   assert.equal(page.state().sourceFile, "science.srt");
 });
 
+test("reusing a translation after opening another file keeps the translation's own name", async () => {
+  await page.openFile("science.srt", srt("Lab"));
+  void page.state().translate();
+  page.world.runs.at(-1)!.finish(srt("Laboratorio"));
+  await page.view.settle();
+  await page.openFile("museum.srt", srt("Museum"));
+  page.view.find("Button", { "aria-label": "translate.useAsSource" })[0].props.onClick();
+  await page.view.settle();
+  assert.equal(await subtitleName(), "science.es.srt");
+
+  page.state().clear();
+  page.state().setSource(srt("Welcome"), false, "insertFromPaste");
+  void page.state().translate();
+  page.world.runs.at(-1)!.finish(srt("Bienvenido"));
+  await page.view.settle();
+  await page.openFile("museum.srt", srt("Museum"));
+  page.view.find("Button", { "aria-label": "translate.useAsSource" })[0].props.onClick();
+  await page.view.settle();
+  assert.equal(await subtitleName(), "subtitles.es.srt");
+});
+
+test("reopening a CRLF file's History entry keeps its name after a textarea edit and undo", async () => {
+  const crlf = srt("Lab").replaceAll("\n", "\r\n");
+  await page.set(MINE, [{ ...entry(crlf), output: srt("Labo") }]);
+  await page.openFile("science.srt", crlf);
+  page.state().setSource(srt("Lab 2"), false, "insertText", false, false);
+  page.state().setSource(srt("Lab"), false, "historyUndo");
+  assert.equal(page.state().sourceFile, "science.srt");
+  await page.click("Labo");
+  page.view.find("Button", { "aria-label": "translate.downloadSubtitles" })[0].props.onClick();
+  await page.view.settle();
+  assert.equal(page.downloads.at(-1), "science.fr.srt");
+});
+
+test("an empty file does not name subtitles pasted or dictated afterward", async () => {
+  await page.openFile("blank.srt", "  \n");
+  assert.equal(page.state().sourceFile, null);
+  page.state().setSource(srt("Welcome"));
+  assert.equal(await subtitleName(), "subtitles.es.srt");
+});
+
+test("selecting all visible text except a trailing newline still counts as replacing the whole file", async () => {
+  const original = srt("Lab");
+  await page.openFile("science.srt", original);
+  const listeners: Array<(event: { inputType: string }) => void> = [];
+  const box = {
+    value: original,
+    selectionStart: 0,
+    selectionEnd: original.length - 1,
+    addEventListener: (_type: string, fn: (event: { inputType: string }) => void) => listeners.push(fn),
+    removeEventListener: () => undefined,
+  };
+  const textarea = page.view.find("Textarea", { "aria-label": "translate.sourceLabel" })[0];
+  textarea.props.ref(box);
+  listeners[0]({ inputType: "insertFromPaste" });
+  textarea.props.onChange({ target: { value: srt("Museum") }, nativeEvent: { inputType: "insertFromPaste" } });
+  await page.view.settle();
+  assert.equal(page.state().sourceFile, null);
+  assert.equal(await subtitleName(), "subtitles.es.srt");
+});
+
 test("undoing an Undo brings the edited file back under its own name", async () => {
   await page.openFile("a.srt", srt("Hello"));
   await page.openFile("b.srt", srt("Goodbye"));

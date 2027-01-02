@@ -1180,7 +1180,10 @@ function useRunStatusText(phase: TranslatePhase | null, model: string) {
 }
 
 function selectsAll(box: HTMLTextAreaElement): boolean {
-  return box.selectionStart === 0 && box.selectionEnd === box.value.length;
+  return (
+    box.value.slice(0, box.selectionStart).trim() === "" &&
+    box.value.slice(box.selectionEnd).trim() === ""
+  );
 }
 
 export function TranslatePage() {
@@ -1472,7 +1475,9 @@ export function TranslatePage() {
     offerUndo(
       replaceText(() => {
         setSource(text, true);
-        useTranslateStore.setState({ sourceFile: fileName });
+        if (fileName && useTranslateStore.getState().source.trim() !== "") {
+          useTranslateStore.setState({ sourceFile: fileName });
+        }
       }),
     );
   };
