@@ -369,6 +369,20 @@ def _candidates(snapshots: Iterable[Path], rel_path: str, size: int) -> list[Pat
     return found
 
 
+def _blob_to_link(repo_dir: Path, target: Path, digest: str, size: int) -> Optional[Path]:
+    """A finished blob huggingface_hub would copy whole, because this cache takes no symlinks."""
+    blob = repo_dir / "blobs" / digest
+    if os.path.lexists(target) or not _is_regular_file(blob):
+        return None
+    try:
+        from huggingface_hub.file_download import are_symlinks_supported
+        if os.stat(blob).st_size != size or are_symlinks_supported(str(repo_dir)):
+            return None
+    except (OSError, ImportError):
+        return None
+    return blob
+
+
 def _needs_reuse(repo_dir: Path, target: Path, digest: str) -> bool:
     if os.path.lexists(target):
         return False
@@ -447,7 +461,13 @@ def find_reusable_copies(
     return matches, hashed
 
 
-def _place(src: Path, dst: Path, size: int) -> Optional[str]:
+def _place(
+    src: Path,
+    dst: Path,
+    size: int,
+    *,
+    allow_copy: bool = True,
+) -> Optional[str]:
     dst.parent.mkdir(parents = True, exist_ok = True)
     for stale in dst.parent.glob(f".{glob.escape(dst.name)}.reuse-*"):
         try:
@@ -461,7 +481,7 @@ def _place(src: Path, dst: Path, size: int) -> Optional[str]:
             os.link(src, tmp)
             how = "link"
         except OSError:
-            if shutil.disk_usage(dst.parent).free < size:
+            if not allow_copy or shutil.disk_usage(dst.parent).free < size:
                 return None
             shutil.copyfile(src, tmp)
             how = "copy"
@@ -523,6 +543,7 @@ def reuse_unchanged_snapshot_files(
             return ReuseResult()
         target_root = repo_dir / "snapshots" / commit
         pending: dict[str, tuple[int, str]] = {}
+        blob_links: dict[str, Path] = {}
         for item in expected_files:
             path = getattr(item, "path", None)
             size = int(getattr(item, "size", 0) or 0)
@@ -532,18 +553,24 @@ def reuse_unchanged_snapshot_files(
             # huggingface_hub links a finished blob only when the pointer is absent: none under a peer.
             if digest in protected_blob_hashes:
                 continue
-            if _needs_reuse(repo_dir, target_root / path, digest):
+            blob = _blob_to_link(repo_dir, target_root / path, digest, size)
+            if blob is not None:
+                blob_links[path] = blob
+                pending[path] = (size, digest)
+            elif _needs_reuse(repo_dir, target_root / path, digest):
                 pending[path] = (size, digest)
         if not pending:
             return ReuseResult()
         matches, hashed = find_reusable_copies(
             repo_dir,
             commit,
-            pending,
+            {path: want for path, want in pending.items() if path not in blob_links},
             remote_digests = remote_digests,
             allow_hashing = allow_hashing,
             cancel = cancel,
         )
+        # The blob's name is its digest, the same trust huggingface_hub gives it.
+        matches.update(blob_links)
         if cancel is not None and cancel():
             return ReuseResult()
         reused, linked, copied, reused_bytes = [], 0, 0, 0
@@ -554,7 +581,7 @@ def reuse_unchanged_snapshot_files(
             # A peer may have started after launch.
             if blob_download_lock_held(repo_dir, digest):
                 continue
-            how = _place(src, target_root / path, size)
+            how = _place(src, target_root / path, size, allow_copy = path not in blob_links)
             if how is None:
                 continue
             reused.append(path)
