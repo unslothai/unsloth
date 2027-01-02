@@ -12255,6 +12255,7 @@ class VideoBackend:
                 attention_backend = attention_backend,
                 int8_attention = int8_attention,
                 text_encoder_quant = text_encoder_quant,
+                h3_task = h3_task,
                 local_files_only = local_files_only,
                 allow_vulkan_card = False,
             )
@@ -16152,6 +16153,7 @@ class VideoBackend:
                 attention_backend = attention_backend,
                 int8_attention = int8_attention,
                 text_encoder_quant = text_encoder_quant,
+                h3_task = h3_task,
             )
             return self.status()
         if video_sd_cpp.runs_natively(fam, kind):

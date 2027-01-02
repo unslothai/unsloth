@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 from core.inference import video as vid
 
 from core.inference.media_model_index import MediaModelPick, expected_partition
@@ -72,7 +74,7 @@ def _h3_gguf(
         offset += 4 * shape[0] * (shape[1] if len(shape) > 1 else 1)
     with path.open("wb") as handle:
         handle.write(head)
-        handle.truncate((len(head) + 31) // 32 * 32 + offset)
+        extend_sparse(handle, (len(head) + 31) // 32 * 32 + offset)
     return path
 
 
@@ -117,6 +119,44 @@ def test_a_missing_local_file_or_folder_is_named(tmp_path):
     for folder, told in ((tmp_path, "is not a file under"), (tmp_path / "gone", "does not exist")):
         with pytest.raises(ValueError, match = told):
             VideoBackend().validate_load_request(str(folder), gguf_filename = name, model_kind = "gguf")
+
+
+def test_the_chosen_mode_reaches_the_load_in_every_way(tmp_path, monkeypatch):
+    import contextlib
+    import threading
+
+    from core.inference import sd_cpp_backend
+
+    name = "Minimax-H3-Singularity-Q3_K_M.gguf"
+    _h3_gguf(tmp_path / name, None)
+    backend, modes = VideoBackend(), []
+    monkeypatch.setattr(backend, "_run_load_h3_native", lambda **k: modes.append(k.get("h3_task")))
+    backend.load_pipeline(str(tmp_path), gguf_filename = name, model_kind = "gguf", h3_task = "ref2va")
+    assert modes == ["ref2va"]
+
+    # A graphics card that is declined sends the load to the processor.
+    monkeypatch.setattr(vid, "h3_gguf_engine", lambda *a, **k: ("vulkan", "vulkan"))
+    monkeypatch.setattr(vid, "_h3_vulkan_card_unproven", lambda _b: True)
+    monkeypatch.setattr(vid, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(vid, "_h3_processor_refusal", lambda *_a: None)
+    for what, answer in (
+        ("ensure_h3_sd_cpp_binary", "sd-cli"),
+        ("usable_or_recorded_failure", "sd-cli"),
+        ("sd_cpp_accelerator_device_verdict", True),
+        ("_installed_accelerator_of", "vulkan"),
+        ("_tree_reader", contextlib.nullcontext()),
+    ):
+        monkeypatch.setattr(sd_cpp_backend, what, lambda *a, _answer = answer, **k: _answer)
+    VideoBackend._run_load_h3_native(
+        backend,
+        fam = vid.detect_video_family("", override = "minimax-h3"),
+        token = None,
+        cancel_event = threading.Event(),
+        repo_id = str(tmp_path),
+        gguf_filename = name,
+        h3_task = "ref2va",
+    )
+    assert modes[1:] == ["ref2va"]
 
 
 def test_the_picker_marks_the_default_of_each_mode(monkeypatch):
