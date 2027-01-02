@@ -510,8 +510,10 @@ def PatchRL(FastLanguageModel):
 
         from unsloth.models._gc_train_scope import drop_whole_weights
 
+        from unsloth.utils.packing import cut_batch_to_rows
+
         drop_whole_weights(self)
-        inputs = self._prepare_inputs(inputs)
+        inputs = cut_batch_to_rows(self._prepare_inputs(inputs), self)
         # With a cache, transformers drops its packed-sequence mask and packed rows attend across (#3470).
         if "packed_seq_lengths" in inputs and "use_cache" not in inputs:
             from unsloth.models._utils import _forward_takes_use_cache

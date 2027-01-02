@@ -2497,7 +2497,9 @@ def _pp_prediction_step(
             "does not send logits); remove compute_metrics / set prediction_loss_only = True, or evaluate on one "
             f"GPU.{_hint()}"
         )
-    inputs = self._prepare_inputs(inputs)
+    from ..utils.packing import cut_batch_to_rows
+
+    inputs = cut_batch_to_rows(self._prepare_inputs(inputs), self)
     input_ids, labels, extra = _batch(stage, inputs)
     count = _eval_items(self, inputs, labels)
     input_ids, labels, extra, count = _first_stage_batch(stage, input_ids, labels, extra, count)

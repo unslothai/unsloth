@@ -275,6 +275,10 @@ def cut_batch_to_rows(batch, trainer):
     for key, value in list(batch.items()):
         if isinstance(value, torch.Tensor) and value.shape[:2] == ids.shape:
             batch[key] = value[:, :limit]
+    if isinstance(batch.get("shift_labels"), torch.Tensor):
+        # The last kept token's target is a cut token.
+        batch["shift_labels"] = batch["shift_labels"].clone()
+        batch["shift_labels"][:, -1] = -100
     return batch
 
 

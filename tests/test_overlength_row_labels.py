@@ -4,6 +4,7 @@
 import contextlib
 import copy
 import importlib
+import types
 
 import pytest
 import torch
@@ -63,6 +64,8 @@ def model(request, monkeypatch):
     model = getattr(hf, f"{name}ForCausalLM")(config).float().to(DEVICE)
     for part in model.modules():
         part.max_seq_length = LIMIT
+        if hasattr(part, "eps"):
+            part.variance_epsilon = part.eps
     for layer in model.model.layers:
         layer.self_attn.rotary_emb = model.model.rotary_emb
     return model
@@ -169,7 +172,7 @@ def test_rows_that_are_not_cut(model, case):
         _assert_same(model.train(), batch, batch, roomy.train())
 
 
-def _accumulated_step(model, tmp_path, cut, smoothing):
+def _trainer(model, tmp_path, cut, smoothing, **extra):
     class Trainer(transformers.Trainer):
         def _get_train_sampler(self, *args, **kwargs):
             return torch.utils.data.SequentialSampler(self.train_dataset)
@@ -203,9 +206,20 @@ def _accumulated_step(model, tmp_path, cut, smoothing):
             labels = pad(ids, batch_first = True, padding_value = -100),
         )
 
-    trainer = Trainer(model = model, args = args, train_dataset = rows, data_collator = collate)
+    return Trainer(
+        model = model,
+        args = args,
+        train_dataset = rows,
+        eval_dataset = rows,
+        data_collator = collate,
+        **extra,
+    )
+
+
+def _accumulated_step(*args):
+    trainer = _trainer(*args)
     trainer.train()
-    return trainer.state.log_history[0]["loss"], list(model.parameters())
+    return trainer.state.log_history[0]["loss"], list(trainer.model.parameters())
 
 
 @pytest.mark.parametrize("smoothing", [0.0, 0.1])
@@ -214,6 +228,32 @@ def test_accumulated_step_counts_only_kept_labels(model, tmp_path, smoothing):
     expected, expected_weights = _accumulated_step(model, tmp_path, LIMIT, smoothing)
     assert loss == pytest.approx(expected, abs = 2e-4)
     torch.testing.assert_close(weights, expected_weights, atol = 1e-5, rtol = 1e-4)
+
+
+@pytest.mark.parametrize("smoothing", [0.0, 0.1])
+def test_evaluation_scores_only_kept_labels(model, tmp_path, smoothing):
+    def metrics(output):
+        kept = output.label_ids != -100
+        assert output.predictions.shape[:2] == output.label_ids.shape
+        return {"kept": int(kept.sum())}
+
+    got, expected = (
+        _trainer(model, tmp_path, cut, smoothing, compute_metrics = metrics).evaluate()
+        for cut in (None, LIMIT)
+    )
+    assert got["eval_loss"] == pytest.approx(expected["eval_loss"], abs = 1e-5)
+    assert got["eval_kept"] == expected["eval_kept"]
+
+
+def test_early_cut_drops_the_target_past_the_limit(model):
+    trainer = types.SimpleNamespace(model = model)
+    batch = _batch((SHORT, LONG))
+    batch["shift_labels"] = torch.nn.functional.pad(batch["labels"][:, 1:], (0, 1), value = -100)
+    given = batch["shift_labels"].clone()
+    out = cut_batch_to_rows(dict(batch), trainer)["shift_labels"]
+    assert torch.equal(out[:, :-1], given[:, : LIMIT - 1])
+    assert (out[:, -1] == -100).all()
+    assert torch.equal(batch["shift_labels"], given)
 
 
 @pytest.mark.parametrize(
