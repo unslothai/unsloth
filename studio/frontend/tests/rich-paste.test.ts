@@ -73,6 +73,41 @@ for (const annotated of [true, false]) {
   });
 }
 
+test("ordinary HTML superscripts stay raised without assuming a note is an exponent", () => {
+  const pasted = (html: string, plain: string, ...content: Child[]) =>
+    richPasteMarkdown(clipboard(html, plain), () => el("body", ...content));
+  assert.equal(pasted("10<sup>6</sup> ÷ 10<sup>3</sup>", "106 ÷ 103",
+    "10", el("sup", "6"), " ÷ 10", el("sup", "3")), "10⁶ ÷ 10³");
+  assert.equal(pasted("2<sup>10</sup> minus 2<sup>8</sup>", "210 minus 28",
+    "2", el("sup", el("span", "1"), "0"), " minus 2", el("sup", "8")), "2¹⁰ minus 2⁸");
+  assert.equal(htmlNodeToMarkdown(el("p", "5.2 × 10", el("sup", "−3"), " km", el("sup", "2"))), "5.2 × 10⁻³ km²");
+  assert.equal(htmlNodeToMarkdown(el("p", "Chapter 4", el("sup", "2"))), "Chapter 4²");
+  assert.equal(pasted("1<sup>st</sup>", "1st", "1", el("sup", "st")), null);
+  assert.equal(pasted("$5<sup>99</sup>", "$599", "$", el("span", "5"), el("sup", "99")), null);
+  for (const wrapped of [["$", el("span", "5", el("sup", "99"))], [el("span", "$"), el("b", el("span", "5", el("sup", "99")))]])
+    assert.doesNotMatch(htmlNodeToMarkdown(el("p", ...wrapped)), /⁹/);
+  const href = `https://shop.test/${"item".repeat(40)}`;
+  assert.equal(htmlNodeToMarkdown(el("p", "$", el("b", el("a", { href }, "5")), el("sup", "99"))), `$**[5](${href})**99`);
+  assert.equal(htmlNodeToMarkdown(el("p", el("a", { href }, "km"), el("sup", "2"))), `[km](${href})²`);
+  assert.equal(htmlNodeToMarkdown(el("div", "Costs $5", el("p", "10", el("sup", "24")))), "Costs $5\n\n10²⁴");
+  assert.equal(pasted("Note<sup class='reference'>3</sup>", "Note3",
+    "Note", el("sup", { class: "reference" }, "3")), null);
+  assert.equal(htmlNodeToMarkdown(el("p", "Note", el("sup", el("a", { href: "#ref" }, "3")))), "Note3");
+  assert.equal(htmlNodeToMarkdown(el("p", "Note", el("sup", el("span", el("a", { href: "#ref" }, "3"))))), "Note3");
+  assert.equal(htmlNodeToMarkdown(el("p", "Note", el("sup", el("span", { class: "reference" }, "3")))), "Note3");
+  assert.equal(htmlNodeToMarkdown(el("code", "10", el("sup", "6"))), "`106`");
+  assert.equal(pasted('<div style="white-space:pre-wrap">10<sup>6</sup> ÷ 10<sup>3</sup></div>', "106 ÷ 103",
+    el("div", { style: "white-space:pre-wrap" }, "10", el("sup", "6"), " ÷ 10", el("sup", "3"))), "10⁶ ÷ 10³");
+  assert.equal(htmlNodeToMarkdown(el("p", "10", el("sup", "6 "), "÷ 10", el("sup", "3"))), "10⁶ ÷ 10³");
+  assert.equal(htmlNodeToMarkdown(el("p", el("a", { href: "https://shop.test/i" }, "[Sale] $5"), el("sup", "99"))), "[\\[Sale\\] $5](https://shop.test/i)99");
+  assert.equal(htmlNodeToMarkdown(el("p", "Item ", el("a", { href: "https://ex.org/fn" }, "[a] -"), el("sup", "1"))), "Item [\\[a\\] -](https://ex.org/fn)1");
+  assert.equal(pasted('$<data value="5.99">5<sup>99</sup></data>', "$599",
+    "$", el("data", { value: "5.99" }, "5", el("sup", "99"))), null);
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", "What is 10", el("sup", "6"), "?"))), "## What is 10⁶?");
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", { style: "display:flex" }, el("span", "$"), el("span", "5", el("sup", "99"))))), "## $599");
+  assert.equal(htmlNodeToMarkdown(el("p", "Currency $", el("br"), "10", el("sup", "24"))), "Currency $\n10²⁴");
+});
+
 test("a pasted number needs no heading or bold text to trigger KaTeX conversion", () => {
   const data = clipboard(
     'Pay <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mn>10</mn></mrow></semantics></math></span><span class="katex-html">10</span></span> dollars.',
