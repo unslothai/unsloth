@@ -8267,6 +8267,8 @@ class _AsAutoTry(NamedTuple):
     # Speculation mode and required context when replacing Auto's short drafted launch.
     floor_spec: str = ""
     floor_min: int = 0
+    # Minimum total context for a shorter list of default chats. Never a typed -c.
+    slot_goal: int = 0
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
@@ -8401,6 +8403,8 @@ class _AsAutoPlan(Exception):
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
+        if self.now.slot_goal:
+            return _vulkan_slot_wins(self.own, self.now, auto)
         if self.now.floor_spec:
             return (
                 not auto.drafter
@@ -8849,6 +8853,52 @@ def _draft_ctx_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
     )
 
 
+@functools.lru_cache(maxsize = 1)
+def _vulkan_slot_floor_enabled() -> bool:
+    return _env_switch(os.environ, "UNSLOTH_VULKAN_SLOT_FLOOR", True)
+
+
+def _vulkan_slot_tries(own: _LaunchFacts, requested: int) -> tuple[_AsAutoTry, ...]:
+    # These fits already use Auto's Q8 step. Do not introduce a new K/V trade.
+    if (
+        not own.resident
+        or not 0 < own.ctx < _REASONING_SLOT_CTX_FLOOR
+        or own.kv_types != ("q8_0", "q8_0")
+    ):
+        return ()
+    # A head may already have taken Auto down to one slot. A split can fit two again.
+    steps = _reasoning_floor_slot_steps(requested if own.slots == 1 else own.slots)
+    return tuple(
+        _AsAutoTry(
+            keep_slots = slots,
+            keep_kv_type = own.kv_types[0],
+            ubatch_cap = own.ubatch,
+            slot_goal = max(_REASONING_SLOT_CTX_FLOOR * slots, (3 * own.ctx + 1) // 2),
+        )
+        for slots in steps
+    )
+
+
+def _vulkan_slot_wins(own: _LaunchFacts, trial: _AsAutoTry, now: _LaunchFacts) -> bool:
+    # Compare what would actually start, including the second plan made for launch.
+    return (
+        now.ctx >= trial.slot_goal
+        and now.slots == trial.keep_slots
+        and now.load_mode == own.load_mode
+        and now.prompt_cache_mib >= own.prompt_cache_mib
+        and now.fit_target_mib >= 256
+        and now.kv_types == own.kv_types
+        and now.batch == own.batch
+        and now.ubatch == own.ubatch
+        and now.draft_kind == own.draft_kind
+        and now.draft_depth == own.draft_depth
+        and all(
+            _last_flag_value(now.argv, flags) == _last_flag_value(own.argv, flags)
+            for flags in (_LOCAL_DRAFT_FLAGS, frozenset({"--mmproj"}))
+        )
+    )
+
+
 def _nemochonk_rocm_cache_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
     return not (
         launch_set_by_hand(intent, env)
@@ -8879,12 +8929,17 @@ def _plan_again_as_auto(load: Callable):
     ):
         # After a stalled start every plan asks the driver again, which can take long.
         compare_settings = _own_values_as_auto(intent)
-        draft_floor = (
-            _draft_ctx_floor_enabled()
-            and not _metal_capable_host()  # not timed on a Mac
-            and _draft_ctx_is_auto(intent, os.environ)
+        # Not timed on a Mac.
+        auto = not _metal_capable_host() and _draft_ctx_is_auto(intent, os.environ)
+        draft_floor = auto and _draft_ctx_floor_enabled()
+        slot_floor = (
+            auto
+            and _vulkan_slot_floor_enabled()
+            and not intent.cpu_fallback
+            and not intent.extra_args
+            and not launch_set_by_hand(intent, os.environ)
         )
-        if not (compare_settings or draft_floor) or self._cpu_fallback_reason:
+        if not (compare_settings or draft_floor or slot_floor) or self._cpu_fallback_reason:
             return load(self, intent, load_cancel_event = load_cancel_event)
 
         def _cancelled() -> bool:
@@ -8892,7 +8947,7 @@ def _plan_again_as_auto(load: Callable):
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
-        def _winner(plan: _AsAutoPlan) -> Optional[_AsAutoPlan]:
+        def _winner(plan: _AsAutoPlan, *, vulkan: bool = False) -> Optional[_AsAutoPlan]:
             """The plan to start in place of the user's own, None to go on with that one."""
             _AS_AUTO_PLAN.compare = None
             _AS_AUTO_PLAN.no_nemochonk = getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
@@ -8910,6 +8965,10 @@ def _plan_again_as_auto(load: Callable):
                     # Timed with this micro-batch. A larger one costs context.
                     first = first._replace(ubatch_cap = _DEFAULT_LLAMA_N_UBATCH)
                 plan = plan.again(tries = (first, *plan.tries))
+            if slot_floor and vulkan:
+                slots = _vulkan_slot_tries(plan.own, intent.n_parallel)
+                short = plan.tries[:1] if plan.now and plan.now.floor_spec else ()
+                plan = plan.again(tries = (*short, *slots, *plan.tries[len(short) :]))
             try:
                 while plan.now is not None and not _cancelled():
                     _AS_AUTO_PLAN.plan = plan
@@ -8921,7 +8980,15 @@ def _plan_again_as_auto(load: Callable):
                         facts = trial.facts
                     except Exception as exc:  # noqa: BLE001 - then Auto has no launch for this model
                         logger.debug("Auto's launch for these values could not be planned: %s", exc)
+                        if slot_floor and plan.now.slot_goal:
+                            plan = plan.again(tries = plan.tries[1:])
+                            continue
                         return plain
+                    if slot_floor and plan.now.slot_goal:
+                        if plan.starts(facts, 0, None):
+                            return plan
+                        plan = plan.again(tries = plan.tries[1:])
+                        continue
                     if draft_floor and plan.now.floor_spec:
                         wins = plan.starts(facts, 0, _requested_kv_type(intent.cache_type_kv))
                         # The longer context must not take the RAM in which other chats wait.
@@ -8940,7 +9007,10 @@ def _plan_again_as_auto(load: Callable):
                             floor = min(facts.ctx, _DRAFTER_TRIM_CTX_FLOOR)
                             plain = plan.again(tries = (plan.now._replace(floor_min = floor),))
                             ngram = plain.now._replace(floor_spec = "ngram")
-                            plan = plan.again(tries = (ngram,))
+                            # Fewer chats only where the launch without the drafter stays short, too.
+                            short = facts.ctx < _REASONING_SLOT_CTX_FLOOR
+                            slots = [now for now in plan.tries if now.slot_goal and short]
+                            plan = plan.again(tries = (*slots, ngram))
                         else:
                             plan = plan.again(tries = plan.tries[1:])
                         continue
@@ -22108,6 +22178,21 @@ def _nemochonk_iq2_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# The joined kernels of a writing step; the first one's row also sets the others.
+_NEMOCHONK_STEP_KERNELS_SWITCH = "UNSLOTH_NEMOCHONK_STEP_KERNELS"
+_NEMOCHONK_STEP_KERNELS = (
+    "GGML_CUDA_HC_STREAMS",
+    "GGML_CUDA_SOFTCAP_RELU_SQR",
+    "GGML_CUDA_GDP_INPUTS",
+    "GGML_CUDA_GDP_OUTPUT",
+    "GGML_CUDA_GDP_CONCAT",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "LLAMA_NEMOCHONK_PENDING_FIRST",
+)
+# Older llama.cpp builds read some of these, but have no such kernels for NemoChonk.
+_NEMOCHONK_STEP_KERNEL_MARKERS = tuple(name.encode() for name in _NEMOCHONK_STEP_KERNELS[1:5])
+
+
 def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
     model, draft = (
@@ -25044,6 +25129,14 @@ def _prompt_free_floor_argv(
         env.get(k) == "1" and k not in os.environ for k in _QWEN4_SPILL_READERS
     ):
         rows = (*rows, _QWEN4_SPILL_ROOM)
+
+    def _other_sm(row: _PromptFreeFloor) -> bool:
+        return row.name == _FLASHNEXT_QUANT and sm is not None and sm() not in row.cuda_sms
+
+    if (
+        switch == "on"
+    ):  # also for cards without a row of their own, which the card's own row goes before
+        rows = sorted(rows, key = _other_sm)
     for row in rows:
         if (
             row.fit_target
@@ -25057,7 +25150,7 @@ def _prompt_free_floor_argv(
             and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
             # Only these rows have another target per card generation.
-            and (row.name != _FLASHNEXT_QUANT or sm is None or sm() in row.cuda_sms)
+            and (switch == "on" or not _other_sm(row))
         ):
             out = list(cmd)
             flags = ("--fit-target", "-fitt")
@@ -26509,6 +26602,39 @@ _PIN_OPT_INS = (
         free_mib = _NEMOCHONK_LEND_FREE_MIB_32,
         cuda_sms = frozenset({120}),
     ),
+    *(
+        _PinOptIn(
+            _NEMOCHONK_STEP_KERNELS[0],
+            _NEMOCHONK_STEP_KERNELS_SWITCH,
+            _GGML_GPU_LIB_GLOBS["cuda"],
+            _NEMOCHONK_ARCHS,
+            when = when,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            sets = tuple((name, "1") for name in (*_NEMOCHONK_STEP_KERNELS[1:], *more)),
+            markers = _NEMOCHONK_STEP_KERNEL_MARKERS,
+            free_mib = free_mib,
+            cuda_sms = frozenset({sm}),
+            cuda_name = card,
+            measured_card_only = True,
+        )
+        for card, sm, free_mib, when, more in (
+            (
+                "NVIDIA GeForce RTX 4090",
+                89,
+                _KV_LEND_FREE_MIB_24,
+                _nemochonk_draft_head_24gb,
+                ("GGML_CUDA_MOE_MISS_STREAM",),
+            ),
+            (
+                "NVIDIA GeForce RTX 5090",
+                120,
+                _WHOLE_ON_32GB_FREE_MIB,
+                _nemochonk_iq2_on_gpu,
+                # No gain on the RTX 4090.
+                ("GGML_CUDA_JOIN_PROMPTS",),
+            ),
+        )
+    ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
@@ -27496,6 +27622,21 @@ _PIN_OPT_INS = (
                 (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
             ),
         )
+    ),
+    _PinOptIn(
+        _NEMOCHONK_STEP_KERNELS[0],
+        _NEMOCHONK_STEP_KERNELS_SWITCH,
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _nemochonk_iq2_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = _WHOLE_ON_32GB_FREE_MIB,
+        hip_archs = frozenset({"gfx1201"}),
+        # A row above hands over GGML_CUDA_GET_ROWS_JOIN.
+        sets = tuple((name, "1") for name in _NEMOCHONK_STEP_KERNELS[1:5]),
+        markers = _NEMOCHONK_STEP_KERNEL_MARKERS,
     ),
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
@@ -55673,6 +55814,12 @@ class LlamaCppBackend:
                 _nemochonk_gives_back_24gb,
             )
             rows = tuple(r for r in rows if r.when not in untimed)
+        if (
+            getattr(self, "_set_by_hand", False)
+            and _moe_switch(_NEMOCHONK_STEP_KERNELS_SWITCH) != "on"
+        ):
+            # Only timed as Auto plans the launch.
+            rows = tuple(r for r in rows if r.switch != _NEMOCHONK_STEP_KERNELS_SWITCH)
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
         if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_room_by_user(user_args):
             lent = (
@@ -56769,6 +56916,7 @@ class LlamaCppBackend:
         _floor_only = _AS_AUTO_PLAN.floor_only
         # Only worked out: nothing is started, written or fetched.
         _as_auto_silent = _as_auto_trial and _AS_AUTO_PLAN.silent
+        _slot_goal = _as_auto_try.slot_goal if _as_auto_trial else 0
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
         _as_auto_ubatch_cap = _as_auto_try.ubatch_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
@@ -58176,6 +58324,9 @@ class LlamaCppBackend:
                     or self._gpu_oom_headroom_mib(intent)
                 )
                 for own in ({"n_ubatch": _MOE_SPILL_N_UBATCH, "n_parallel": 1}, {"n_parallel": 2})
+            )
+            self._set_by_hand = self._architecture in _NEMOCHONK_ARCHS and launch_set_by_hand(
+                intent, os.environ, beside = (_NEMOCHONK_STEP_KERNELS_SWITCH,)
             )
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
@@ -61978,6 +62129,9 @@ class LlamaCppBackend:
                                 _chain_gate["force"] = _was
 
                         def _probe_target_ctx(_n: int, _subset) -> Optional[int]:
+                            if _slot_goal and _as_auto.own.drafter:
+                                # A target-only fit must not throw away the head in this trial.
+                                return None
                             _base_wo = _probe_base(False, _n)
                             _facts_wo = _subset_facts(
                                 _subset, _probe_frac(False), _base_wo, drafter = False
@@ -63331,7 +63485,9 @@ class LlamaCppBackend:
                                     frac = pin_fraction,
                                     mtp_bytes = _mtp_bytes,
                                 ),
-                                min_ctx = _spill_edge_asked.ctx if _spill_edge_asked else 0,
+                                min_ctx = max(
+                                    _slot_goal, _spill_edge_asked.ctx if _spill_edge_asked else 0
+                                ),
                             )
                             _qwen4_spills = bool(_resident.spilled_for_ctx)
                             if _qwen4_spills:
@@ -63381,7 +63537,9 @@ class LlamaCppBackend:
                                         ),
                                         None,
                                     )
-                                    if subset is not None and not _qwen4_spills:
+                                    # The 8K fallback also counts as resident. In this trial it
+                                    # would bypass the normal spill budget and reasoning floor.
+                                    if subset is not None and not _qwen4_spills and not _slot_goal:
                                         gpu_indices = sorted(idx for idx, _ in subset)
                                         use_fit = False
                                     else:
@@ -65691,6 +65849,7 @@ class LlamaCppBackend:
                         and gpus
                         and self._can_estimate_kv()
                         and effective_ctx > 0
+                        and not _slot_goal  # don't pin again below the context this trial needs
                         and not (
                             (_qwen4_ctx_policy or _moe_edge_spilled)
                             and not explicit_ctx
@@ -72878,6 +73037,17 @@ class LlamaCppBackend:
                             **dict.fromkeys(self._COMMIT_CARD_TERMS, 0),
                             "model_size": max(1, _card),
                             "lazy_read_bytes": 0,
+                            # A lookup table that this launch reads from its file takes no commit. Settings made by
+                            # hand keep the launch that they had.
+                            "host_only_bytes": max(
+                                0,
+                                _fit_load_mode_kwargs["host_only_bytes"]
+                                - (
+                                    _moe_table_bytes
+                                    if _moe_cache_lazy_table and not self._qwen4_by_hand
+                                    else 0
+                                ),
+                            ),
                         },
                         expert_extra_bytes = _moe_expert_bytes,
                         moe_cache = True,
@@ -78199,7 +78369,24 @@ class LlamaCppBackend:
                                         max_ctx = int(max_available_ctx or 0),
                                         fetched = _fetched,
                                         load_note = _commit_load_note,
-                                    )
+                                    ),
+                                    vulkan = (
+                                        is_vulkan_backend
+                                        and not _spawn_cpu_only
+                                        and len(_detected_gpus) == 1
+                                        and not _shared_gpu_ids
+                                        and self._supports_reasoning
+                                        and (
+                                            (
+                                                self._architecture in _INKLING2_ARCHS
+                                                # Not timed on a card with UD-Q4_K_XL.
+                                                and "ud-q3_k_xl" in _model_file_name(model_path)
+                                            )
+                                            or _is_gemma4_resident_moe(
+                                                self._architecture, self._n_experts
+                                            )
+                                        )
+                                    ),
                                 )
                                 if _winner is None and _nemochonk_again:
                                     _winner = _nemochonk_again
@@ -78216,6 +78403,15 @@ class LlamaCppBackend:
                                 self._drop_attempt_files()
                                 if isinstance(_winner, _LentContextPlan):
                                     _say_held_lines(drop = True)
+                                elif _as_auto_open and _winner.now.slot_goal:
+                                    _say_held_lines(drop = True)
+                                    logger.info(
+                                        "Vulkan Auto: only %d tokens fit with all layers on the card. "
+                                        "Planning at least %d tokens with %d default chat slot(s).",
+                                        _facts.ctx,
+                                        _winner.now.slot_goal,
+                                        _winner.now.keep_slots,
+                                    )
                                 elif _as_auto_open and _winner.now.floor_spec:
                                     _say_held_lines(drop = True)
                                     logger.info(
