@@ -508,3 +508,37 @@ def test_small_weights_stepped_side_by_side_keep_their_bits():
     for name, (same, steps, before, after) in out.items():
         assert same and steps and before == 0, (name, same, steps, before)
         assert (after > 0) == (name in ("SGD", "RMSprop", "Adagrad")), (name, after)
+
+
+def test_one_state_neg_zero_gradient_keeps_zero_code():
+    out = run(
+        textwrap.dedent(
+            """
+            import json, torch
+            import bitsandbytes as bnb
+            from bitsandbytes.optim import _one_state_lamb_torch as T
+            res = {}
+            qmap = bnb.functional.create_dynamic_map(signed = True)
+            zero_code = int((qmap == 0.0).nonzero()[0, 0].item())
+            for name in ("momentum", "lars"):
+                p = torch.zeros(256)
+                g = torch.zeros(256)
+                g[0] = 100.0
+                g[1] = -0.0
+                st = {
+                    "state1": torch.full((256,), zero_code, dtype = torch.uint8),
+                    "absmax1": torch.zeros(1),
+                    "qmap1": qmap.clone(),
+                    "unorm_vec": torch.zeros(1),
+                }
+                T.one_state_torch(name, p, g, st, 1, 0.1, 0.9, 0.0, 1e-8, 0.0)
+                c1 = int(st["state1"][1].item())
+                am = float(st["absmax1"][0].item())
+                T.one_state_torch(name, p, torch.zeros(256), st, 2, 0.1, 0.9, 0.0, 1e-8, 0.0)
+                res[name] = [c1, zero_code, am, float(p[1].item())]
+            print("OUT " + json.dumps(res))
+            """
+        )
+    )
+    for name, (c1, zero_code, am, p1) in out.items():
+        assert am > 0 and c1 == zero_code and p1 == 0.0, (name, c1, zero_code, am, p1)

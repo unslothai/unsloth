@@ -93,7 +93,7 @@ def one_state_torch(
         if eight:
             new = _absmax(s1)
             absmax[b0:b1] = new.to(absmax.dtype)
-            s1 = _signed_codes(code, s1, new)
+            s1 = _signed_codes(code, s1, new, keep_zero = True)
         flat_s[lo:hi] = s1.reshape(-1)[: hi - lo].to(flat_s.dtype)
 
 

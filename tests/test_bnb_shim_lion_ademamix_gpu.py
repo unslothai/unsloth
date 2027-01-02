@@ -667,3 +667,42 @@ print("OUT " + json.dumps(out))
 def test_weights_on_two_devices_do_not_compare_their_codes_every_step():
     for name, (compared, same) in run(TWO_DEVICES).items():
         assert compared == 0 and same, (name, compared, same)
+
+
+NEG_ZERO = """
+import json, torch
+import bitsandbytes as bnb
+from unsloth.kernels import one_state_lamb_8bit as K
+dev = "cuda"
+q1 = bnb.functional.create_dynamic_map(signed = True).to(dev)
+q2 = bnb.functional.create_dynamic_map(signed = False).to(dev)
+zero_code = int((q1 == 0.0).nonzero()[0, 0].item())
+out = {}
+for name in ("momentum", "lars", "lamb"):
+    p = torch.zeros(256, device = dev)
+    g = torch.zeros(256, device = dev)
+    g[0] = 100.0
+    g[1] = -0.0
+    st = {
+        "state1": torch.full((256,), 0 if name == "lamb" else zero_code, dtype = torch.uint8, device = dev),
+        "absmax1": torch.zeros(1, device = dev),
+        "qmap1": q1,
+        "unorm_vec": torch.zeros(1, device = dev),
+    }
+    if name == "lamb":
+        st.update({"state2": torch.zeros(256, dtype = torch.uint8, device = dev), "absmax2": torch.zeros(1, device = dev), "qmap2": q2})
+    members = [(p, {"step": 0, **st}, 0)]
+    plan = K.StepPlan(name, members, K.StepPlan.sign(members))
+    plan.launch([p], [g], [(0.1, 0.9, 0.999, 1e-8, 0.0)], 0.0)
+    c1 = int(st["state1"][1].item())
+    am = float(st["absmax1"][0].item())
+    members = [(p, {"step": 1, **st}, 0)]
+    K.StepPlan(name, members, K.StepPlan.sign(members)).launch([p], [torch.zeros_like(p)], [(0.1, 0.9, 0.999, 1e-8, 0.0)], 0.0)
+    out[name] = [c1, zero_code, am, float(p[1].item())]
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_one_state_and_lamb_neg_zero_gradient_keeps_zero_code():
+    for name, (c1, zero_code, am, p1) in run(NEG_ZERO).items():
+        assert am > 0 and c1 == zero_code and p1 == 0.0, (name, c1, zero_code, am, p1)

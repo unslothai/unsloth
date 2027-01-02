@@ -145,7 +145,7 @@ def _one_state_kernel(
         if EIGHT:
             new1 = _absmax(s1)
             tl.store(A1 + rows, new1, row_valid)
-            tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT), valid)
+            tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT, True), valid)
         else:
             tl.store(S1 + offs, s1, valid)
 
@@ -244,7 +244,7 @@ def _lamb_kernel(
             new2 = tl.max(tl.abs(s2), axis = 1)
             tl.store(A1 + rows, new1, row_valid)
             tl.store(A2 + rows, new2, row_valid)
-            tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT), valid)
+            tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT, True), valid)
             q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
             tl.store(S2 + offs, q2.to(tl.uint8), valid)
         else:
