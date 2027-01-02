@@ -382,6 +382,61 @@ def _variant_keys_to_delete(
     return aliased if len(aliased) == 1 else {wanted}
 
 
+def _may_have_ideogram_pair(repo_id: str) -> bool:
+    if "ideogram" not in repo_id.lower() or os.environ.get("UNSLOTH_IDEOGRAM4_DELETE_PAIR") == "0":
+        return False
+    from core.inference.diffusion_families import IDEOGRAM4_FAMILY_NAME, detect_family
+    return getattr(detect_family(repo_id), "name", None) == IDEOGRAM4_FAMILY_NAME
+
+
+def _staged_ideogram_pair(target_repo, variant: str) -> frozenset[str]:
+    """The two towers are one checkpoint, even when the second has a different quant."""
+    repo_id = str(getattr(target_repo, "repo_id", ""))
+    if not _may_have_ideogram_pair(repo_id) or not getattr(target_repo, "repo_path", None):
+        return frozenset()
+    # A different build can need the same tower. Never infer ownership from a quant or name alone.
+    matches = _repo_file_matches(target_repo, _is_gguf_filename)
+    if len(matches) != 2 or downloads.registry.has_active_peer_variant(repo_id, variant):
+        return frozenset()
+    from core.inference.diffusion_ideogram4 import is_unconditional_file
+
+    picked = [name for _, _, name in matches if not is_unconditional_file(name)]
+    if len(picked) != 1 or gguf_variant_key(picked[0]).lower() != variant.strip().lower():
+        return frozenset()
+    repo_dir = Path(target_repo.repo_path)
+    names = frozenset(name for _, _, name in matches)
+    for scope in ("@hub-assets", "@diffusion"):
+        manifest = download_manifest.read_manifest(
+            "model", repo_id, scope, hub_cache = repo_dir.parent
+        )
+        if not manifest or not manifest.metadata_derived or not manifest.commit_hash:
+            continue
+        snapshot = repo_dir / "snapshots" / manifest.commit_hash
+        if (
+            len(manifest.expected_files) != 2
+            or {f.path for f in manifest.expected_files} != names
+            or any(f.size <= 0 for f in manifest.expected_files)
+            or any(
+                snap != snapshot / name or not _is_own_snapshot_entry(snap, repo_dir)
+                for snap, _, name in matches
+            )
+            or not download_manifest.verify_against_disk(manifest, snapshot).ok
+        ):
+            continue
+        from core.inference.diffusion_content import inspect_checkpoint
+
+        if all(inspect_checkpoint(str(snap)).family == "ideogram-4" for snap, _, _ in matches):
+            return names
+    return frozenset()
+
+
+def _variant_package_scope(target_repo, variant: str) -> tuple[frozenset[str], frozenset[str]]:
+    pair = _staged_ideogram_pair(target_repo, variant)
+    if pair:
+        return pair, frozenset()
+    return _audio_cpp_package_scope(target_repo, variant)
+
+
 def _audio_cpp_package_scope(target_repo, variant: str) -> tuple[frozenset[str], frozenset[str]]:
     try:
         from core.inference.audio_cpp_models import package_variant_files
@@ -440,7 +495,7 @@ def _delete_gguf_variant_from_repos(
         repo_dir = Path(target_repo.repo_path) if getattr(target_repo, "repo_path", None) else None
         wanted_keys = _variant_keys_to_delete(target_repo, variant, preferred_path)
         main_keys = _main_gguf_variant_keys(target_repo, preferred_path)
-        package_files, protected = _audio_cpp_package_scope(target_repo, variant)
+        package_files, protected = _variant_package_scope(target_repo, variant)
         matched = [
             match
             for match in _repo_file_matches(
@@ -1497,7 +1552,8 @@ async def delete_cached_model_response(
     await _refuse_if_in_use()
 
     repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
-    reserved_keys = [(repo_key, variant)]
+    # Another scoped download could adopt either tower after the last-build check.
+    reserved_keys = [(repo_key, None if variant and _may_have_ideogram_pair(repo_id) else variant)]
     for other, scope in [(mirror_id, variant), *((name, None) for name in group)]:
         if other:
             key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")

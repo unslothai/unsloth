@@ -772,3 +772,60 @@ def test_marked_bf16_pairs_with_clean_bf16_and_refuses_quantized(
         d.DiffusionBackend._ideogram4_second_scan(
             str(m_second), first_scan, "single_file", plain_fp8 = True
         )
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["same", "different", "sibling", "separate", "wrong_revision", "wrong_family", "disabled"],
+)
+def test_delete_last_staged_gguf_removes_only_its_second_model(tiny, tmp_path, monkeypatch, other):
+    import huggingface_hub
+    from safetensors.torch import load_file
+
+    from hub.services.models import companion_cleanup, deletion
+    from hub.utils import download_manifest, state_dir
+
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setenv("UNSLOTH_IDEOGRAM4_DELETE_PAIR", "0" if other == "disabled" else "1")
+    repo_id, commit = "someone/ideogram-4-gguf", "a" * 40
+    root = tmp_path / "hub"
+    snapshot = root / "models--someone--ideogram-4-gguf" / "snapshots" / commit
+    snapshot.mkdir(parents = True)
+    main = snapshot / "ideogram4-Q4_0.gguf"
+    second = snapshot / (
+        "ideogram4_unconditional-Q8_0.gguf"
+        if other == "different"
+        else "ideogram4_uncond-Q4_0.gguf"
+    )
+    for file, suffix in ((main, ""), (second, "_unconditional")):
+        state = load_file(str(tiny / "files" / "bf16" / f"ideogram4{suffix}_bf16.safetensors"))
+        shared._write_gguf(
+            file, state, "Q8_0" if file == second and other == "different" else "Q4_0"
+        )
+    if other == "wrong_family":
+        second.write_bytes(b"not a model")
+    sibling = snapshot / "ideogram4-Q6_K.gguf"
+    if other == "sibling":
+        sibling.write_bytes(main.read_bytes())
+    if other != "separate":
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            "@diffusion" if other == "different" else "@hub-assets",
+            [download_manifest.ExpectedFile(f.name, f.stat().st_size) for f in (main, second)],
+            hub_cache = root,
+            metadata_derived = True,
+            commit_hash = "b" * 40 if other == "wrong_revision" else commit,
+        )
+    if other == "same":
+        _, family = _draw(snapshot, gguf_filename = main.name, base_repo = str(tiny / "base"))
+        assert family == "ideogram-4"
+
+    repo = next(iter(huggingface_hub.scan_cache_dir(root).repos))
+    paired = other in ("same", "different")
+    expected = main.stat().st_size + (second.stat().st_size if paired else 0)
+    assert companion_cleanup._variant_bytes(repo, "Q4_0") == expected
+    deletion._delete_gguf_variant_from_repos(repo_id, "Q4_0", [repo], None, root = root)
+    assert not main.exists()
+    assert second.exists() == (not paired)
+    assert sibling.exists() == (other == "sibling")
