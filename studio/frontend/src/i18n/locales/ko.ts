@@ -86,6 +86,11 @@ export const ko = {
     lensShrink: "축소",
   },
 
+  savedFile: {
+    copy: "{folder}에 사본을 저장했습니다",
+    named: "{name} 파일을 {folder}에 저장했습니다",
+    many: "파일 {count}개를 {folder}에 저장했습니다",
+  },
   linkMenu: {
     openInBrowser: "Unsloth 브라우저에서 열기",
     openExternal: "외부 브라우저에서 열기",
@@ -478,9 +483,15 @@ export const ko = {
     switchToNewTabsSetting: "새 탭으로 바로 전환",
     switchToNewTabsSettingDescription: "⌘ 또는 Ctrl로 링크를 새 탭에서 열 때 백그라운드에서 여는 대신 바로 보여줍니다.",
     switchToNewTabsNative: "데스크톱 앱에서는 페이지가 새 탭을 항상 앞에 엽니다.",
-    blockAdsSetting: "광고 차단",
+    blockAdsSetting: "광고 및 추적기 차단",
     blockAdsSettingDescription:
-      "알려진 광고, 팝업, 리디렉션 서버를 건너뜁니다 (EasyList). 사이트가 작동하지 않으면 끄세요.",
+      "내장 브라우저의 페이지가 알려진 광고, 추적기, 팝업 서버를 건너뜁니다. 사이트가 작동하지 않으면 끄세요.",
+    blockHarmfulSetting: "유해 사이트 차단",
+    blockHarmfulSettingDescription:
+      "내장 브라우저의 페이지가 악성코드나 가짜 로그인 페이지로 알려진 서버에 접속할 수 없습니다.",
+    blockHarmfulOffTitle: "유해 사이트 차단을 끌까요?",
+    blockHarmfulOffDescription:
+      "그러면 내장 브라우저의 페이지가 악성코드나 가짜 로그인 페이지로 알려진 서버에서 로드될 수 있습니다.",
     defaultZoomSetting: "기본 확대/축소",
     defaultZoomSettingDescription: "페이지가 열릴 때 표시되는 크기입니다. 페이지의 확대/축소를 재설정하면 이 값으로 돌아갑니다.",
     newTabPageTitle: "새 탭 페이지",
@@ -1314,6 +1325,7 @@ export const ko = {
     cancel: "취소",
     close: "닫기",
     delete: "삭제",
+    remove: "제거",
     discard: "버리기",
     done: "완료",
     error: "오류",
@@ -2544,6 +2556,7 @@ export const ko = {
     },
     sandbox: {
       title: "보안",
+      turnOff: "끄기",
       description: "이 컴퓨터에서 Python 및 터미널 도구 호출을 OS 샌드박스 안에서 실행할지 여부입니다.",
       docs: "문서",
       docsLabel: "샌드박스 문서 열기",
@@ -2632,6 +2645,23 @@ export const ko = {
       trustedFoldersAdd: "폴더 추가",
       trustedFoldersChooseTitle: "신뢰할 수 있는 폴더 선택",
       trustedFoldersInvalidPathError: "경로에 줄바꿈이나 앞뒤 공백이 포함된 폴더는 추가할 수 없습니다.",
+      modelChecks: {
+        title: "모델 검사",
+        gguf: {
+          label: "GGUF 채팅 템플릿 검사",
+          description: "GGUF를 불러오기 전에 채팅 템플릿에 숨겨진 명령과 가중치 뒤에 숨겨진 파일을 찾습니다.",
+          offTitle: "GGUF 검사를 끌까요?",
+          offDescription: "그러면 의심스러운 GGUF 파일도 경고 없이 불러옵니다. 유해한 채팅 템플릿은 모델이 도구로 명령을 실행하게 할 수 있습니다.",
+        },
+        remoteCode: {
+          label: "모델의 사용자 지정 코드 검사",
+          description: "일부 safetensors 모델에 필요한 Python 코드(trust_remote_code)를 실행되기 전에 검사합니다.",
+          offTitle: "사용자 지정 코드 검사를 끌까요?",
+          offDescription: "유해한 코드가 더 이상 표시되거나 차단되지 않으며, 그 코드는 이 컴퓨터에서 사용자가 할 수 있는 모든 일을 할 수 있습니다. Unsloth는 모델의 코드를 실행하기 전에 계속 묻습니다.",
+        },
+        loadError: "모델 검사를 불러올 수 없습니다.",
+        saveError: "모델 검사를 저장할 수 없습니다.",
+      },
       network: {
         title: "네트워크",
         modeLabel: "모델이 접속할 수 있는 범위",
@@ -2699,9 +2729,7 @@ export const ko = {
       downloadAllLogs: "모든 로그 다운로드 (.zip)",
       downloadingAllLogs: "로그를 묶는 중...",
       exportMaskedNote: "내보낸 파일에서는 자격 증명이 가려집니다. 매우 큰 로그는 가장 최근 줄만 남으며, 일부 로그는 아예 빠질 수 있습니다. 아카이브의 EXPORT_WARNINGS.txt를 확인하세요.",
-      downloadedTo: "{path}에 저장했습니다",
       downloadedToBrowser: "다운로드를 시작했습니다.",
-      showInFolder: "폴더에서 보기",
       openLogsFolder: "로그 폴더 열기",
       openLogsFolderFailed: "로그 폴더를 열 수 없습니다.",
       exportFailed: "로그를 다운로드할 수 없습니다.",
@@ -5637,13 +5665,13 @@ export const ko = {
       streaming: {
         label: "스트리밍 활성화",
         description:
-          "Hugging Face 텍스트 데이터셋을 다운로드하지 않고 스트리밍합니다.",
+          "모든 데이터를 먼저 다운로드하거나 준비하는 대신 학습하는 동안 Hugging Face 또는 로컬 파일의 텍스트 데이터셋을 읽습니다.",
         unavailable: "스트리밍을 사용할 수 없습니다. 활성화하려면:",
         completionsUnavailable:
           "데이터셋 스트리밍이 활성화된 동안에는 사용할 수 없습니다.",
         blockers: {
           source:
-            "Hugging Face 데이터셋을 사용하세요(로컬 업로드 또는 S3 소스는 사용할 수 없음).",
+            "Hugging Face 또는 로컬 데이터셋을 사용하세요(S3 소스는 사용할 수 없음).",
           maxSteps:
             "최대 스텝을 0보다 크게 설정하세요. 스트리밍 데이터셋은 길이를 미리 알 수 없습니다.",
           trainOnCompletions: '"어시스턴트 응답만"을 끄세요.',
@@ -5686,6 +5714,17 @@ export const ko = {
       endPlaceholder: "끝",
       clear: "지우기",
       dropFileOrClick: "파일 1개를 여기에 놓거나 클릭하여 업로드하세요",
+      addLocalLabel: "로컬 파일 또는 폴더 사용",
+      dropOrChoose: "파일이나 폴더를 놓거나 선택하세요",
+      inPlaceDetails:
+        "크기에 상관없이 복사하지 않고 현재 위치에서 사용합니다. PDF, DOCX, TXT는 바로 학습할 수 있는 데이터셋이 아니므로 먼저 Learning Recipes에서 변환하세요.",
+      chooseFolder: "폴더 선택",
+      chooseTitle: "데이터셋 선택",
+      chooseConfirm: "선택",
+      chooseEvalFile: "평가 파일 선택",
+      chooseLargeFile: "복사하지 않고 사용하려면 여기에서 {file}을(를) 선택하세요.",
+      datasetAdded: "데이터셋이 추가됨",
+      usedInPlace: "{file}을(를) 현재 위치에서 사용합니다. 아무것도 복사하지 않았습니다.",
       uploadDetails: "업로드 세부정보",
       uploadDetailsTooltip:
         "파일당 최대 {limit}입니다. PDF, DOCX 및 TXT는 바로 학습할 수 있는 데이터셋이 아니므로 먼저 레시피에서 변환하세요.",
@@ -7851,6 +7890,7 @@ export const ko = {
     filesIntro: "계속하면 컴퓨터에서 실행될 수 있는 Python 파일:",
     nothingFlagged:
       "자동 검사기가 우려되는 파일을 발견하지 않았지만, 한 번 더 확인하세요.",
+    notChecked: "설정 > 보안에서 사용자 지정 코드 검사가 꺼져 있어 이 코드는 검사되지 않았습니다.",
     unscannedTitle: "모델 파일을 스캔할 수 없습니다",
     unscannedBody: "{model}에는 로드할 때 코드를 실행할 수 있는 pickle 가중치가 있고 사용할 수 있는 악성코드 스캔 결과가 없어 로드할 수 없습니다. {note}",
     unscannedIntro: "스캔할 수 없는 파일:",
@@ -8516,7 +8556,7 @@ export const ko = {
       mtpPartialOffload:
         "MTP를 켜면 이 모델의 일부를 CPU에서 실행해야 하는데, 그러면 MTP의 추가 상태 비용이 드래프트로 얻는 이득보다 커집니다. 그래서 이번 로드에서는 자동이 MTP를 껐습니다. 다시 쓰려면 GPU에 모든 레이어가 들어갈 공간을 확보하거나, 설정에서 MTP를 선택해 강제로 켜세요.",
       drafterNoVram:
-        "이 모델은 VRAM에 들어가지만 {drafter} 드래프터는 들어가지 않습니다. 그래서 이번 로드에서는 자동이 컨텍스트 창을 유지하고 {drafter}을(를) 껐습니다. 강제로 사용하려면 설정에서 {drafter}을(를) 선택하세요. 대신 컨텍스트가 작아집니다.",
+        "VRAM에 이 모델과 컨텍스트 외에 {drafter} 드래프터를 넣을 공간이 없습니다. 그래서 이번 로드에서는 자동이 컨텍스트 창을 유지하고 {drafter}을(를) 껐습니다. 강제로 사용하려면 설정에서 {drafter}을(를) 선택하세요. 대신 컨텍스트가 작아집니다.",
       drafterMoeSpill:
         "이 모델의 전문가 일부는 이미 시스템 RAM에서 실행되고 있으며, {drafter} 드래프터가 VRAM을 쓰면 더 많은 전문가가 그쪽으로 옮겨져 쓰지 않을 때보다 디코딩이 느려집니다. 이번 로드에서는 자동이 {drafter}을(를) 껐습니다. 강제로 사용하려면 설정에서 {drafter}을(를) 선택하세요.",
       runtimeError:

@@ -167,4 +167,5 @@ def test_unprepared_dtensor_step_fails(tmp_path):
     results = _run(tmp_path, fixed = False)
     assert set(results) == {0, 1}, results
     r = results[0]
-    assert r["bfloat16/AdamW8bit"] != "ok", r
+    # Which of the three stops depends on the torchao version.
+    assert any(v != "ok" for name, v in r.items() if name.startswith("bfloat16/")), r

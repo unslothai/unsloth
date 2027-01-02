@@ -197,9 +197,14 @@ def _build_new(
     model = get_peft_model(model, lora)
     g = torch.Generator().manual_seed(1234)
     with torch.no_grad():
-        for name, p in sorted(model.named_parameters()):
-            if "lora_" in name:
-                p.copy_(torch.randn(p.shape, generator = g) * 0.05)
+        # PEFT versions nest the two expert adapters in different order, so names alone change the weights.
+        loras = [
+            (n.replace(".base_layer", ""), p.shape, p)
+            for n, p in model.named_parameters()
+            if "lora_" in n
+        ]
+        for _, shape, p in sorted(loras, key = lambda lora: lora[:2]):
+            p.copy_(torch.randn(shape, generator = g) * 0.05)
     return model.train()
 
 
@@ -678,7 +683,8 @@ def _run_pp(kind, path, rank, world):
     loss = float(pp.step(ids, labels))
     after = _count_packed_calls()
     got = _grads(model)
-    want = {k: v for k, v in want.items() if k in got}
+    held = {_clean(k) for k, p in model.named_parameters() if p.requires_grad}
+    want = {k: v for k, v in want.items() if k in held}
     return ref_loss, loss, got, want, census + (tuple(pp.bounds),), before, after
 
 
@@ -1155,6 +1161,8 @@ def _check(results, routes, kind):
             )
             assert not r["missing"] and r["n"] > 0, (rank, route, r["missing"])
             tol = 3e-2 if loose else 1e-4
+            if route == "pp" and kind in ("moe", "moe_file"):
+                tol = 5e-3  # one last bit can flip a bf16 rounding in the packed expert product
             assert r["maxdiff"] <= tol * max(r["scale"], 1e-3) + 1e-7, (
                 rank,
                 route,

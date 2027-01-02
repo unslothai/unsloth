@@ -521,7 +521,7 @@ def _save(
             False,
         ),
         # Triplets already name their non-match.
-        ({"c": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
+        ({"negative": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
     ],
 )
 def test_embedding_pairs_with_a_score_are_not_all_matches(
@@ -694,3 +694,216 @@ def test_an_evaluation_csv_with_other_names_still_drops_its_empty_texts(run_embe
     )
     assert trainer["train_dataset"].num_rows == 2
     assert trainer["eval_dataset"]["text1"][:] == ["F", "I"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "question1,question2,label,idx",
+        ",text1,text2,score",
+        "pairID,premise,hypothesis,label",
+        "id,qid1,qid2,question1,question2,label",
+        "doc_id,query,answer,label,length",
+        "sentence_1,sentence_2,label,source",
+    ],
+)
+@pytest.mark.parametrize("kind", ["csv", "jsonl"])
+def test_a_row_id_is_no_text_and_leaves_the_labels_in_use(run_embedding, tmp_path, header, kind):
+    names = header.split(",")
+    texts = [n for n in names if n[-1:] in ("1", "2") and n[:3] != "qid"]
+    texts = texts or [n for n in names if n in ("premise", "hypothesis", "query", "answer")]
+    score = "score" if "score" in names else "label"
+
+    def write(name, count):
+        rows = [
+            {n: f"{n} {i}" if n in texts else i % 2 if n == score else i for n in names}
+            for i in range(count)
+        ]
+        rows[1].update({n: None for n in names if n not in (*texts, score)})
+        path = tmp_path / f"{name}.{kind}"
+        if kind == "csv":
+            cells = [["" if v is None else str(v) for v in row.values()] for row in rows]
+            path.write_text("\n".join(map(",".join, [names, *cells])) + "\n")
+        else:
+            path.write_text("\n".join(json.dumps(row) for row in rows))
+        return [str(path)]
+
+    trainer, args, events = run_embedding(
+        local_datasets = write("train", 8), local_eval_datasets = write("eval", 4), eval_steps = 0.5
+    )
+    assert trainer["loss"] != "matches" and args["batch_sampler"] == "any batch"
+    for dataset, count in ((trainer["train_dataset"], 8), (trainer["eval_dataset"], 4)):
+        assert sorted(dataset.column_names) == sorted([*texts, score])
+        assert [n for n in dataset.column_names if n != score] == texts
+        assert dataset[score][:] == [i % 2 for i in range(count)]
+    assert any("Not used: " in e.get("message", "") for e in events)
+
+
+def test_a_row_id_beside_matching_pairs_is_no_hard_negative(run_embedding, tmp_path):
+    path = tmp_path / "pairs.csv"
+    path.write_text("anchor,positive,id\nA,B,1\nC,D,2\n")
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["loss"] == "matches"
+    assert trainer["train_dataset"].column_names == ["anchor", "positive"]
+
+
+@pytest.mark.parametrize(
+    "text, asked",
+    [
+        ("premise,hypothesis,label,genre\nA,B,0,x\nC,D,1,y\n", "sentence1 and sentence2"),
+        ("text1,text2,source1,source2,label\nA,B,x,y,0\nC,D,x,y,1\n", "sentence1 and sentence2"),
+        (
+            "question1,question2,is_duplicate\nA,B,0\nC,D,1\n",
+            "'is_duplicate' column holds no texts",
+        ),
+    ],
+)
+def test_columns_that_are_not_clear_stop_the_run(run_embedding, tmp_path, text, asked):
+    path = tmp_path / "pairs.csv"
+    path.write_text(text)
+    with pytest.raises(AssertionError, match = asked):
+        run_embedding(local_datasets = [str(path)])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "anchor,positive,negative\nA,ten,5\nB,two,7\n",
+        "anchor,positive,hard_negative,score\nA,B,x,0\nC,D,y,1\n",
+        "question,answer\nA,5\nB,7\n",
+        "question,answer,Unnamed: 2\nA,B,C\nD,E,F\n",
+        "text1,text2,text3,label\nA,B,x,0\nC,D,y,1\n",
+        "question,answer,hard_negative\nA,4,x\nB,7,y\n",
+        "en,id,hard_negative\ncat,kucing,anjing\ndog,anjing,kucing\n",
+        "en,id,hard_negative\ngood day,selamat siang,x\nthanks,terima kasih,y\n",
+        "covid,valid,paid\nA,B,x\nC,D,y\n",
+    ],
+)
+def test_numbers_and_further_texts_stay_when_they_are_texts(run_embedding, tmp_path, text):
+    path = tmp_path / "texts.csv"
+    path.write_text(text)
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["loss"] == "matches"
+    assert trainer["train_dataset"].column_names == text.split("\n")[0].split(",")
+
+
+@pytest.mark.parametrize("extra", ["is_negated", "is_negative", "negation", "num_negatives"])
+@pytest.mark.parametrize("value", ["1", "x"])
+def test_a_note_about_negation_is_no_negative_text(run_embedding, tmp_path, extra, value):
+    path = tmp_path / "pairs.csv"
+    path.write_text(f"sentence1,sentence2,score,{extra}\nA,B,0.1,{value}\nC,D,0.9,{value}\n")
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["loss"] != "matches"
+    assert trainer["train_dataset"].column_names == ["sentence1", "sentence2", "score"]
+
+
+@pytest.mark.parametrize("name", ["__index_level_0__", "Unnamed: 0.1", "docid", "uuid"])
+def test_an_exported_index_is_left_out(run_embedding, tmp_path, name):
+    path = tmp_path / "pairs.jsonl"
+    path.write_text(
+        "\n".join(json.dumps({name: i, "question": "A", "answer": "B"}) for i in range(3))
+    )
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["train_dataset"].column_names == ["question", "answer"]
+
+
+def test_the_evaluation_file_uses_the_columns_that_train(run_embedding, tmp_path):
+    train, evaluation = tmp_path / "train.csv", tmp_path / "eval.csv"
+    train.write_text("premise,hypothesis,label\nA,B,0\nC,D,1\n")
+    evaluation.write_text("premise,hypothesis,label,genre\nE,F,0,x\nG,H,1,y\n")
+    settings = dict(
+        local_datasets = [str(train)], local_eval_datasets = [str(evaluation)], eval_steps = 0.5
+    )
+    trainer, _, _ = run_embedding(**settings)
+    assert trainer["eval_dataset"].column_names == ["premise", "hypothesis", "label"]
+    evaluation.write_text("text1,text2,is_duplicate\nE,F,0\nG,H,1\n")
+    with pytest.raises(AssertionError, match = "In the evaluation data: The 'is_duplicate' column"):
+        run_embedding(**settings)
+
+
+def test_hard_negatives_of_the_evaluation_file_stay(run_embedding, tmp_path):
+    train, evaluation = tmp_path / "train.csv", tmp_path / "eval.csv"
+    train.write_text("anchor,positive\nA,B\nC,D\n")
+    evaluation.write_text("id,anchor,positive,negative\n1,E,F,x\n2,G,H,y\n")
+    trainer, _, _ = run_embedding(
+        local_datasets = [str(train)], local_eval_datasets = [str(evaluation)], eval_steps = 0.5
+    )
+    assert trainer["eval_dataset"].column_names == ["anchor", "positive", "negative"]
+
+
+def _retrieval(
+    path,
+    count,
+    names = "id,source,query,positive,negative",
+    **values,
+):
+    rows = [
+        {
+            n: values[n](i) if n in values else i if n == "id" else f"{n} {i}"
+            for n in names.split(",")
+        }
+        for i in range(count)
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    return [str(path)]
+
+
+@pytest.mark.parametrize(
+    "names, left_out, values",
+    [
+        ("id,query,positive,negative,source", "source", lambda i: "wiki"),
+        ("dataset_name,anchor,positive", "dataset_name", lambda i: "MS MARCO"),
+        ("anchor,positive,language", "language", lambda i: ("en", "de", "tr")[i // 40]),
+        ("anchor,positive,split", "split", lambda i: None),
+    ],
+)
+def test_a_column_that_repeats_is_no_text(run_embedding, tmp_path, names, left_out, values):
+    trainer, args, events = run_embedding(
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 120, names, **{left_out: values}),
+        local_eval_datasets = _retrieval(tmp_path / "eval.jsonl", 4, names, **{left_out: str}),
+        eval_steps = 0.5,
+    )
+    texts = [n for n in names.split(",") if n not in ("id", left_out)]
+    assert trainer["loss"] == "matches" and args["batch_sampler"] == "no duplicates"
+    assert trainer["train_dataset"].column_names == texts
+    assert trainer["eval_dataset"].column_names == texts
+    assert any("Not used: " in e.get("message", "") and left_out in e["message"] for e in events)
+
+
+@pytest.mark.parametrize(
+    "names, values",
+    [
+        ("source,target", {"source": lambda i: "one"}),
+        ("source,target,negative", {"source": lambda i: "one"}),
+        ("anchor,positive,negative", {"negative": lambda i: "the same wrong answer"}),
+        ("question,answer,other_answer", {"question": lambda i: f"what is {i // 250}?"}),
+        ("text1,text2,text3", {"text1": lambda i: "a", "text2": lambda i: "b"}),
+        ("sentence1,sentence2,sentence3", {"sentence1": lambda i: "a"}),
+        ("query,positive,other", {"query": lambda i: ("cats", "dogs")[i % 2]}),
+        ("question,answer,other_answer", {"answer": lambda i: ("yes", "no")[i % 2]}),
+        ("question,correct_answer,wrong", {"correct_answer": lambda i: ("yes", "no")[i % 2]}),
+        ("prompt,chosen,rejected", {"prompt": lambda i: "a"}),
+        ("prompt,chosen,rejected", {"rejected": lambda i: "I do not know."}),
+        ("topic,response_chosen,response_rejected", {"response_rejected": lambda i: "no"}),
+        ("topic,answer,wrong_answer", {"wrong_answer": lambda i: "no"}),
+        ("topic,answer,other_answer", {"topic": lambda i: f"什么是机器学习{i % 5}？"}),
+        ("topic,answer,other_answer", {"topic": lambda i: f"what is {i % 10}?"}),
+    ],
+)
+def test_texts_that_repeat_still_train(run_embedding, tmp_path, names, values):
+    trainer, _, _ = run_embedding(
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 1000, names, **values)
+    )
+    assert trainer["train_dataset"].column_names == names.split(",")
+
+
+def test_one_question_in_a_short_evaluation_file_stays(run_embedding, tmp_path):
+    names = "question,answer,other_answer"
+    trainer, _, _ = run_embedding(
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 40, names),
+        local_eval_datasets = _retrieval(
+            tmp_path / "eval.jsonl", 4, names, question = lambda i: "the same question"
+        ),
+        eval_steps = 0.5,
+    )
+    assert trainer["eval_dataset"].column_names == names.split(",")

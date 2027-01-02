@@ -27,6 +27,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
@@ -2300,9 +2301,9 @@ class _InferenceRuntimeFields(BaseModel):
             "re-enable it (show the update affordance); 'runtime_error' -> the "
             "current build could not run it; 'drafter_not_found' -> the model's "
             "separate MTP or DSpark drafter could not be resolved; "
-            "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
-            "GPU but the drafter's reserve does not, and Auto keeps the context "
-            "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_no_vram' -> an Auto-mode fit downgrade: the drafter's reserve "
+            "does not fit beside the model and its context, and Auto keeps the "
+            "context rather than shrink it; select the drafter in Settings to force it. "
             "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
             "spills so many experts to system RAM that its DSpark sidecar decodes "
             "slower than no drafter, and the sidecar's reserve would spill more; "
@@ -7281,6 +7282,11 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Sizes, lengths and frame rates the planned video model takes; null for an image model.",
     )
+    h3_task_open: bool = Field(
+        False,
+        description = "A MiniMax-H3 file whose name tells neither mode, and the request named none: without h3_task it "
+        "loads for text and frames to video.",
+    )
 
 
 class ChatImageModelRow(BaseModel):
@@ -7291,6 +7297,10 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+    max_condition_images: Optional[int] = Field(
+        None,
+        description = "Most pictures of one edit, the picture to change included. Only with edits=true.",
+    )
 
 
 class ConnectedImageChoice(BaseModel):
@@ -7749,6 +7759,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
         "engine only. Null unless native_engine_eligible.",
     )
+    workflows_on_other_engine: List[str] = Field(
+        default_factory = list,
+        description = "Workflows the native sd.cpp engine lacks for the loaded GGUF and PyTorch has.",
+    )
     lora_via_native: bool = Field(
         False,
         description = "LoRA is unavailable on the current engine for this GGUF, but reloading it on the "
@@ -7946,6 +7960,17 @@ class DiffusionInferenceInfoResponse(BaseModel):
     families: List[DiffusionInferenceInfo] = Field(default_factory = list)
 
 
+_PHOTO_FIELDS = (
+    "image",
+    "images",
+    "image[]",
+    "init_image",
+    "reference_images",
+    "mask",
+    "mask_image",
+)
+
+
 class ImageGenerationRequest(BaseModel):
     """OpenAI ``CreateImageRequest`` for ``POST /v1/images/generations``.
 
@@ -8030,6 +8055,16 @@ class ImageGenerationRequest(BaseModel):
         "per generation on a dense build), at their load weights; none for a load that named none, and "
         "none on the native sd.cpp and MLX engines. An empty list renders without any.",
     )
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _photos_go_to_the_edits_address(cls, data):
+        # Dropped without a word, the answer would be a new picture that has nothing to do with the photo.
+        if isinstance(data, dict) and any(data.get(name) for name in _PHOTO_FIELDS):
+            from core.inference.openai_image_edits import SEND_TO_EDITS_MSG, holds_photo
+            if any(holds_photo(data.get(name)) for name in _PHOTO_FIELDS):
+                raise PydanticCustomError("photo_not_supported", SEND_TO_EDITS_MSG)
+        return data
 
     @model_validator(mode = "before")
     @classmethod
@@ -9411,6 +9446,12 @@ class VideoGenerateRequest(BaseModel):
         "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
         "null keeps the released value.",
     )
+    sampler: Optional[Literal["unipc", "euler"]] = Field(
+        None,
+        description = "Wan on the stable-diffusion.cpp engine: how the clip is sampled. null = UniPC, the sampler "
+        "the makers ship, where the engine has it and the clip runs with guidance; else Euler. An engine without "
+        "UniPC uses Euler, the other models and engines ignore this.",
+    )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
         description = "How reference images are sized: match (default) scales each down to the "
@@ -9496,6 +9537,11 @@ class GalleryVideo(BaseModel):
     )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
+    )
+    sampler: Optional[str] = Field(
+        None,
+        description = "Sampler of a Wan clip made by the stable-diffusion.cpp engine: unipc | euler. "
+        "Absent on clips saved before the choice existed (those used euler) and on clips made elsewhere.",
     )
     seed: Optional[int] = Field(
         None, description = "Seed used; null when a connection's model takes none"

@@ -1897,7 +1897,7 @@ export function ModelsPage() {
   // GGUFs can have a GPU training lacks: Metal on a GGUF-only Mac, a separate Vulkan llama.cpp.
   const headerGpu = gpu.available ? gpu : inferenceGpu;
   const gpuLabel = headerGpu.available
-    ? `${Math.round(headerGpu.dedicatedMemoryTotalGb)} GiB`
+    ? `${Math.round(headerGpu.dedicatedMemoryTotalGb + (headerGpu.ggufOnlyVramGb ?? 0))} GiB`
     : "Unavailable";
   const gpuSharedLabel =
     headerGpu.available && headerGpu.memorySharedGb > 0

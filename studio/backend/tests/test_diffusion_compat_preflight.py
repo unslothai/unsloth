@@ -442,6 +442,51 @@ def test_the_header_probe_is_memoised_across_the_three_checks(monkeypatch, tmp_p
     assert len(requests) == 1
 
 
+def test_a_cached_pick_of_another_size_is_refused_without_the_hub(monkeypatch, tmp_path):
+    path = tmp_path / KLEIN_4B_FILE
+    path.write_bytes(_gguf_header(3072, tmp_path))
+    monkeypatch.setattr(diffusion_compat, "_local_gguf_path", lambda *_a: str(path))
+    monkeypatch.setattr(diffusion_compat, "_snapshot_revision", lambda _p: "cached")
+    asked = []
+    monkeypatch.setattr(diffusion_compat, "_hub_revision", lambda *_a: asked.append(1) or "cached")
+    for online in (False, True):
+        reason = diffusion_compat.flux2_pick_mismatch(
+            FLUX2_FAMILY, KLEIN_4B_GGUF, KLEIN_4B_FILE, KLEIN_9B_BASE, allow_network = online
+        )
+        assert KLEIN_9B_BASE in reason and bool(asked) == online
+
+
+@pytest.mark.parametrize("online", [False, True])
+def test_the_preflight_of_a_load_from_the_cache_reads_no_header_online(monkeypatch, online):
+    from core.inference import diffusion, sd_cpp_backend
+    from core.inference.diffusion_families import detect_family
+
+    seen = []
+
+    def dim(*_a, allow_network = True):
+        seen.append(allow_network)
+
+    monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", dim)
+    monkeypatch.setattr(sd_cpp_backend, "flux2_inner_dim_for_pick", dim)
+    monkeypatch.setattr(
+        sd_cpp_backend, "_fetch_repo_map", lambda specs, _t: {s[0]: s[0] for s in specs}
+    )
+    monkeypatch.setattr(
+        sd_cpp_backend.SdCppDiffusionBackend, "_preflight_companion_repos", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(diffusion, "_resolve_base_repo", lambda *_a: KLEIN_9B_BASE)
+    monkeypatch.setattr(diffusion, "_assert_base_repo_accessible", lambda *_a, **_k: None)
+    monkeypatch.setattr(diffusion, "prefer_ungated_mirror", lambda base, *_a, **_k: base)
+    monkeypatch.setattr(diffusion, "assert_pick_is_not_speech", lambda *_a: None)
+    fam = detect_family(KLEIN_4B_GGUF)
+    for backend in (diffusion.DiffusionBackend, sd_cpp_backend.SdCppDiffusionBackend):
+        seen.clear()
+        backend().preflight_base_access(
+            KLEIN_4B_GGUF, fam, gguf_filename = KLEIN_4B_FILE, allow_network = online
+        )
+        assert seen == [online]
+
+
 def test_a_remembered_hub_failure_does_not_outlive_the_download(monkeypatch, tmp_path):
     requests = _stub_range_reads(monkeypatch, {})
 
@@ -684,7 +729,15 @@ def test_the_load_refuses_before_prefetching_or_unloading_anything(monkeypatch, 
 from core.inference.diffusion_families import _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS  # noqa: E402
 
 
-def test_the_native_encoder_follows_the_header_over_the_filename():
+@pytest.fixture
+def pc_with_64_gb(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
+    monkeypatch.setattr(
+        "core.inference.diffusion_small_host.host_ram_mib", lambda *_a, **_k: (64 * 1024, None)
+    )
+
+
+def test_the_native_encoder_follows_the_header_over_the_filename(pc_with_64_gb):
     fam = detect_family("unsloth/FLUX.2-klein-4B-GGUF")
     assert fam is not None and fam.name == "flux.2-klein"
 
@@ -709,7 +762,7 @@ def test_the_header_also_overrides_a_misleading_9b_filename():
     assert picked == fam.sd_cpp_text_encoders
 
 
-def test_an_unmapped_or_absent_inner_dim_keeps_the_filename_rule():
+def test_an_unmapped_or_absent_inner_dim_keeps_the_filename_rule(pc_with_64_gb):
     fam = detect_family("unsloth/FLUX.2-klein-9B-GGUF")
     assert fam is not None
     nine_b = sd_cpp_text_encoders_for(fam, "unsloth/FLUX.2-klein-9B-GGUF", "klein-9b.gguf")

@@ -512,8 +512,9 @@ def _topk_worker(rank, world, seq):
     qr, kr = modeling.apply_rotary_pos_emb(q[..., :r], k[..., :r], *pe, unsqueeze_dim = 2)
     q = torch.cat([qr, q[..., r:]], -1).float()
     k = torch.cat([kr, k[..., r:]], -1).squeeze(2).float()
-    scores = F.relu(torch.matmul(q, k.transpose(-1, -2).unsqueeze(1)) * idx.softmax_scale)
-    w = idx.weights_proj(hidden).float() * idx.n_heads**-0.5
+    scorer = getattr(idx, "selector", idx)
+    scores = F.relu(torch.matmul(q, k.transpose(-1, -2).unsqueeze(1)) * scorer.softmax_scale)
+    w = scorer.weights_proj(hidden).float() * idx.n_heads**-0.5
     s = torch.matmul(w.unsqueeze(-2), scores).squeeze(-2)
 
     local = seq // world

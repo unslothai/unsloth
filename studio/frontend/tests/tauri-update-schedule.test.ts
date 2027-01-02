@@ -34,6 +34,7 @@ interface HookHarnessOptions {
   updateConfirmed?: boolean | (() => boolean);
   engineUpdateInFlight?: () => boolean;
   bundleStates?: BundleState[];
+  startServer?: () => Promise<void>;
 }
 
 function createEventTarget() {
@@ -244,6 +245,7 @@ function hookHarness(
     updateConfirmed = true,
     engineUpdateInFlight = () => false,
     bundleStates = [{ version: null, downloaded: false, downloading: false }],
+    startServer = async () => undefined,
   }: HookHarnessOptions = {},
 ) {
   const browser = installBrowserClock();
@@ -330,7 +332,7 @@ function hookHarness(
         if (command === "desktop_update_cleanup_armed") return true;
         if (command === "confirm_backend_update")
           return typeof updateConfirmed === "function" ? updateConfirmed() : updateConfirmed;
-        if (command === "start_server") return undefined;
+        if (command === "start_server") return startServer();
         if (command === "start_backend_update") {
           backendUpdates += 1;
           if (backendUpdate === "fails")
@@ -511,6 +513,47 @@ test("retries keep the engine snapshot and a fresh install takes a new one", asy
   await hook.controller.installUpdate();
   assert.equal(hook.backendUpdates(), 3);
   assert.deepEqual(snapshots, [true, false]);
+});
+
+test("a double click on Retry asks and updates once", async (t) => {
+  let asked = 0;
+  const hook = hookHarness(t, {
+    updateConfirmed: () => {
+      asked += 1;
+      return true;
+    },
+  });
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
+  assert.equal(hook.statusUpdates.at(-1), "error");
+
+  const before = asked;
+  await Promise.all([hook.controller.retryUpdate(), hook.controller.retryUpdate()]);
+  assert.equal(asked - before, 1);
+  assert.equal(hook.backendUpdates(), 2);
+  await hook.controller.retryUpdate();
+  assert.equal(hook.backendUpdates(), 3);
+});
+
+test("a double click on Skip and restart starts the server once", async (t) => {
+  let starts = 0;
+  let fail = false;
+  const hook = hookHarness(t, {
+    startServer: async () => {
+      starts += 1;
+      if (starts > 1 || fail) throw new Error("Backend is already running");
+    },
+  });
+  await hook.controller.checkForUpdate();
+  await hook.controller.installUpdate();
+  await Promise.all([hook.controller.skipAndRestart(), hook.controller.skipAndRestart()]);
+  assert.equal(starts, 1);
+  assert.equal(hook.statusUpdates.at(-1), "idle");
+  fail = true;
+  await hook.controller.skipAndRestart();
+  await hook.controller.skipAndRestart();
+  assert.equal(starts, 3);
+  assert.equal(hook.statusUpdates.at(-1), "error");
 });
 
 test("a bundle download the update did not start reports its progress", async (t) => {

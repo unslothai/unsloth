@@ -85,6 +85,11 @@ export const zhTW = {
     lensMagnify: "放大",
     lensShrink: "縮小",
   },
+  savedFile: {
+    copy: "已將副本儲存到 {folder}",
+    named: "已將 {name} 儲存到 {folder}",
+    many: "已將 {count} 個檔案儲存到 {folder}",
+  },
   linkMenu: {
     openInBrowser: "在 Unsloth 瀏覽器中開啟",
     openExternal: "在外部瀏覽器中開啟",
@@ -487,9 +492,15 @@ export const zhTW = {
     switchToNewTabsSettingDescription:
       "用 ⌘ 或 Ctrl 在新分頁中開啟連結時，直接顯示該分頁，而不是在背景開啟。",
     switchToNewTabsNative: "桌面版應用程式中的頁面一律會在前景開啟新分頁。",
-    blockAdsSetting: "封鎖廣告",
+    blockAdsSetting: "封鎖廣告和追蹤器",
     blockAdsSettingDescription:
-      "頁面會略過已知的廣告、彈出視窗和重新導向伺服器 (EasyList)。如果某個網站無法正常運作，請關閉此項。",
+      "內建瀏覽器中的頁面會略過已知的廣告、追蹤器和彈出視窗伺服器。如果某個網站無法正常運作，請關閉此項。",
+    blockHarmfulSetting: "封鎖有害網站",
+    blockHarmfulSettingDescription:
+      "內建瀏覽器中的頁面無法連線到已知的惡意軟體或假登入頁面伺服器。",
+    blockHarmfulOffTitle: "要關閉有害網站封鎖嗎？",
+    blockHarmfulOffDescription:
+      "內建瀏覽器中的頁面將可能從已知的惡意軟體或假登入頁面伺服器載入內容。",
     defaultZoomSetting: "預設縮放",
     defaultZoomSettingDescription:
       "頁面開啟時的顯示大小。重設頁面縮放後會回到這個值。",
@@ -1360,6 +1371,7 @@ export const zhTW = {
     cancel: "取消",
     close: "關閉",
     delete: "刪除",
+    remove: "移除",
     discard: "捨棄",
     done: "完成",
     error: "錯誤",
@@ -2602,6 +2614,7 @@ export const zhTW = {
     },
     sandbox: {
       title: "安全性",
+      turnOff: "關閉",
       description: "Python 與終端機工具呼叫是否在此電腦的作業系統沙箱中執行。",
       docs: "說明文件",
       docsLabel: "開啟沙箱說明文件",
@@ -2704,6 +2717,23 @@ export const zhTW = {
       trustedFoldersAdd: "新增資料夾",
       trustedFoldersChooseTitle: "選擇受信任的資料夾",
       trustedFoldersInvalidPathError: "無法新增路徑中包含換行符號或首尾空白的資料夾。",
+      modelChecks: {
+        title: "模型檢查",
+        gguf: {
+          label: "檢查 GGUF 聊天範本",
+          description: "在載入 GGUF 之前，尋找其聊天範本中隱藏的指令以及權重之後隱藏的檔案。",
+          offTitle: "要關閉 GGUF 檢查嗎？",
+          offDescription: "被標記的 GGUF 檔案將會直接載入而不發出警告。有害的聊天範本可能讓模型透過其工具執行指令。",
+        },
+        remoteCode: {
+          label: "檢查模型的自訂程式碼",
+          description: "在部分 safetensors 模型所需的 Python 程式碼（trust_remote_code）執行之前對其進行掃描。",
+          offTitle: "要關閉自訂程式碼檢查嗎？",
+          offDescription: "有害程式碼將不再被標記或封鎖，而它可以在這台電腦上做任何您能做的事。Unsloth 在執行模型的程式碼之前仍會詢問。",
+        },
+        loadError: "無法載入模型檢查設定。",
+        saveError: "無法儲存模型檢查設定。",
+      },
       network: {
         title: "網路",
         modeLabel: "模型可以連線的範圍",
@@ -2773,9 +2803,7 @@ export const zhTW = {
       downloadingAllLogs: "正在打包記錄檔...",
       exportMaskedNote:
         "匯出檔案中的憑證已遮蔽。非常大的記錄檔只會保留最近的行，部分記錄檔可能會被完全略過；詳情請參閱封存檔中的 EXPORT_WARNINGS.txt。",
-      downloadedTo: "已儲存至 {path}",
       downloadedToBrowser: "已開始下載。",
-      showInFolder: "在資料夾中顯示",
       openLogsFolder: "開啟記錄檔資料夾",
       openLogsFolderFailed: "無法開啟記錄檔資料夾。",
       exportFailed: "無法下載記錄檔。",
@@ -5729,11 +5757,11 @@ export const zhTW = {
       streamingInfoAriaLabel: "資料集串流資訊",
       streaming: {
         label: "啟用串流",
-        description: "以串流方式讀取 Hugging Face 文字資料集，而不下載。",
+        description: "在訓練時讀取 Hugging Face 或本機檔案中的文字資料集，而不先下載或準備全部資料。",
         unavailable: "無法使用串流。若要啟用：",
         completionsUnavailable: "啟用資料集串流時無法使用。",
         blockers: {
-          source: "使用 Hugging Face 資料集（而非本機上傳或 S3 來源）。",
+          source: "使用 Hugging Face 或本機資料集（而非 S3 來源）。",
           maxSteps: "將「最大步數」設為大於 0：串流資料集的長度未知。",
           trainOnCompletions: "關閉「僅訓練助理回覆」。",
           evalSplit:
@@ -5770,6 +5798,16 @@ export const zhTW = {
       endPlaceholder: "終點",
       clear: "清除",
       dropFileOrClick: "拖放檔案或按一下以上傳",
+      addLocalLabel: "使用本機檔案或資料夾",
+      dropOrChoose: "拖放或選擇檔案或資料夾",
+      inPlaceDetails: "直接在原位置使用，不複製，大小不限。PDF、DOCX 和 TXT 不是可直接訓練的資料集，請先在 Learning Recipes 中轉換。",
+      chooseFolder: "選擇資料夾",
+      chooseTitle: "選擇資料集",
+      chooseConfirm: "選擇",
+      chooseEvalFile: "選擇評估檔案",
+      chooseLargeFile: "在此選擇 {file}，無須複製即可使用。",
+      datasetAdded: "已新增資料集",
+      usedInPlace: "{file} 會在原位置使用，沒有複製任何內容。",
       uploadDetails: "上傳詳細資料",
       uploadDetailsTooltip:
         "每個檔案最大 {limit}。PDF、DOCX 和 TXT 並非可直接訓練的資料集，請先在「學習配方」中轉換。",
@@ -7933,6 +7971,7 @@ export const zhTW = {
     flaggedIntro: "我們的自動掃描程式標記出下列問題：",
     filesIntro: "繼續後可能在您的電腦上執行的 Python 檔案：",
     nothingFlagged: "我們的自動掃描程式未標記任何可疑的檔案，但仍請再次確認。",
+    notChecked: "此程式碼未經檢查，因為自訂程式碼檢查已在「設定 > 安全性」中關閉。",
     unscannedTitle: "無法掃描模型檔案",
     unscannedBody: "{model} 包含 pickle 權重,這類檔案在載入時可能執行程式碼,而且沒有可用的惡意軟體掃描結果,因此無法載入。{note}",
     unscannedIntro: "無法掃描的檔案:",
@@ -8592,7 +8631,7 @@ export const zhTW = {
       mtpPartialOffload:
         "開啟 MTP 後，此模型有一部分必須在 CPU 上執行，而 MTP 額外狀態的成本會高於草稿帶來的效益，因此「自動」在這次載入時將其關閉。請讓 GPU 有足夠空間容納所有層以恢復使用，或在「設定」中選擇 MTP 強制啟用。",
       drafterNoVram:
-        "此模型放得進 VRAM，但它的 {drafter} 草稿模型放不下，因此「自動」保留了您的上下文視窗，並在這次載入時關閉 {drafter}。如要強制啟用，請在「設定」中選擇 {drafter}，但上下文會變小。",
+        "VRAM 在容納此模型及其上下文後，已放不下 {drafter} 草稿模型，因此「自動」保留了您的上下文視窗，並在這次載入時關閉 {drafter}。如要強制啟用，請在「設定」中選擇 {drafter}，但上下文會變小。",
       drafterMoeSpill:
         "此模型有部分專家已在系統 RAM 中執行，而 {drafter} 草稿模型佔用的 VRAM 會讓更多專家移到那裡，使解碼比不使用時更慢。「自動」已在這次載入時關閉 {drafter}。如要強制啟用，請在「設定」中選擇 {drafter}。",
       runtimeError: "{drafter} 無法為此模型啟動，因此目前未使用推測解碼。降低上下文長度或平行槽位數可以為它騰出空間。",

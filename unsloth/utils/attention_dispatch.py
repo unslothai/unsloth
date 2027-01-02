@@ -23,6 +23,7 @@ from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
 from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
+from .._gtx10_attention import float32_if_it_fits, runs_in_half
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -2210,21 +2211,25 @@ if (
             compute_lse: bool,
         ) -> tuple[torch.Tensor, torch.Tensor]:
             groups = query.shape[2] // key.shape[2]
-            out, lse = torch.ops.aten._efficient_attention_forward(
-                query,
-                _expand_kv(key, groups),
-                _expand_kv(value, groups),
-                None,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                0.0,
-                1,  # causal from the top left of each document
-                compute_lse,
-                scale = scale,
-            )[:2]
-            return out.contiguous(), lse.contiguous()
+
+            def run(dtype):
+                out, lse = torch.ops.aten._efficient_attention_forward(
+                    query.to(dtype),
+                    _expand_kv(key.to(dtype), groups),
+                    _expand_kv(value.to(dtype), groups),
+                    None,
+                    cu_seqlens,
+                    cu_seqlens,
+                    max_seqlen,
+                    max_seqlen,
+                    0.0,
+                    1,  # causal from the top left of each document
+                    compute_lse,
+                    scale = scale,
+                )[:2]
+                return out.to(query.dtype).contiguous(), lse.contiguous()
+
+            return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
 
         @_packed_efficient_fwd.register_fake
         def _packed_efficient_fwd_fake(
@@ -2254,31 +2259,37 @@ if (
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
             groups = query.shape[2] // key.shape[2]
-            grads = torch.ops.aten._efficient_attention_backward(
-                grad.contiguous(),
-                query,
-                _expand_kv(key, groups),
-                _expand_kv(value, groups),
-                None,
-                out,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                lse,
-                0.0,
-                seed,
-                seed,
-                1,
-                False,
-                scale = scale,
-            )
-            dq, dk, dv = grads[:3]
-            if groups > 1:
-                # fp32 sum over each kv head's query group, as autograd reduces an expand.
-                shape = (*key.shape[:3], groups, key.shape[3])
-                dk, dv = (g.view(shape).sum(3, dtype = torch.float32).to(key.dtype) for g in (dk, dv))
-            return dq.contiguous(), dk.contiguous(), dv.contiguous()
+
+            def run(dtype):
+                grads = torch.ops.aten._efficient_attention_backward(
+                    grad.to(dtype).contiguous(),
+                    query.to(dtype),
+                    _expand_kv(key.to(dtype), groups),
+                    _expand_kv(value.to(dtype), groups),
+                    None,
+                    out.to(dtype),
+                    cu_seqlens,
+                    cu_seqlens,
+                    max_seqlen,
+                    max_seqlen,
+                    lse,
+                    0.0,
+                    seed,
+                    seed,
+                    1,
+                    False,
+                    scale = scale,
+                )
+                dq, dk, dv = grads[:3]
+                if groups > 1:
+                    # fp32 sum over each kv head's query group, as autograd reduces an expand.
+                    shape = (*key.shape[:3], groups, key.shape[3])
+                    dk, dv = (
+                        g.view(shape).sum(3, dtype = torch.float32).to(query.dtype) for g in (dk, dv)
+                    )
+                return tuple(g.to(query.dtype).contiguous() for g in (dq, dk, dv))
+
+            return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
 
         @_packed_efficient_bwd.register_fake
         def _packed_efficient_bwd_fake(
@@ -2342,12 +2353,46 @@ def _efficient_compiles(query, key, value, cu_seqlens, longest, scale, eager_out
     )
 
 
+_PACKED_EFFICIENT_RUN = [None, False]  # weakref of the trainer asked last, its answer
+
+
+def _packed_efficient_wanted():
+    """True: asked for. "auto": a long run on native Windows, which has no flash. False: neither."""
+    value = os.environ.get(_PACKED_EFFICIENT_ENV, "").strip().lower()
+    if value not in ("", "auto"):
+        return value in ("1", "true", "yes", "on")
+    if sys.platform != "win32":
+        return False
+    from ..models._gc_train_scope import active_trainer
+
+    trainer = active_trainer()
+    if trainer is None or not getattr(trainer.state, "max_steps", 0):
+        return False
+    asked, run = _PACKED_EFFICIENT_RUN[0], trainer.state
+    if asked is None or asked() is not run:
+        from .padding_choice import packed_blocks_repay_without_flash
+        try:
+            answer = "auto" if packed_blocks_repay_without_flash(trainer) else False
+        except Exception:
+            answer = False
+        _PACKED_EFFICIENT_RUN[:] = weakref.ref(run), answer
+    return _PACKED_EFFICIENT_RUN[1]
+
+
+def _packed_efficient_fits(seq_lengths, total, n_heads):
+    """Rows the automatic choice was measured on; longer documents run faster uncompiled, through cuDNN."""
+    from .padding_choice import _NO_FLASH_MAX_PACKED_TOKENS
+
+    longest = int(seq_lengths.max())
+    return (
+        total <= _NO_FLASH_MAX_PACKED_TOKENS
+        and n_heads * longest * longest < _NO_FLASH_CUDNN_MIN_WORK
+    )
+
+
 def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_heads):
-    # The opt-in switch and the SDPA mem-efficient policy can change mid process: read them on every call.
-    if not (
-        os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower() in ("1", "true", "yes", "on")
-        and torch.backends.cuda.mem_efficient_sdp_enabled()
-    ):
+    # The switch and the SDPA mem-efficient policy can change mid process: read them on every call.
+    if not (_packed_efficient_wanted() and torch.backends.cuda.mem_efficient_sdp_enabled()):
         return False
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads)
     if key not in _PACKED_EFFICIENT_OK:
@@ -2615,6 +2660,7 @@ def prepare_packed_block(layer, hidden_states, kwargs):
     total = hidden_states.shape[1] * max(shards, 1)
     device = hidden_states.device
     static = shards == 1 and _packed_static_layout(total)
+    wanted = _packed_efficient_wanted()
     # These switches decide kernel eligibility, so a cache hit must see them too.
     key = (
         seq_lengths,
@@ -2627,7 +2673,7 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         hidden_states.dtype,
         torch.backends.cuda.flash_sdp_enabled(),
         torch.backends.cuda.mem_efficient_sdp_enabled(),
-        os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower(),
+        wanted,
         torch.are_deterministic_algorithms_enabled(),
     )
     entry = _PACKED_BLOCK_PREP[0]
@@ -2636,7 +2682,12 @@ def prepare_packed_block(layer, hidden_states, kwargs):
     else:
         _PACKED_BLOCK_PREP[0] = None
         prepared = None
-        if _packed_block_kernel(layer, hidden_states):
+        if _packed_block_kernel(layer, hidden_states) and (
+            wanted != "auto"
+            or _packed_efficient_fits(
+                seq_lengths, total, layer.self_attn.config.num_attention_heads
+            )
+        ):
             seq_info = get_packed_info_from_kwargs(kwargs, device)
             if seq_info is not None and sum(packed_segment_lengths(seq_info)) <= total:
                 cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)

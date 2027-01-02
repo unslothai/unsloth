@@ -83,6 +83,11 @@ def _load(
     return ns, calls
 
 
+class _Fake:
+    def modules(self):
+        return ()
+
+
 class _Layers(list):
     pass
 
@@ -91,7 +96,7 @@ class _Model:
     config = None
 
     def __init__(self, vllm = None):
-        self.layers = _Layers(["L0", "L1", "L2"])
+        self.layers = _Layers(_Fake() for _ in range(3))
         if vllm is not None:
             self.vllm_engine = vllm
 
@@ -795,7 +800,7 @@ def test_auto_prefetch_depth_plans_one_slot_ahead_and_reaches_the_swapper():
     planned = []
     ns["auto_swap_indices"] = lambda layers, reserve, depth: planned.append(depth) or ([5, 7], 0)
     model = types.SimpleNamespace(
-        layers = _Layers(list(range(8))),
+        layers = _Layers(_Fake() for _ in range(8)),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
         modules = lambda: [],
@@ -817,7 +822,7 @@ def test_old_zoo_plans_auto_depth_at_the_two_slots_it_builds():
     planned = []
     ns["auto_swap_indices"] = lambda layers, reserve, depth: planned.append(depth) or ([5, 7], 0)
     model = types.SimpleNamespace(
-        layers = _Layers(list(range(8))),
+        layers = _Layers(_Fake() for _ in range(8)),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
         modules = lambda: [],

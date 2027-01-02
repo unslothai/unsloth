@@ -279,6 +279,12 @@ def _release_idle_restyle_server() -> None:
         raise RestyleRunningError()
 
 
+def _end_kernels_beside_download() -> None:
+    prebuild = sys.modules.get("core.inference.diffusion_vae_prebuild")
+    if prebuild is not None:
+        prebuild.end_beside_download()
+
+
 def _release_idle_decision_worker() -> None:
     module = sys.modules.get("core.systemone.laya_runtime")
     if module is None:
@@ -722,6 +728,7 @@ def acquire_for(
                 note_evictions(unloading, sink)
                 _drop_resident(name)
         _release_idle_restyle_server()
+        _end_kernels_beside_download()
         if owner != VIDEO and not (coreside and VIDEO in _residents):
             _release_idle_video_servers(f"GPU acquired for {owner}")
         if owner != DECISIONS and (register is not None or replacing) and policy == "off":

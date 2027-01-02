@@ -232,6 +232,7 @@ function importForm() {
   const { restore, state, known } = restoreSettingsWith(true);
   const words: Record<string, string> = { create: "my sketch", edit: "add a hat" };
   const used = { current: { create: "old sketch", edit: "remove a hat" } };
+  const saved: Record<string, string> = {};
   const actions: (() => void)[] = [];
   const notices: string[] = [];
   const block = "a lighthouse\nNegative prompt: blur\nSteps: 20, Seed: 381, Size: 768x512, Model: Example";
@@ -243,6 +244,7 @@ function importForm() {
     restoreSettings: restore,
     latestPrompts: { current: words },
     usedPrompts: used,
+    saveLastPrompt: (key: string, text: string) => { saved[key] = text; },
     useImageWorkflowStore: { getState: () => ({ workflow: "create" }) },
     setPromptFor: (id: string, next: string | ((now: string) => string)) => {
       words[id] = typeof next === "function" ? next(words[id]) : next;
@@ -263,7 +265,7 @@ function importForm() {
   const paste = handler<(text: string) => Promise<boolean>>(page, "importSettingsFromText", known);
   const file = handler<(bytes: Uint8Array) => Promise<void>>(page, "importSettingsFromFile", known);
 
-  return { words, used, actions, notices, state, known, paste, file, block, restore };
+  return { words, used, saved, actions, notices, state, known, paste, file, block, restore };
 }
 
 test("pasting parameters offers Undo after the model notice and keeps the size and seed", async () => {
@@ -333,12 +335,13 @@ test("empty, identical, already used and unreadable text do not offer Undo", asy
 test("Restore and Vary offer Undo for unsent words, not for words that were already sent", async () => {
   const picture = { prompt: "a lighthouse", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "txt2img" };
   for (const via of ["restore", "vary"]) {
-    const { words, used, actions, notices, state, restore } = importForm();
+    const { words, used, saved, actions, notices, state, restore } = importForm();
     assert.equal(restore(picture, false, via), true);
-    assert.deepEqual([words.create, used.current.create], ["a lighthouse", "a lighthouse"]);
+    assert.deepEqual([words.create, used.current.create, saved["images:create"]], ["a lighthouse", "a lighthouse", "a lighthouse"]);
     assert.equal(notices.at(-1), "Your text was replaced");
     actions.pop()!();
     assert.deepEqual([words.create, used.current.create, state.setSteps], ["my sketch", "old sketch", 14]);
+    assert.equal(saved["images:create"], "old sketch", "a reload still sees unsent words");
 
     words.create = "old sketch";
     restore(picture, false, via);

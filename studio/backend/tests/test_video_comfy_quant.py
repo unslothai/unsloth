@@ -97,13 +97,221 @@ def test_h3_keeps_the_pruned_model_float32_tensors():
         ("minimax_h3_fl2va_pruned_nvfp4.safetensors", False, None),
         ("minimax_h3_fl2va_pruned_w6a8.safetensors", True, "fl2va"),
         ("minimax_h3_image_pruned_w4a8.safetensors", True, "fl2va"),
-        ("minimax_h3_fl2va_pruned_w4a4.safetensors", False, None),
+        ("minimax_h3_fl2va_pruned_w4a4.safetensors", True, "fl2va"),
+        ("minimax_h3_ref2va_pruned_int4_convrot.safetensors", True, "ref2va"),
+        ("minimax-h3-fl2va-int4.safetensors", False, None),
+        ("svdq-int4_r32-minimax-h3-t2va.safetensors", False, None),
+        ("minimax_h3_image_pruned_int4_convrot.safetensors", False, None),
+        ("minimax_h3_image_pruned_convrot_w4a4.safetensors", False, None),
+        ("minimax_h3_fl2va_w4a4_nvfp4_mixed.safetensors", False, None),
     ],
 )
 def test_h3_single_file_names(name, ok, task):
     assert h3c.is_h3_comfy_name(name) is ok
     if task:
         assert h3c.h3_comfy_task(name) == task
+
+
+_H3_LAYERS = {
+    "adaln_t_table": torch.zeros(1025, 8),
+    "video_patch_proj.bias": torch.zeros(4),
+    "audio_patch_proj.bias": torch.zeros(4),
+    "token_refiner.final_norm.weight": torch.zeros(4),
+    "condition_proj.bias": torch.zeros(4),
+}
+
+
+def _h3_file(
+    path,
+    fmt = None,
+    layers = None,
+) -> str:
+    tensors = dict(_H3_LAYERS if layers is None else layers)
+    if fmt:
+        from core.inference import diffusion_grouped_int8 as gi
+        name = "blocks.0.attn.out_proj"
+        if fmt in gi.GROUPED_BITS:
+            parts = gi.quantize_grouped(torch.randn(DIM, DIM), fmt)
+            tensors.update(
+                {name + (k if k.startswith(".") else ".weight" + k): v for k, v in parts.items()}
+            )
+            tensors[name + ".comfy_quant"] = gi.declaration_tensor(gi.grouped_declaration(fmt))
+        else:
+            codes, scale = _int8(torch.randn(DIM, DIM))
+            if fmt == "nvfp4":
+                codes = codes[:, : DIM // 2].contiguous().view(torch.uint8)
+                scale = torch.ones(DIM, DIM // 16).to(torch.float8_e4m3fn)
+                tensors[name + ".weight_scale_2"] = torch.ones(1)
+            elif fmt == "convrot_w4a4":
+                codes = codes[:, : DIM // 2]
+            tensors[name + ".weight"], tensors[name + ".weight_scale"] = codes, scale
+            tensors[name + ".comfy_quant"] = _conf(format = fmt)
+    path.parent.mkdir(parents = True, exist_ok = True)
+    return _save(path, tensors)
+
+
+@pytest.mark.parametrize("fmt", ["asym_w4a8_int8", "w6a8_int8", "int8_tensorwise", "convrot_w4a4"])
+def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
+    from hub.utils import comfy_models
+
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    # The layers name the model; the installed diffusers is checked elsewhere.
+    monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
+    path = _h3_file(tmp_path / "h3" / "Some_h3_8step_q4.safetensors", fmt)
+    assert not h3c.is_h3_comfy_name(path) and h3c.is_h3_comfy_file(path)
+    folder = tmp_path / "h3"
+    assert [str(p) for p in comfy_models.loose_diffusion_checkpoints(folder)] == [path]
+
+    def ask(task = None, name = "Some_h3_8step_q4.safetensors"):
+        return (
+            vid.VideoBackend()
+            .validate_load_request(
+                str(folder), gguf_filename = name, model_kind = "single_file", h3_task = task
+            )
+            .name
+        )
+
+    assert {ask(task) for task in (None, "fl2va", "ref2va")} == {"minimax-h3"}
+    _h3_file(folder / "mine_fl2va_q4.safetensors", fmt)
+    with pytest.raises(ValueError, match = "fl2va partition"):
+        ask("ref2va", "mine_fl2va_q4.safetensors")
+
+
+@pytest.mark.parametrize(
+    "name, asked, is_open",
+    [
+        ("Some_h3_8step_q4.safetensors", None, True),
+        ("Some_h3_8step_q4.safetensors", "ref2va", False),
+        ("Some_h3_8step_q4.safetensors", "fl2va", False),
+        ("mine_ref2va_q4.safetensors", None, False),
+        ("mine_fl2va_q4.safetensors", None, False),
+        ("minimax_h3_ref2va_int8_convrot.safetensors", None, False),
+    ],
+)
+def test_the_plan_of_an_h3_file_says_when_its_name_leaves_the_mode_open(
+    tmp_path, monkeypatch, name, asked, is_open
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routes.video as video_routes
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
+    backend = vid.get_video_backend()
+    monkeypatch.setattr(
+        backend, "download_plan", lambda *a, **k: {"entries": [], "total_bytes": 0}, raising = False
+    )
+    _h3_file(tmp_path / "h3" / name, "int8_tensorwise")
+    app = FastAPI()
+    app.include_router(video_routes.router, prefix = "/api/inference")
+    app.dependency_overrides[get_current_subject] = lambda: "t"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    body = {"model_path": str(tmp_path / "h3"), "gguf_filename": name, "model_kind": "single_file"}
+    response = TestClient(app).post(
+        "/api/inference/video/download-plan", json = {**body, **({"h3_task": asked} if asked else {})}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json().get("h3_task_open") is is_open
+
+
+def test_a_file_of_another_model_or_quantization_is_no_h3_denoiser(tmp_path, monkeypatch):
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    path = _h3_file(tmp_path / "nvfp4.safetensors", "nvfp4")
+    scan = cq.scan_comfy_quant(path)
+    assert scan.layers and not scan.problems, scan.problems
+    assert not h3c.is_h3_comfy_file(path)
+    other = {"patch_embedding.weight": torch.zeros(3072, 48, 1, 2, 2), "blocks.0.x": torch.zeros(1)}
+    other["head.head.weight"] = torch.zeros(1)
+    path = _h3_file(tmp_path / "wan" / "mine.safetensors", layers = other)
+    assert not h3c.is_h3_comfy_file(path)
+    fam = vid.VideoBackend().validate_load_request(
+        str(tmp_path / "wan"), gguf_filename = "mine.safetensors", model_kind = "single_file"
+    )
+    assert fam.name == "wan2.2-ti2v-5b"
+
+
+def test_a_fetched_h3_file_without_a_telling_name_is_known(tmp_path, monkeypatch):
+    path = _h3_file(tmp_path / "s3_w6a8.safetensors", "w6a8_int8")
+    monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda repo, name: path)
+    assert (
+        vid._resolve_load_family("someone/s3_w6a8", "s3_w6a8.safetensors", None).name
+        == "minimax-h3"
+    )
+    monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda repo, name: None)
+    assert vid._resolve_load_family("someone/s3_w6a8", "s3_w6a8.safetensors", None) is None
+
+
+def test_the_refusal_of_an_h3_file_says_when_only_its_name_was_checked(tmp_path, monkeypatch):
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    here = _h3_file(tmp_path / "x.safetensors", "nvfp4")
+
+    def refusal(path):
+        monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda repo, name: path)
+        with pytest.raises(ValueError, match = "cannot load from a single") as refused:
+            vid.VideoBackend().validate_load_request(
+                "someone/MiniMax-H3-mix",
+                gguf_filename = "mix_q4.safetensors",
+                model_kind = "single_file",
+            )
+        return str(refused.value)
+
+    assert "only its name was checked" in refusal(None)
+    assert "only its name was checked" not in refusal(here)
+
+
+def test_a_file_in_the_format_of_another_program_says_what_to_pick(tmp_path, monkeypatch):
+    from core.inference import diffusion_content as dc
+    from hub.services.models.catalog_classification import _unsupported_media_reason
+    from hub.utils import comfy_models
+
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    name = "minimax-h3-fl2va-int4.safetensors"
+    layers = {f"model.diffusion_model.{k}": v for k, v in _H3_LAYERS.items()}
+    layers["blocks.0.attn.out_proj.q_weight"] = torch.zeros(DIM, DIM // 2, dtype = torch.uint8)
+    layers["blocks.0.attn.out_proj.lora_down"] = torch.zeros(32, DIM)
+    path = tmp_path / name
+    _save(path, layers, {"format": "tela_w4a4_v1"})
+    assert not h3c.is_h3_comfy_file(str(path))
+    assert comfy_models.loose_diffusion_checkpoints(tmp_path) == []
+    assert dc.TELA_HINT in _unsupported_media_reason(path, None)
+
+    def refusal(repo, cached):
+        monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda *_a: cached)
+        with pytest.raises(ValueError, match = "made for the program tela") as refused:
+            vid.VideoBackend().validate_load_request(
+                repo, gguf_filename = name, model_kind = "single_file"
+            )
+        return str(refused.value)
+
+    told = {
+        refusal("sfumato-ai/MiniMax-H3-INT4", None),
+        refusal("sfumato-ai/MiniMax-H3-INT4", str(path)),
+        refusal("someone/MiniMax-H3-copy", str(path)),
+        refusal(str(tmp_path), None),
+    }
+    assert len(told) == 1 and told.pop().endswith(dc.TELA_HINT)
+
+
+def test_a_folder_list_reads_an_h3_file_once(tmp_path, monkeypatch):
+    from hub.utils import comfy_models
+
+    path = _h3_file(tmp_path / "mine.safetensors", "int8_tensorwise")
+    scans = []
+    scan = cq.scan_comfy_quant
+    monkeypatch.setattr(cq, "scan_comfy_quant", lambda p, **k: scans.append(p) or scan(p, **k))
+    for _ in range(3):
+        assert [str(p) for p in comfy_models.loose_diffusion_checkpoints(tmp_path)] == [path]
+    assert len(scans) == 1
+    _h3_file(tmp_path / "mine.safetensors", "nvfp4")
+    assert comfy_models.loose_diffusion_checkpoints(tmp_path) == []
 
 
 def test_h3_curve_metadata_comes_from_the_table_shape(tmp_path):
