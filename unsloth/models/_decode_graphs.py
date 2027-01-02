@@ -1127,6 +1127,10 @@ def alloc_decode_buffers(
             (attn.paged_attention_K[:seq_len], K1),
             (attn.paged_attention_V[:seq_len], V1),
         ):
+            if src.device != dst.device:
+                # accelerate hands the prefill's cache back on the first card. Only its own card may touch `dst`
+                # (_decode_vmm.py), and a direct copy runs on the source's card.
+                src = src.to(dst.device)
             src = src.permute(2, 0, 1, 3)
             if not (
                 src.data_ptr() == dst.data_ptr()
