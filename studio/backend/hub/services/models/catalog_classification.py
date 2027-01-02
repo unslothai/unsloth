@@ -293,8 +293,11 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
         if ideogram is not None:
             return ideogram
     task = _arch_to_task(arch, name_hints = name_hints)
-    if task in (_VIDEO_GEN_TASK, None, _UNSUPPORTED_DIFFUSION_TASK):
+    if task in (None, _UNSUPPORTED_DIFFUSION_TASK, _VIDEO_GEN_TASK) or (
+        arch is not None and arch.lower() in (_VIDEO_GGUF_ARCHS | _UNSUPPORTED_DIFFUSION_GGUF_ARCHS)
+    ):
         from core.inference.diffusion_content import ROLE_DIT, inspect_checkpoint
+        from core.inference.video_families import unsupported_video_checkpoint_reason
 
         info = inspect_checkpoint(str(path))
         if (
@@ -304,7 +307,11 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
             and info.refusal
         ):
             return _UNSUPPORTED_DIFFUSION_TASK
-        if task in (None, _UNSUPPORTED_DIFFUSION_TASK) and info.family == "minimax-h3":
+        if info.family == "minimax-h3-image":
+            return _foreign_arch_image_task((info.family,)) or task
+        if info.family == "minimax-h3":
+            if unsupported_video_checkpoint_reason(*name_hints, str(path)):
+                return _UNSUPPORTED_DIFFUSION_TASK
             return _h3_video_task() or task
     return task
 
@@ -801,6 +808,11 @@ def _unsupported_media_reason(
     family: Optional[str],
     name_hints: tuple[Optional[str], ...] = (),
 ) -> str:
+    from core.inference.diffusion_families import excluded_model_reason
+
+    excluded = excluded_model_reason(str(file)) if file is not None else None
+    if excluded:
+        return excluded
     if file is not None:
         from core.inference import diffusion_content
         from core.inference.diffusion_families import detect_family_for_pick
@@ -898,7 +910,10 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
         return None, damaged_denoiser_reason(str(file)) or _unsupported_media_reason(
             file, None, name_hints
         )
-    family = local_pick_family(folder, name, video = task == _VIDEO_GEN_TASK)
+    from core.inference.diffusion_families import excluded_model_reason
+
+    excluded = excluded_model_reason(str(file)) if file is not None else None
+    family = None if excluded else local_pick_family(folder, name, video = task == _VIDEO_GEN_TASK)
     family = getattr(family[1], "name", None) if family else None
     if path.is_file():
         damaged = damaged_denoiser_reason(str(path))
@@ -906,7 +921,7 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
             return family, damaged
     if task == _UNSUPPORTED_DIFFUSION_TASK:
         hints = name_hints if file is not None else (*name_hints, model.path)
-        return family, _unsupported_media_reason(file, family, hints)
+        return family, excluded or _unsupported_media_reason(file, family, hints)
     if (
         family in ("minimax-h3", "minimax-h3-image")
         and file is not None
