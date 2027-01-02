@@ -629,7 +629,16 @@ export const ModelInspector = memo(function ModelInspector({
   const runsAudio = Boolean(model?.audioTools?.length);
   const vllmAvailable = useVllmAvailable();
   const vllmPlatform = useVllmPlatform();
-  const headerPage = useHeaderPage(isDataset || model?.isGguf ? null : model?.hubRepoId);
+  const headerPage = useHeaderPage(
+    isDataset ||
+      model?.isGguf ||
+      Boolean(model?.pipelineTag || model?.task) ||
+      runsAudio ||
+      audioUnsupported
+      ? null
+      : model?.hubRepoId,
+    model?.revision,
+  );
   const tagSupport = useMemo<UnslothSupport>(() => {
     if (audioUnsupported) return { status: "unsupported", reason: audioUnsupported };
     if (runsAudio) return { status: "supported", reason: null };
@@ -968,8 +977,9 @@ export const ModelInspector = memo(function ModelInspector({
             <DownloadSection
               showMemoryBar={!runsOnMediaRuntime}
               mediaPage={mediaPage}
-              assetRuntime={mediaPage ?? (runsAudio || ["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
-              untagged={!mediaTask && !runsAudio && !audioUnsupported && (unknownToTags || !model.libraryName)}
+              assetRuntime={tagPage ?? (runsAudio || ["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
+              untagged={!tagPage && !model.pipelineTag && !model.task && !runsAudio && !audioUnsupported && (unknownToTags || !model.libraryName)}
+              revision={model.revision}
               repoId={model.isLocal ? (model.hubRepoId ?? model.id) : model.id}
               isGguf={model.isGguf}
               {...downloadState}

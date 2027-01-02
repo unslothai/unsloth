@@ -244,3 +244,124 @@ test("a packed repository without a task on the Hub offers its image files, one 
   assert.equal(whole.seen.runtime, undefined);
   assert.equal(card({ repoId: "org/packed" }, undefined, undefined, null, [file]).seen.picked, undefined);
 });
+
+test("model inspector keeps header guesses out of assetRuntime and wires header support across Hub lists", () => {
+  const inspector = readSrc("features/hub/catalog/model-inspector.tsx");
+  assert.match(inspector, /assetRuntime=\{tagPage \?\?/);
+  assert.match(inspector, /untagged=\{!tagPage && !model\.pipelineTag && !model\.task/);
+  assert.match(inspector, /revision=\{model\.revision\}/);
+  for (const rel of [
+    "features/hub/catalog/model-card.tsx",
+    "features/hub/catalog/models-catalog-rows.tsx",
+    "features/hub/catalog/models-table.tsx",
+  ]) {
+    assert.match(readSrc(rel), /useHeaderPage\(/, rel);
+  }
+});
+
+test("card discovery forgets stale revisions and saves confirmed files under the active revision", async () => {
+  const calls: string[] = [];
+  const effects: Array<() => void> = [];
+  const file = { filename: "diffusion_models/model.safetensors", bytes: 4e9 };
+  const runCard = async (info: { weightsBytes: number; totalBytes: number; revision?: string } | null, found: { filename: string; bytes: number }[], complete: boolean) => {
+    calls.length = 0;
+    effects.length = 0;
+    const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
+      new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
+      {
+        "react/jsx-runtime": jsx,
+        react: {
+          useEffect: (fn: () => void) => { effects.push(fn); },
+          useMemo: (make: () => unknown) => make(),
+          useState: (init: unknown) => [init, noop],
+        },
+        "../lib/sdxl-checkpoints": {
+          confirmedSdxlCheckpoints: async () => found,
+          confirmedCheckComplete: () => complete,
+          forgetSdxlCheckpoints: (repo: string, rev?: string) => calls.push(`forget:${repo}:${rev ?? ""}`),
+          rememberedSdxlCheckpoints: () => undefined,
+          rememberSdxlCheckpoints: (repo: string, _files: unknown, rev?: string) => calls.push(`remember:${repo}:${rev ?? ""}`),
+        },
+        "../download-manager/required-assets": {
+          formatDownloadBytes,
+          sharedFilesNote,
+          imageCheckpointSelection: () => ({ active: undefined, selected: undefined }),
+        },
+        "./media-download-choices": { MediaDownloadChoices: () => null },
+        "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
+        "../download-manager/hub-plan-progress": parts,
+        "./use-required-assets-download": {
+          useRequiredAssetsDownload: () => ({ plan: undefined, checking: false, checkpointInstalled: false, dialog: null }),
+        },
+        "@/features/media-catalog": { offerTitle },
+        "@/lib/hf-endpoint": { useHfEndpoint: () => "hf" },
+        "@/components/ui/tooltip": parts,
+        "../download-manager": {
+          useHttpPartialsResumable: () => true,
+          useRepoDownload: () => ({ progress: null, cancelling: false, repoPeerActive: false, setExpectedBytes: noop }),
+        },
+        "../hooks/use-online-status": { useOnlineStatus: () => true },
+        "../hooks/use-shared-bytes": { useSharedBytes: () => null },
+        "../inventory": parts,
+        "@/features/model-picker/components/model-selector/model-catalog": {
+          groupForRepoId: () => undefined,
+          IMAGE_CATALOG: [],
+          loadSpecFor,
+          VIDEO_CATALOG,
+        },
+        "../stores/inventory-events": { bumpInventoryVersion: noop },
+        "../lib/dataset-size": { fetchModelSize: async () => info },
+        "../lib/delete-blocker": { deleteBlocker: () => null },
+        "../lib/format": { formatBytes },
+        "../lib/token-fingerprint": { fingerprintToken: () => "" },
+        "../stores/hf-token-store": { useHfTokenStore: () => null },
+        "./dot-tag": { DotTag: () => null },
+        "./download-card": {
+          CardDivider: () => null,
+          DeleteConfirmDialog: () => null,
+          DownloadActionButton: () => null,
+          DownloadCard: part,
+          ModelRunActionButton: () => null,
+          useConfigureIntent: noop,
+        },
+        "./gguf-download-card": { QuantOptionsMenu: () => null },
+        "./mlx-update-action": { MlxUpdateAction: () => null, useMlxRootUpdate: () => false },
+        "./use-card-delete": { useCardDelete: () => ({ deleting: false, runDelete: noop }) },
+        "./delete-impact": {
+          DeleteImpactSummary: () => null,
+          deleteConfirmGate: () => ({}),
+          listedDependents: () => [],
+          useDeleteImpact: noop,
+        },
+        "./use-download-card-state": {
+          isRepoDownloadProgress: () => false,
+          useDownloadCardState: () => ({ starting: false, disabled: false, onClick: noop }),
+        },
+      },
+    );
+    renderToStaticMarkup(createElement(() => SafetensorsDownloadCard({
+      repoId: "org/packed",
+      isDownloaded: false,
+      isActive: false,
+      isLoadingThisModel: false,
+      untagged: true,
+    })));
+    for (const fn of effects) fn();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return [...calls];
+  };
+
+  assert.deepEqual(
+    await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-1" }, [file], true),
+    ["forget:org/packed:rev-1", "remember:org/packed:rev-1"],
+  );
+  assert.deepEqual(
+    await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-2" }, [], true),
+    ["forget:org/packed:rev-2", "forget:org/packed:"],
+  );
+  assert.deepEqual(
+    await runCard({ weightsBytes: 4e9, totalBytes: 4e9, revision: "rev-2" }, [], false),
+    ["forget:org/packed:rev-2"],
+  );
+});

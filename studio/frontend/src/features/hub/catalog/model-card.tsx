@@ -259,7 +259,10 @@ export const ModelCard = memo(function ModelCard({
           }),
     [isDataset, row.id, row.result, deviceType, vllmAvailable, vllmPlatform],
   );
-  const headerPage = useHeaderPage(isDataset ? null : row.id);
+  const headerPage = useHeaderPage(
+    isDataset || row.result.isGguf || row.result.pipelineTag ? null : row.id,
+    row.result.revision,
+  );
   const unsupported = support?.status === "unsupported" && !support?.supportedIn && !headerPage;
   const partial = row.isAvailableOnDevice && row.isPartialOnDevice;
   const downloading = partial && row.isDownloadingOnDevice === true;
