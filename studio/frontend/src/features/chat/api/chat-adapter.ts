@@ -3688,6 +3688,7 @@ function platformServesMlx(
     platform.deviceType,
     platform.chatOnlyReason,
     platform.mlxInference,
+    "auto",
   );
 }
 
@@ -4370,6 +4371,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         platform.deviceType,
         platform.chatOnlyReason,
         platform.mlxInference,
+        engine,
       ),
       pinnedMaxSeqLength: config.maxSeqLength,
       defaultMaxSeqLength: candidate.maxSeqLength,
@@ -4469,6 +4471,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       platform.deviceType,
       platform.chatOnlyReason,
       platform.mlxInference,
+      engine,
     );
     // MLX uses the saved preference; the live store may be another model's.
     const standingSpec = candidateIsMlx
@@ -4560,6 +4563,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         platform.deviceType,
         platform.chatOnlyReason,
         platform.mlxInference,
+        engine,
       ),
       requestedContextLength: fitMaxSeqLength,
     });

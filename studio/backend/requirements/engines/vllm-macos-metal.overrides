@@ -1,0 +1,2 @@
+# vllm-metal 0.36.0.post1 pins mlx-lm to a git commit, which has no wheel; this release serves it.
+mlx-lm==0.32.2

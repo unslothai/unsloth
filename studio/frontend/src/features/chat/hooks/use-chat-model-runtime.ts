@@ -1684,6 +1684,7 @@ export function useChatModelRuntime() {
                   platform.deviceType,
                   platform.chatOnlyReason,
                   platform.mlxInference,
+                  (pendingConfig ?? live.params).engine,
                 ),
                 pinnedMaxSeqLength: normalizeMaxSeqLength(
                   pendingConfig
@@ -2420,6 +2421,7 @@ export function useChatModelRuntime() {
               platform.deviceType,
               platform.chatOnlyReason,
               platform.mlxInference,
+              loadEngineFields.engine,
             );
             if (targetIsMlx && (pendingLoadConfig != null || switchingModelOrVariant)) {
               loadSpecDraftModel = pendingLoadConfig?.specDraftModel ?? null;

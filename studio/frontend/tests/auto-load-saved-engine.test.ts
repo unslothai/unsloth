@@ -30,7 +30,9 @@ const { outputText } = ts.transpileModule(declaration.getText(tree), {
 });
 
 type Request = Record<string, unknown>;
+const STOP = new Error("stopped at the load request");
 let probes = 0;
+const mlxChecks: unknown[] = [];
 
 async function requestFor(
   candidate: { id: string; loadId?: string; kind: "gguf" | "model"; ggufVariant: string | null },
@@ -39,6 +41,7 @@ async function requestFor(
 ): Promise<Request> {
   let sent: Request | undefined;
   probes = 0;
+  mlxChecks.length = 0;
   const config = { customContextLength: null, selectedGpuIds: null, ...saved };
   const scope: Record<string, unknown> = {
     ...engines,
@@ -60,7 +63,10 @@ async function requestFor(
     resolvePickConfig: async () => config,
     resolveLoadMaxSeqLength: () => 0,
     resolveFitMaxSeqLength: () => 0,
-    isServedByMlx: () => false,
+    isServedByMlx: (...args: unknown[]) => {
+      mlxChecks.push(args[4]);
+      return false;
+    },
     ensureGpuDeviceCache: async () => {},
     prepareHfTokenForUse: async () => ({ proceed: true, token: null }),
     fetchGgufStagedMetadata: async () => {
@@ -75,7 +81,13 @@ async function requestFor(
     openChatTokens: () => 651,
     canAutoLoadRecordingFailures: async (_label: string, request: Request) => {
       sent = request;
-      return false;
+      return true;
+    },
+    options: undefined,
+    retainedContextPin: () => null,
+    noteLoadFailure: () => {},
+    loadModel: async () => {
+      throw STOP;
     },
     skippedAutoLoadCandidates: new Set<string>(),
     autoLoadCandidateKey: () => "",
@@ -84,7 +96,7 @@ async function requestFor(
     ...Object.keys(scope),
     `${outputText}\nreturn loadAutoLoadCandidate;`,
   )(...Object.values(scope)) as (candidate: unknown) => Promise<boolean>;
-  await run({ maxSeqLength: 0, successLabel: "", ...candidate });
+  await assert.rejects(run({ maxSeqLength: 0, successLabel: "", ...candidate }), STOP);
   assert.ok(sent, "no request was built");
   return sent;
 }
@@ -134,6 +146,8 @@ test("a checkpoint saved for vLLM auto-loads on vLLM with its precision and GPUs
     selectedGpuIds: [0, 1],
   });
   assert.equal(request.engine, "vllm");
+  // On a Mac, "auto" here would size and tune the load as MLX.
+  assert.deepEqual(mlxChecks, ["vllm", "vllm", "vllm"]);
   assert.equal(request.engine_precision, "fp8");
   assert.equal(request.engine_parallelism, "pipeline");
   assert.equal(request.engine_seed, 7);

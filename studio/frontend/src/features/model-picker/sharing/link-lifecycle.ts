@@ -44,6 +44,7 @@ export function platformServesMlx(platform: PlatformVerdict): boolean | null {
       platform.deviceType,
       platform.chatOnlyReason,
       platform.mlxInference,
+      "auto",
     );
   }
   return platform.deviceTypeReported && platform.deviceType !== "mac"

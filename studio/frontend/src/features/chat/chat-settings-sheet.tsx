@@ -520,6 +520,7 @@ export function ChatSettingsPanel({
     platformDeviceType,
     platformChatOnlyReason,
     platformMlxInference,
+    loadedEngine,
   );
   // Use the backend's classification: the native token survives a remote-GGUF switch; org/name.gguf is no file.
   const isLocalGguf =

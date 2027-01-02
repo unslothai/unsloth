@@ -129,6 +129,7 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 | SGLang | 0.5.17 | 2.11.0 (CUDA 13.0) | `sglang-linux-cu130.txt` |
 | vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
+| vLLM on Apple Silicon (vllm-metal 0.36.0.post1) | 0.36.0 | 2.14.0 | `vllm-macos-metal.txt` |
 
 Unsloth installs the release built on its own PyTorch, so a new install (torch 2.14.1), an earlier
 one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
@@ -332,6 +333,13 @@ python engine_compat.py vllm-linux-rocm100
 AMD publishes the `rocm` package (PyTorch's `rocm_sdk` loader) only as an sdist, so the ROCm 10.0
 install builds that one package from its hash-pinned sdist with the hash-pinned setuptools in
 `vllm-linux-rocm100.build.txt`; every other package stays wheels only.
+
+The Apple Silicon lock pins both projects' GitHub release wheels by URL:
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=15.0 uv pip compile --no-config vllm-macos-metal.in --python-version 3.12 --python-platform aarch64-apple-darwin --generate-hashes --constraints security-floors.constraints --override vllm-macos-metal.overrides -o vllm-macos-metal.txt
+python engine_compat.py vllm-macos-metal
+```
 
 Keep each lock's torch, torchvision, torchaudio and CUDA pins equal to the Unsloth
 install it serves, or no installation can share them. `engine_compat.py` also records

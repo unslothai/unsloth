@@ -51,6 +51,7 @@ from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
     gpu_memory_fraction,
+    metal_memory_rows,
     memory_reserve_mib,
     RESERVE_SHARE,
     launch_arguments,
@@ -225,7 +226,13 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    gpu_ids = resolve_requested_gpu_ids(gpu_ids or None)
+    if profile(engine)["platform"] == "metal":
+        # The engine env brings its own MLX, so the one Apple GPU is there even when Studio's MLX is not.
+        if gpu_ids not in ([], [0]):
+            raise ValueError("Apple Silicon has one GPU. Select GPU 0.")
+        gpu_ids = [0]
+    else:
+        gpu_ids = resolve_requested_gpu_ids(gpu_ids or None)
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
     server = SERVER_ENGINES.get(engine)
@@ -338,25 +345,30 @@ def validate_load(engine: str, request) -> list[int]:
     return gpu_ids
 
 
+def _read_model_file(
+    config,
+    name,
+    hf_token = None,
+) -> str | None:
+    if config.is_local:
+        path = Path(config.path) / name
+        return path.read_text(encoding = "utf-8") if path.is_file() else None
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    try:
+        return Path(hf_hub_download(config.identifier, name, token = hf_token)).read_text(
+            encoding = "utf-8"
+        )
+    except EntryNotFoundError:
+        return None
+
+
 def _model_chat_template(config, hf_token = None):
-    def read(name):
-        if config.is_local:
-            path = Path(config.path) / name
-            return path.read_text(encoding = "utf-8") if path.is_file() else None
-        from huggingface_hub import hf_hub_download
-        from huggingface_hub.errors import EntryNotFoundError
-
-        try:
-            return Path(hf_hub_download(config.identifier, name, token = hf_token)).read_text(
-                encoding = "utf-8"
-            )
-        except EntryNotFoundError:
-            return None
-
-    template = read("chat_template.jinja")
+    template = _read_model_file(config, "chat_template.jinja", hf_token)
     if template is not None:
         return template
-    metadata = json.loads(read("tokenizer_config.json") or "{}")
+    metadata = json.loads(_read_model_file(config, "tokenizer_config.json", hf_token) or "{}")
     template = metadata.get("chat_template")
     if isinstance(template, list):
         template = {entry["name"]: entry["template"] for entry in template}
@@ -468,6 +480,39 @@ def _validate_server_model(server, config, hf_token) -> dict:
     return options
 
 
+# The families vllm-metal 0.36.0 serves with image input; it serves every other one as text only.
+_METAL_VISION_MODEL_TYPES = frozenset(
+    {
+        "gemma4",
+        "lfm2-vl",
+        "lfm2_vl",
+        "lfm3_vl",
+        "paddleocr_vl",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "qwen3_vl",
+    }
+)
+
+
+def _turboquant_refusal(text_config: dict) -> str | None:
+    """Why vllm-metal 0.36.0 would refuse TurboQuant at engine start, after the resident model is gone."""
+    if text_config.get("model_type") in ("qwen4_moe_text", "inkling2_loop_text"):
+        return "not supported for this architecture"
+    layer_types = text_config.get("layer_types") or []
+    if text_config.get("global_head_dim") and len(layer_types) == text_config.get(
+        "num_hidden_layers"
+    ):
+        return "per-layer KV shapes"
+    heads = text_config.get("num_attention_heads")
+    head_dim = text_config.get("head_dim") or (
+        text_config.get("hidden_size", 0) // heads if isinstance(heads, int) and heads > 0 else None
+    )
+    if head_dim and head_dim not in (64, 128, 256, 512):
+        return f"head size {head_dim}"
+    return "MLA" if text_config.get("kv_lora_rank") else None
+
+
 def validate_model(
     config,
     hf_token = None,
@@ -505,7 +550,8 @@ def validate_model(
         raise ValueError(
             f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
         )
-    if quant and precision != "auto":
+    # Some MLX conversions record their quantization only under "quantization".
+    if (quant or metadata.get("quantization")) and precision != "auto":
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."
         )
@@ -513,6 +559,13 @@ def validate_model(
         raise ValueError(
             f"{ENGINE_NAMES[engine]} on this GPU cannot load BitsAndBytes checkpoints. Choose an unquantized "
             "or AWQ checkpoint."
+        )
+    # vllm-metal 0.36.0 rejects GPTQ itself and vLLM has no BitNet method; other formats load per model
+    # family through mlx-lm, so they are left to the engine.
+    if profile(engine)["platform"] == "metal" and quant.get("quant_method") in ("gptq", "bitnet"):
+        raise ValueError(
+            f"{ENGINE_NAMES[engine]} on Apple Silicon cannot load this checkpoint's quantization. Choose an "
+            "unquantized, MLX-quantized or AWQ checkpoint."
         )
     if profile(engine)["platform"] == "rocm" and not rocm_loads_quantization(quant):
         raise ValueError(
@@ -555,6 +608,25 @@ def validate_model(
         or (engine == "vllm" and precision == "int4" and parallelism != "pipeline")
         else "auto",
     }
+    if profile(engine)["platform"] == "metal":
+        # vllm-metal serves FP8 and AWQ checkpoints as text only.
+        options["is_vision"] = (
+            options["is_vision"]
+            and metadata.get("model_type") in _METAL_VISION_MODEL_TYPES
+            and quant.get("quant_method") not in ("fp8", "awq")
+        )
+        # vLLM 0.36.0 renders Qwen4 chats only with the repo's own tokenizer code; MLX conversions declare none.
+        if "Qwen4MoeForConditionalGeneration" in (metadata.get("architectures") or ()):
+            tokenizer = json.loads(
+                _read_model_file(config, "tokenizer_config.json", hf_token) or "{}"
+            )
+            if "auto_map" not in tokenizer:
+                options["tokenizer_mode"] = "hf"
+    if kv_cache_dtype not in profile(engine)["kv_cache_dtypes"]:
+        label = {"fp8": "an FP8", "turboquant": "a TurboQuant"}.get(kv_cache_dtype, kv_cache_dtype)
+        raise ValueError(
+            f"{ENGINE_NAMES[engine]} on this GPU cannot use {label} KV cache. Choose Model default for KV cache."
+        )
     # Unset options stay out of the dict, so a default load keeps its argv and cache key.
     if kv_cache_dtype != "auto":
         options["kv_cache_dtype"] = kv_cache_dtype
@@ -615,6 +687,13 @@ def validate_model(
             "SGLang cannot use an FP8 KV cache with this model's attention. "
             "Choose Model default for KV cache, or use vLLM."
         )
+    if kv_cache_dtype == "turboquant":
+        reason = _turboquant_refusal(metadata)
+        if reason:
+            raise ValueError(
+                f"TurboQuant cannot compress this model's attention cache ({reason}). "
+                "Choose Model default for KV cache."
+            )
     size = len(gpu_ids or [0])
     if size > 1 and parallelism == "tensor":
         for field in ("num_attention_heads", "hidden_size", "intermediate_size"):
@@ -654,6 +733,28 @@ _DEVICE_MEMORY = (
     "import json, torch; print(json.dumps("
     "[torch.cuda.mem_get_info(i) for i in range(torch.cuda.device_count())]))"
 )
+# vllm-metal budgets --gpu-memory-utilization against this, not total RAM.
+_METAL_WORKING_SET = (
+    "import mlx.core as mx; print(mx.device_info()['max_recommended_working_set_size'])"
+)
+
+
+def _metal_working_set(info: dict, child_env: dict) -> int:
+    """0 (budget against total RAM) when the engine env cannot report it."""
+    try:
+        output = subprocess.run(
+            [info["path"] + "/bin/python", "-I", "-c", _METAL_WORKING_SET],
+            env = child_env,
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 120,
+            check = True,
+        ).stdout
+        return max(0, int(output.strip().splitlines()[-1]))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0
 
 
 def _memory_line(output: str) -> list:
@@ -1188,7 +1289,13 @@ class ManagedEngine:
                     child_env.pop("CUDA_PATH", None)
                     _apply_cuda_environment(child_env, info, os.pathsep)
                     measure = (
-                        (lambda ids: _engine_memory_rows(info, child_env, ids)) if rocm else None
+                        (lambda ids: _engine_memory_rows(info, child_env, ids))
+                        if rocm
+                        else (
+                            lambda ids: metal_memory_rows(ids, _metal_working_set(info, child_env))
+                        )
+                        if info.get("platform") == "metal"
+                        else None
                     )
                     memory_fraction = gpu_memory_fraction(
                         gpu_ids or [0],

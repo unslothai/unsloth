@@ -272,6 +272,7 @@ import {
   storedSpeculativeAuto,
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
+  withoutManagedEngineForVariant,
 } from "../model-config/per-model-config";
 import { withSavedSizing } from "../model-config/loaded-config-sizing";
 import {
@@ -3305,6 +3306,7 @@ export function ModelConfigPage({
     isGgufEngine(s.loadedEngine) ? null : s.maxContextLength,
   );
   const configId = target.configId ?? target.id;
+  const hasCheckpointVariant = !target.isGguf && Boolean(target.ggufVariant);
   const targetIsNpu = isNpuModelId(target.id);
   const npuName = useNpuDisplayName(targetIsNpu ? target.id : null);
   const npuCatalogVision = useNpuCatalogStore(
@@ -3372,9 +3374,11 @@ export function ModelConfigPage({
     () => resolveInitial(),
     [configId, target.ggufVariant, loadedConfig, initialConfig],
   );
-  const configState =
+  const configState = withoutManagedEngineForVariant(
     draftSnapshot?.config ??
-    reconcileConfigGpuSelection(initialFallback.config, isDiffusion, gpuDevices);
+      reconcileConfigGpuSelection(initialFallback.config, isDiffusion, gpuDevices),
+    hasCheckpointVariant,
+  );
   const remember = draftSnapshot?.remember ?? initialFallback.remembered;
   const savedRemember =
     draftSnapshot?.savedRemember ?? initialFallback.remembered;
@@ -3444,6 +3448,7 @@ export function ModelConfigPage({
     platformDeviceType,
     platformChatOnlyReason,
     platformMlxInference,
+    configState.engine,
   );
   const prefillOptionPath =
     servedByMlx &&
@@ -4033,6 +4038,7 @@ export function ModelConfigPage({
       isAppleUnifiedMemory,
       classifiedIsDiffusion:
         classifiedIsDiffusion ?? (isActiveModel && loadedIsDiffusion === false ? false : undefined),
+      managedEngine: (configState.engine ?? "auto") !== "auto",
     })
       ? {
           modelPath: target.id,
@@ -4089,6 +4095,7 @@ export function ModelConfigPage({
   });
   const estimateAwaitingProbe =
     memoryEstimateRequest == null &&
+    (configState.engine ?? "auto") === "auto" &&
     contextFetchKey != null &&
     stagedDims == null &&
     !isDiffusion &&
@@ -4443,7 +4450,10 @@ export function ModelConfigPage({
     // The peer's focused input commits into the shared draft during this click.
     const liveDraftConfig = readModelConfigDraft(draftKey)?.config;
     const baseConfig = liveDraftConfig
-      ? reconcileConfigGpuSelection(liveDraftConfig, resolvedIsDiffusion, gpuDevices)
+      ? withoutManagedEngineForVariant(
+          reconcileConfigGpuSelection(liveDraftConfig, resolvedIsDiffusion, gpuDevices),
+          hasCheckpointVariant,
+        )
       : config;
     const peerChanged = !perModelConfigsEqual(baseConfig, config);
     const committedConfig =
@@ -5171,7 +5181,7 @@ export function ModelConfigPage({
               ))}
           </>
         )}
-        {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
+        {!hasCheckpointVariant && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
           <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>

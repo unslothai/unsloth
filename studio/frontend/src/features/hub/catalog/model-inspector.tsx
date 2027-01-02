@@ -754,7 +754,7 @@ export const ModelInspector = memo(function ModelInspector({
       }));
   const mlxRunsHere =
     runsAsMlx &&
-    isServedByMlx(false, deviceType, chatOnlyReason, mlxInference);
+    isServedByMlx(false, deviceType, chatOnlyReason, mlxInference, "auto");
   // The chat model picker's rule (runsRecommendedFormat); Images and Video still need the GGUF there.
   const cpuRunsHere =
     loadsCpuCheckpoints &&

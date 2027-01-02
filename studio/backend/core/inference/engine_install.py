@@ -23,8 +23,10 @@ import uuid
 from collections import deque
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from urllib.parse import unquote
 
 PRECISIONS = ("auto", "bf16", "fp16", "int4", "int8", "fp8")
+KV_CACHE_DTYPES = ("auto", "fp8")
 from .engine_specs import INSTALLED_MARKER, SERVER_ENGINES, engine_names
 from .engine_strata import (
     FULL_INSTALL_REQUIRED as STRATA_FULL_INSTALL_REQUIRED,
@@ -100,6 +102,22 @@ PROFILES = {
                     "rocm": (7, 2),
                 },
             ),
+        },
+        # Apple Silicon: vLLM's macOS CPU build with the vllm-metal platform plugin, which runs the model
+        # on MLX. Its wheel ships for CPython 3.12 only and needs macOS 15.
+        "metal": {
+            "cuda": None,
+            "driver": None,
+            "python": (3, 12),
+            "macos": (15, 0),
+            "omit": (),
+            "platform": "metal",
+            "bitsandbytes": False,
+            # MLX-quantized checkpoints load as stored; load-time conversion is CUDA/ROCm-only.
+            "precisions": ("auto", "bf16", "fp16"),
+            # The paged KV cache is stored in the model dtype; TurboQuant is Metal's quantized cache.
+            "kv_cache_dtypes": ("auto", "turboquant"),
+            "releases": ({"version": "0.36.0", "torch": "2.14.0", "lock": "vllm-macos-metal"},),
         },
     },
     "sglang": {
@@ -215,9 +233,12 @@ def _windows_has_only_amd() -> bool:
 
 
 def gpu_platform() -> str:
-    """ "rocm" for AMD, else "cuda"; hosts with both vendors, and all Windows hosts with it, follow Studio's PyTorch."""
+    """ "metal" on Apple Silicon, "rocm" for AMD, else "cuda"; hosts with both vendors, and all Windows hosts with it, follow Studio's PyTorch."""
     global _kfd_has_amd_gpu
     from utils.hardware import hardware
+
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        return "metal"
 
     # Idle Chat reads this: the wheel's build family is enough; do not init the ML runtime.
     if hardware.DETECTION_COMPLETE.is_set():
@@ -247,16 +268,22 @@ def gpu_platform() -> str:
     return "rocm" if _kfd_has_amd_gpu else "cuda"
 
 
+# Profile overlays for non-CUDA GPU families, keyed by gpu_platform().
+_FLAVORS = ("rocm", "metal")
+
+
 def _flavor(engine: str) -> dict:
     base = {
         "platform": "cuda",
         "python": PYTHON,
         "precisions": PRECISIONS,
+        "kv_cache_dtypes": KV_CACHE_DTYPES,
         "bitsandbytes": True,
-        **{key: value for key, value in PROFILES[engine].items() if key != "rocm"},
+        **{key: value for key, value in PROFILES[engine].items() if key not in _FLAVORS},
     }
-    if gpu_platform() == "rocm" and "rocm" in PROFILES[engine]:
-        return {**base, **PROFILES[engine]["rocm"]}
+    family = gpu_platform()
+    if family in _FLAVORS and family in PROFILES[engine]:
+        return {**base, **PROFILES[engine][family]}
     return base
 
 
@@ -276,6 +303,8 @@ def _release(engine: str) -> dict:
     if wsl_host.active():
         # The WSL guest has no Studio torch to share, so it always gets the fallback.
         return _fallback_release(releases)
+    if flavor["platform"] == "metal":
+        return releases[0]
     torch = _studio_packages().get("torch")
     for release in releases:
         # A release may name its own CUDA flavour (torch 2.15 ships cu132 builds only).
@@ -325,6 +354,7 @@ def profile(engine: str) -> dict:
             "version": server.version,
             "platform": gpu_platform(),
             "precisions": ("auto",),
+            "kv_cache_dtypes": ("auto",),
             "bitsandbytes": False,
         }
     if engine not in PROFILES:
@@ -339,7 +369,7 @@ def _python(engine: str) -> tuple[int, int]:
 def _venv_python_args(engine: str, guest: bool = False) -> list[str]:
     """Triton's HIP driver build needs Python.h at run time, so ROCm always gets a uv-managed CPython."""
     version = "{}.{}".format(*_python(engine))
-    if profile(engine)["platform"] == "rocm":
+    if profile(engine)["platform"] != "cuda":
         return ["--python", version, "--python-preference", "only-managed"]
     if not guest and sys.version_info[:2] == _python(engine):
         return ["--python", sys.executable]
@@ -364,7 +394,8 @@ _pins_seen: dict[Path, tuple[tuple | None, dict[str, tuple[str, str]]]] = {}
 
 
 def _pins(engine: str) -> dict[str, tuple[str, str]]:
-    """{name: (version, requirement line with its hashes)} from a uv-compiled lock."""
+    """{name: (version, requirement line with its hashes)} from a uv-compiled lock; a
+    ``name @ url`` wheel pin takes its version from the wheel's filename."""
     path = requirements(engine)
     identity = _file_identity(path)
     seen = _pins_seen.get(path)
@@ -373,10 +404,12 @@ def _pins(engine: str) -> dict[str, tuple[str, str]]:
     entries: dict[str, tuple[str, str]] = {}
     name = None
     for line in path.read_text(encoding = "utf-8").splitlines(keepends = True):
-        match = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^\s;\\]+)", line)
+        match = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^\s;\\]+)", line) or re.match(
+            r"([A-Za-z0-9][A-Za-z0-9_.\-]*) @ \S+/[^/\s]+?-([^-/\s]+)-[^/\s]+\.whl\b", line
+        )
         if match:
             name = _normalize(match.group(1))
-            entries[name] = (match.group(2), line)
+            entries[name] = (unquote(match.group(2)), line)
         elif name and line.startswith("    --hash="):
             entries[name] = (entries[name][0], entries[name][1] + line)
         else:
@@ -915,6 +948,8 @@ def support_reason(
         reason = wsl_host.support_reason()
         if reason:
             return reason
+    elif platform.system() == "Darwin":
+        return _metal_reason(engine)
     elif platform.system() != "Linux" or platform.machine() != "x86_64":
         return "Managed engines currently require Linux x86_64 or Windows x64."
     else:
@@ -937,6 +972,21 @@ def support_reason(
     except ValueError:
         pass
     return f"Requires an NVIDIA GPU with compute capability 8.0 or newer and driver {profile(engine)['driver']} or newer."
+
+
+def _metal_reason(engine: str) -> str | None:
+    if "metal" not in PROFILES[engine]:
+        return f"{ENGINE_NAMES[engine]} requires an NVIDIA GPU. Use vLLM on Apple Silicon."
+    if platform.machine() != "arm64":
+        return "vLLM on macOS requires an Apple Silicon Mac."
+    wanted = PROFILES[engine]["metal"]["macos"]
+    try:
+        found = tuple(int(part) for part in platform.mac_ver()[0].split(".")[:2])
+    except ValueError:
+        found = (0, 0)
+    if found < wanted:
+        return f"vLLM on Apple Silicon requires macOS {wanted[0]} or newer."
+    return None
 
 
 def _host_compiler_reason(engine: str) -> str | None:
@@ -1396,6 +1446,7 @@ def status(engine: str) -> dict:
         "unsupported_reason": reason,
         "requires_full_install": engine == "strata" and reason == STRATA_FULL_INSTALL_REQUIRED,
         "precisions": list(wanted["precisions"]),
+        "kv_cache_dtypes": list(wanted["kv_cache_dtypes"]),
         "platform": gpu_platform(),
         # Only priced while an install or update is on offer: the plan reads Studio's packages.
         "download_bytes": None if current else _safe_download_bytes(engine),
@@ -1777,11 +1828,16 @@ def _smoke_source(engine: str) -> str:
         # vLLM 0.28+ serves BitsAndBytes only through this plugin, loaded from its entry point.
         *(["vllm_bnb_plugin"] if "vllm-bnb-plugin" in pins else []),
     ]
-    runtime = (
-        "assert torch.version.hip"
-        if wanted["platform"] == "rocm"
-        else f"assert torch.version.cuda == {_cuda_version(wanted['cuda'])!r}"
-    )
+    if wanted["platform"] == "rocm":
+        runtime = "assert torch.version.hip"
+    elif wanted["platform"] == "metal":
+        # vLLM falls back to its CPU platform when the plugin does not load.
+        runtime = (
+            "from vllm.platforms import current_platform\n"
+            "assert type(current_platform).__module__.startswith('vllm_metal.')"
+        )
+    else:
+        runtime = f"assert torch.version.cuda == {_cuda_version(wanted['cuda'])!r}"
     return (
         "".join(f"import {module}\n" for module in modules)
         + f"assert torch.__version__.split('+')[0] == {pins['torch'][0].split('+')[0]!r}\n"

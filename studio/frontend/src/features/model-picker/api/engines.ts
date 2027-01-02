@@ -26,7 +26,9 @@ export interface EngineStatus {
   unsupported_reason: string | null;
   requires_full_install?: boolean;
   precisions?: string[];
-  platform?: "cuda" | "rocm";
+  /** KV cache dtypes this host's build supports; absent from older backends, which offer auto and fp8. */
+  kv_cache_dtypes?: string[];
+  platform?: "cuda" | "rocm" | "metal";
   host?: "local" | "wsl";
   wsl?: { state: string | null; distro: string | null };
   download_bytes?: number | null;
@@ -86,6 +88,13 @@ export function supportsPrecision(
     return false;
   }
   return !engine?.precisions || engine.precisions.includes(precision);
+}
+
+export function supportsKvCacheDtype(
+  engine: EngineStatus | undefined,
+  dtype: string,
+): boolean {
+  return (engine?.kv_cache_dtypes ?? ["auto", "fp8"]).includes(dtype);
 }
 
 export function wslNoticeKey(

@@ -443,7 +443,7 @@ def _security_floors():
 
 _ENGINE_LOCKS = sorted(
     path.stem
-    for path in install._REQUIREMENTS.glob("*-linux-*.txt")
+    for path in install._REQUIREMENTS.glob("*.txt")
     if not path.name.endswith(".build.txt")
 )
 
