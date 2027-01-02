@@ -6766,7 +6766,8 @@ class _FileCheck:
             if digest != self._expected[path]:
                 raise DamagedModelFile(
                     f"The model file {path.name} is damaged: it does not match its checksum. "
-                    "Delete the model and download it again."
+                    "Delete the model and download it again. A file you changed yourself loads "
+                    "from a custom folder."
                 )
 
     def progress(self) -> dict:
