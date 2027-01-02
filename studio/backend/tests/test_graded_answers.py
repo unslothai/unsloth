@@ -260,10 +260,15 @@ def test_the_answer_column_chosen_by_hand_goes_before_the_key(load):
 
 def test_a_key_that_is_empty_in_some_rows_is_not_used(load):
     for blank in ("", None):
-        rows = _attempts(8)
-        rows[5]["ground_truth"] = blank
-        train, _, _ = load(rows, kind = "jsonl", grpo = GRPO)
-        assert list(train["answer"]) == [row["answer"] for row in rows]
+        rows = _attempts(900, right = 3)
+        rows[-1]["ground_truth"] = blank
+        assert len(rows) > 2_000
+        train, held, warnings = load(_attempts(), rows, kind = "jsonl", grpo = GRPO)
+        assert set(train["answer"]) == {"1", "2", "3", "4"}
+        assert list(held["answer"]) == ["It is 1.", "It is 2.", "It is 3."]
+        train, _, warnings = load(rows, kind = "jsonl", grpo = GRPO)
+        assert list(train["answer"]) == ["It is 1.", "It is 2.", "It is 3."]
+        assert "Left out" in warnings[0]
     rows = [{**row, "ground_truth": None} for row in _graded()]
     train, _, (warning,) = load(rows, kind = "jsonl", grpo = GRPO)
     assert len(train) == 8 and "is 0 or false in 6 of 8" in warning
@@ -357,11 +362,13 @@ def test_a_stream_is_only_looked_at_when_it_has_a_grade():
 def test_each_file_of_a_run_finds_its_own_reference(load):
     rows, plain = _attempts(), [{"question": "What is 2 + 2?", "answer": "4"}] * 2
     unkeyed = [{k: v for k, v in row.items() if k != "ground_truth"} for row in rows[:4]]
+    renamed = _attempts(key = "expected_answer")[1:3]
     keys = [row["ground_truth"] for row in rows]
     for train, evals, want in (
         (rows, plain, (keys, ["4", "4"])),
         (plain, rows, (["4", "4"], keys)),
         (rows, unkeyed, (keys, ["It is 1."])),
+        (rows, renamed, (keys, ["1", "1"])),
     ):
         data, held, _ = load(train, evals, kind = "jsonl", grpo = GRPO)
         assert (list(data["answer"]), list(held["answer"])) == want

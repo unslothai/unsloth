@@ -115,14 +115,16 @@ def graded_answer_column(dataset) -> tuple[Optional[str], bool, Optional[str]]:
     for column in found:
         names = _class_names(dataset, column)
         clear, both = _rows_by_grade(head, prompt, column, names)
-        key = next(
-            (k for k in _KEYS if k in columns and all(_key_text(r[k], k) for r in head)), None
-        )
+        filled = {k: sum(bool(_key_text(r[k], k)) for r in head) for k in _KEYS if k in columns}
+        key = next((k for k, count in filled.items() if 2 * count > len(head)), None)
         if column != "is_correct" or not key:
             if 2 * clear > len(head):
                 return column, False, None
             continue
-        right, wrong = _both_grades(dataset, head, key, names)
+        right, wrong = (
+            [r for r in rows if _key_text(r[key], key)]
+            for rows in _both_grades(dataset, head, key, names)
+        )
         # Wrong answers that agree with the key are references too: the grade is about another column.
         if not wrong or both > clear or (share := _share_like_key(wrong, key)) > 0.5:
             continue
@@ -237,12 +239,12 @@ def keep_right_answers(
 
     def right(rows, split, found):
         column, sure, key = found
-        if compares and sure and key:
+        if compares and sure and key and all(_key_text(c, key) for c in _cells(rows, key)):
             from core.training.grpo import _AutoReference
             return rows, _AutoReference(key)
         if column:
             rows = _right_rows(rows, split, found, kept_because, grpo is not None, warn)
-        return rows, None
+        return rows, "answer" if compares and sure else None
 
     found = graded(dataset)
     dataset, key = right(dataset, "training", found)
@@ -254,9 +256,10 @@ def keep_right_answers(
     eval_key = None
     if eval_dataset is not None:
         # A few evaluation rows cannot show what the column grades, so the training rows decide.
-        names = set(resolve_column_names(eval_dataset)) if found[0] else set()
-        if {"question", "answer", found[0]} <= names:
-            found = (*found[:2], found[2] if found[2] in names else None)
+        names = resolve_column_names(eval_dataset) if found[1] else ()
+        if {"question", "answer", found[0]} <= set(names):
+            keys = (found[2], *_KEYS) if found[2] else ()
+            found = (*found[:2], next((k for k in keys if k in names), None))
         else:
             found = graded(eval_dataset)
         eval_dataset, eval_key = right(eval_dataset, "evaluation", found)
