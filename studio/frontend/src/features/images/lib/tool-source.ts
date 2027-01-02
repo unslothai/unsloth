@@ -62,9 +62,10 @@ export class ToolSources {
     this.picked = picked && source !== null;
     if (!picked && source && this.newer.has(tool)) return;
     this.move(tool);
-    if (!this.picked || !source || tool === "create") return;
+    if (!this.picked || !source) return;
     // Reference draws a new image from its pictures. The other tools change one picture, so they go on with the last one picked.
     if (tool !== "reference") for (const other of [...this.kept.keys()]) if (other !== "reference") this.move(other);
+    if (tool === "create") return;
     this.kept.set(tool, [...before.filter(({ image }) => image !== source.image), source].slice(-REMEMBERED));
   }
 

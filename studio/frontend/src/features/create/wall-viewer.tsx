@@ -65,17 +65,17 @@ function ToolsMenu({
                 <DropdownMenuItem
                   key={id}
                   title={hint}
-                  onClick={() =>
+                  onClick={() => {
+                    const draft = editDraft?.current;
                     void editLibraryImage(
                       navigate,
                       item,
                       id === "edit" ? undefined : id,
-                      id === "edit" || id === "transform" || id === "reference"
-                        ? editDraft?.current?.prompt
-                        : undefined,
-                      id === "edit" || id === "reference" ? editDraft?.current?.references : undefined,
-                    )
-                  }
+                      id === "edit" || id === "reference"
+                        ? draft ?? undefined
+                        : id === "transform" && draft ? { prompt: draft.prompt, current: draft.current } : undefined,
+                    );
+                  }}
                 >
                   <HugeiconsIcon
                     icon={icon}

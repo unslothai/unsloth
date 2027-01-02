@@ -145,10 +145,10 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
         },
       };
     }
-    actions.onEdit = (prompt, references) => {
-      close();
-      void import("@/features/library/actions").then(({ editImage }) => editImage(navigate, () => Promise.resolve(blob), prompt, references));
-    };
+    actions.onEdit = (draft) =>
+      void import("@/features/library/actions").then(({ editImage }) =>
+        editImage(navigate, () => Promise.resolve(blob), draft, { close }),
+      );
     actions.onDownload = () =>
       void downloadFile(blob, name, blob.type).catch((error) => {
         if (!isDownloadCancelled(error)) toast.error(t("imageViewer.downloadFailed"));
