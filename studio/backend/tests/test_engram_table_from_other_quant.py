@@ -365,6 +365,28 @@ class TestListing:
         deletable = {t.precision: t.deletable for t in response.engram_tables}
         assert deletable == {"Q8_0": not refused, "IQ4_NL": False}
 
+    def test_the_size_shown_leaves_out_a_table_that_is_copied(self, repo, monkeypatch):
+        from hub.services.models import gguf_variants as gv
+        from hub.utils import gguf_header_delta
+
+        def remaining():
+            response = asyncio.run(gv.get_gguf_variants_response(REPO))
+            row = next(v for v in response.variants if v.quant == "UD-Q8_K_XL")
+            assert not row.downloaded
+            return row.download_remaining_bytes, row.download_size_bytes
+
+        left, whole = remaining()
+        assert left is None
+        repo(_shard("UD-Q4_K_XL", 1), _table("Q8_0"))
+        assert remaining() == (whole - SIZES["Q8_0"], whole)
+        with monkeypatch.context() as patch:
+            patch.setenv(gguf_header_delta.DELTA_ENV, "0")
+            assert remaining() == (None, whole)
+        header = _gguf([(PLE, [160, 1024], F16)])
+        monkeypatch.setitem(globals(), "_content", lambda _name: header.ljust(SIZES["Q8_0"], b"\0"))
+        repo(_table("Q8_0"))
+        assert remaining() == (None, whole)
+
     def test_a_quant_only_half_on_disk_lends_no_table(self, repo):
         from hub.services.models import gguf_variants as gv
 

@@ -266,3 +266,15 @@ def test_a_card_with_too_little_free_keeps_todays_choice(clean, monkeypatch, fre
     assert ("UNSLOTH_EP_SIZE" in os.environ) is (want == "ep"), reason
     if want == "fsdp2":
         assert os.environ["UNSLOTH_FSDP2"] == "1" and "would still need" in reason, reason
+
+
+def test_activations_count_twice_only_on_a_card_without_bf16(clean, monkeypatch):  # noqa: F811
+    auto, entries = _auto(clean, monkeypatch), []
+    monkeypatch.setattr(auto, "_gather", lambda e: entries.append(e) or [e, dict(e)])
+    for bf16, dtype in ((False, None), (True, "float16"), (True, None)):
+        monkeypatch.setattr(auto, "_loader_precision", lambda bf16 = bf16: (bf16, ["qwen3_5"]))
+        auto._STATE.update(choice = None, reason = None)
+        _load(auto, dtype = dtype)
+    margins = [(e["margin"], e["ep_need"] - e["ep_weights"] - e["ep_state"]) for e in entries]
+    assert margins[0] == pytest.approx([2 * m for m in margins[1]], abs = 2)
+    assert margins[1] == margins[2]

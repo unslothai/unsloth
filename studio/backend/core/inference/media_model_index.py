@@ -708,11 +708,11 @@ def expected_partition(pick: MediaModelPick) -> Optional[str]:
     try:
         from core.inference.video_families import detect_video_family
         from core.inference.video_minimax_h3 import H3_TASK_KEYFRAMES, h3_transformer_task
+        from utils.gguf_names import h3_partition
     except Exception:  # noqa: BLE001 -- no h3 support here means no partition to name
         return None
-    # the basename, since a qualified variant lives at ref2va/minimax_h3_ref2va-*.gguf
     name = Path(pick.gguf_filename or "").name.lower()
-    if name.startswith("minimax_h3_"):
+    if name.startswith("minimax_h3_") or h3_partition(name) is not None:
         return h3_transformer_task(name)
     try:
         for needle in (pick.model_id, pick.model_path):
@@ -731,9 +731,12 @@ def partition_matches(status: dict[str, Any], pick: Optional[MediaModelPick] = N
         return True
     try:
         from core.inference.video_minimax_h3 import H3_TASK_KEYFRAMES, h3_transformer_task
+        from utils.gguf_names import h3_named_task
     except Exception:  # noqa: BLE001 -- no h3 support here means nothing to compare
         return True
     filename = (pick.gguf_filename if pick else None) or ""
+    if filename.lower().endswith(".gguf") and h3_named_task(filename) is None:
+        return True
     expected = h3_transformer_task(filename) if filename else H3_TASK_KEYFRAMES
     return resident == str(expected or "").strip().lower()
 

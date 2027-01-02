@@ -74,6 +74,7 @@ from unsloth.utils.packing import (
     _stateful_mixer_kind,
     hybrid_packing_opt_in_device,
     install_packed_neftune_alpha,
+    one_row_per_example,
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
     per_document_packing_blocker,
@@ -385,15 +386,25 @@ def _collator_packing_conflict(
 def _unpacked_for_evaluation(trainer):
     """Evaluation counts examples by input_ids.shape[0], so eval / test loaders get an unpacked collator copy."""
 
-    def unpack(original):
+    def unpack(original, predicts):
         @wraps(original)
         def get_dataloader(*args, **kwargs):
             packed = trainer.data_collator
-            if not (isinstance(packed, UnslothVisionDataCollator) and packed.padding_free):
-                return original(*args, **kwargs)
             # Copied per loader: train_on_responses_only(trainer) swaps the collator after __init__.
-            trainer.data_collator = unpacked = copy.copy(packed)
-            unpacked._padding_free = False
+            if isinstance(packed, UnslothVisionDataCollator):
+                if not packed.padding_free:
+                    return original(*args, **kwargs)
+                unpacked = copy.copy(packed)
+                unpacked._padding_free = False
+            else:
+                unpacked = one_row_per_example(packed)
+                if (
+                    unpacked is None
+                    or trainer.args.prediction_loss_only
+                    or not (predicts or getattr(trainer, "compute_metrics", None) is not None)
+                ):
+                    return original(*args, **kwargs)
+            trainer.data_collator = unpacked
             try:
                 return original(*args, **kwargs)
             finally:
@@ -401,8 +412,8 @@ def _unpacked_for_evaluation(trainer):
 
         return get_dataloader
 
-    trainer.get_eval_dataloader = unpack(trainer.get_eval_dataloader)
-    trainer.get_test_dataloader = unpack(trainer.get_test_dataloader)
+    trainer.get_eval_dataloader = unpack(trainer.get_eval_dataloader, predicts = False)
+    trainer.get_test_dataloader = unpack(trainer.get_test_dataloader, predicts = True)
 
 
 _AUTO_PADDING_FREE_ENV_DISABLED = os.environ.get(
@@ -1392,7 +1403,7 @@ def _chunked_loss_bypasses_forward(config) -> bool:
     return getattr(config, "loss_type", None) in (None, "chunked_nll")
 
 
-from transformers import __version__ as transformers_version, ProcessorMixin
+from transformers import __version__ as transformers_version, ProcessorMixin, TrainerCallback
 
 if Version(transformers_version) > Version("4.45.2"):
 
@@ -1783,6 +1794,19 @@ def _stock_create_optimizer(trainer, model = None):
     return parent()
 
 
+class _WholeWeightsAfterTraining(TrainerCallback):
+    def on_train_end(
+        self,
+        args,
+        state,
+        control,
+        model = None,
+        **kwargs,
+    ):
+        from unsloth.optimizers.q_galore_adamw import restore_whole_weights
+        restore_whole_weights(model)
+
+
 class UnslothTrainer(SFTTrainer):
     def create_optimizer(self, model = None):
         # The prepared model's parameters, not self.model's, are the ones to own under FSDP.
@@ -1872,8 +1896,11 @@ class UnslothTrainer(SFTTrainer):
             QGaLoreAdamW8bit,
             make_q_galore_param_groups,
             install_weight_quant_hooks,
+            restore_whole_weights,
         )
 
+        # A run interrupted between steps leaves 1-D placeholders, which the 2-D selection skips.
+        restore_whole_weights(model)
         lr = self.args.learning_rate
         weight_decay = self.args.weight_decay
 
@@ -1958,6 +1985,7 @@ class UnslothTrainer(SFTTrainer):
             )
             # Pre-hooks dequantize INT8 before each forward, so the optimizer frees float memory between steps
             install_weight_quant_hooks(model)
+            self.add_callback(_WholeWeightsAfterTraining())
 
         n_galore = sum(len(g["params"]) for g in param_groups if "rank" in g)
         n_other = sum(len(g["params"]) for g in param_groups if "rank" not in g)
@@ -2843,7 +2871,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
             setattr(trainer_args, "padding_free", False)
 
         collator = getattr(self, "data_collator", None)
-        # TRL's text collator also has `padding_free`; it must keep its wrapped, per-document eval batches.
         if isinstance(collator, UnslothVisionDataCollator) and collator.padding_free:
             reason = _collator_packing_conflict(self, eval_logits_wanted, forward_rejects_packing)
             if reason is None:
@@ -2887,6 +2914,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
             if default_packing:
                 message = getattr(self, "_unsloth_default_packing_note", None) or message
             print(message)
+
+        # packing = True / padding_free = True are the user's choice; the automatic ones must not change predict().
+        if (
+            not blocked
+            and (default_packing or auto_padding_free_active)
+            and one_row_per_example(collator) is not None
+        ):
+            _unpacked_for_evaluation(self)
 
         # Dataset-packed rows are full: cap each relayout forward at the input's tokens.
         set_relayout_min_rows(

@@ -61,9 +61,22 @@ class Swap:
         pass
 
 
+def _class_old_peft_imports():
+    """PEFT 0.18 imports a class torchao 0.18 dropped; Unsloth's import repairs it, and this worker never imports Unsloth."""
+    try:
+        import torchao.quantization as quantization
+    except ImportError:
+        return
+    if not hasattr(quantization, "LinearActivationQuantizedTensor"):
+        quantization.LinearActivationQuantizedTensor = type(
+            "LinearActivationQuantizedTensor", (), {}
+        )
+
+
 def build_model():
     import peft
 
+    _class_old_peft_imports()
     torch.manual_seed(0)
     cfg = transformers.LlamaConfig(
         hidden_size = 64,

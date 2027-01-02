@@ -51,13 +51,16 @@ LONGER = {
     "q8": _card(kv = "q8_0"),
     "ubatch": _card(n_ubatch = 1024),
 }
-SAME = {
-    "less_free": _card(free = 7100),
+# These get half of it: test_qwen4_8gb_64k_context.py.
+HALF = {
     "rtx30": _card("NVIDIA GeForce RTX 3070", "8.6", total = 8192, width = 16, gen = 4),
     "x8": _card(gen = 4),
     "x4": _card(width = 4),
     "less_ram": _card(avail_mib = 45000),
     "mapped": _card(avail_mib = 27500),
+}
+SAME = {
+    "less_free": _card(free = 7100),
     "two": _card(n_parallel = 2),
     "short": _card(ctx = 32768),
     "middle": _card(ctx = 65536),
@@ -116,7 +119,8 @@ OFF = (
 def plans(tmp_path_factory):
     H.needs_fork()
     profiles = {
-        k: dict(v) for k, v in {**LONGER, **SAME, **OWN_LEND, "typed": _card(ctx = 131072)}.items()
+        k: dict(v)
+        for k, v in {**LONGER, **HALF, **SAME, **OWN_LEND, "typed": _card(ctx = 131072)}.items()
     }
     gen = {k: v.pop("gen", 5) for k, v in profiles.items()}
     ids = {k: CELL.format("linux", "q4kxl", gen[k], k) for k in profiles}
@@ -141,7 +145,15 @@ def test_the_context_is_four_times_as_long_and_the_rest_stays(plans, name):
     assert on[0]["env_added"] == {**off[0]["env_added"], **LENDS}
 
 
-@pytest.mark.parametrize("name", [*SAME, "win", "iq3"])
+@pytest.mark.parametrize("name", [*HALF, "win"])
+def test_other_8gb_launches_double_it(plans, name):
+    on, off = plans[0][name]
+    assert (H.flag(off[2], "-c"), H.flag(on[2], "-c")) == ("32768", "65536")
+    # Windows keeps more free too: test_qwen4_8gb_64k_context.py.
+    assert name == "win" or _other_ctx(on[2]) == _other_ctx(off[2])
+
+
+@pytest.mark.parametrize("name", [*SAME, "iq3"])
 def test_every_other_launch_stays(plans, name):
     on, off = plans[0][name]
     assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]

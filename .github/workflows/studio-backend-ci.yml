@@ -106,6 +106,7 @@ on:
       - 'unsloth/models/fsdp2_row_embedding.py'
       - 'unsloth/models/gguf_packed_archs.py'
       - 'unsloth/models/loader_utils.py'
+      - 'unsloth/models/lora_init.py'
       - 'unsloth/models/mapper.py'
       - 'unsloth/models/reap.py'
       - 'unsloth/models/sentence_transformer.py'
