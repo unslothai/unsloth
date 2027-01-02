@@ -683,7 +683,7 @@ class WindowsBackend(Backend):
             return False
         if self._user32.IsIconic(hwnd):
             self._user32.ShowWindowAsync(hwnd, _SW_RESTORE)
-        # Only the process behind the latest input may do this, so an empty mouse move goes first.
+        # Only the process behind the latest input may do this, so an empty mouse input goes first.
         self._send(self._mouse_input(0))
         self._user32.SetForegroundWindow(hwnd)
         return True
