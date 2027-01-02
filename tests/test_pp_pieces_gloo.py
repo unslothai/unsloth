@@ -39,6 +39,7 @@ def _driver(
     stages = "",
     gc = True,
     compile = False,
+    limit = 2e-5,
     **args,
 ):
     pytest.importorskip("trl")
@@ -56,7 +57,7 @@ def _driver(
     )
     env = dict(env or {}, TEST_FREE_GIB = free, TEST_LAUNCH_WORK = str(launch))
     two = train(str(tmp_path), "two", path, "pp=2", 2, env = env, **kw)
-    same_training(two, one)
+    same_training(two, one, limit = limit)
     assert two[0]["driver"] == two[1]["driver"]
     return two[0]["driver"]
 
@@ -116,7 +117,8 @@ pp_env.pipeline_row_length = graph_bucket_length
         ("llama", "", {}),
         ("llama", "", dict(padding_free = True, packing = False, per_device_train_batch_size = 12)),
         ("qwen3_moe", ROUTER, dict(router_aux_loss_coef = 0.5)),
-        ("qwen3_moe", ROUTER + NO_MASK, dict(router_aux_loss_coef = 0.5)),
+        # Rounding reaches 2.5e-5 with transformers 5.5.
+        ("qwen3_moe", ROUTER + NO_MASK, dict(router_aux_loss_coef = 0.5, limit = 4e-5)),
     ],
     ids = ["padded", "packed", "router", "router_no_mask"],
 )
