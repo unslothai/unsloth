@@ -375,8 +375,8 @@ def test_preference_and_grpo_show_a_question_the_same_text(row):
 )
 @pytest.mark.parametrize("method", _METHODS)
 def test_a_context_column_that_is_no_reading_text_is_left_out(row, method):
-    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}], method)
-    assert prompts == ["Hi."] and "context" not in cols
+    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}] * 3, method)
+    assert prompts == ["Hi."] * 3 and "context" not in cols
 
 
 def test_a_passage_the_system_message_holds_is_not_shown_twice():
@@ -2413,8 +2413,10 @@ def test_a_run_names_the_prompts_trl_cut():
     rows = _dataset([{"prompt_input_ids": [1] * length} for length in (7, 8, 9, 12)])
     config = {"max_length": 16, "max_prompt_length": 8}
     assert warn(4, rows, config).startswith("The start of 2 of 4 prompts is cut off")
-    assert warn(1, rows.select([0]), config) is None  # the rows in use, not the whole table
+    assert warn(1, rows.select([0]), config) is None
     assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), {"max_length": 16}) is None
+    assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), config) is None
+    assert warn(4, rows.to_iterable_dataset(), config) is None
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):
