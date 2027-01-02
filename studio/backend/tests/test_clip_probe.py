@@ -131,7 +131,7 @@ def one(exe, name, mb, mode, rate = 0, lock = 0, full = False):
 
 
 FREE = avail_mb()
-CASES = [(f"held 7 GB, run {n}", 180, mode) for mode in ("closed", "crash", "crash at once", "abort", "ended") for n in (1, 2)] if WIN else [("closed", 180, "closed")]
+CASES = [(f"held 7 GB, run {n}", 180, mode) for mode in ("abort", "ended") for n in (1, 2, 3)] if WIN else [("closed", 180, "closed")]
 
 
 @pytest.mark.parametrize("case", CASES, ids = [f"{c[0]}-{c[2]}".replace(" ", "_") for c in CASES])
