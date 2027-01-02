@@ -179,7 +179,11 @@ class Params4bit(torch.nn.Parameter):
         if self.quant_state is not None:
             self.quant_state.to(device)
         return Params4bit(
-            super().to(device = device, dtype = dtype, non_blocking = non_blocking),
+            super().to(
+                device = device,
+                dtype = None if self.bnb_quantized else dtype,
+                non_blocking = non_blocking,
+            ),
             requires_grad = self.requires_grad,
             quant_state = self.quant_state,
             blocksize = self.blocksize,
