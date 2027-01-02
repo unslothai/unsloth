@@ -962,9 +962,6 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
             f"Unsloth: packed batch not checked before compiling ({exc})"
         )
         return None
-    finally:
-        # Weights that autocast cast here have no gradient: older torch reuses them in the pass that trains.
-        torch.clear_autocast_cache()
     scored = (
         torch.arange(shape[1], device = device)[None] < torch.tensor(targets, device = device)[:, None]
     )
