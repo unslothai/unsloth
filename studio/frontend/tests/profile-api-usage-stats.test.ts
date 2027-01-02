@@ -41,7 +41,7 @@ test("API-only users render activity and the token breakdown stays semantically 
     /stats\.totals\.messages > 0 \|\| stats\.totals\.totalTokens > 0/,
   );
   assert.match(insights, /totals\.chatTokens \/ totals\.threads/);
-  assert.match(insights, /totals\.cachedTokens \/ totals\.chatPromptTokens/);
+  assert.match(insights, /totals\.cachedTokens \/ totals\.promptTokens/);
   assert.match(insights, /settings\.profile\.stats\.totalTokens/);
   assert.match(insights, /settings\.profile\.stats\.studioChatTokens/);
   assert.match(insights, /settings\.profile\.stats\.apiTokens/);
