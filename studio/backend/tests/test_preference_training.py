@@ -1650,8 +1650,26 @@ def test_kto_reads_the_reply_that_the_label_grades(name, wrong, right):
         _graded_attempts(label = True),
         # Two columns hold the rejected reply.
         _graded_attempts(generated = "8", draft = "8", rejected = "8"),
+        # A copy of the rejected column is the rejected reply in every row, whatever the label says.
+        [
+            {**row, "generated": "x", "rejected_response": row["rejected"]}
+            for row in _graded_attempts()
+        ],
+        [
+            {**row, "rejected": [{"role": "assistant", "content": row["rejected"]}]}
+            for row in _graded_attempts()
+        ],
     ],
-    ids = ["graded answer", "no pair", "other reply", "empty", "no wrong row", "two copies"],
+    ids = [
+        "graded answer",
+        "no pair",
+        "other reply",
+        "empty",
+        "no wrong row",
+        "two copies",
+        "copy of rejected",
+        "messages",
+    ],
 )
 def test_kto_keeps_the_answer_without_proof_that_another_reply_is_graded(rows):
     assert _graded_replies(rows)[1]["completion"] == "answer"

@@ -659,23 +659,30 @@ def _graded_reply(dataset, cols: dict) -> str:
     if rejected is None or _pick(columns, None, CHOSEN_COLUMN_CANDIDATES, "chosen") is None:
         return completion
     features = dataset.features
-    replies = [
+    texts = [
         name
         for name in columns
-        if name not in (cols["prompt"], cols["label"], rejected)
+        if name not in (cols["prompt"], cols["label"])
         and getattr(features[name], "dtype", None) in ("string", "large_string")
     ]
-    if completion not in replies or len(replies) < 2:
+    replies = [name for name in texts if name != rejected]
+    if rejected not in texts or completion not in replies or len(replies) < 2:
         return completion
-    wrong, same = 0, dict.fromkeys(replies, 0)
+    # Index True: rows with a false label. A copy of the rejected column is equal in the other rows too.
+    seen, same = [0, 0], [dict.fromkeys(replies, 0) for _ in range(2)]
     rows = dataset.select(range(min(len(dataset), 10_000)))
-    for row in rows.select_columns([cols["label"], rejected, *replies]):
-        if row[rejected] and str(row[cols["label"]]).strip().lower() in _FALSE | {"0.0"}:
-            wrong += 1
+    for row in rows.select_columns([cols["label"], *texts]):
+        if row[rejected]:
+            wrong = str(row[cols["label"]]).strip().lower() in _FALSE | {"0.0"}
+            seen[wrong] += 1
             for name in replies:
-                same[name] += row[name] == row[rejected]
-    found = [name for name in replies if 2 * same[name] > wrong]
-    return found[0] if len(found) == 1 and not same[completion] else completion
+                same[wrong][name] += row[name] == row[rejected]
+    found = [
+        name
+        for name in replies
+        if 2 * same[True][name] > seen[True] and 2 * same[False][name] <= seen[False]
+    ]
+    return found[0] if len(found) == 1 and not same[True][completion] else completion
 
 
 def build_preference_dataset(
