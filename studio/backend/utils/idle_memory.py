@@ -31,7 +31,7 @@ def _resident_bytes() -> int:
 
 
 def _give_back() -> Optional[Callable[[], None]]:
-    if os.environ.get(ENV_VAR) == "0":
+    if (os.environ.get(ENV_VAR) or "").strip().lower() in ("0", "false", "off", "no"):
         return None
     try:
         import ctypes
@@ -41,9 +41,12 @@ def _give_back() -> Optional[Callable[[], None]]:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
             kernel32.GetCurrentProcess.restype = ctypes.c_void_p
             kernel32.K32EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            kernel32.K32EmptyWorkingSet.restype = ctypes.c_int
             return lambda: kernel32.K32EmptyWorkingSet(kernel32.GetCurrentProcess())
         if sys.platform.startswith("linux"):
             trim = ctypes.CDLL(None).malloc_trim
+            trim.argtypes = [ctypes.c_size_t]
+            trim.restype = ctypes.c_int
             return lambda: trim(0)
     except Exception as exc:  # noqa: BLE001
         logger.debug("idle memory stays with the server: %s", exc)
@@ -62,6 +65,11 @@ def _a_model_waits() -> bool:
     masks = getattr(sys.modules.get("core.inference.diffusion_segment"), "_segmenter", None)
     if masks is not None and (masks.loaded or masks.parked):
         return True
+    laya = sys.modules.get("core.systemone.laya_runtime")
+    if laya is not None and (
+        getattr(laya, "_agent", None) is not None or getattr(laya, "_loading", None) is not None
+    ):
+        return True
     media = sys.modules.get("core.inference.media_keepwarm")
     engines = [media.engine_if_imported(owner) for owner in media._ENGINES] if media else []
     return any(e.status().get("loaded") or e.loading_repo_ids() for e in engines if e is not None)
@@ -79,7 +87,10 @@ async def return_idle_memory() -> None:
         try:
             before, used = used, time.process_time()
             quiet = quiet + 1 if used - before < QUIET_CPU_SHARE * CHECK_SECONDS else 0
-            if quiet < QUIET_CHECKS or not kept + GROWN_BYTES < _resident_bytes() < MODEL_BYTES:
+            rss = _resident_bytes()
+            if rss < kept:
+                kept = rss
+            if quiet < QUIET_CHECKS or not kept + GROWN_BYTES < rss < MODEL_BYTES:
                 continue
             if await asyncio.to_thread(_a_model_waits):
                 continue

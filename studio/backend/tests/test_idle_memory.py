@@ -63,6 +63,10 @@ def test_it_gives_back_again_only_after_a_page_took_much_more(monkeypatch):
     assert _run(monkeypatch, [740, None, 150, None, None, 700, None, None]) == [1, 5]
 
 
+def test_it_lowers_the_baseline_after_memory_drops_on_its_own(monkeypatch):
+    assert _run(monkeypatch, [740, None, 100, 400, None], after = 600 * MB) == [1, 3]
+
+
 def test_memory_in_use_stays(monkeypatch):
     assert _run(monkeypatch, [6000] * 6) == []
     assert _run(monkeypatch, [740] * 6, model = True) == []
@@ -99,6 +103,8 @@ def test_a_loaded_image_model_counts_as_in_use(monkeypatch, status, loading, wai
             "core.inference.diffusion_segment",
             {"_segmenter": SimpleNamespace(loaded = False, parked = True)},
         ),
+        ("core.systemone.laya_runtime", {"_agent": object(), "_loading": None}),
+        ("core.systemone.laya_runtime", {"_agent": None, "_loading": object()}),
     ],
 )
 def test_speech_search_and_mask_models_count_as_in_use(monkeypatch, module, content):
@@ -106,6 +112,7 @@ def test_speech_search_and_mask_models_count_as_in_use(monkeypatch, module, cont
         "core.inference.stt_sidecar",
         "core.rag.embeddings",
         "core.inference.diffusion_segment",
+        "core.systemone.laya_runtime",
         "core.inference.media_keepwarm",
     ):
         monkeypatch.delitem(sys.modules, name, raising = False)
@@ -117,8 +124,10 @@ def test_speech_search_and_mask_models_count_as_in_use(monkeypatch, module, cont
 def test_the_names_it_reads_exist():
     from core.inference import diffusion_segment, stt_sidecar
     from core.rag import embeddings
+    from core.systemone import laya_runtime
 
     assert hasattr(embeddings, "_model") and hasattr(diffusion_segment, "_segmenter")
+    assert hasattr(laya_runtime, "_agent") and hasattr(laya_runtime, "_loading")
     masks = diffusion_segment.MaskSegmenter()
     assert not masks.loaded and not masks.parked
     assert not stt_sidecar.WhisperSttSidecar().is_loading()
@@ -147,8 +156,9 @@ def test_a_failure_does_not_end_the_watch(monkeypatch):
     assert len(tried) > 1
 
 
-def test_the_switch_turns_it_off(monkeypatch):
-    monkeypatch.setenv(idle_memory.ENV_VAR, "0")
+@pytest.mark.parametrize("value", ["0", "false", "off", "no"])
+def test_the_switch_turns_it_off(monkeypatch, value):
+    monkeypatch.setenv(idle_memory.ENV_VAR, value)
     asyncio.run(asyncio.wait_for(idle_memory.return_idle_memory(), 5))
 
 
