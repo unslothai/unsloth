@@ -1554,10 +1554,71 @@ def _added_label(trainer, batch):
     return index
 
 
+# A (0, width) tensor: Accelerate accepts it where batches are joined.
+NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"
+
+
+def _noise_counts_our_padding(trainer):
+    """NEFTune divides its noise by the width of a batch. True where the width before padding cannot reach the step."""
+    from ..trainer import _dispatches_batches, _is_streaming_dataset
+
+    args = trainer.args
+    if getattr(args, "torch_compile", False):
+        return True  # one more compile per noise level
+    if getattr(trainer, "_unsloth_pipeline_parallel", None) is not None:
+        return True
+    # Rank 0 joins the batches of all ranks there, each of another width.
+    return getattr(args, "world_size", 1) > 1 and (
+        _dispatches_batches(args) or _is_streaming_dataset(getattr(trainer, "train_dataset", None))
+    )
+
+
+def _with_noise_of_rows(training_step):
+    @functools.wraps(training_step)
+    def step(self, model, inputs, *args, **kwargs):
+        before = inputs.pop(NOISE_WIDTH_KEY, None) if isinstance(inputs, dict) else None
+        embeddings = None if before is None else self.model.get_input_embeddings()
+        alpha = getattr(embeddings, "neftune_noise_alpha", None)
+        if alpha is None:
+            return training_step(self, model, inputs, *args, **kwargs)
+        embeddings.neftune_noise_alpha = alpha * math.sqrt(
+            inputs["input_ids"].shape[1] / before.shape[1]
+        )
+        try:
+            return training_step(self, model, inputs, *args, **kwargs)
+        finally:
+            embeddings.neftune_noise_alpha = alpha
+
+    step._unsloth_keeps_noise = True
+    return step
+
+
+def _keep_noise_of_rows(trainer):
+    """Graph padding must not weaken the NEFTune noise of a training step."""
+    owner = next(c for c in type(trainer).__mro__ if "training_step" in vars(c))
+    if not getattr(owner.training_step, "_unsloth_keeps_noise", False):
+        owner.training_step = _with_noise_of_rows(owner.training_step)
+    # One set on the trainer before now (run_report, tp_native) still calls the method as it was. Later ones call
+    # this one, and auto_fit._drop_previous must find its own on top.
+    own = vars(trainer).get("training_step")
+    if own is not None and not vars(trainer).get("_unsloth_noise_kept"):
+        step = _with_noise_of_rows(lambda self, *args, **kwargs: own(*args, **kwargs))
+        trainer.training_step = types.MethodType(step, trainer)
+    trainer._unsloth_noise_kept = True
+
+
+def _adds_noise_now(trainer):
+    """Only inside train(): Unsloth's trainers set alpha at init, and the hook handle outlives the hook."""
+    return hasattr(trainer, "neftune_hook_handle") and (
+        getattr(trainer.model.get_input_embeddings(), "neftune_noise_alpha", None) is not None
+    )
+
+
 class _BucketCollator:
     """Pads nothing in DataLoader workers, which hold a stale copy of the graph state."""
 
     _unsloth_bucket_collator = True
+    _noise = False
 
     def __init__(self, inner, trainer):
         self.inner = inner
@@ -1580,7 +1641,7 @@ class _BucketCollator:
         if ignore_index is None:
             BUCKET_STATS["kept"] += 1
             return batch
-        return bucket_training_inputs(
+        padded = bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
             training = True,
@@ -1589,6 +1650,16 @@ class _BucketCollator:
             is True,
             ignore_index = ignore_index,
         )
+        # Packed rows carry their lengths, which packing._raise_packed_neftune_alpha reads.
+        if (
+            self._noise
+            and padded is not batch
+            and padded.get("packed_seq_lengths") is None
+            and _adds_noise_now(trainer)
+        ):
+            ids = batch["input_ids"]
+            padded[NOISE_WIDTH_KEY] = ids.new_empty((0, ids.shape[1]))
+        return padded
 
     def __getattr__(self, name):
         if name in ("inner", "_trainer"):
@@ -1604,6 +1675,7 @@ def install_bucket_collator(trainer):
         _auto_new_run()
         collator = getattr(trainer, "data_collator", None)
         args = getattr(trainer, "args", None)
+        noise = bool(getattr(args, "neftune_noise_alpha", None))
         if (
             _BUCKETS_PER_OCTAVE <= 0
             or _CUDAGRAPH_MODE == "off"
@@ -1614,9 +1686,15 @@ def install_bucket_collator(trainer):
             # Stages that take a batch apart pad the rows that they make (pipeline_row_length).
             or getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
             and not getattr(trainer, "_unsloth_stages_share_batch", False)
+            or noise
+            and _noise_counts_our_padding(trainer)
         ):
             return False
-        trainer.data_collator = _BucketCollator(collator, trainer)
+        bucketed = _BucketCollator(collator, trainer)
+        if noise:
+            _keep_noise_of_rows(trainer)
+            bucketed._noise = True
+        trainer.data_collator = bucketed
         trainer._unsloth_batches_bucketed = True
         return True
     except Exception:

@@ -50,6 +50,7 @@ try:
 except ImportError:
     FSDP2LayerMajorProvider = None
 
+_NOISE_WIDTH_KEY = "_unsloth_width_before_graphs"
 _TLS = threading.local()
 # UNSLOTH_OFFLOAD_LAYER_MAJOR: unset = "auto" (after copy stalls, if inputs fit), "1" if eligible, "0" never.
 _DEFAULT_MODE = "auto"
@@ -1801,6 +1802,9 @@ def patch_layer_major_gradient_accumulation(Trainer):
             and (_mode() != "off" or _fsdp2_candidate(self))
         ):
             ok = _trainer_ok(self) and _instance_overrides(self) is None
+            # Each batch has its own noise level, and a window mixes their forwards.
+            if ok and getattr(self.args, "neftune_noise_alpha", None):
+                ok = not any(_NOISE_WIDTH_KEY in sample for sample in samples)
             if _world_size() > 1:
                 # Every rank stashes or none does, or some ranks would wait forever in the window agreement.
                 agreed = _all_ranks_agree(ok, None, _collective_device(None))
