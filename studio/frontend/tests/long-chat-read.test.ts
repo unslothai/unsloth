@@ -107,6 +107,7 @@ function harness(perPage: number, { old = false, namesNext = true } = {}) {
       "../lib/load-request": {},
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
+      "./message-delta-cache": {},
       "./padded-response": {},
       "../utils/chat-edited-sampling-keys": {},
       "@/features/hf-auth": {},

@@ -15,6 +15,7 @@ from state.tool_approvals import (
     DECISION_ANSWERED,
     DECISION_CANCELLED,
     DECISION_EXPIRED,
+    DECISION_REFUSED,
     DECISION_UNATTENDED,
 )
 
@@ -142,10 +143,11 @@ def _refused(
         controller.record_refusal(reason)
 
 
-def test_ten_refusals_in_a_row_without_a_question_end_a_run():
+@pytest.mark.parametrize("reason", [DECISION_UNATTENDED, DECISION_REFUSED])
+def test_ten_refusals_in_a_row_without_a_question_end_a_run(reason):
     controller = ToolLoopController(tools = None)
     for i in range(30):
-        _refused(controller, DECISION_UNATTENDED)
+        _refused(controller, reason)
         if i % 9 == 8:
             call = {
                 "id": f"c{i}",
@@ -153,10 +155,10 @@ def test_ten_refusals_in_a_row_without_a_question_end_a_run():
             }
             controller.record_result(controller.prepare_call(call), f"page {i}")
     # Something new restarts the count; ten calls at once are one round.
-    _refused(controller, DECISION_UNATTENDED, calls = 10)
+    _refused(controller, reason, calls = 10)
     assert not controller.force_final_answer
     for _ in range(6):
-        _refused(controller, DECISION_UNATTENDED)
+        _refused(controller, reason)
     assert controller.force_final_answer
 
 

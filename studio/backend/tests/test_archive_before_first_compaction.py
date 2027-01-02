@@ -152,6 +152,19 @@ def test_the_first_compaction_embeds_almost_nothing_after_an_idle_gap(
     assert late == []
 
 
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_finished_run_of_the_agent_warms_nothing_up(conn, encoded, monkeypatch, tools):
+    from storage import studio_db
+
+    turns = _chat(LINE)
+    _save_thread("run", turns)
+    studio_db.update_chat_thread("run", {"archived": True})
+    assert _ask(monkeypatch, "run", _next_question(turns), tools) == []
+    assert not archive._noted_branches
+    _end_gap()
+    assert encoded == []
+
+
 def test_a_warmed_first_compaction_archives_and_recalls_the_same(conn, encoded, monkeypatch):
     turns = _chat(LINE)
     question = _next_question(turns + _chat(400), "What was fact3x7 about?")

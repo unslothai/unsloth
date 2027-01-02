@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { useAgentRunSettings } from "./agent-run-settings";
 import { editorPreviewScope } from "./editor-preview/chat-scope";
 import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -145,6 +146,7 @@ import {
   setPanelViewsAvailable,
   useBrowserPrefsStore,
   useBrowserStore,
+  usePanelRunSettings,
   useSurfaceTabId,
 } from "@/features/browser";
 import {
@@ -258,6 +260,19 @@ import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
 import { CastChip, CharacterStage, ChatViewMenu, onlyOwnModelsAnswer, requestCastReveal } from "@/features/characters";
+import {
+  ChatSurfaceContext,
+  ChatThreadMemory,
+  ClawHeader,
+  ClawStage,
+  type ChatSurface,
+  type ClawSearch,
+  useChatSurface,
+  preloadClawWindow,
+  showAgentRunSettings,
+  useClawStore,
+  usesClawEvents,
+} from "@/features/claw";
 import { Spinner } from "@/components/ui/spinner";
 import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
@@ -799,6 +814,7 @@ const SingleContent = memo(function SingleContent({
 }): ReactElement {
   const t = useT();
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const surface = useChatSurface();
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
   // The hidden Compare base view must leave the fix prompt to SharedComposer.
@@ -809,6 +825,8 @@ const SingleContent = memo(function SingleContent({
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const closeBrowser = useBrowserStore((state) => state.closePanel);
   useEffect(() => preloadWhenIdle(BrowserPanel.preload), []);
+  const agentSetUp = useClawStore((state) => usesClawEvents(state.status));
+  useEffect(() => (agentSetUp ? preloadWhenIdle(preloadClawWindow) : undefined), [agentSetUp]);
   useBrowserChatHost(chatActive);
   useStagedFixPrompt(pendingFixPrompt, chatActive);
   const openResearchRunId = useResearchRunStore((state) => state.openRunId);
@@ -1073,12 +1091,19 @@ const SingleContent = memo(function SingleContent({
         browserFullView && chatDock === "minimized" && "hidden",
       )}
     >
-      <CharacterStage threadId={threadId}>
-        <Thread
-          hideWelcome={Boolean(threadId) || browserFullView}
-          targetThreadId={threadId}
-        />
-      </CharacterStage>
+      {surface === "claw" ? null : <ChatThreadMemory />}
+      {surface === "claw" ? (
+        <ClawStage threadId={threadId}>
+          <Thread hideWelcome={true} targetThreadId={threadId} />
+        </ClawStage>
+      ) : (
+        <CharacterStage threadId={threadId}>
+          <Thread
+            hideWelcome={Boolean(threadId) || browserFullView}
+            targetThreadId={threadId}
+          />
+        </CharacterStage>
+      )}
     </div>
   );
 
@@ -3139,10 +3164,26 @@ function connectionPreserveThinking(
 }
 
 export function ChatPage({
-  search,
+  search: routeSearch,
   active,
-}: { search: ChatSearch; active: boolean }): ReactElement {
+  surface = "chat",
+  clawSearch,
+}: {
+  search: ChatSearch;
+  active: boolean;
+  surface?: ChatSurface;
+  clawSearch?: ClawSearch;
+}): ReactElement {
   const t = useT();
+  const claw = surface === "claw";
+  const clawCurrentThreadId = useClawStore((state) => state.status?.thread_id ?? null);
+  const pastClawChat = claw ? clawSearch?.conversation : undefined;
+  const clawThreadId = claw ? (pastClawChat ?? clawCurrentThreadId) : null;
+  const clawThreadSearch = useMemo<ChatSearch>(
+    () => (clawThreadId ? { thread: clawThreadId } : {}),
+    [clawThreadId],
+  );
+  const search = claw ? clawThreadSearch : routeSearch;
   const [contextMeterHost, setContextMeterHost] = useState<HTMLDivElement | null>(null);
   const showContextWindowUsage = useChatPreferencesStore(
     (s) => s.showContextWindowUsage,
@@ -3235,12 +3276,21 @@ export function ChatPage({
     let canceled = false;
     void getStoredChatThread(threadId)
       .then((thread) => {
-        if (canceled || thread) return;
+        if (canceled) return;
+        if (thread?.systemProject === "claw" && !claw) {
+          navigate({ to: "/agent", search: { conversation: threadId }, replace: true });
+          return;
+        }
+        if (thread) return;
         useChatRuntimeStore.getState().setActiveThreadId(null);
         applyTemporaryChatDefault();
         toast.info(translate("chatPage.toast.chatNotFound"), {
           description: translate("chatPage.toast.chatNotFoundDescription"),
         });
+        if (claw && pastClawChat) {
+          navigate({ to: "/agent", replace: true });
+          return;
+        }
         navigate({
           to: "/chat",
           search: search.project
@@ -3258,7 +3308,7 @@ export function ChatPage({
     return () => {
       canceled = true;
     };
-  }, [active, navigate, search.thread]);
+  }, [active, claw, navigate, pastClawChat, search.thread]);
 
   const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
@@ -3442,6 +3492,28 @@ export function ChatPage({
   const persistedActiveThreadId = isAssistantLocalThreadId(activeThreadId)
     ? null
     : activeThreadId;
+  // Back on Chat, an implicit chat is the one Chat showed before, not the claw's.
+  const [lastClawThreadId, setLastClawThreadId] = useState<string | null>(null);
+  const [lastChatThreadId, setLastChatThreadId] = useState<string | null>(null);
+  const savedChatThreadId = useClawStore((state) => state.chatThreadId);
+  const showsClawThread = persistedActiveThreadId !== null && persistedActiveThreadId === lastClawThreadId;
+  if (claw && clawThreadId !== lastClawThreadId) {
+    setLastClawThreadId(clawThreadId);
+  }
+  const chatThreadShown = persistedActiveThreadId ?? savedChatThreadId;
+  if (!claw && !showsClawThread && chatThreadShown !== lastChatThreadId) {
+    setLastChatThreadId(chatThreadShown);
+  }
+  const chatPersistedThreadId = !claw && showsClawThread ? lastChatThreadId : persistedActiveThreadId;
+  const backToBlankChat =
+    active && !claw && showsClawThread && lastChatThreadId === null &&
+    !search.thread && !search.compare && !search.new && !search.project;
+  useEffect(() => {
+    if (backToBlankChat) {
+      applyTemporaryChatDefault();
+      navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
+    }
+  }, [backToBlankChat, navigate]);
   // ?new=<nonce> lacks a URL thread; wait for ThreadNewChatSwitch to clear stale activeThreadId.
   const newChatBlankedRef = useRef<string | null>(null);
   if (
@@ -3922,6 +3994,11 @@ export function ChatPage({
   );
 
   const view = useMemo<ChatView>(() => {
+    if (claw) {
+      return clawThreadId
+        ? { mode: "single", threadId: clawThreadId, projectId: currentProjectId }
+        : { mode: "single", projectId: null };
+    }
     if (search.compare) {
       return {
         mode: "compare",
@@ -3949,20 +4026,22 @@ export function ChatPage({
         projectId: search.project,
       };
     }
-    if (persistedActiveThreadId) {
+    if (chatPersistedThreadId) {
       return {
         mode: "single",
-        threadId: persistedActiveThreadId,
+        threadId: chatPersistedThreadId,
         projectId: currentProjectId,
       };
     }
     return { mode: "single", projectId: currentProjectId };
   }, [
+    claw,
+    clawThreadId,
     search.thread,
     search.compare,
     search.new,
     search.project,
-    persistedActiveThreadId,
+    chatPersistedThreadId,
     currentProjectId,
   ]);
 
@@ -4962,7 +5041,13 @@ export function ChatPage({
     },
     [failedModelLoad, handleModelPickerChange],
   );
-  const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
+  const clawRunSettings = useClawStore((state) => state.runSettingsOpen);
+  const clawBubblePage = useClawStore((state) => claw && state.status?.chat_view !== "advanced");
+  const agentSettings = useAgentRunSettings(
+    useClawStore((state) => (claw ? (state.status?.model.id ?? null) : null)),
+  );
+  const runSettingsOpen =
+    active && modelConfigRequest === null && (claw ? clawRunSettings : settingsOpen);
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5651,6 +5736,12 @@ export function ChatPage({
         overlaid={showBrowserOverlay}
       />
     ) : null;
+  useEffect(() => {
+    if (!(claw && active)) return;
+    const chat = usePanelRunSettings.getState();
+    usePanelRunSettings.setState({ open: showAgentRunSettings });
+    return () => usePanelRunSettings.setState(chat);
+  }, [claw, active]);
   const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
   const activityDocked = useActivityDocked() && active && hasConversationLayout;
   const showContextMeter =
@@ -5658,7 +5749,7 @@ export function ChatPage({
     (view.mode === "single" ||
       (view.mode === "project" && activeThreadId != null)) &&
     Boolean(contextUsage || contextWindowKnown);
-  const actionsInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
+  const actionsInSettings = !claw && runSettingsOpen && !isCompactLayout && !settingsDockTaken;
   const panelOnRight = useBrowserPrefsStore((state) => state.chatSide !== "right");
   const panelDocked = useBrowserStore((state) => state.open && !state.floating);
   const headerActions = (
@@ -5722,12 +5813,17 @@ export function ChatPage({
       : null;
 
   return (
+    <ChatSurfaceContext.Provider value={surface}>
     <ChatActiveContext.Provider value={active}>
     <ChatComposerFocusableContext.Provider
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
-    <div data-chat-page-root="" className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
+    <div
+      data-chat-page-root=""
+      className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
+      data-claw-bubble-page={clawBubblePage || undefined}
+    >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
       {/* Mount once here, or each Compare composer renders a copy. */}
@@ -5763,6 +5859,12 @@ export function ChatPage({
               "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto pl-0",
           )}
         >
+          {claw ? (
+            <ClawHeader
+              browserToggle={isMobile ? null : panelToggle}
+            />
+          ) : (
+          <>
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
             {isTauri && !isMobile && !pinned && view.mode !== "compare" && (
               <Button
@@ -5928,6 +6030,8 @@ export function ChatPage({
               />
             ) : null}
           </div>
+          </>
+          )}
         </div>
 
         {/* One provider shared by both views: never key it (remounting aborts generation, #8908); keep Compare a sibling, as nesting throws. */}
@@ -6127,10 +6231,12 @@ export function ChatPage({
           ) : null
         }
         onOpenChange={(open) => {
-          setSettingsOpen(open);
+          if (claw) useClawStore.setState({ runSettingsOpen: open });
+          else setSettingsOpen(open);
         }}
+        agentModel={agentSettings}
         modelConfig={
-          view.mode !== "compare" && activeModelConfig && !modelLoading ? (
+          agentSettings ? null : view.mode !== "compare" && activeModelConfig && !modelLoading ? (
             <SidebarModelConfig
               modelId={inferenceCheckpoint}
               ggufVariant={activeGgufVariant ?? null}
@@ -6156,11 +6262,11 @@ export function ChatPage({
           ) : null
         }
         modelInfo={
-          modelInfoRepoId ? <ModelInfo repoId={modelInfoRepoId} /> : null
+          modelInfoRepoId && !agentSettings ? <ModelInfo repoId={modelInfoRepoId} /> : null
         }
-        isExternalModel={isExternalModel}
-        providerCapabilities={activeProviderCapabilities}
-        activeExternalProvider={activeExternalProvider}
+        isExternalModel={agentSettings ? agentSettings.isExternalModel : isExternalModel}
+        providerCapabilities={agentSettings ? agentSettings.providerCapabilities : activeProviderCapabilities}
+        activeExternalProvider={agentSettings ? agentSettings.activeExternalProvider : activeExternalProvider}
         onExternalProviderChange={(updatedProvider) => {
           setExternalProviders(
             externalProviders.map((provider) =>
@@ -6168,10 +6274,10 @@ export function ChatPage({
             ),
           );
         }}
-        externalProviderType={activeExternalProviderType}
+        externalProviderType={agentSettings ? agentSettings.externalProviderType : activeExternalProviderType}
       />
       </ChatProjectScopeContext.Provider>
-      {panelToggle ? (
+      {panelToggle && !claw ? (
         <div
           data-wallpaper-chrome-controls=""
           data-chat-header-actions={actionsInSettings || (panelDocked && panelOnRight) ? undefined : ""}
@@ -6184,5 +6290,6 @@ export function ChatPage({
     </ComposerModelPickerContext.Provider>
     </ChatComposerFocusableContext.Provider>
     </ChatActiveContext.Provider>
+    </ChatSurfaceContext.Provider>
   );
 }

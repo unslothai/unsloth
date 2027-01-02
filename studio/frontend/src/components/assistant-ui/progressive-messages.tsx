@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { AuiProvider, useAui, useAuiState } from "@assistant-ui/react";
 import {
   type FC,
@@ -453,8 +454,8 @@ function useThreadWindow(
   const aui = useAui();
   const adjustScroll = useAdjustForContentInsertedAbove();
 
-  const thinking = useChatPreferencesStore((state) => state.thinkingVisibility);
-  const tools = useChatPreferencesStore((state) => state.toolVisibility);
+  const thinking = useTraceVisibility(useChatPreferencesStore((state) => state.thinkingVisibility));
+  const tools = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   const expanded = useMemo(
     (): Expanded => ({ reasoning: thinking === "expanded", tools: tools === "expanded" }),
     [thinking, tools],

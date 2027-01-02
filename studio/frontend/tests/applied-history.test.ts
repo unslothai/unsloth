@@ -111,7 +111,7 @@ test("the chat view asks before it reads, and records only what it shows", () =>
   );
   assert.match(
     recover,
-    /\.isCurrent\(remoteId\)\s*\.then\(\(current\) => \(current \? null : readStoredChatMessages\(remoteId\)\)\)/,
+    /\.isCurrent\(remoteId\)\s*\.then\(\(current\) => \(current \? null : readStoredChatMessages\(remoteId, \{ view: agentView\(remoteId\) \}\)\)\)/,
   );
   assert.match(
     recover,

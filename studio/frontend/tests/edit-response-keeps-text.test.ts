@@ -42,6 +42,10 @@ function makeWorld() {
   const scope: Props = {
     ...react, ...drafts, h,
     useT: () => (key: string) => key,
+    useInClawThread: () => false,
+    useClawBubbles: () => false,
+    useIsClawJobNotice: () => false,
+    cn: (...names: unknown[]) => names.filter(Boolean).join(" "),
     translate: String,
     toast: { error() {} },
     console: { error() {} },

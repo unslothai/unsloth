@@ -60,7 +60,7 @@ export function loadWithStubs<T>(
   const requireStub = (specifier: string): unknown => {
     if (specifier === "react" && stubs.react) return withReactBases(stubs.react);
     if (specifier in stubs) return stubs[specifier];
-    if (/(^|\/)i18n\/en\/surfaces(\.ts)?$/.test(specifier)) return {};
+    if (/(^|\/)i18n\/en\/(surfaces|agent)(\.ts)?$/.test(specifier)) return {};
     // Opt-in, as unknown imports must throw.
     if (options.relativePassthrough && specifier.startsWith(".")) {
       return loadWithStubs(resolveSibling(path, specifier), stubs, options);

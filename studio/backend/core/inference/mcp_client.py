@@ -917,7 +917,7 @@ def connection_error_detail(
     if studio_mcp and _is_loopback_url(url):
         return (
             f"Unsloth Studio at {host} returned HTTP 404. Agent connections may be off. "
-            "Its owner can turn on Settings → Agents → Allow agent connections."
+            "Its owner can turn on Settings → Coding Agents → Allow agent connections."
         )
     if status in (404, 405, 410):
         return f"{host} has no MCP server at this address (HTTP {status}). {NOT_AN_MCP_ENDPOINT}"

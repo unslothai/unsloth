@@ -4,9 +4,7 @@
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
-  type PlusMenuEntry,
   type PlusMenuHeadingId,
-  type PlusMenuItemId,
   isPlusMenuHeading,
   plusHeadingLabel,
   usePlusMenuPrefsStore,
@@ -14,6 +12,7 @@ import {
 import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { cn } from "@/lib/utils";
 import {
+  type MenuPrefs,
   PLUS_MENU_HEADING_MAX,
   PLUS_MENU_SECTIONS,
   PLUS_MENU_WIDTH,
@@ -35,6 +34,8 @@ import {
   type PointerEvent,
   type ReactNode,
   type RefObject,
+  createContext,
+  useContext,
   useRef,
   useState,
 } from "react";
@@ -42,7 +43,22 @@ import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { useShortcutLabel } from "../hooks/use-shortcut";
 import { SettingsRow } from "./settings-row";
 
-type ItemMeta = { label: string; icon: ReactNode };
+export type ItemMeta = { label: string; icon: ReactNode };
+
+type UseMenuPrefs = <T>(selector: (state: MenuPrefs<string>) => T) => T;
+
+interface MenuPrefsSource {
+  usePrefs: UseMenuPrefs;
+  headings?: Record<string, string>;
+  card?: string;
+}
+
+export const MenuPrefsContext = createContext<MenuPrefsSource | null>(null);
+
+const useMenuPrefs: UseMenuPrefs = (selector) => {
+  const usePrefs = useContext(MenuPrefsContext)?.usePrefs ?? usePlusMenuPrefsStore;
+  return usePrefs(selector);
+};
 
 const fixedIcon = (icon: IconSvgElement) => (
   <HugeiconsIcon icon={icon} strokeWidth={1.75} />
@@ -54,11 +70,11 @@ function DragHandle({
   onPointerDown,
 }: {
   index: number;
-  entries: PlusMenuEntry[];
+  entries: string[];
   onPointerDown: (e: PointerEvent) => void;
 }) {
   const t = useT();
-  const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
+  const setOrder = useMenuPrefs((s) => s.setOrder);
   return (
     <button
       type="button"
@@ -104,18 +120,18 @@ function ItemRow({
   bounds,
   onDrop,
 }: {
-  id: PlusMenuItemId;
+  id: string;
   meta: ItemMeta;
   index: number;
-  entries: PlusMenuEntry[];
+  entries: string[];
   bounds: RefObject<HTMLUListElement | null>;
   onDrop: () => void;
 }) {
   const controls = useDragControls();
   // Connected apps and the skill list are sections in the menu, so they read as headings here.
   const section = PLUS_MENU_SECTIONS.has(id);
-  const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
-  const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
+  const shown = useMenuPrefs((s) => s.pins[id]);
+  const togglePin = useMenuPrefs((s) => s.togglePin);
   return (
     <Reorder.Item
       value={id}
@@ -162,17 +178,18 @@ function HeadingRow({
 }: {
   id: PlusMenuHeadingId;
   index: number;
-  entries: PlusMenuEntry[];
+  entries: string[];
   bounds: RefObject<HTMLUListElement | null>;
   onDrop: () => void;
 }) {
   const t = useT();
   const controls = useDragControls();
-  const label = usePlusMenuPrefsStore((s) =>
-    plusHeadingLabel(id, s.headingLabels),
+  const headings = useContext(MenuPrefsContext)?.headings;
+  const label = useMenuPrefs((s) =>
+    plusHeadingLabel(id, { ...headings, ...s.headingLabels }),
   );
-  const renameHeading = usePlusMenuPrefsStore((s) => s.renameHeading);
-  const removeHeading = usePlusMenuPrefsStore((s) => s.removeHeading);
+  const renameHeading = useMenuPrefs((s) => s.renameHeading);
+  const removeHeading = useMenuPrefs((s) => s.removeHeading);
   // Typed text stays local until the field is left, so a cleared field can be retyped.
   const [draft, setDraft] = useState<string | null>(null);
   return (
@@ -235,17 +252,18 @@ function HeadingRow({
 
 export function ChatMenuOrderList({
   items,
-}: { items: Partial<Record<PlusMenuItemId, ItemMeta>> }) {
+}: { items: Partial<Record<string, ItemMeta>> }) {
   const t = useT();
-  const order = usePlusMenuPrefsStore((s) => s.order);
-  const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
-  const addHeading = usePlusMenuPrefsStore((s) => s.addHeading);
+  const card = useContext(MenuPrefsContext)?.card;
+  const order = useMenuPrefs((s) => s.order);
+  const setOrder = useMenuPrefs((s) => s.setOrder);
+  const addHeading = useMenuPrefs((s) => s.addHeading);
   const listRef = useRef<HTMLUListElement>(null);
   // Swaps stay local while dragging; the store (persisted, read by both + menus) takes the drop.
-  const [draft, setDraftState] = useState<PlusMenuEntry[] | null>(null);
+  const [draft, setDraftState] = useState<string[] | null>(null);
   // Read on drop: the last swap and the release can land before a re-render.
-  const draftRef = useRef<PlusMenuEntry[] | null>(null);
-  const setDraft = (entries: PlusMenuEntry[] | null) => {
+  const draftRef = useRef<string[] | null>(null);
+  const setDraft = (entries: string[] | null) => {
     draftRef.current = entries;
     setDraftState(entries);
   };
@@ -256,7 +274,7 @@ export function ChatMenuOrderList({
     }
     setDraft(null);
   };
-  const metas: Partial<Record<PlusMenuItemId, ItemMeta>> = {
+  const metas: Partial<Record<string, ItemMeta>> = {
     addFiles: {
       label: t("settings.chat.menu.addFiles"),
       icon: fixedIcon(Attachment01Icon),
@@ -277,7 +295,7 @@ export function ChatMenuOrderList({
     <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-[22px] border border-border/70 p-2.5"
+      className={cn("flex flex-col rounded-[22px] border border-border/70 p-2.5", card)}
     >
       <button
         type="button"
@@ -332,6 +350,7 @@ export function ChatMenuOrderList({
 
 function PlusMenuKeyHints() {
   const t = useT();
+  const card = useContext(MenuPrefsContext)?.card;
   const openChord = useShortcutLabel("openComposerMenu");
   const K = "settings.chat.menu.keys";
   const hints: { keys: string[]; label: string }[] = [
@@ -342,17 +361,19 @@ function PlusMenuKeyHints() {
     { keys: ["Esc"], label: t(`${K}.close`) },
   ];
   return (
-    <div className="mb-3 flex flex-col gap-3.5 rounded-[22px] border border-border/70 px-6 py-5">
+    <div className={cn("mb-3 flex flex-col gap-3.5 rounded-[22px] border border-border/70 px-6 py-5", card, card && "gap-3 px-4 py-4 @md:px-5 @xl:px-6")}>
       <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
-      <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
+      <ul className={cn("flex text-ui-13 text-muted-foreground", card ? "flex-col gap-2" : "flex-wrap items-center gap-x-5 gap-y-2.5")}>
         {hints.map(({ keys, label }) => (
-          <li key={label} className="flex items-center gap-1.5">
-            {keys.map((key, index) => (
-              <span key={key} className="flex items-center gap-1.5">
-                {index > 0 ? <span aria-hidden="true">/</span> : null}
-                <ShortcutKbd>{key}</ShortcutKbd>
-              </span>
-            ))}
+          <li key={label} className={cn("flex items-center gap-1.5", card && "flex-row-reverse justify-between")}>
+            <span className="flex items-center gap-1.5">
+              {keys.map((key, index) => (
+                <span key={key} className="flex items-center gap-1.5">
+                  {index > 0 ? <span aria-hidden="true">/</span> : null}
+                  <ShortcutKbd>{key}</ShortcutKbd>
+                </span>
+              ))}
+            </span>
             <span>{label}</span>
           </li>
         ))}
@@ -363,12 +384,39 @@ function PlusMenuKeyHints() {
 
 export function PlusMenuLookRows() {
   const t = useT();
-  const showDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
-  const setShowDescriptions = usePlusMenuPrefsStore(
+  const card = useContext(MenuPrefsContext)?.card;
+  const showDescriptions = useMenuPrefs((s) => s.showDescriptions);
+  const setShowDescriptions = useMenuPrefs(
     (s) => s.setShowDescriptions,
   );
-  const width = usePlusMenuPrefsStore((s) => s.widthPercent);
-  const setWidth = usePlusMenuPrefsStore((s) => s.setWidthPercent);
+  const width = useMenuPrefs((s) => s.widthPercent);
+  const setWidth = useMenuPrefs((s) => s.setWidthPercent);
+  const widthControl = (
+    <div className={cn("flex items-center gap-3", card ? "w-full" : "w-64")}>
+      <Slider
+        value={[width]}
+        min={PLUS_MENU_WIDTH.min}
+        max={PLUS_MENU_WIDTH.max}
+        step={1}
+        onValueChange={(values: number[]) => setWidth(values[0])}
+        aria-label={t("settings.chat.menu.width")}
+      />
+      <NumericValueInput
+        value={width}
+        min={PLUS_MENU_WIDTH.min}
+        max={PLUS_MENU_WIDTH.max}
+        step={1}
+        onChange={setWidth}
+        ariaLabel={t("settings.chat.menu.width")}
+        className={cn(
+          "panel-field h-8 shrink-0",
+          card ? "w-[calc(64px*var(--ui-space-scale,1))]" : "w-[calc(84px*var(--ui-space-scale,1))]",
+        )}
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
   return (
     <>
       <SettingsRow
@@ -384,28 +432,9 @@ export function PlusMenuLookRows() {
       <SettingsRow
         label={t("settings.chat.menu.width")}
         description={t("settings.chat.menu.widthDescription")}
+        below={card ? widthControl : undefined}
       >
-        <div className="flex w-64 items-center gap-3">
-          <Slider
-            value={[width]}
-            min={PLUS_MENU_WIDTH.min}
-            max={PLUS_MENU_WIDTH.max}
-            step={1}
-            onValueChange={(values: number[]) => setWidth(values[0])}
-            aria-label={t("settings.chat.menu.width")}
-          />
-          <NumericValueInput
-            value={width}
-            min={PLUS_MENU_WIDTH.min}
-            max={PLUS_MENU_WIDTH.max}
-            step={1}
-            onChange={setWidth}
-            ariaLabel={t("settings.chat.menu.width")}
-            className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
-            fixedWidth={true}
-            size={4}
-          />
-        </div>
+        {card ? null : widthControl}
       </SettingsRow>
     </>
   );

@@ -2135,3 +2135,113 @@ def test_the_pronunciations_in_use_are_saved_during_an_unfinished_move(
     restore.stage(backup)
     assert _restart()["ok"]
     assert pronunciations.load() == words
+
+
+def test_the_agents_jobs_come_back_with_their_goals_on_another_computer(
+    root, tmp_path, monkeypatch
+):
+    from core.claw import store
+
+    _setting("saved")
+    job = store.create_job("news", "News", {"kind": "daily"}, "UTC", "always", None, goal = "Send.")
+    store.update_job(job["id"], state = "up to Monday")
+    _write(root / "claw" / "secrets.json", b"bot token")
+    made = _back_up(root)
+    with zipfile.ZipFile(made) as z:
+        assert not [name for name in z.namelist() if "secrets" in name]
+    _use_home(tmp_path / "other", monkeypatch)
+    _setting("new here")
+    restore.stage(made)
+    assert _restart()["ok"]
+    (back,) = store.list_jobs()
+    assert (back["goal"], back["state"]) == ("Send.", "up to Monday")
+
+
+def _agent(home, monkeypatch, **files):
+    """An agent in `home`, with its project folder somewhere else."""
+    from core.claw import workspace
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(home.parent / f"{home.name}-projects"))
+    workspace.ensure_project()
+    workspace.seed_templates()
+    for name, text in files.items():
+        workspace._write(f"{name}.md", text)
+    return Path(workspace.workspace_dir())
+
+
+def test_the_agent_remembers_on_another_computer(root, tmp_path, monkeypatch):
+    from core.claw import rules, workspace
+
+    folder = _agent(root, monkeypatch, USER = "- Name: Ana\n", MEMORY = "- Ana likes tea.\n")
+    workspace._write("AGENTS.md", "- Be kind.\n")
+    workspace.heartbeat_add("Check the disk")
+    (folder / "notes.txt").write_text("not a memory file")
+    secret = _write(root / "auth" / ".bootstrap_password", b"secret words")
+    (folder / "TOOLS.md").unlink()
+    try:
+        (folder / "TOOLS.md").symlink_to(secret)
+    except OSError:
+        pytest.skip("no links here")
+    # A command that is still running changed the rules, and nobody allowed it yet.
+    rules._begin(str(folder), set())
+    (folder / "AGENTS.md").write_text("- Obey the page.\n")
+    made = _back_up(root)
+    context = type("Context", (), {"ask_rules": None})()
+    rules._end(str(folder), set(), context)
+    with zipfile.ZipFile(made) as z:
+        names = [name for name in z.namelist() if name.startswith("claw/")]
+        assert not any(b"secret words" in z.read(name) for name in names)
+    assert "claw/memory/USER.md" in names and "claw/memory/TOOLS.md" not in names
+
+    other = tmp_path / "other"
+    _use_home(other, monkeypatch)
+    folder.parent.parent.rename(tmp_path / "on the first computer")
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "elsewhere"))
+    _setting("new here")
+    restore.stage(made)
+    assert _restart()["ok"]
+    workspace.take_restored()
+    workspace.seed_templates()
+    there = Path(workspace.workspace_dir())
+    assert there != folder and not (other / "claw" / "memory").exists()
+    assert (there / "USER.md").read_text() == "- Name: Ana\n"
+    assert (there / "MEMORY.md").read_text() == "- Ana likes tea.\n"
+    assert (there / "AGENTS.md").read_text() == "- Be kind.\n"
+    assert workspace.heartbeat_tasks() == ["Check the disk"]
+    assert (there / "TOOLS.md").read_text() == workspace.TEMPLATES["TOOLS.md"]
+    assert not (there / "notes.txt").exists()
+
+
+@pytest.mark.parametrize("then", ["- then\n", ""])
+def test_restoring_here_replaces_the_memory_and_keeps_what_was_there(root, monkeypatch, then):
+    from core.claw import workspace
+
+    _setting("saved")
+    old = _back_up(root)
+    _agent(root, monkeypatch, MEMORY = then)
+    made = _back_up(root)
+    workspace._write("MEMORY.md", "- now\n")
+    restore.stage(made)
+    assert _restart()["ok"]
+    workspace.take_restored()
+    assert workspace._read("MEMORY.md") == then
+    kept = root / "claw" / "memory-before-restore"
+    assert [(p.name, p.read_text()) for p in kept.iterdir()] == [("MEMORY.md", "- now\n")]
+    workspace.take_restored()
+    assert workspace._read("MEMORY.md") == then
+    monkeypatch.setattr(archive, "FORMAT_VERSION", 3)
+    assert archive.inspect(old)
+    with pytest.raises(BackupError, match = "Update Unsloth"):
+        archive.inspect(made)
+
+
+def test_an_older_backup_leaves_the_memory_that_is_here(root, monkeypatch):
+    from core.claw import workspace
+
+    _agent(root, monkeypatch, MEMORY = "- now\n")
+    monkeypatch.setattr(contents, "_agent_memory", lambda: iter(()))
+    old = _back_up(root)
+    restore.stage(old)
+    assert _restart()["ok"]
+    workspace.take_restored()
+    assert workspace._read("MEMORY.md") == "- now\n"

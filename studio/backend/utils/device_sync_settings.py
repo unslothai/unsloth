@@ -17,6 +17,7 @@ FIELD_MERGED_SECTIONS = (
     "browser",
     "chat",
     "plusMenu",
+    "agentMenu",
     "material",
     "globalSystemPrompt",
     "characters",

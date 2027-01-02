@@ -39,7 +39,7 @@ const exchange = [...opening, said("user", "Is this contract clause fair?"), sai
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
 const source = stripTypeScriptTypes(
-  `${part(provider, "function extractTextParts(", "async function generateTitleWithModel(")}
+  `${part(provider, "function extractTextParts(", "function namedAfterCast(")}
   ${part(provider, "function namedAfterCast(", "const inflightTitleByKey")}
   ${part(provider, "  async function resolveTitle(", "type StudioRuntimeAdapters").replace(/\}\s*$/, "")}`,
 );

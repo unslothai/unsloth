@@ -31,6 +31,7 @@ export function createPanelWidthStore({
   fallback = min,
   share,
   maxViewportFraction = MAX_VIEWPORT_FRACTION,
+  grow,
 }: {
   key: string;
   min: number;
@@ -38,6 +39,7 @@ export function createPanelWidthStore({
   fallback?: number;
   share?: number;
   maxViewportFraction?: number;
+  grow?: { viewportFraction: number; max: number };
 }): PanelWidthStore {
   function maxWidth(): number {
     if (typeof window === "undefined") return max;
@@ -62,6 +64,12 @@ export function createPanelWidthStore({
     return Math.min(maxWidth(), clampStored(px));
   }
 
+  function effective(): number {
+    if (!grow || storedWidth !== fallback || typeof window === "undefined") return clamp(storedWidth);
+    const share = (window.innerWidth / layoutScale()) * grow.viewportFraction;
+    return clamp(Math.max(fallback, Math.min(grow.max, share)));
+  }
+
   function load(): number | null {
     if (typeof window === "undefined") return null;
     try {
@@ -74,7 +82,7 @@ export function createPanelWidthStore({
 
   let savedWidth = load();
   let storedWidth = savedWidth ?? defaultWidth();
-  let effectiveWidth = clamp(storedWidth);
+  let effectiveWidth = effective();
   let effectiveMax = maxWidth();
   const listeners = new Set<() => void>();
   let unsubscribeScale: (() => void) | undefined;
@@ -84,7 +92,7 @@ export function createPanelWidthStore({
 
   function recompute() {
     storedWidth = savedWidth ?? defaultWidth();
-    const nextWidth = clamp(storedWidth);
+    const nextWidth = effective();
     const nextMax = maxWidth();
     if (
       nextWidth === effectiveWidth &&

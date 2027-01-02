@@ -415,7 +415,7 @@ def test_a_script_in_a_script_is_read_once(monkeypatch):
     monkeypatch.setattr(
         tool_path_approval,
         "_python_followed_operands",
-        lambda tree: parsed.append(tree) or follow(tree),
+        lambda tree, **options: parsed.append(tree) or follow(tree, **options),
     )
     assert (_FILE, False) in _host_path_operands("python", code)
     assert len(parsed) < 20

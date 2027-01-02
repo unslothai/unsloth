@@ -13,6 +13,7 @@ import {
   classifiedAttachmentFile,
   needsAttachmentTrackInspection,
 } from "@/lib/video-utils";
+import { setThreadOpenReader, takeThreadOpen } from "@/lib/thread-open-prefetch";
 import {
   AssistantRuntimeProvider,
   type Attachment,
@@ -50,6 +51,7 @@ import {
 import { toast } from "sonner";
 import { characterModelAnswers } from "@/features/characters/answering-model";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
+import { ClawAwareAttachmentAdapter, isShownClawThread } from "@/features/claw";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
 import { StudioSpeechSynthesisAdapter } from "./adapters/studio-speech-synthesis-adapter";
@@ -66,9 +68,9 @@ import {
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   confirmedChatMessageIds,
+  getChatMessage,
   getChatHistoryRevision,
   getChatProject,
-  streamChatCompletions,
   uploadChatAttachmentOriginal,
 } from "./api/chat-api";
 import { forgetThreadReads } from "./api/thread-read-cache";
@@ -87,6 +89,7 @@ import {
   cancelChatGenerationRun,
   type ChatGenerationRun,
   getActiveChatGenerationRuns,
+  ChatGenerationApiError,
   ChatGenerationStalledError,
   followChatGenerationRun,
   isTerminalChatGenerationRun,
@@ -232,9 +235,11 @@ import {
   markServerActiveGenerationRunsUnknown,
   forgetServerActiveGenerationRun,
   syncServerActiveGenerationRuns,
+  confirmLiveRuns,
   recoveredContentToImport,
   recoveredReasoningSummaryMetadata,
   recoveredGenerationFinalMetadata,
+  replyWentWithRun,
   generationRecoveryMetadata,
   shouldPreserveGenerationMetadata,
   subscribeGenerationRecoveryTriggers,
@@ -325,11 +330,10 @@ import {
 } from "./utils/chat-thread-tombstones";
 import {
   answeringCheckpoint,
-  buildTitleRequest,
   fallbackTitleFromUserText,
-  requestTitle,
   titleCheckpoint,
 } from "./utils/chat-title";
+import { generateTitleWithModel } from "./utils/generate-title";
 import { noteMessagesStored, syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import {
   ImageInputUnavailableError,
@@ -362,6 +366,7 @@ import {
   currentContextUsageSettingsKey,
   refreshContextUsage,
   setActiveBranchReader,
+  setContextUsageCountedElsewhere,
 } from "./utils/refresh-context-usage";
 import {
   RUN_CHECKPOINT_INTERVAL_MS,
@@ -373,6 +378,28 @@ import { draftFileNow, keepDraftFiles, onDraftFilesNotSaved, replaceDraftFile } 
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
+
+setContextUsageCountedElsewhere(isShownClawThread);
+
+type StoredRead = Awaited<ReturnType<typeof readStoredChatMessages>>;
+
+/** The agent's long results come as previews. */
+const agentView = (threadId: string) => (isShownClawThread(threadId) ? "display" : undefined);
+
+async function readThreadOpening(threadId: string, view: "display" | undefined) {
+  let read: StoredRead | undefined;
+  const snapshot = await loadGenerationOverlaySnapshot(
+    threadId,
+    getActiveChatGenerationRuns,
+    async (id) => {
+      read = await readStoredChatMessages(id, { view });
+      return read.messages;
+    },
+  );
+  return { ...snapshot, read: read as StoredRead | undefined };
+}
+// Only the agent's page reads ahead.
+setThreadOpenReader((threadId) => readThreadOpening(threadId, "display"));
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
@@ -1298,12 +1325,6 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }
 }
 
-function clip(input: string, maxLen: number): string {
-  const text = input.replace(/\s+/g, " ").trim();
-  if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen).trimEnd();
-}
-
 function extractTextParts(m: ThreadMessage | undefined): string {
   if (!m) return "";
   const content = Array.isArray(m.content) ? m.content : [];
@@ -1320,35 +1341,6 @@ function titleTextOf(m: ThreadMessage | undefined): string {
   const sample = attachmentsSample(m.attachments);
   if (sample.length === 0) return text;
   return text.length > 0 ? `${text}\n\n${sample}` : sample;
-}
-
-async function generateTitleWithModel(payload: {
-  checkpoint: string;
-  userText: string;
-  assistantText?: string;
-}): Promise<string | null> {
-  if (!payload.checkpoint) return null;
-
-  const user = clip(payload.userText, 256);
-  const assistant = clip(payload.assistantText ?? "", 384);
-  const parts: string[] = [`User: ${user}`];
-  if (assistant) {
-    parts.push(`Assistant: ${assistant}`);
-  }
-
-  try {
-    // Inside try: this encrypts a browser key over the network.
-    const request = await buildTitleRequest(
-      payload.checkpoint,
-      parts.join("\n"),
-    );
-    if (!request) return null;
-    return await requestTitle(request, (attempt) =>
-      streamChatCompletions(attempt, new AbortController().signal),
-    );
-  } catch {
-    return null;
-  }
 }
 
 function namedAfterCast(threadId: string, title: string | undefined): boolean {
@@ -1397,6 +1389,9 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
+          ...((m.metadata as Record<string, unknown> | undefined)?.claw
+            ? { claw: (m.metadata as Record<string, unknown>).claw }
+            : {}),
           ...(m.metadata?.submission ? { submission: m.metadata.submission } : {}),
         },
       },
@@ -1596,6 +1591,10 @@ function scheduleGenerationRecovery(
           : [];
       });
 
+    let serverWrites = false;
+    let republish: ReturnType<typeof setTimeout> | null = null;
+    let republishes = 0;
+    let lastRunning = true;
     const commit = async (
       nextMetadata: Record<string, unknown>,
       running: boolean,
@@ -1603,7 +1602,8 @@ function scheduleGenerationRecovery(
       content = rebuild(),
     ) => {
       currentMetadata = nextMetadata;
-      if (save) {
+      lastRunning = running;
+      if (save && !serverWrites) {
         await saveStoredChatMessage({
           id: storedMessage.id,
           threadId,
@@ -1617,6 +1617,7 @@ function scheduleGenerationRecovery(
         });
       }
 
+      let shown = false;
       for (const view of views) {
         const listItem = view.threadListItem().getState();
         if (
@@ -1626,6 +1627,7 @@ function scheduleGenerationRecovery(
           continue;
         try {
           const exported = view.thread().export();
+          shown ||= exported.messages.some((item) => item.message.id === storedMessage.id);
           const messages = exported.messages.map((item) =>
             item.message.id === storedMessage.id
               ? {
@@ -1654,6 +1656,30 @@ function scheduleGenerationRecovery(
           view.thread().import({ ...exported, messages });
         } catch {
           // Storage stays authoritative if the thread unmounted between awaits.
+        }
+      }
+      if (!shown && serverWrites && running && republish === null && republishes < 40) {
+        republishes += 1;
+        republish = setTimeout(() => {
+          republish = null;
+          if (lastRunning) void commit(currentMetadata, true, false);
+        }, 250);
+      }
+    };
+
+    const dropFromViews = () => {
+      for (const view of views) {
+        const listItem = view.threadListItem().getState();
+        if (listItem.remoteId !== threadId) continue;
+        try {
+          const exported = view.thread().export();
+          const dropped = exported.messages.find((item) => item.message.id === storedMessage.id);
+          if (!dropped) continue;
+          const messages = exported.messages.filter((item) => item !== dropped);
+          const headId =
+            exported.headId === storedMessage.id ? dropped.parentId : exported.headId;
+          view.thread().import({ ...exported, headId, messages });
+        } catch {
         }
       }
     };
@@ -1709,6 +1735,15 @@ function scheduleGenerationRecovery(
         });
       }
       const settled = nextMetadata.generationSettled === true;
+      if (settled && serverWrites) {
+        // The producer's saved row is final (it carries metadata the events lack); no row: drop the stream.
+        const saved = await getChatMessage(threadId, storedMessage.id).catch(() => undefined);
+        if (saved === null) {
+          dropFromViews();
+          return;
+        }
+        if (saved?.metadata) nextMetadata = { ...nextMetadata, ...saved.metadata };
+      }
       // A completed snapshot can precede tool replay; stay unsettled until research binds it.
       pendingHandoff = settled && (status === "completed" || status === "failed") &&
         !!run.requestPayload.research_handoff && !run.cancelRequested && !stopped;
@@ -1749,6 +1784,9 @@ function scheduleGenerationRecovery(
             ) {
               return;
             }
+            serverWrites =
+              (update.run.requestPayload as { contentWriter?: unknown } | undefined)
+                ?.contentWriter === "server";
             if (cursor === 0 && raw.length === 0) {
               const requestMessages = update.run.requestPayload.messages;
               const lastRequestMessage = Array.isArray(requestMessages)
@@ -2098,8 +2136,8 @@ function scheduleGenerationRecovery(
         await commit({ ...currentMetadata, generationSettled: true }, false);
       }
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
-        // Fence the run server-side, or create_run 409s Continue and next message.
-        serverCancel();
+        // Fence the run server-side, or create_run 409s Continue and next message; a producer-written run is the producer's to end.
+        if (!serverWrites) serverCancel();
         await commit(
           {
             ...currentMetadata,
@@ -2118,6 +2156,18 @@ function scheduleGenerationRecovery(
           false,
         );
       }
+    } catch (error) {
+      if (
+        error instanceof ChatGenerationApiError &&
+        error.status === 404 &&
+        (await replyWentWithRun(serverWrites, restartEmptyReplay, () =>
+          getChatMessage(threadId, storedMessage.id),
+        ))
+      ) {
+        dropFromViews();
+        return;
+      }
+      throw error;
     } finally {
       useChatRuntimeStore.getState().clearLiveGenerationForThread(threadId);
       // Disarm on every exit, after arming, or stale approval cards stay.
@@ -2780,6 +2830,7 @@ function useStudioRuntimeAdapters(
       const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
         const thread = aui.thread();
+        if (thread.getState().isLoading) return Promise.resolve(false);
         runningAtRead = thread.getState().isRunning;
         parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
         if ([...parentsAtRead.keys()].some((id) => unsettledHistoryAppendIds.has(id))) {
@@ -2792,7 +2843,18 @@ function useStudioRuntimeAdapters(
       const generation = beginSavedHistoryReconciliation(remoteId);
       return appliedHistory
         .isCurrent(remoteId)
-        .then((current) => (current ? null : readStoredChatMessages(remoteId)))
+        .then((current) => (current ? null : readStoredChatMessages(remoteId, { view: agentView(remoteId) })))
+        .then(async (read) => {
+          // Before the import: a run newer than the last active-runs read would import as interrupted.
+          if (read) {
+            await confirmLiveRuns(remoteId, read.messages, async (id) =>
+              (await getActiveChatGenerationRuns(id))
+                .filter((run) => !isTerminalChatGenerationRun(run))
+                .map((run) => run.id),
+            );
+          }
+          return read;
+        })
         .then((read) => {
           if (!read) return true;
           const { messages, fromBackend, backendMessages } = read;
@@ -2829,6 +2891,7 @@ function useStudioRuntimeAdapters(
                 topology: { messages: backendMessages, confirmedAtRead },
               }),
               runningAtRead,
+              followNewest: isShownClawThread(remoteId),
             });
             if (applied === undefined) return false;
             if (applied) {
@@ -3099,7 +3162,7 @@ function useStudioRuntimeAdapters(
           assistant: 2,
         };
         let msgs: MessageRecord[];
-        let loaded: Awaited<ReturnType<typeof readStoredChatMessages>> | undefined;
+        let loaded: StoredRead | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
         let retryToast: string | number | undefined;
@@ -3111,15 +3174,12 @@ function useStudioRuntimeAdapters(
           });
         try {
           const snapshot = await readUntilAnswered(
-            () =>
-              loadGenerationOverlaySnapshot(
-                remoteId,
-                getActiveChatGenerationRuns,
-                async (threadId) => {
-                  loaded = await readStoredChatMessages(threadId);
-                  return loaded.messages;
-                },
-              ),
+            async () => {
+              const started = (await (
+                takeThreadOpen(remoteId) as ReturnType<typeof readThreadOpening> | null
+              )?.catch(() => null)) ?? null;
+              return started ?? readThreadOpening(remoteId, agentView(remoteId));
+            },
             () => mountedRef.current && !isChatThreadDeleted(remoteId),
             (error) => {
               if (retryToast !== undefined) return;
@@ -3128,6 +3188,7 @@ function useStudioRuntimeAdapters(
             },
           );
           if (retryToast !== undefined) toast.dismiss(retryToast);
+          loaded = snapshot.read;
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
@@ -3267,7 +3328,7 @@ function useStudioRuntimeAdapters(
           }
         }
 
-        const savedHeadId = savedBranchHead(remoteId, msgs);
+        const savedHeadId = isShownClawThread(remoteId) ? null : savedBranchHead(remoteId, msgs);
         // Find the leaf before parent-first order moves the tail.
         const headId = resolveSavedBranchHead(
           msgs,
@@ -3490,7 +3551,7 @@ function useStudioRuntimeAdapters(
     const text = new TextAttachmentAdapter();
     const largeFallback = (browser: AttachmentAdapter) =>
       new LargeDocumentFallbackAdapter(browser, server);
-    return new DraftScopedAttachmentAdapter(
+    const chat = new DraftScopedAttachmentAdapter(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
           new VisionImageAdapter(),
@@ -3541,6 +3602,9 @@ function useStudioRuntimeAdapters(
           return Boolean(current.remoteId && draft?.initialized);
         };
       },
+    );
+    return new ClawAwareAttachmentAdapter(chat, () =>
+      isShownClawThread(aui.threadListItem().getState().remoteId),
     );
   }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(

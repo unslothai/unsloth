@@ -1147,12 +1147,12 @@ def _strip_mcp_ui_suffix(result: str) -> str:
     return (result[:start] + result[end:]).rstrip()
 
 
-def _strip_files_sentinel(result: str) -> str:
+def split_created_files(result: str) -> tuple[str, list[dict]]:
     """Validated, not split on sight, so a tool quoting the marker does not lose the rest."""
     marker = "\n__FILES__:"
     start = result.rfind(marker)
     if start == -1:
-        return result
+        return result, []
     payload_start = start + len(marker)
     end = result.find("\n__", payload_start)
     if end == -1:
@@ -1160,10 +1160,10 @@ def _strip_files_sentinel(result: str) -> str:
     try:
         entries = json.loads(result[payload_start:end])
     except (ValueError, TypeError, RecursionError):
-        return result
+        return result, []
     if not isinstance(entries, list) or not all(_is_file_entry(e) for e in entries):
-        return result
-    return result[:start] + result[end:]
+        return result, []
+    return result[:start] + result[end:], entries
 
 
 def _is_file_entry(entry: object) -> bool:
@@ -1175,13 +1175,14 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
-_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:\d+(?=\n__IMAGES__:|\Z)")
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:(\d+)(?=\n__IMAGES__:|\Z)")
 
 
-def _strip_images_sentinel(result: str) -> str:
+def split_image_names(result: str) -> tuple[str, list[str]]:
     marker = "\n__IMAGES__:"
     end = len(result)
     cut = -1
+    found: list[list[str]] = []
     while True:
         start = result.rfind(marker, 0, end)
         if start == -1:
@@ -1194,18 +1195,21 @@ def _strip_images_sentinel(result: str) -> str:
             break
         if not all(isinstance(image, str) and image for image in images):
             break
+        found.append(images)
         cut = start
         end = start
-    return result if cut == -1 else result[:cut].rstrip()
+    if cut == -1:
+        return result, []
+    return result[:cut].rstrip(), [image for images in reversed(found) for image in images]
 
 
-def _strip_table_sentinel(result: str) -> str:
+def split_table(result: str) -> tuple[str, "dict | None"]:
     body, marker, payload = result.rpartition("\n__TABLE__:")
     try:
-        valid = bool(marker) and isinstance(json.loads(payload), dict)
+        table = json.loads(payload) if marker else None
     except (ValueError, RecursionError):
-        valid = False
-    return body if valid else result
+        table = None
+    return (body, table) if isinstance(table, dict) else (result, None)
 
 
 def _source_documents(sources: list) -> dict[int, str]:
@@ -1330,15 +1334,45 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
+        result = _FOLDER_SENTINEL.sub("", split_created_files(result)[0])
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
-        result = _strip_images_sentinel(result)
+        result = split_image_names(result)[0]
     # Last: it precedes the other envelopes.
     if tool_name is None or tool_name in _SANDBOX_TOOLS:
-        result = _strip_table_sentinel(result)
+        result = split_table(result)[0]
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
         result, _ = _split_rag_sources(result)
     return redact_studio_credentials(result) if redact else result
+
+
+def card_result(name: str, result: Any, session_id: "str | None") -> Any:
+    """Mirrors recoveredToolResult in generation-tool-recovery.ts."""
+    if not isinstance(result, str):
+        return result
+    text, files, ran = result, [], None
+    if name in _FILE_SENTINEL_TOOLS:
+        text, files = split_created_files(result)
+        ran = _FOLDER_SENTINEL.search(text)
+        text = _FOLDER_SENTINEL.sub("", text)
+    shown, pictures = split_mcp_images(text)
+    if pictures:
+        return {"text": shown, "images": pictures}
+    if name in _IMAGE_SENTINEL_TOOLS:
+        text, names = split_image_names(text)
+    else:
+        names = []
+    text, table = split_table(text) if name in _SANDBOX_TOOLS else (text, None)
+    edited = name == "edit_file" and text.startswith("Edited ")
+    if names or files or edited or name in _SANDBOX_TOOLS:
+        return {
+            "text": text,
+            "images": names,
+            "sessionId": session_id or "_default",
+            "files": files,
+            **({"folder": int(ran[1])} if ran else {}),
+            **({"table": table} if table else {}),
+        }
+    return text
 
 
 class RagSearchProgress:
@@ -2106,7 +2140,11 @@ class ToolLoopController:
             return False
         written = str((tool_call.get("function") or {}).get("name") or "").strip()
         names = {name, written or name}
-        return is_quoted_call(names, decision.arguments, chat)
+        from core.claw.tools import own_call, own_notes
+
+        if not is_quoted_call(names, decision.arguments, [*chat, *own_notes()]):
+            return False
+        return not own_call(names, decision.arguments)
 
     def refused_as_quote(self, decision: ToolCallDecision) -> ToolCallDecision:
         return replace(
@@ -2301,13 +2339,14 @@ class ToolLoopController:
         reason: str | None,
         key: str = "",
     ) -> None:
-        from state.tool_approvals import DECISION_UNATTENDED
+        from state.tool_approvals import DECISION_REFUSED, DECISION_UNATTENDED
 
-        if key and reason != DECISION_UNATTENDED:
+        unasked = reason in (DECISION_REFUSED, DECISION_UNATTENDED)
+        if key and not unasked:
             self._declined[key] += 1
             if self._declined[key] >= _SAME_FAILURES:
                 self._force_final_answer = True
-        if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
+        if not unasked or self._refused_batch or self._force_final_answer:
             return
         self._refused_batch = True
         self._failed_again += 1

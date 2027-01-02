@@ -3,6 +3,7 @@
 
 "use client";
 
+import { ClawHostAccess, useInClawThread } from "@/features/claw";
 import { Button } from "@/components/ui/button";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import {
@@ -64,7 +65,8 @@ export function ToolConfirmationControls({
       ? s.toolConfirmations[toolCallId]
       : undefined,
   );
-  const fullAccessAllowed = useFullAccessAllowed();
+  const inClawThread = useInClawThread();
+  const fullAccessAllowed = useFullAccessAllowed() && !inClawThread;
   const permissionMode = useChatRuntimeStore((s) =>
     withChatFullAccess(s, s.chatFullAccessGrants, confirmation?.threadId).permissionMode,
   );
@@ -227,7 +229,7 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && !quoted && (!computer || !!alwaysApp);
+  const offerAlways = !disclosure && !quoted && !inClawThread && (!computer || !!alwaysApp);
   const offerFullAccess = !disclosure && !quoted && !paid && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
@@ -295,6 +297,7 @@ export function ToolConfirmationControls({
             : t("toolApproval.sandboxedNoPaths")}
         </p>
       ) : null}
+      <ClawHostAccess toolCallId={toolCallId} />
       <div className="inline-flex gap-px">
         <Button
           size="xs"

@@ -10,6 +10,7 @@ export const LIBRARY_TABS = [
   "folders",
   // Chats show only here and, when starred, in Favorites.
   "chats",
+  "agent",
   "images",
   "videos",
   "audio",

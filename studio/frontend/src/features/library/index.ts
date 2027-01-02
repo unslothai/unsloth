@@ -15,6 +15,7 @@ export {
   SUGGESTED_LIMITS,
   type LibrarySettings,
   type LibraryTabVisibility,
+  tabVisibility,
   useLibrarySettingsStore,
   useLibraryViewStore,
   useLibraryVisitStore,

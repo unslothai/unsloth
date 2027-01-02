@@ -251,7 +251,7 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
   assert.match(parts, /if \(data !== "@" && data !== "\/"\) return;/);
   assert.match(parts, /const PASTE_SKILL = \/\(\?:\^\|\\s\)\(:\[a-z\]\{2\}\)\$\/;/);
-  assert.match(parts, /if \(before && \(data === "\/" \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
+  assert.match(parts, /if \(before && \(\(data === "\/" && !slashAnywhere\) \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
   assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
   assert.match(parts, /if \(COMMAND\.test\(textRef\.current\)\) return onCloseRef\.current\(\);/);
   // On the document, checked against the current node: dictation remounts the textarea.
@@ -501,7 +501,7 @@ test("Connected apps and the skill list are menu entries: ordered and pinned lik
 
 test("the Chat menu list has roomy padding, and a heading being renamed is a full pill", () => {
   const src = readSrc("features/settings/components/chat-menu-order-list.tsx");
-  assert.match(src, /className="flex flex-col rounded-\[22px\] border border-border\/70 p-2\.5"/);
+  assert.match(src, /"flex flex-col rounded-\[22px\] border border-border\/70 p-2\.5"/);
   assert.match(src, /className="-ml-1 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1\.5 font-medium/);
   assert.match(src, /className="ml-2 flex size-4 items-center justify-center/);
 });

@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -75,8 +76,10 @@ import {
   type CSSProperties,
   type ComponentProps,
   type ElementType,
+  createContext,
   memo,
   useCallback,
+  useContext,
   useId,
   useRef,
   useState,
@@ -93,8 +96,11 @@ import {
   syncToolActivityPreference,
   toolActivityOpen,
 } from "./tool-activity-open-state";
+import { TrimmedToolResultNotice } from "./trimmed-tool-result";
 
 const ANIMATION_DURATION = 200;
+
+export const ToolCardsOpenContext = createContext(false);
 
 export type ToolFallbackRootProps = Omit<
   ComponentProps<typeof Collapsible>,
@@ -117,7 +123,7 @@ function ToolFallbackRoot({
   ...props
 }: ToolFallbackRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const visibility = useChatPreferencesStore((state) => state.toolVisibility);
+  const visibility = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   const [uncontrolledState, setUncontrolledState] = useState(() => ({
     visibility,
     active: defaultOpen,
@@ -133,10 +139,12 @@ function ToolFallbackRoot({
   }
   const lockScroll = useCollapseScrollLock(collapsibleRef, ANIMATION_DURATION + CLOSE_FALLBACK_MARGIN_MS);
 
+  const startsOpen = useContext(ToolCardsOpenContext);
+  const [shown, setShown] = useState(true);
   const isControlled = controlledOpen !== undefined;
   const isOpen =
     awaitingApproval ||
-    (isControlled ? controlledOpen : toolActivityOpen(syncedUncontrolledState));
+    (startsOpen ? shown : isControlled ? controlledOpen : toolActivityOpen(syncedUncontrolledState));
 
   const detachFromBottom = useDetachThreadFromBottom();
   const messageRunning = useAuiState(
@@ -149,6 +157,7 @@ function ToolFallbackRoot({
       } else if (!messageRunning) {
         detachFromBottom();
       }
+      setShown(open);
       if (!isControlled) {
         setUncontrolledState({ ...syncedUncontrolledState, override: open });
       }
@@ -363,7 +372,10 @@ function ToolFallbackContent({
       )}
       {...props}
     >
-      <div className="mt-2 flex flex-col gap-2 pl-5">{children}</div>
+      <div className="mt-2 flex flex-col gap-2 pl-5">
+        {children}
+        <TrimmedToolResultNotice />
+      </div>
     </CollapsibleContent>
   );
 }

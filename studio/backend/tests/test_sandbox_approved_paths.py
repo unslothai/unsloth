@@ -248,6 +248,79 @@ def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypa
     assert kept == (named,)
 
 
+_TEXT = "see /news/today\nit's in ~/x > /srv/y; rm /srv/z"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat > notes.txt <<'EOF'\n{_TEXT}\nEOF",
+        f"cat <<EOF > notes.txt\n{_TEXT}\nEOF\n",
+        f"cat <<'EOF' | tee notes.txt\n{_TEXT}\nEOF",
+        f'# Notes\nmkdir -p out && cat > out/a.txt <<-"END"\n\t{_TEXT}\n\tEND\nls out',
+        f"cat > a.txt <<'A'\n{_TEXT}\nA\ncat > b.txt <<'B'\n{_TEXT}\nB",
+    ],
+)
+def test_heredoc_text_that_is_only_copied_names_no_host_path(host, command):
+    assert not tools._reaches_host_paths("terminal", command)
+    outside = command.replace("cat", f"cat {host['data']}/sales.csv", 1)
+    assert tools._host_path_operands("terminal", outside) == [(f"{host['data']}/sales.csv", False)]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<'EOF'\n{}\nEOF",
+        "python3 - <<'EOF'\nopen('/srv/x').read()\nEOF",
+        "sh -c \"$(cat <<'EOF'\n{}\nEOF\n)\"",
+        "cat <<'EOF' | bash\n{}\nEOF",
+        "cat <<'EOF' | tee run.sh | sh\n{}\nEOF",
+        "cat <<'EOF' | xargs cat\n/srv/x\nEOF",
+        "tee >(bash) <<'EOF'\n{}\nEOF",
+        "cat > run.sh <<'EOF'\n{}\nEOF\nbash run.sh",
+        "cat > run.sh <<'EOF' && . ./run.sh\n{}\nEOF",
+        "cat() {{ bash; }}\ncat <<'EOF'\n{}\nEOF",
+        "PATH=. cat <<'EOF'\n{}\nEOF",
+        "cat > notes.txt <<EOF\n$({})\nEOF",
+        "cat > notes.txt <<EOF\n`{}`\nEOF",
+        "cat > notes.txt <<EOF\n$HOME {}\nEOF",
+        "cat > notes.txt <<'EOF'\n{}\n",
+        "cat > notes.txt <<'EOF'\nx\nEOF\n{}",
+        "cat > notes.txt <<'A' <<'B'\nx\nA\ny\nB\n{}",
+        "cat > notes.txt <<'EOF' &\n{}\nEOF",
+        "tee /srv/x <<< hi",
+    ],
+)
+def test_heredoc_text_that_may_run_still_names_host_paths(host, command):
+    assert tools._reaches_host_paths("terminal", command.format("cat /srv/x"))
+
+
+@pytest.mark.parametrize(
+    "code, outside",
+    [
+        ("p = Path('out/a.txt')\np.parent.mkdir()\np.write_text('/srv/x')", False),
+        ("d = Path('out/a.txt').parent\n(d / 'b.txt').write_text('/srv/x')", False),
+        ("Path('/srv/x/a.txt').parent.mkdir()", True),
+        ("d = Path('/srv/x/a.txt').parent\n(d / 'b.txt').unlink()", True),
+        ("(Path('a').parent / '../x').write_text('/')", True),
+        ("Path('a/b').parents[3].mkdir()  # /", True),
+        ("Path(name).parent.mkdir()  # /", True),
+        ("Path('a').absolute().parent.parent.mkdir()  # /", True),
+        ("Path('link').resolve().parent.mkdir()  # /", True),
+        ("from os.path import realpath as r\nPath(r('link')).parent.mkdir()  # /", True),
+        ("p = Path('a/b')\np = p2 = make()\np.parent.mkdir()  # /", True),
+        ("p = Path('a/b')\ndef f(p): p.parent.mkdir()\nf(make())  # /", True),
+        ("for p in [Path('a/b'), Path('/srv/x/y')]: p.parent.mkdir()", True),
+        ("p, q = Path('/srv/x/y'), 1\np.parent.mkdir()", True),
+    ],
+)
+def test_the_parent_of_a_literal_path_is_its_folder(host, code, outside):
+    code = f"from pathlib import Path\n{code}"
+    assert tools._reaches_host_paths("python", code) is outside
+    # Whether the call asks at all is another check, and stays as strict as it was.
+    assert tools._path_gate._python_reaches_outside_sandbox(tools._parse_python(code)[0], code)
+
+
 def _card(monkeypatch, kind, text):
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "bubblewrap", ""))
     return tools.approval_sandbox_paths(kind, {"code" if kind == "python" else "command": text})

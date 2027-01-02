@@ -10,7 +10,8 @@ THREAD = REPO / "studio/frontend/src/components/assistant-ui/thread.tsx"
 
 def _bubble_classes() -> set[str]:
     source = THREAD.read_text(encoding = "utf-8")
-    start = source.index('className="aui-user-message-content ') + len('className="')
+    component = source.index("const UserMessage: FC = ")
+    start = source.index('className="aui-user-message-content ', component) + len('className="')
     return set(source[start : source.index('"', start)].split())
 
 

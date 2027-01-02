@@ -31,7 +31,7 @@ from pydantic import (
 )
 
 from auth.authentication import get_current_subject
-from core import chat_originals
+from core import chat_display, chat_originals
 from core.inference import temporary_media
 from auth import policy
 from routes.project_git import router as project_git_router
@@ -110,6 +110,7 @@ from storage.studio_db import (
     list_chat_legacy_imports,
     list_chat_settings,
     list_chat_messages,
+    list_chat_message_changes,
     list_chat_messages_page,
     list_chat_messages_changed,
     list_chat_messages_for_threads,
@@ -122,6 +123,7 @@ from storage.studio_db import (
     migrate_chat_pins,
     PRESET_EDITED_KEYS,
     sync_chat_messages,
+    thread_system_project,
     update_chat_project,
     update_chat_thread,
     upsert_chat_project,
@@ -264,6 +266,7 @@ class ChatThread(BaseModel):
     sleepUntil: Optional[SqliteInt] = None
     sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
+    systemProject: Optional[str] = None
     memoryOff: bool = Field(default = False, exclude = True)
 
     @field_serializer("settings")
@@ -1042,6 +1045,7 @@ def list_threads(
         pair_id = pair_id,
         project_id = project_id,
         include_archived = include_archived,
+        include_system = False,
     )
     return ChatThreadListResponse(
         threads = [thread_from_row(t) for t in threads],
@@ -1133,6 +1137,7 @@ def save_thread(
 ):
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
+    _refuse_system_move(payload.id, payload.projectId)
     if payload.memoryOff and get_chat_thread(payload.id) is None:
         upsert_app_settings({"memory_disabled:" + payload.id: True}, read_back = False)
     try:
@@ -1183,7 +1188,42 @@ def get_thread(thread_id: str, current_subject: str = Depends(get_current_subjec
     thread = get_chat_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    return thread_from_row(thread)
+    system = thread_system_project(thread_id) if thread.get("projectId") else None
+    return thread_from_row({**thread, "systemProject": system})
+
+
+def _refuse_system_thread(thread_id: str) -> None:
+    if thread_system_project(thread_id):
+        raise HTTPException(
+            status_code = 409, detail = "The agent writes this conversation; use the Agent window."
+        )
+
+
+def _refuse_system_threads(
+    payload: ChatDeleteRequest, _subject: str = Depends(get_current_subject)
+) -> None:
+    for thread_id in payload.ids:
+        _refuse_system_thread(thread_id)
+
+
+def _refuse_system_project(project_id: str, _subject: str = Depends(get_current_subject)) -> None:
+    if (get_chat_project(project_id) or {}).get("system"):
+        raise HTTPException(
+            status_code = 409, detail = "This project belongs to the agent; use the Agent window."
+        )
+
+
+# Route dependencies: the agent's own delete calls the functions below without them.
+_NOT_THE_AGENTS_THREADS = [Depends(_refuse_system_threads)]
+_NOT_THE_AGENTS_PROJECT = [Depends(_refuse_system_project)]
+
+
+def _refuse_system_move(thread_id: str, project_id: Optional[str]) -> None:
+    if thread_system_project(thread_id):
+        if (get_chat_thread(thread_id) or {}).get("projectId") != project_id:
+            _refuse_system_thread(thread_id)
+    elif project_id:
+        _refuse_system_project(project_id)
 
 
 @router.patch("/threads/{thread_id}", response_model = ChatThreadPatched)
@@ -1202,6 +1242,8 @@ def patch_thread(
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
+    if "projectId" in patch:
+        _refuse_system_move(thread_id, patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
     if settings_write is not None:
         settings_write["check_settings"] = _api_check(_check_api_thread_settings)
@@ -1304,7 +1346,7 @@ def _cancel_chat_generation_runs(request: Request, run_ids: list[str]) -> None:
             logger.warning("Could not signal chat generation run %s", run_id, exc_info = True)
 
 
-@router.delete("/threads")
+@router.delete("/threads", dependencies = _NOT_THE_AGENTS_THREADS)
 async def delete_threads(
     payload: ChatDeleteRequest,
     request: Request,
@@ -1753,6 +1795,7 @@ def _require_instructions_owner() -> None:
 
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
+    _refuse_system_project(payload.id)
     lease = getattr(payload, "nativePathLease", None)
     server_path = getattr(payload, "serverPath", None)
     linked = lease is not None or server_path is not None
@@ -1870,7 +1913,9 @@ def get_project_instructions(project_id: str, current_subject: str = Depends(get
     )
 
 
-@router.patch("/projects/{project_id}", response_model = ChatProject)
+@router.patch(
+    "/projects/{project_id}", response_model = ChatProject, dependencies = _NOT_THE_AGENTS_PROJECT
+)
 def patch_project(
     project_id: str,
     payload: ChatProjectPatch,
@@ -2020,7 +2065,11 @@ def get_project_folder_access(current_subject: str = Depends(get_current_subject
     return ChatProjectFolderAccess(serverPath = policy.server_folder_pick_permitted())
 
 
-@router.put("/projects/{project_id}/working-folder", response_model = ChatProject)
+@router.put(
+    "/projects/{project_id}/working-folder",
+    response_model = ChatProject,
+    dependencies = _NOT_THE_AGENTS_PROJECT,
+)
 def set_project_working_folder(
     project_id: str,
     payload: ChatProjectWorkingFolder,
@@ -2056,7 +2105,11 @@ def set_project_working_folder(
     return _project_out(project)
 
 
-@router.delete("/projects/{project_id}/working-folder", response_model = ChatProject)
+@router.delete(
+    "/projects/{project_id}/working-folder",
+    response_model = ChatProject,
+    dependencies = _NOT_THE_AGENTS_PROJECT,
+)
 def clear_project_working_folder(
     project_id: str, current_subject: str = Depends(get_current_subject)
 ):
@@ -2276,7 +2329,11 @@ def _delete_project_rag_sources(project_id: str) -> None:
             folder_sync.delete_retired_scope(scope)
 
 
-@router.delete("/projects/{project_id}", response_model = ChatProjectDeleted)
+@router.delete(
+    "/projects/{project_id}",
+    response_model = ChatProjectDeleted,
+    dependencies = _NOT_THE_AGENTS_PROJECT,
+)
 async def delete_project(
     project_id: str,
     request: Request,
@@ -2450,6 +2507,25 @@ def _json_response(parts: list[bytes]) -> Response:
     return Response(content = b"".join(parts), media_type = "application/json")
 
 
+def _agent_session(thread: Optional[dict]) -> Optional[str]:
+    from core.inference.tools import project_session_id
+    if not thread or not thread.get("projectId") or not thread_system_project(thread["id"]):
+        return None
+    return project_session_id(thread["projectId"])
+
+
+def _shown_message(message: dict, agent_session: Optional[str]) -> dict:
+    if not agent_session:
+        return message
+    if isinstance(message["content"], StoredJson):
+        message = {**message, "content": json.loads(message["content"])}
+    return chat_display.card_message(message, agent_session)
+
+
+def _shown_messages(rows: list[dict], agent_session: Optional[str]) -> list[ChatMessage]:
+    return [ChatMessage(**_shown_message(row, agent_session)) for row in rows]
+
+
 def _messages_response(parts: list[bytes], source: str, revision: int) -> Response:
     response = _json_response(parts)
     response.headers[CHAT_REVISION_HEADER] = str(revision)
@@ -2464,25 +2540,28 @@ def get_thread_messages(
     after: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
 ):
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     if page_bytes is not None:
         # Old tabs ask with `after` here; ignoring it would make them ask forever.
-        return _messages_page(thread_id, after, page_bytes)
+        return _messages_page(thread, after, page_bytes)
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
-    _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
+    _append_messages_json(
+        parts, _shown_messages(list_chat_messages(thread_id), _agent_session(thread))
+    )
     parts.append(b"}")
     return _messages_response(parts, source, revision)
 
 
-def _messages_page(thread_id: str, after: Optional[str], page_bytes: int) -> Response:
+def _messages_page(thread: dict, after: Optional[str], page_bytes: int) -> Response:
     source = chat_revision_source()
-    page = list_chat_messages_page(thread_id, after, page_bytes)
+    page = list_chat_messages_page(thread["id"], after, page_bytes)
     parts = [b'{"messages":']
-    _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
+    _append_messages_json(parts, _shown_messages(page.messages, _agent_session(thread)))
     parts.append(b"," + json.dumps({"digests": page.digests, "more": page.more}).encode()[1:])
     response = _messages_response(parts, source, page.revision)
     if page.more:
@@ -2503,9 +2582,10 @@ def get_thread_messages_after(
     current_subject: str = Depends(get_current_subject),
 ):
     """The pages after the first one, as GET answers with pageBytes."""
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    return _messages_page(thread_id, payload.after, payload.pageBytes)
+    return _messages_page(thread, payload.after, payload.pageBytes)
 
 
 class ChatMessagesChangedRequest(BaseModel):
@@ -2520,15 +2600,70 @@ def get_thread_messages_changed(
     current_subject: str = Depends(get_current_subject),
 ):
     """For a client that holds most of a long chat: only what it does not have, and the order of all."""
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    session = _agent_session(thread)
     source = chat_revision_source()
     page = list_chat_messages_changed(thread_id, payload.known, payload.pageBytes)
     parts = [b'{"messages":']
-    _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
+    _append_messages_json(parts, _shown_messages(page.messages, session))
     rest = {"digests": page.digests, "ids": page.ids, "more": page.more}
     parts.append(b"," + json.dumps(rest).encode()[1:])
     return _messages_response(parts, source, page.revision)
+
+
+class ChatMessageDeltaRequest(BaseModel):
+    view: Optional[Literal["display"]] = None
+    known: dict[str, str] = Field(default_factory = dict, max_length = 200_000)
+
+
+class ChatMessageDeltaResponse(BaseModel):
+    ids: list[str]
+    messages: list[ChatMessage]
+    digests: dict[str, str]
+
+
+@router.post("/threads/{thread_id}/messages:delta", response_model = ChatMessageDeltaResponse)
+def delta_thread_messages(
+    thread_id: str,
+    payload: ChatMessageDeltaRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Every message id in order, but only the messages missing from `known`, with digests."""
+    thread = get_chat_thread(thread_id)
+    if thread is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    source = chat_revision_source()
+    revision = get_chat_history_revisions([thread_id])[1][thread_id]
+    session = _agent_session(thread)
+    display = payload.view == "display" and session is not None
+    held: dict[str, bytes] = {}
+
+    def have(message_id: str, digest: str) -> bool:
+        encoded = chat_display.DISPLAY_ROWS.get(message_id, digest)
+        if encoded is not None:
+            held[message_id] = encoded
+        return encoded is not None
+
+    ids, changed, digests = list_chat_message_changes(
+        thread_id,
+        payload.known,
+        tag = chat_display.DIGEST_TAG if display else "",
+        have = have if display else None,
+    )
+    for row in changed:
+        row = _shown_message(row, session)
+        if display:
+            row = chat_display.trimmed_message(row)
+        encoded = _MESSAGE_JSON.dump_json(ChatMessage(**row), by_alias = True)
+        if display:
+            chat_display.DISPLAY_ROWS.put(row["id"], digests[row["id"]], encoded)
+        held[row["id"]] = encoded
+    parts = [b'{"ids":', json.dumps(ids).encode(), b',"messages":[']
+    parts.append(b",".join(held[message_id] for message_id in ids if message_id in held))
+    parts.extend([b'],"digests":', json.dumps(digests).encode(), b"}"])
+    return _messages_response(parts, source, revision)
 
 
 # Must match extractText in use-chat-search-index.ts.
@@ -2890,12 +3025,29 @@ def get_thread_message(
     message_id: str,
     current_subject: str = Depends(get_current_subject),
 ):
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     message = get_chat_message(thread_id, message_id)
     if message is None:
         raise HTTPException(status_code = 404, detail = f"Message {message_id} not found")
-    return ChatMessage(**message)
+    return ChatMessage(**_shown_message(message, _agent_session(thread)))
+
+
+@router.get("/threads/{thread_id}/messages/{message_id}/tool-results/{tool_call_id}")
+def get_thread_tool_result(
+    thread_id: str,
+    message_id: str,
+    tool_call_id: str,
+    current_subject: str = Depends(get_current_subject),
+):
+    message = get_chat_message(thread_id, message_id)
+    if message is not None:
+        message = _shown_message(message, _agent_session(get_chat_thread(thread_id)))
+    found = chat_display.tool_result(message, tool_call_id) if message is not None else None
+    if found is None:
+        raise HTTPException(status_code = 404, detail = "Tool result not found")
+    return _json_response([b'{"result":', json.dumps(found[0], ensure_ascii = False).encode(), b"}"])
 
 
 @router.put("/threads/{thread_id}/messages/{message_id}", response_model = ChatMessage)
@@ -2911,6 +3063,7 @@ def save_thread_message(
         raise HTTPException(status_code = 400, detail = "Message id mismatch")
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     first_save = not chat_thread_has_messages(thread_id)
     try:
         with chat_revision_probe(thread_id) as probe:
@@ -3060,6 +3213,7 @@ def replace_thread_messages(
         )
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     messages = [message.model_dump() for message in payload.messages]
     first_save = not chat_thread_has_messages(thread_id)
     files = chat_attachment_files([thread_id]) if payload.pruneMissing else set()
@@ -3133,7 +3287,11 @@ def record_import_ledger(
 
 def _snapshot_chat_images() -> Optional[set[str]]:
     from core.inference.search_images import snapshot_and_fence_registrations
-    return snapshot_and_fence_registrations()
+    from storage.studio_db import system_project_image_ids
+
+    snapshot = snapshot_and_fence_registrations()
+    # The clear keeps the agent's conversations, and so the images they show.
+    return None if snapshot is None else snapshot - system_project_image_ids(snapshot)
 
 
 @router.delete("")
@@ -3159,6 +3317,8 @@ async def clear_history(
 
     def _clear_rows() -> tuple[list[str], list[str], list[str], bool, Optional[set]]:
         """One threadpool call narrows, but does not close, the race where new-chat images get reaped."""
+        # The clear keeps the agent's conversations, so nothing below may stop or empty them either.
+        thread_ids[:] = [item for item in thread_ids if not thread_system_project(item)]
         files.update(chat_attachment_files())
         if payload is None:
             cleared, cleared_runs, cleared_chat_runs = clear_chat_history(
@@ -3359,6 +3519,7 @@ def rewind_thread_files(
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     if not payload.dry_run and thread_id in active_generations.active_thread_ids(
         account_access.account_scope()
     ):
@@ -3480,6 +3641,7 @@ def fork_thread(
     source = get_chat_thread(thread_id)
     if source is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     # Refuse while generating: the tip is unsettled and a client check races other tabs.
     if thread_id in active_generations.active_thread_ids(account_access.account_scope()):
         raise HTTPException(

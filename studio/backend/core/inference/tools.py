@@ -3681,6 +3681,9 @@ _STUDIO_CREDENTIAL_BASENAME_RE = re.compile(
     + _WORD_END
     # `unsloth start` keeps coding-agent keys here; path form only.
     + r"|[/\\]agent_api_key\.json"
+    + _WORD_END
+    # The agent's Telegram token, also after a `cd` into its folder.
+    + r"|[/\\]claw(?:[/\\]|(?![\w-]).{0,200}?[\s'\"/\\])secrets\.json"
     + _WORD_END,
     re.IGNORECASE,
 )
@@ -3705,6 +3708,7 @@ _STUDIO_CREDENTIAL_HINTS = (
     ".desktop_secret",
     "llama_api_key",
     "agent_api_key",
+    "secrets.json",
 )
 
 # Both reach the tool subprocess env, so `$STUDIO_HOME/auth` is the real path.
@@ -7417,6 +7421,13 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         *BROWSER_TOOL_NAMES,
         # Render on the resident image/video model; never load/unload a model or reach the network.
         *MEDIA_CHAT_TOOLS,
+        "send_file",
+        "job",
+        "job_done",
+        "heartbeat",
+        "claw_status",
+        "search_past_conversations",
+        "start_research",
     }
 )
 
@@ -11377,8 +11388,54 @@ def _software_safeguards_launch(plan, fault: str):
     )
 
 
+# None of these runs what it reads or a file it is given.
+_RUNS_NO_TEXT = frozenset("cat tee echo printf mkdir touch ls stat wc head tail pwd cd".split())
+_PLAIN_COMMAND_BREAKS = frozenset({";", "&&", "||", "|"})
+_PLAIN_REDIRECTS = frozenset({">", ">>", ">|", ">&", "&>", "&>>", "<", "<<", "<<-"})
+
+
+def _without_heredoc_text(command: str) -> str:
+    """Drops heredoc lines that are only copied: the shell expands nothing in them and no command
+    here could run them. Anything else comes back unchanged."""
+    if "<<" not in command or sys.platform == "win32":
+        return command
+    kept = []
+    lines = iter(command.split("\n"))
+    for line in lines:
+        tokens = _shell_line_tokens(line)
+        if tokens is None or line.endswith("\\") or re.search(r"[`\r\0]|\$[('\"]", line):
+            return command
+        kept.append(line)
+        heredocs, redirect, at_command = [], "", True
+        for kind, word, quoted in tokens:
+            if kind == "op":
+                if word not in _PLAIN_COMMAND_BREAKS | _PLAIN_REDIRECTS:
+                    return command
+                at_command = at_command or word in _PLAIN_COMMAND_BREAKS
+                redirect = word if word in _PLAIN_REDIRECTS else ""
+            elif redirect:
+                if redirect.startswith("<<"):
+                    heredocs.append((word, redirect == "<<-", quoted))
+                redirect = ""
+            elif kind == "word" and at_command:
+                if word not in _RUNS_NO_TEXT:
+                    return command
+                at_command = False
+        for delimiter, dash, quoted in heredocs:
+            for text in lines:
+                if (text.lstrip("\t") if dash else text) == delimiter:
+                    break
+                if not quoted and re.search(r"[$`\\]", text):
+                    return command
+            else:
+                return command
+            kept.append(delimiter)
+    return "\n".join(kept)
+
+
 def _host_path_lexings(text: str):
     """The words as the approval check reads them, the lines behind a comment too."""
+    text = _without_heredoc_text(text)
     for command, as_run in (
         (_join_escaped_newlines(text, only_what_runs = True), True),
         (text, False),
@@ -11398,7 +11455,7 @@ def _reaches_host_paths(kind: str, text: str) -> bool:
     try:
         if kind == "python":
             tree, error = _parse_python(text)
-            return error is None and _python_reaches_outside_sandbox(tree, text)
+            return error is None and _python_reaches_outside_sandbox(tree, text, parents = True)
         for variant, tokens in _host_path_lexings(text):
             if _terminal_reaches_outside_sandbox(tokens, variant):
                 return True
@@ -11423,7 +11480,7 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
         if kind == "python":
             tree, error = _parse_python(text)
             if error is None:
-                found = list(_path_gate._python_followed_operands(tree))
+                found = list(_path_gate._python_followed_operands(tree, parents = True))
         else:
             # Must lex exactly as _reaches_host_paths does.
             for variant, tokens in _host_path_lexings(text):
@@ -11784,7 +11841,13 @@ def _forget_sandbox_capability_if_the_backend_failed(prepared, output: str) -> N
         logger.debug("could not reset the sandbox probe cache", exc_info = True)
 
 
-def _sandbox_refusal(exc) -> str:
+def _sandbox_refusal(exc, name: str, arguments: dict) -> str:
+    # Windows wraps the policy error, so its cause carries the text.
+    if os_sandbox.WORKDIR_TOO_LARGE_REFUSAL in (str(exc), str(exc.__cause__)):
+        from core.claw.approvals import workspace_too_large_refusal
+        refusal = workspace_too_large_refusal(name, arguments)
+        if refusal is not None:
+            return refusal
     remediation = getattr(exc, "remediation", "") or ""
     return _truncate(f"Execution error: {exc}{(' ' + remediation) if remediation else ''}")
 
@@ -16858,6 +16921,23 @@ def _run_code_tool_backgroundable(
     )
 
 
+def _watching_rule_files(execute):
+    """The Agent's rule files change only with the owner's yes, whatever tool did it."""
+
+    @functools.wraps(execute)
+    def run(name, arguments, *args, **kwargs):
+        from core.claw import tools as claw_tools
+
+        if claw_tools.current() is None:
+            return execute(name, arguments, *args, **kwargs)
+        from core.claw.rules import watched
+
+        return watched(execute)(name, arguments, *args, **kwargs)
+
+    return run
+
+
+@_watching_rule_files
 def execute_tool(
     name: str,
     arguments: dict,
@@ -16955,6 +17035,13 @@ def execute_tool(
     if name == "update_todos":
         from .task_list import execute as update_todos
         return update_todos(arguments)
+    from core.claw.tools import TOOL_NAMES as CLAW_TOOL_NAMES
+
+    if name in CLAW_TOOL_NAMES:
+        from core.claw.tools import execute as execute_claw_tool
+        claw_result = execute_claw_tool(name, arguments)
+        if claw_result is not None:
+            return claw_result
 
     if is_computer_tool(name):
         return execute_computer_tool(
@@ -17051,23 +17138,23 @@ def execute_tool(
             ),
         )
     if name == "search_conversation":
+        from core.claw.tools import after_search
+
         room = contextvars.copy_context()
-        return _fit_result_to_room(
-            _search_knowledge_base_with_budget(
-                arguments,
-                {
-                    "thread_id": thread_id,
-                    "branch_messages": conversation_branch,
-                    "budget_tokens": conversation_budget_tokens,
-                    "token_counter": conversation_token_counter,
-                    "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
-                },
-                effective_timeout,
-                cancel_event,
-                search_fn = _search_conversation,
-            ),
-            name,
+        found = _search_knowledge_base_with_budget(
+            arguments,
+            {
+                "thread_id": thread_id,
+                "branch_messages": conversation_branch,
+                "budget_tokens": conversation_budget_tokens,
+                "token_counter": conversation_token_counter,
+                "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
+            },
+            effective_timeout,
+            cancel_event,
+            search_fn = _search_conversation,
         )
+        return _fit_result_to_room(after_search(arguments, found), name)
     if name == "render_html":
         return _fit_result_to_room(_render_html_result(arguments), name)
     if name == MCP_TOOL_SEARCH_NAME:
@@ -17381,6 +17468,11 @@ def execute_tool(
             )
     # Keep the workdir alive if the chat is deleted during an edit.
     if name == "edit_file":
+        from core.claw.tools import after_edit, before_edit, refused_edit
+
+        arguments = before_edit(arguments)
+        if refused := refused_edit(arguments):
+            return _fit_result_to_room(refused, name)
         with _session_in_flight(session_id):
             result = _edit_file(
                 arguments,
@@ -17388,7 +17480,7 @@ def execute_tool(
                 disable_sandbox = disable_sandbox,
                 edit_version = edit_version,
             )
-            return _fit_result_to_room(_with_folder(result, folder), name)
+            return _fit_result_to_room(_with_folder(after_edit(arguments, result), folder), name)
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
@@ -17396,7 +17488,9 @@ def execute_tool(
             from .generate_image_tool import run_edit_picture as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
+        from core.claw.tools import after_media
         from .moved_chats import note_generated
+
         with _session_in_flight(session_id):
             workdir = _get_workdir(session_id)
             folder = _folder_sentinel(session_id, workdir)
@@ -17407,7 +17501,7 @@ def execute_tool(
                 timeout = effective_timeout,
             )
             note_generated(session_id, result)
-            return _fit_result_to_room(_with_folder(result, folder), name)
+            return _fit_result_to_room(_with_folder(after_media(result), folder), name)
     return f"Unknown tool: {name}"
 
 
@@ -18205,7 +18299,9 @@ def _build_rag_autoinject(
         return None
     if not enabled and not whole_doc_requested:
         return None
-    query = _last_user_text(conversation)
+    from core.claw.tools import search_words
+
+    query = search_words(_last_user_text(conversation))
     try:
         from core.inference import instruction_pin
         from core.rag.document_query import picked_kb_ids, searched_threads
@@ -28243,7 +28339,7 @@ def _python_exec(
         if cancel_event is not None and cancel_event.is_set():
             # A stop during the (on Windows DACL, multi-second) probe is a cancel, not a sandbox error.
             return "Execution cancelled."
-        return _sandbox_refusal(e)
+        return _sandbox_refusal(e, "python", {"code": code})
     except Exception as e:
         if prepared is not None and prepared.backend == "mxc-processcontainer":
             _note_tool_execution(prepared.execution_record)
@@ -28620,7 +28716,7 @@ def _bash_exec(
     except os_sandbox.SandboxUnavailableError as e:
         if cancel_event is not None and cancel_event.is_set():
             return "Execution cancelled."
-        return _sandbox_refusal(e)
+        return _sandbox_refusal(e, "terminal", {"command": command})
     except Exception as e:
         if prepared is not None and prepared.backend == "mxc-processcontainer":
             _note_tool_execution(prepared.execution_record)

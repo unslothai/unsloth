@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as deltaCache from "../src/features/chat/api/message-delta-cache.ts";
 import * as abortSignals from "../src/features/hub/lib/abort-signals.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -19,6 +20,10 @@ type Module = {
     threadId: string;
   }) => Promise<unknown>;
   syncChatMessages: (threadId: string, messages: unknown[]) => Promise<unknown>;
+  listChatMessages: (
+    threadId: string,
+    options: { view?: "display"; onRevision: (revision: number, source: string) => void },
+  ) => Promise<unknown[]>;
   subscribeOwnChatHistoryWrites: (
     listener: (write: OwnWrite) => void,
   ) => () => void;
@@ -64,10 +69,15 @@ function harness(header: string | null) {
                     get: (name: string) =>
                       name.toLowerCase() === "x-unsloth-chat-revision"
                         ? header
-                        : null,
+                        : name.toLowerCase() === "x-unsloth-chat-source"
+                          ? "db"
+                          : null,
                   },
                   async json() {
                     return body;
+                  },
+                  async text() {
+                    return JSON.stringify(body);
                   },
                 }),
               reject,
@@ -92,6 +102,7 @@ function harness(header: string | null) {
       "../lib/load-request": {},
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
+      "./message-delta-cache": deltaCache,
       "./padded-response": { assertCompletedPaddedBody: () => {} },
       "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },
@@ -161,3 +172,18 @@ for (const [name, header, status] of [
     assert.deepEqual(seen, []);
   });
 }
+
+test("a whole read and a read of the changes both name the version they show", async () => {
+  const { module, pending } = harness("7");
+  const seen: unknown[] = [];
+  const onRevision = (...version: unknown[]) => seen.push(version);
+  const row = { id: "m1" };
+  const whole = module.listChatMessages("t1", { onRevision });
+  pending[0].resolve(200, { messages: [row] });
+  assert.deepEqual(await whole, [row]);
+  const changes = module.listChatMessages("t1", { view: "display", onRevision });
+  pending[1].resolve(200, { ids: ["m1"], messages: [row], digests: { m1: "d" } });
+  assert.deepEqual(await changes, [row]);
+  assert.match(pending[1].url, /:delta$/);
+  assert.deepEqual(seen, [[7, "db"], [7, "db"]]);
+});

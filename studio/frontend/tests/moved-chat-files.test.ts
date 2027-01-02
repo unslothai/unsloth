@@ -226,7 +226,7 @@ test("a live answer offers the file it changed in another folder, once", async (
 test("the row of a changed file says so", async () => {
   const pass = (props: unknown) => (props as Props | undefined)?.children;
   const known: Props = {
-    react: { ...react, memo: (component: unknown) => component },
+    react: { ...react, memo: (component: unknown) => component, createContext: () => ({}), useContext: () => false },
     "react/jsx-runtime": jsxRuntime,
     "@/components/assistant-ui/sandbox-files": sandboxFiles,
     "@/components/assistant-ui/use-side-session": { useSideSession: (sessionId: string) => sessionId },

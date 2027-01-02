@@ -9,6 +9,7 @@ export const PENDING_SECTIONS = [
   "browser",
   "chat",
   "plusMenu",
+  "agentMenu",
   "material",
   "timeFormat",
   "spellcheck",

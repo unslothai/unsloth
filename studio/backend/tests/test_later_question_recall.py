@@ -130,6 +130,27 @@ def test_other_messages_leave_the_prompt_as_it_was(chat, monkeypatch, question):
     assert after["counts"] == before["counts"]
 
 
+def test_the_agent_looks_up_the_owners_question_without_the_report_before_it(chat, tmp_path):
+    from core.claw import tools
+
+    note = "[While you were away, job disks reported at 2026-12-26 07:00 UTC:]\n> Two disks fail: Q1153, Q6910."
+    question = f"{note}\n\n[Sat 2026-12-26 08:30 Europe/Berlin (UTC+01:00); 9 h since the previous message]\n{QUESTION}"
+    assert _step(question)["recalled"] is False
+
+    token = tools.activate(tools.ClawContext("chat", str(tmp_path), False, "Europe/Berlin"))
+    try:
+        messages = _step(question)["conversation"]
+        report_only = _step(question.replace(QUESTION, "Thanks!"))
+    finally:
+        tools.deactivate(token)
+
+    assert "compost lid" in messages[-1]["content"]
+    asked = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
+    assert asked["query"] == QUESTION
+    assert messages[-3]["content"] == question
+    assert report_only["recalled"] is False
+
+
 def test_a_chat_that_still_fits_is_not_looked_up(chat, monkeypatch):
     monkeypatch.setattr(archive, "holds_an_answer", lambda *_a: pytest.fail("nothing was removed"))
     whole = [*GONE, *KEPT, {"role": "user", "content": QUESTION}]

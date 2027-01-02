@@ -15,6 +15,7 @@ FRONTEND = HERE.parents[1] / "studio/frontend/src"
 PICKER = (
     FRONTEND / "components/assistant-ui/composer-model-picker/composer-model-picker.tsx"
 ).read_text(encoding = "utf-8")
+CHAT_SOURCE = (FRONTEND / "features/chat/chat-page.tsx").read_text(encoding = "utf-8")
 CONFIG_PAGE = (FRONTEND / "features/model-picker/components/model-config-page.tsx").read_text(
     encoding = "utf-8"
 )
@@ -69,7 +70,16 @@ def test_a_loaded_model_still_opens_the_picker_collapsed():
         assert re.search(
             r"pickerExpandLoaded: loadBool\(\s*PICKER_EXPAND_LOADED_KEY,\s*false,?\s*\)", STORE
         ), "the full-list setting no longer defaults to off, so a fresh browser opens the picker expanded"
-    assert re.search(r"const isExpanded = expanded \|\| !chosenName(?: \|\| \w+)*;", PICKER)
+    assert re.search(
+        r"const isExpanded = expanded \|\| !chosenName(?: \|\| \w+)*(?: \|\| first !== undefined)?;",
+        PICKER,
+    )
+    # An extra first row keeps the picker open, so Chat must not set one.
+    assert "const first = source?.first;" in PICKER
+    sources = re.findall(
+        r"useMemo<ComposerModelPickerSource>\((.*?)\n  \);", CHAT_SOURCE, re.DOTALL
+    )
+    assert sources and not [s for s in sources if re.search(r"^\s*first\b", s, re.MULTILINE)]
 
 
 def test_every_picker_driver_imports_the_expand_helper():

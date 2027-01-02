@@ -179,12 +179,12 @@ test("models key compare pairs by pair id and rank facets by use", () => {
   ]);
 });
 
-test("chats tab validates its view and sits between Folders and Images", () => {
+test("chats tab validates its view and sits after Folders, with the agent files next", () => {
   assert.equal(validateChatsSection("archived"), "archived");
   assert.equal(validateChatsSection("latest"), undefined);
   const search = readSrc("features/library/search.ts");
   const tabs = search.slice(search.indexOf("LIBRARY_TABS = ["), search.indexOf("] as const"));
-  assert.match(tabs, /"folders",\s*\/\/[^\n]*\n\s*"chats",\s*"images",/);
+  assert.match(tabs, /"folders",\s*\/\/[^\n]*\n\s*"chats",\s*"agent",\s*"images",/);
   assert.doesNotMatch(readSrc("features/library/components/library-header.tsx"), /separated/);
 });
 

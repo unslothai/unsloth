@@ -60,9 +60,9 @@ test("opening or switching a thread never leaves stabilizer padding under the re
   assert.match(stabilize, /const followActive =\s*runSettling &&/);
 });
 
-test("a conversation still attaching from the URL keeps the one-row composer", () => {
+test("a conversation still attaching from the URL, or a claw conversation, keeps the one-row composer", () => {
   assert.match(
     thread,
-    /const threadEmpty = useAuiState\(\s*\(\{ thread, threads \}\) =>\s*thread\.isEmpty &&\s*!thread\.isLoading &&\s*\(threadId == null \|\| threads\.mainThreadId === threadId\),\s*\);/,
+    /const threadEmpty = useAuiState\(\s*\(\{ thread, threads \}\) =>\s*!inClawThread &&\s*thread\.isEmpty &&\s*!thread\.isLoading &&\s*\(threadId == null \|\| threads\.mainThreadId === threadId\),\s*\);/,
   );
 });

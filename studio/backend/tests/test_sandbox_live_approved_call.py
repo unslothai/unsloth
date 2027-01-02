@@ -168,3 +168,14 @@ def test_live_an_approved_host_binary_runs(layout, approved):
         tool.write_text('#!/bin/sh\necho "$1"\n')
     tool.chmod(0o755)
     assert "TOOL-RAN" in _run(f"{tool} TOOL-RAN", approved)
+
+
+def test_live_the_workspace_is_written_by_its_full_path_without_host_access(layout):
+    _home, data, workdir = layout
+    command = (
+        f"mkdir -p {workdir}/out && cat > {workdir}/out/a.txt <<'EOF'\nsee {data}/sales.csv\nEOF"
+    )
+    _run(command, lambda *_: True)
+    assert (workdir / "out" / "a.txt").read_text() == f"see {data}/sales.csv\n"
+    record = tools._last_tool_execution_record
+    assert record.os_isolation and "approved_read" not in " ".join(record.limitations)

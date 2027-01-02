@@ -40,6 +40,15 @@ export {
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
+export { readyImageModel } from "./create-image-ready";
+export {
+  connectedGeneratorName,
+  generatorRepo,
+  isConnectedGenerator,
+  useCreateImageConfirmStore,
+  useCreateImagePickerStore,
+  useCreateImageStore,
+} from "./stores/create-image-store";
 export {
   isHeldRenderHtmlToolPart,
   isRenderableRenderHtmlToolPart,
@@ -79,7 +88,11 @@ export {
   type LocalModelInfo,
   CHAT_HISTORY_UPDATED_EVENT,
   fetchSidebarThreadRows,
+  getChatToolResult,
+  updateChatThread,
 } from "./api/chat-api";
+export { fallbackTitleFromUserText, titleCheckpoint } from "./utils/chat-title";
+export { generateTitleWithModel } from "./utils/generate-title";
 export { useServerFolderPick } from "./hooks/use-server-folder-pick";
 export type {
   ApiMonitorEntry,
@@ -121,6 +134,7 @@ export {
   useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
+export { syncShownThreadScroll, syncThreadScroll } from "./thread-scroll-flag";
 export { lacksPythonCopy } from "./sandbox-attachments";
 export { isMcpToolOnly } from "./api/mcp-image";
 export {
@@ -163,11 +177,13 @@ export {
 } from "./tool-output-scope";
 export { useToolAwaitingApproval } from "./tool-approval";
 export {
+  FullAccessConfirmContent,
   FullAccessConfirmDialog,
   PermissionModeDropdown,
   useActivePermissionMode,
   usePermissionModeChoice,
   useSandboxCapability,
+  PERMISSION_MODE_OPTIONS,
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
@@ -248,6 +264,7 @@ export {
   isContextCommand,
 } from "./utils/context-command";
 export {
+  formatTokenCount,
   formatTokenCountFull,
   getSeverityColor,
 } from "./lib/context-usage-bar-state";
@@ -828,3 +845,4 @@ export {
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "./utils/ask-user";
+export { useRunSettingsDock } from "./stores/run-settings-dock";

@@ -35,8 +35,8 @@ export const CompactionDivider: FC<
   (
     | { truncation: ContextTruncation; pending?: false; onCancel?: undefined }
     | { truncation?: undefined; pending: true; onCancel?: () => void }
-  ) & { className?: string; /** A cloud connection summarizes instead of starting a checkpoint. */ cloud?: boolean }
-> = ({ truncation, pending, onCancel, className, cloud }) => {
+  ) & { className?: string; cloud?: boolean; archivedText?: { title: string; hint: string; count: string } }
+> = ({ truncation, pending, onCancel, className, cloud, archivedText }) => {
   if (pending) {
     return (
       <DividerRule
@@ -68,24 +68,31 @@ export const CompactionDivider: FC<
   const recalled = truncation.recalled_chunks ?? 0;
   const before = truncation.prompt_tokens_before;
   const after = truncation.prompt_tokens_after;
+  const own = kind === "compacted" && archived > 0 ? archivedText : undefined;
 
   return (
     <DividerRule
       className={className}
-      label={COMPACTION_NOTICE_LABEL[kind]}
+      label={own?.title ?? COMPACTION_NOTICE_LABEL[kind]}
       kind={kind}
     >
       <div className="grid max-w-72 gap-1.5 text-xs">
         <p className="leading-snug">
-          {COMPACTION_NOTICE_TEXT[kind]}{" "}
-          {archived
-            ? kind === "summarized"
-              ? "Their exact wording is saved and searchable."
-              : "They are saved and searchable, and the parts relevant to each question are brought back automatically."
-            : "The full conversation is still visible and saved here."}
+          {own ? (
+            own.hint
+          ) : (
+            <>
+              {COMPACTION_NOTICE_TEXT[kind]}{" "}
+              {archived
+                ? kind === "summarized"
+                  ? "Their exact wording is saved and searchable."
+                  : "They are saved and searchable, and the parts relevant to each question are brought back automatically."
+                : "The full conversation is still visible and saved here."}
+            </>
+          )}
         </p>
         <DetailRow
-          label={summarized ? "Messages summarized" : "Messages dropped"}
+          label={own?.count ?? (summarized ? "Messages summarized" : "Messages dropped")}
           value={dropped}
         />
         {recalled > 0 && (

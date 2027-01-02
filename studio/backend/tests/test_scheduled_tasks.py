@@ -1595,16 +1595,42 @@ def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
 
 
+def test_a_task_saves_images_and_files_as_chat_does_and_the_agent_as_returned():
+    image = {"data": "aGk=", "mimeType": "image/png"}
+    viewed = "cat.png\n__MCP_IMAGES__:" + json.dumps([image])
+    plotted = 'ok\n__FILES__:[{"name": "p.png", "size": 7}]\n__IMAGES__:["p.png"]'
+    events = []
+    for call_id, name, result in (("a", "view_image", viewed), ("b", "python", plotted)):
+        call = {"tool_call_id": call_id, "tool_name": name}
+        events += [{"type": "tool_start", **call}, {"type": "tool_end", **call, "result": result}]
+
+    def saved(steps):
+        for event in events:
+            steps._tool_event(event)
+        return [part["result"] for part in steps.parts]
+
+    assert saved(scheduler_module._ToolSteps(card_session = "chat-1")) == [
+        {"text": "cat.png", "images": [image]},
+        {
+            "text": "ok",
+            "images": ["p.png"],
+            "sessionId": "chat-1",
+            "files": [{"name": "p.png", "size": 7}],
+        },
+    ]
+    assert saved(scheduler_module._ToolSteps()) == [viewed, plotted]
+
+
 @pytest.mark.parametrize("tool_name", ["computer", "view_image"])
 def test_scheduled_image_tools_unpack_mcp_images_envelope(tool_name):
     raw = (
         'Screenshot captured (1280x720)\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
     )
-    assert scheduler_module._tool_result(tool_name, raw) == {
+    assert scheduler_module._tool_result(tool_name, raw, "chat-1") == {
         "text": "Screenshot captured (1280x720)",
         "images": [{"data": "aGk=", "mimeType": "image/png"}],
     }
-    assert scheduler_module._tool_result(tool_name, "plain") == "plain"
+    assert scheduler_module._tool_result(tool_name, "plain", "chat-1") == "plain"
 
 
 @pytest.mark.parametrize("source", ["schedule", "manual"])
@@ -5723,6 +5749,13 @@ def test_run_tools_code_results_are_saved_as_chat_saves_them(name, result, text,
     assert [file["name"] for file in row["files"]] == files and "folder" not in row
 
 
+def test_run_tools_a_table_is_saved_apart_from_the_text():
+    table = {"shape": [1, 1], "index": [""], "columns": ["a"], "dtypes": ["int64"], "rows": []}
+    result = f"   a\n0  1\n__TABLE__:{json.dumps(table)}\n__FOLDER__:2\n__FILES__:[]"
+    row = scheduler_module._tool_result("python", result, "chat-1")
+    assert (row["text"], row["table"], row["folder"]) == ("   a\n0  1", table, 2)
+
+
 def test_run_tools_a_failed_edit_stays_text():
     failed = "Error: no match\n__FOLDER__:1"
     assert scheduler_module._tool_result("edit_file", failed, "project-p") == "Error: no match"
@@ -5867,6 +5900,17 @@ def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
 
     reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
     assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."
+
+
+def test_a_fit_that_only_left_out_thoughts_does_not_rename_the_policy_of_the_cut():
+    merge = scheduler_module._merge_truncation
+    rolling = {"dropped_messages": 2, "boundary_messages": 2, "fits": True}
+    reset = {**rolling, "checkpoint": True}
+    thoughts = {**reset, "dropped_messages": 0}
+    assert "checkpoint" not in merge(rolling, thoughts)
+    assert "checkpoint" not in merge(thoughts, rolling)
+    assert merge(reset, thoughts)["checkpoint"] is True
+    assert merge(thoughts, thoughts)["checkpoint"] is True
 
 
 def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkeypatch):

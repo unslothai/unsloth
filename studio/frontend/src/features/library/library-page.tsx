@@ -27,6 +27,7 @@ import { nameFailures } from "@/lib/name-failures";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import {
+  AiMagicIcon,
   Cancel01Icon,
   FilmRoll01Icon,
   FlimSlateIcon,
@@ -94,6 +95,7 @@ import {
   includedBySettings,
   nextSort,
   sortParam,
+  tabVisibility,
   useLibrarySettingsStore,
   useLibraryViewStore,
   useLibraryVisitStore,
@@ -109,6 +111,7 @@ const TAB_LABELS: Record<LibraryTab, TranslationKey> = {
   models: "library.tabs.models",
   all: "library.tabs.all",
   chats: "library.tabs.chats",
+  agent: "shell.navigation.claw",
 };
 
 type EmptyCopy = [icon: typeof Folder01Icon, title: TranslationKey, description: TranslationKey];
@@ -116,6 +119,7 @@ const EMPTY_COPY: Record<LibraryTab, EmptyCopy> = {
   suggested: [Upload01Icon, "library.empty.suggestedTitle", "library.empty.suggestedDescription"],
   favorites: [StarPointedIcon, "library.empty.favoritesTitle", "library.empty.favoritesDescription"],
   folders: [FolderClosedIcon, "library.empty.foldersTitle", "library.empty.foldersDescription"],
+  agent: [AiMagicIcon, "library.empty.agentTitle", "library.empty.agentDescription"],
   images: [ImageIcon, "library.empty.imagesTitle", "library.empty.imagesDescription"],
   videos: [FlimSlateIcon, "library.empty.videosTitle", "library.empty.videosDescription"],
   audio: [AiSpeechIcon, "library.empty.audioTitle", "library.empty.audioDescription"],
@@ -129,9 +133,11 @@ const EMPTY_LINKS = {
   videos: ["/video", "library.empty.generateVideo"],
   audio: ["/audio", "library.empty.generateAudio"],
   models: ["/studio", "library.empty.trainModel"],
+  agent: ["/agent", "library.preview.viewInAgent"],
 } as const;
 
 const KIND_TABS: Partial<Record<LibraryTab, (item: LibraryItem) => boolean>> = {
+  agent: (item) => Boolean(item.agent),
   images: (item) => fileKind(item) === "image",
   videos: (item) => fileKind(item) === "video",
   audio: (item) => fileKind(item) === "audio",
@@ -255,7 +261,7 @@ function LibraryView({
     useLibraryStore();
   const settings = useLibrarySettingsStore();
   const items = useMemo(
-    () => allItems.filter((item) => includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
+    () => allItems.filter((item) => item.agent || includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
     [allItems, settings],
   );
   const view = useLibraryViewStore((s) => s.view);
@@ -280,7 +286,7 @@ function LibraryView({
   const loaded = status === "ready";
   // "auto" tabs count as shown until the listing lands, so the start tab is not swapped mid-load.
   const tabVisible = (entry: LibraryTab) => {
-    const visibility = settings.tabs[entry] ?? "always";
+    const visibility = tabVisibility(settings, entry);
     if (visibility === "hidden" || (entry === "models" && !settings.showFineTunes)) return false;
     return visibility === "always" || !loaded || items.some(KIND_TABS[entry] ?? (() => true));
   };
@@ -362,7 +368,8 @@ function LibraryView({
   const favoriteChats = useFavoriteChatMatches(query, tab === "favorites" && !folderId);
 
   const kindFilter = folderId ? undefined : KIND_TABS[tab];
-  const filterMode = folderId || tab === "folders" ? "none" : kindFilter ? "source" : "all";
+  const oneType = Boolean(kindFilter) && tab !== "agent";
+  const filterMode = folderId || tab === "folders" ? "none" : oneType ? "source" : "all";
   const filters = filterMode === "none" ? EMPTY_FILTERS : chosenFilters;
   const workflowOptions = useMemo(
     () => (tab === "audio" && !folderId ? audioWorkflowOptions(items) : []),
@@ -382,7 +389,7 @@ function LibraryView({
     else if (kindFilter) pool = pool.filter(kindFilter);
     else if (tab === "folders") pool = [];
     pool = pool.filter(
-      (item) => nameMatches(item, terms) && matchesFilters(item, filters, !kindFilter),
+      (item) => nameMatches(item, terms) && matchesFilters(item, filters, !oneType),
     );
     if (tab === "suggested" && !folderId) {
       const activity = (item: LibraryItem) => activityBeforeVisit(item, openedBefore);
@@ -391,7 +398,7 @@ function LibraryView({
       if (sort.key === "modified") return sort.desc ? pool : pool.reverse();
     }
     return [...pool].sort(compareBySort(sort, shownName));
-  }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
+  }, [items, folderId, tab, terms, searching, filters, kindFilter, oneType, settings.suggestedLimit, sort, openedBefore]);
 
   const visibleFolders = useMemo(() => {
     const showsFolders = folderId || tab === "folders" || tab === "all";

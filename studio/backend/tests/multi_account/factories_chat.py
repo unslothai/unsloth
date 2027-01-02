@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 from .factory_base import Factory, seeder
+from .inventory import OBJECT_ROUTES
 
 CHAT_SENTINEL = "chat-domain resource: café / 日本語"
 ATTACHMENT_TEXT = "chat-domain attachment body: café / 日本語"
@@ -15,6 +16,7 @@ DONE_RUN_ID = "chat-run-completed"
 ATTACHMENT_THREAD_ID = "chat-attachment-thread"
 ATTACHMENT_MESSAGE_ID = "chat-attachment-message"
 ATTACHMENT_ID = "chat-attachment-id"
+TOOL_CALL_ID = "chat-tool-call"
 
 PROJECT_ID = "chat-project"
 
@@ -126,6 +128,23 @@ def seed_chat_attachment(account) -> dict[str, str]:
     return {"message_id": ATTACHMENT_MESSAGE_ID, "attachment_id": ATTACHMENT_ID}
 
 
+@seeder("chat-tool-result")
+def seed_chat_tool_result(account) -> dict[str, str]:
+    from storage import studio_db
+    from utils.account_context import run_as
+
+    call = {"type": "tool-call", "toolCallId": TOOL_CALL_ID, "toolName": "terminal"}
+    message = _user_message(ATTACHMENT_MESSAGE_ID, ATTACHMENT_THREAD_ID, role = "assistant")
+    message["content"] = [{**call, "args": {}, "result": CHAT_SENTINEL}]
+    run_as(account, studio_db.upsert_chat_thread, _thread(ATTACHMENT_THREAD_ID))
+    run_as(account, studio_db.upsert_chat_message, message)
+    return {
+        "thread_id": ATTACHMENT_THREAD_ID,
+        "message_id": ATTACHMENT_MESSAGE_ID,
+        "tool_call_id": TOOL_CALL_ID,
+    }
+
+
 @seeder("chat-project")
 def seed_chat_project_for_delete(account) -> dict[str, str]:
     from storage import studio_db
@@ -228,6 +247,12 @@ FACTORIES = {
         {"edits": []},
         fragment = '"files":[]',
     ),
+    "routes.chat_history:POST:/threads/{thread_id}/messages:delta": Factory(
+        "chat-fork-source", {"known": {}}, fragment = CHAT_SENTINEL
+    ),
+    "routes.chat_history:GET:/threads/{thread_id}/messages/{message_id}/tool-results/{tool_call_id}": Factory(
+        "chat-tool-result", fragment = CHAT_SENTINEL
+    ),
     "routes.chat_history:GET:/threads/{thread_id}/forks": Factory(
         "chat-fork-tree",
         fragment = f'"{FORK_MESSAGE_ID}":1',
@@ -249,4 +274,8 @@ FACTORIES = {
     ),
 }
 
-SKIPPED: dict = {}
+SKIPPED: dict = {
+    case.key: "only the owner runs the agent; test_claw_routes.py proves every agent route refuses others"
+    for case in OBJECT_ROUTES
+    if case.module == "routes.claw"
+}

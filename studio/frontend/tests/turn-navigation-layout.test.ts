@@ -68,6 +68,12 @@ test("turn navigation is on by default and stays off once turned off", async () 
   assert.match(prefs, /showTurnNavigation: saved\?\.showTurnNavigation !== false,/);
 });
 
+test("the agent has no rail and no Bookmark, but search can still jump to a message", () => {
+  const source = readSrc("components/assistant-ui/turn-navigation.tsx");
+  assert.match(source, /return !useInClawThread\(\) && enabled;/);
+  assert.match(source, /jumpListeners\.add\(listener\);[\s\S]*return enabled \? <TurnRailGate/);
+});
+
 test("the visual novel view keeps the rail above the composer's fade and refits it as the composer grows", () => {
   const css = readSrc("index.css");
   assert.match(

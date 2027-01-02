@@ -9,6 +9,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 # Pinned as source text: the frontend runner cannot import JSX.
 RUNTIME_TSX = REPO / "studio/frontend/src/features/chat/runtime-provider.tsx"
+GENERATE_TITLE_TS = REPO / "studio/frontend/src/features/chat/utils/generate-title.ts"
 CHAT_ADAPTER_TS = REPO / "studio/frontend/src/features/chat/api/chat-adapter.ts"
 
 
@@ -21,10 +22,12 @@ def _source_until(src: str, anchor: str, end_anchor: str) -> str:
 
 
 def test_title_model_payload_includes_optional_assistant_reply():
+    runtime = RUNTIME_TSX.read_text(encoding = "utf-8")
+    assert 'import { generateTitleWithModel } from "./utils/generate-title";' in runtime
     block = _source_until(
-        RUNTIME_TSX.read_text(encoding = "utf-8"),
+        GENERATE_TITLE_TS.read_text(encoding = "utf-8"),
         "async function generateTitleWithModel",
-        "\nconst inflightTitleByKey",
+        "\n}\n",
     )
 
     assert "assistantText?: string;" in block

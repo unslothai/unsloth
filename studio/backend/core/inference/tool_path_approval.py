@@ -3,6 +3,7 @@
 
 import ast
 import contextvars
+import copy
 import fnmatch
 import functools
 import os
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from pathlib import PurePath
 
 # Bound at the bottom of `tools`, not imported: the modules import each other.
 _BORROWED = (
@@ -2641,6 +2643,64 @@ def _python_path_fold_aliases(tree) -> "tuple[set, set]":
     return ctors, joins
 
 
+class _PlainParents(ast.NodeTransformer):
+    """Writes the folder in place of `.parent` of a path that the script spells out."""
+
+    def __init__(self, ctors, joins):
+        self.ctors, self.joins, self.known = ctors, joins, {}
+
+    def _text(self, node) -> str:
+        text = _tools._folded_path(node, self.known, self.ctors, self.joins) or ""
+        return "" if "\x00" in text or "\x02" in text else text
+
+    def visit_Attribute(self, node):
+        self.generic_visit(node)
+        base = self._text(node.value) if node.attr == "parent" else ""
+        folder = str(PurePath(base).parent) if base else ""
+        # The folder that holds the workspaces is above this chat's own.
+        if not folder or _normalized_fs_text(folder) in _silent_roots()[1]:
+            return node
+        path = ast.Call(ast.Name("Path", ast.Load()), [ast.Constant(folder)], [])
+        return ast.fix_missing_locations(ast.copy_location(path, node))
+
+    def _bound(self, node):
+        self.generic_visit(node)
+        text = self._text(node.value) if node.value is not None else ""
+        for target in getattr(node, "targets", None) or [node.target]:
+            if text and isinstance(target, ast.Name):
+                self.known[target.id] = text
+        return node
+
+    visit_Assign = visit_AnnAssign = visit_NamedExpr = _bound
+
+
+def _python_with_plain_parents(tree):
+    """The same tree if a path in it has two values or is resolved: `.parent` then stays an escape."""
+    nodes = _tools._tree_nodes(tree)
+    if not any(isinstance(node, ast.Attribute) and node.attr == "parent" for node in nodes):
+        return tree
+    fold = _PlainParents(*_python_path_fold_aliases(tree))
+    plain = fold.visit(copy.deepcopy(tree))
+    vars(plain).pop(_tools._TREE_NODES_ATTR, None)
+    bound: set = set()
+    for node in nodes:
+        if isinstance(node, ast.Attribute):
+            if node.attr in _tools._PATH_PASSTHROUGH_ATTRS:
+                return tree
+            continue
+        if isinstance(node, ast.Name):
+            names = () if isinstance(node.ctx, ast.Load) else (node.id,)
+        elif isinstance(node, ast.arg):
+            names = (node.arg,)
+        else:
+            names = tuple(getattr(node, field, None) for field in ("name", "asname", "rest"))
+        for name in names:
+            if name in _tools._PATH_PASSTHROUGH_ATTRS or (name in bound and name in fold.known):
+                return tree
+            bound.add(name)
+    return plain
+
+
 def _python_path_bindings(tree, ctors, joins) -> "dict[str, str]":
     """Names set to something below a `.parent`, which may be outside the sandbox."""
     names: "dict[str, str]" = {}
@@ -3057,8 +3117,11 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
     return operands
 
 
-def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
+def _python_followed_operands(tree, *, parents: bool = False) -> "list[tuple[str, bool]]":
+    """`parents` reads `.parent` of a path the script spells out as its folder, not as an escape."""
     try:
+        if parents:
+            tree = _python_with_plain_parents(tree)
         aliases = _python_path_aliases(tree)
         ctors, joins, *_ = aliases
         handed, unsure = _path_values.calls_with_values(tree, ctors, joins)
@@ -3076,11 +3139,16 @@ def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
         return _python_path_operands(tree)
 
 
-def _python_reaches_outside_sandbox(tree, code = None) -> bool:
+def _python_reaches_outside_sandbox(
+    tree,
+    code = None,
+    *,
+    parents: bool = False,
+) -> bool:
     if isinstance(code, str) and not _ABSOLUTE_HINT_RE.search(code):
         return False
     try:
-        operands = _python_followed_operands(tree)
+        operands = _python_followed_operands(tree, parents = parents)
     except Exception:  # noqa: BLE001 - an unexpected AST shape must not crash the classifier
         return False
     return any(_path_needs_approval(path, writing = writing) for path, writing in operands)

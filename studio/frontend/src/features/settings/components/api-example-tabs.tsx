@@ -84,7 +84,7 @@ export function useApiExampleKinds(): {
             icon: TaskDone01Icon,
             searchLabel: "settings.apiKeys.decisionApi.title" as const,
           },
-          { id: "agents" as const, label: "Agents", icon: BotIcon },
+          { id: "agents" as const, label: "Coding Agents", icon: BotIcon },
         ]
       : []),
   ];

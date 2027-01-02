@@ -244,6 +244,12 @@ def with_content(message: dict, content) -> dict:
     return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
 
 
+# The agent's word to a job that ended without its report.
+JOB_DONE_NUDGE = (
+    "You did not call job_done. Call job_done now with notify, message and state for this run. "
+    "Do not start new work."
+)
+
 question_may_leave: ContextVar[bool] = ContextVar("question_may_leave", default = False)
 
 
@@ -256,7 +262,9 @@ def is_loop_notice(message: dict) -> bool:
     from core.inference.tool_call_parser import without_loop_notice
 
     text = message.get("content")
-    return isinstance(text, str) and bool(text) and not without_loop_notice(text)
+    if not isinstance(text, str) or not text:
+        return False
+    return text == JOB_DONE_NUDGE or not without_loop_notice(text)
 
 
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
@@ -810,6 +818,7 @@ def _compact_one_call(
 _DECLINED_MARKERS = (
     "the user declined to run this tool call",
     "this tool call was not run",
+    "this call was not run",
     "this call needs approval",
     "this tool call was cancelled",
 )

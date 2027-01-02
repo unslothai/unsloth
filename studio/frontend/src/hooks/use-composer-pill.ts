@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { prefersReducedMotion } from "@/features/settings/stores/appearance-custom-store";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+
+function inputWraps(el: HTMLTextAreaElement, height: number): boolean {
+  const style = getComputedStyle(el);
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  const lines = height - px(style.paddingTop) - px(style.paddingBottom);
+  return lines > (px(style.lineHeight) || 24) * 1.5;
+}
+
+/** One row until the draft needs more, then latched until cleared, or it would flip at the wrap boundary. */
+export function useComposerPill({
+  enabled,
+  empty,
+  height,
+  needsRoom,
+  inputRef,
+  editorRef,
+}: {
+  enabled: boolean;
+  empty: boolean;
+  height: number;
+  needsRoom: boolean;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  editorRef: RefObject<HTMLElement | null>;
+}): boolean {
+  const [wrapped, setWrapped] = useState(false);
+  const pill = enabled && !wrapped && !needsRoom;
+
+  // Read off the input: `height` can be a wrapped placeholder's, and scrollHeight lags while the frame eases.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: height is the trigger.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (empty) setWrapped(false);
+    else if (
+      pill &&
+      el &&
+      inputWraps(el, Number.parseFloat(el.style.height) || 0)
+    )
+      setWrapped(true);
+  }, [empty, pill, height, inputRef]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!(pill && editor)) return;
+    let width = editor.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (editor.clientWidth === width) return;
+      width = editor.clientWidth;
+      const el = inputRef.current;
+      if (el?.value && inputWraps(el, el.scrollHeight)) setWrapped(true);
+    });
+    observer.observe(editor);
+    return () => observer.disconnect();
+  }, [pill, editorRef, inputRef]);
+
+  const wasPill = useRef(pill);
+  useLayoutEffect(() => {
+    const changed = wasPill.current !== pill;
+    wasPill.current = pill;
+    const editor = editorRef.current;
+    const line = editor?.parentElement;
+    if (!(enabled && changed && editor && line) || prefersReducedMotion())
+      return;
+    const lead =
+      line.querySelector<HTMLElement>(".unsloth-composer-left")?.offsetWidth ??
+      0;
+    const toward = getComputedStyle(line).direction === "rtl" ? -1 : 1;
+    editor.animate(
+      [
+        { transform: `translateX(${(pill ? -lead : lead) * toward}px)` },
+        { transform: "none" },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }, [enabled, pill, editorRef]);
+
+  return pill;
+}
