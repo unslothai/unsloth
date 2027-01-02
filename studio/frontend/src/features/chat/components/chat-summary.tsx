@@ -54,7 +54,7 @@ import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { BookIcon, GitBranchIcon } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
-import { useSectionGlide } from "../hooks/use-section-glide";
+import { holdGlides, useSectionGlide } from "../hooks/use-section-glide";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
   Fragment,
@@ -301,6 +301,7 @@ function SummarySection({
       dragElastic={0}
       layout="position"
       layoutRoot={true}
+      onBeforeLayoutMeasure={holdGlides}
       onDragStart={() => setLifted(true)}
       onDragTransitionEnd={() => setLifted(false)}
       data-summary-section={id}

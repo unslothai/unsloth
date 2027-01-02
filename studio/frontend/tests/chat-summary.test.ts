@@ -81,7 +81,7 @@ test("Activity sections move only when their order changes, never by a transform
   let reduced = false;
   let subscribed = false;
   let layoutEffect = () => undefined as unknown;
-  const { useSectionGlide } = loadWithStubs<{ useSectionGlide: (group: object, order: string[]) => void }>(
+  const { holdGlides, useSectionGlide } = loadWithStubs<{ holdGlides: () => void; useSectionGlide: (group: object, order: string[]) => void }>(
     new URL("../src/features/chat/hooks/use-section-glide.ts", import.meta.url),
     {
       react: {
@@ -94,11 +94,17 @@ test("Activity sections move only when their order changes, never by a transform
     },
   );
   const glides: [string, string][] = [];
+  const running = new Map<string, { startTime: number | null; playState: string }>();
   const section = (id: string, top: number) => ({
     id, top, lifted: false,
     hasAttribute() { return this.lifted; },
     getBoundingClientRect() { return { top: this.top }; },
-    animate([from]: [{ transform: string }]) { glides.push([id, from.transform]); return { cancel: () => undefined }; },
+    animate([from]: [{ transform: string }]) {
+      glides.push([id, from.transform]);
+      const glide = { startTime: 5 as number | null, get playState() { return this.startTime === null ? "idle" : "running"; }, cancel() { this.startTime = null; } };
+      running.set(id, glide);
+      return glide;
+    },
   });
   const [changes, tasks] = [section("changes", 0), section("tasks", 84)];
   const group = { current: { querySelectorAll: () => [changes, tasks] } };
@@ -122,12 +128,21 @@ test("Activity sections move only when their order changes, never by a transform
   assert.deepEqual(glides.splice(0), [["changes", "translateY(-148px)"], ["tasks", "translateY(148px)"]]);
   await draw();
   assert.deepEqual(glides, [], "drawing again repeats nothing");
+  const states = () => ["changes", "tasks"].map((id) => running.get(id)?.playState);
+  holdGlides();
+  holdGlides();
+  assert.deepEqual(states(), ["idle", "idle"], "Motion measures the places without a glide");
+  await Promise.resolve();
+  assert.deepEqual([...running.values()].map((glide) => glide.startTime), [5, 5], "and the glides go on where they were");
   changes.lifted = true;
+  holdGlides();
+  await Promise.resolve();
+  assert.deepEqual(states(), ["idle", "running"], "a card picked up in its glide follows the pointer");
   await swap();
   assert.deepEqual(glides.splice(0), [["tasks", "translateY(-148px)"]], "the held card follows the pointer");
   reduced = true;
   await draw();
   await swap();
   assert.deepEqual(glides, []);
-  assert.match(readSrc("features/chat/components/chat-summary.tsx"), /layout="position"\s+layoutRoot=\{true\}/);
+  assert.match(readSrc("features/chat/components/chat-summary.tsx"), /layout="position"\s+layoutRoot=\{true\}\s+onBeforeLayoutMeasure=\{holdGlides\}/);
 });

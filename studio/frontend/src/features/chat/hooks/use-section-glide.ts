@@ -11,12 +11,31 @@ const GLIDE: KeyframeAnimationOptions = { duration: 450, easing: "cubic-bezier(0
 const sectionsOf = (group: HTMLElement | null) =>
   group?.querySelectorAll<HTMLElement>("[data-summary-section]") ?? [];
 
+const glides = new Map<Element, Animation>();
+
+/** Motion cannot tell a glide from a section's place and would sort the sections wrongly in a drag: run before it measures. */
+export function holdGlides(): void {
+  for (const [section, glide] of glides) {
+    if (glide.playState === "idle") continue;
+    const start = glide.startTime;
+    glide.cancel();
+    queueMicrotask(() => {
+      if (glides.get(section) !== glide) return;
+      if (section.hasAttribute("data-lifted")) {
+        glides.delete(section);
+        return;
+      }
+      if (start === null) glide.play();
+      else glide.startTime = start;
+    });
+  }
+}
+
 /** Sections glide only when their order changes. Motion's layout prop also moved them for every new row, by a
  *  transform that stayed for good when its frame loop stopped: the rows then lay over each other (#29547). */
 export function useSectionGlide(group: RefObject<HTMLElement | null>, order: readonly string[]): void {
   const still = useReducedMotionConfig();
   const before = useRef(new Map<Element, number>());
-  const glides = useRef(new Map<Element, Animation>());
 
   useEffect(
     () =>
@@ -42,12 +61,13 @@ export function useSectionGlide(group: RefObject<HTMLElement | null>, order: rea
         const top = tops.get(section);
         // The held card follows the pointer.
         if (top === undefined || section.hasAttribute("data-lifted")) continue;
-        glides.current.get(section)?.cancel();
+        glides.get(section)?.cancel();
+        glides.delete(section);
         const offset = top - section.getBoundingClientRect().top;
         if (Math.abs(offset) < 1) continue;
         const glide = section.animate([{ transform: `translateY(${offset}px)` }, { transform: "none" }], GLIDE);
-        glides.current.set(section, glide);
-        glide.onfinish = () => glides.current.delete(section);
+        glides.set(section, glide);
+        glide.onfinish = () => glides.delete(section);
       }
     });
   }, [order]);
