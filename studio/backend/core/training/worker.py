@@ -15,6 +15,7 @@ import importlib.metadata
 import importlib.util
 import math
 import os
+import random
 import shutil
 import sys
 import time
@@ -927,6 +928,7 @@ def _pre_detect_training_model(
         local_files_only = local_files_only,
         model_revision = model_revision,
         load_in_4bit = _pre_detect_load_in_4bit(config, model_load_name, hf_token),
+        resume_from_checkpoint = config.get("resume_from_checkpoint"),
     )
     _check_finetune_targets_after_detect(trainer, config)
     _apply_diffusion_lm_overrides(trainer, config)
@@ -2695,7 +2697,7 @@ def _adapt_for_mlx_vlm(
         images = []
         videos = []
         messages = []
-        for msg in item.get("messages", []):
+        for msg in item.get("messages", item.get("conversations", [])):
             content = msg.get("content", "")
             if isinstance(content, list):
                 new_content = []
@@ -3484,22 +3486,26 @@ def _run_mlx_training(
         from utils.datasets.audio_decode import ensure_audio_decoding
         ensure_audio_decoding()
     hf_dataset = config.get("hf_dataset", "")
-    dataset_streaming = bool(hf_dataset and config.get("dataset_streaming"))
+    dataset_streaming = bool(config.get("dataset_streaming") and not config.get("s3_config"))
     config["_dataset_loaded_from_exact_snapshot"] = False
 
     def _load_local(file_paths, splits = ("train",)):
+        from utils.datasets.local_stream import stream_local_files, stream_saved_dataset
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
             saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
-                return saved
+                return stream_saved_dataset(saved) if dataset_streaming else saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
         if not all_files:
             raise ValueError("No local dataset files found")
         from utils.datasets.cells import csv_as_text_kwargs
 
         loader = _mlx_local_dataset_loader_for_files(all_files)
+        if dataset_streaming:
+            _send("status", status_message = "Streaming local files...")
+            return stream_local_files(loader, all_files)
         return load_dataset(
             loader,
             data_files = all_files,
@@ -3547,12 +3553,14 @@ def _run_mlx_training(
     else:
         raise ValueError("No dataset specified")
 
-    from core.training.eval_dataset import evaluation_enabled
+    from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 
     eval_enabled = evaluation_enabled(config.get("eval_steps"))
     if eval_enabled and not hf_dataset and config.get("local_eval_datasets"):
         from utils.paths import EVAL_SPLITS
         eval_dataset = _load_local(config["local_eval_datasets"], EVAL_SPLITS)
+        if dataset_streaming:
+            eval_dataset = eval_dataset.take(STREAMING_EVAL_MAX_SAMPLES)
 
     if _is_stop_requested():
         _send(
@@ -3614,6 +3622,11 @@ def _run_mlx_training(
             revision = model_revision,
             **drop_vision_kwargs,
         )
+
+    # Zoo's MLX loader leaves the template of the Hub file as it is.
+    from core._chat_template_repairs import repair_mlx_tokenizer
+
+    repair_mlx_tokenizer(model, tokenizer, model_load_name)
 
     from utils.models.model_identity import restore_hf_cache_repo_identity
 
@@ -3917,10 +3930,16 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
-            # The MLX loader leaves the template of the Hub file as it is.
-            from utils.datasets.chat_templates import with_loader_repairs
+            from utils.datasets.chat_media import left_out_media
+            from utils.models import is_vision_model
 
-            tokenizer = with_loader_repairs(tokenizer)
+            problem = None
+            if format_type != "raw":
+                problem = left_out_media(dataset) or left_out_media(
+                    eval_dataset, "evaluation dataset"
+                )
+            if problem and is_vision_model(model_name, hf_token = hf_token):
+                raise ValueError(problem)
             from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
             if from_recipe:
                 custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
@@ -4640,6 +4659,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
     # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
+    # Studio reports how many rows masking drops, so it needs all of them; large sets would otherwise be tokenized while training.
+    os.environ.setdefault("UNSLOTH_PREPARE_ALL_ROWS", "1")
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)
     _apply_block_cuda_graphs(config)
@@ -4654,6 +4675,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     guard_hub_data_files()
     guard_dataset_media()
     allow_dataset_repos(config.get("hf_dataset"))
+
+    from utils.datasets.remote_images import drop_refused_opt_in
+
+    drop_refused_opt_in()
 
     if not config.get("allow_ambient", True):
         from hub.utils.hf_tokens import apply_token_to_child_env, hf_token_arg, is_anonymous
@@ -6543,24 +6568,123 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
     return column, None
 
 
-def _scored_pair_columns(names) -> list[str]:
-    """The columns that train a named text pair with a score, or none if the file is something else."""
-    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
-    keep = ["sentence1", "sentence2", column]
-    third_text = any(
-        re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in names if name not in keep
-    )
-    return keep if column and set(keep).issubset(names) and not third_text else []
+_ROW_ID_COLUMN = re.compile(
+    r"(.*[_ -])?(idx|index|([pqsu]|uu|gu|doc|row)?id)\d*|__index_level_\d+__|(?-i:.*[a-z]I[dD]\d*)",
+    re.I,
+)
+_NEGATIVE_COLUMN = re.compile(
+    r"(?!(is|has|num|n)[_ -]|.*[_ -](scores?|count|rank|label)$)"
+    r"(.*([_ -]|hard))?neg(ative)?s?(\d.*|[_ -].*|(?-i:[A-Z][a-z].*))?",
+    re.I,
+)
 
 
-def _drop_empty_pairs(dataset, text_columns, pair_columns):
-    """Without the rows that miss a text; an empty id or source next to a scored pair is no reason."""
-    used = [name for name in text_columns if name in pair_columns]
-    if not {"sentence1", "sentence2"}.issubset(used):
-        used = text_columns
+# Left out, these would turn the other texts into the pair, or wrong answers into matches.
+_PAIR_COLUMN = re.compile(
+    r"(.*[_ -])?(anchor|query|question|prompt|positive|pos|answer|response|completion|output|chosen|rejected)"
+    r"([_ -]?(text|\d+)|[_ -][a-z])?|(sentence|text)[_ -]?\d+",
+    re.I,
+)
+
+
+def _repeated_columns(dataset, pair):
+    """Columns with one value, or a few one-word values: the name of a source, a language, a split.
+    Batches hold no text twice, so such a column would leave one row, or a few, in each."""
+    count = len(dataset)
+    # Not every n-th row: texts that come back in a cycle would look like one value.
+    picked = sorted(random.Random(0).sample(range(count), min(count, 100)))
+    rows = dataset.select_columns(pair)[picked]
+    repeated = []
+    for name, cells in rows.items():
+        values = set(map(str, cells))
+        if (
+            len(cells) > 1
+            and not _PAIR_COLUMN.fullmatch(name)
+            and (
+                len(values) == 1
+                # Chinese, Japanese or Thai sentences have no spaces.
+                or len(values) <= len(cells) // 10
+                and all(value.isascii() and len(value.split()) < 2 for value in values)
+            )
+        ):
+            repeated.append(name)
+    return repeated if len(pair) - len(repeated) >= 2 else []
+
+
+def _embedding_columns(dataset, trained = ()):
+    from utils.datasets.cells import typed_csv_columns
+
+    names = list(dataset.column_names)
+    numbers = typed_csv_columns(dataset) | {
+        name
+        for name, feature in dataset.features.items()
+        if str(getattr(feature, "dtype", "")).startswith(("int", "uint", "float", "bool"))
+    }
+    rows = dataset[:100]
+    # "id" can also be Indonesian text.
+    used = [
+        name
+        for name in names
+        if not (_ROW_ID_COLUMN.fullmatch(name) and not any(" " in str(v) for v in rows[name]))
+        and not (name in numbers and re.fullmatch(r"(Unnamed: [\d.]+)?", name))
+    ]
+    score = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in used), None)
+    numbers = [
+        name
+        for name in used
+        if name in numbers and name != score and not _NEGATIVE_COLUMN.fullmatch(name)
+    ]
+    texts = [name for name in used if name != score and name not in numbers]
+    pair = [name for name in texts if not _NEGATIVE_COLUMN.fullmatch(name)]
+    if len(pair) + len(numbers) < 2:
+        return dataset, []
+    if len(pair) >= 2:
+        if numbers and not score:
+            raise ValueError(
+                f"The '{numbers[0]}' column holds no texts. Name it 'score' if it holds numbers that "
+                "are higher for more similar texts, or remove it."
+            )
+        used = [name for name in used if name == score or name in texts]
+    if not score and len(pair) > 2:
+        repeated = _repeated_columns(dataset, pair)
+        used = [name for name in used if name in trained or name not in repeated]
+    if score and len(texts) > 2 and not any(map(_NEGATIVE_COLUMN.fullmatch, texts)):
+        numbered = [name for name in texts if re.fullmatch(r"sentence_?\d+", name)]
+        numbered = numbered or [name for name in texts if re.search(r"\d$", name)]
+        if len(numbered) < 2 or len({re.sub(r"_?\d+$", "", name) for name in numbered}) > 1:
+            raise ValueError(
+                f"The '{score}' column rates a pair of texts, but there are {len(texts)} other "
+                f"columns: {', '.join(texts)}. Name the two texts sentence1 and sentence2, or remove "
+                "the columns that are not part of the pair."
+            )
+        if len(numbered) == 2:
+            used = [*numbered, score]
+    if set(used) == set(names):
+        return dataset, []
+    return dataset.select_columns(used), [name for name in names if name not in used]
+
+
+def _embedding_eval_columns(
+    eval_dataset,
+    dataset,
+    unused = (),
+):
+    names = set(dataset.column_names)
+    if names <= set(eval_dataset.column_names) and names & set(_EMBEDDING_SCORE_COLUMNS):
+        return eval_dataset.select_columns(dataset.column_names)
+    try:
+        eval_dataset = _embedding_columns(eval_dataset, names)[0]
+    except ValueError as e:
+        raise ValueError(f"In the evaluation data: {e}") from e
+    # Few rows do not show whether a column repeats, so what was left out of the training is left out here.
+    kept = [name for name in eval_dataset.column_names if name not in unused]
+    return eval_dataset.select_columns(kept) if names <= set(kept) else eval_dataset
+
+
+def _drop_empty_pairs(dataset, text_columns):
     return dataset.filter(
         lambda *columns: [None not in cells for cells in zip(*columns)],
-        input_columns = used,
+        input_columns = [name for name in text_columns if name in dataset.column_names],
         batched = True,
     )
 
@@ -6568,19 +6692,6 @@ def _drop_empty_pairs(dataset, text_columns, pair_columns):
 def _embedding_scores(dataset, eval_dataset):
     """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
     warnings = []
-    keep = _scored_pair_columns(dataset.column_names)
-    if keep:
-        unused = [name for name in dataset.column_names if name not in keep]
-        # The trainer would read an id or a genre as one more text.
-        if unused:
-            warnings.append(
-                f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
-            )
-            dataset = dataset.select_columns(keep)
-        if eval_dataset is not None and set(keep[:2]).issubset(eval_dataset.column_names):
-            eval_dataset = eval_dataset.select_columns(
-                [name for name in eval_dataset.column_names if name in keep]
-            )
     column, warning = _embedding_score_column(dataset)
     if warning:
         warnings.append(warning)
@@ -6930,9 +7041,18 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         if slice_start is not None or slice_end is not None:
             dataset = slice_dataset_rows(dataset, slice_start, slice_end)[0]
 
-        pair_columns = _scored_pair_columns(dataset.column_names)
+        dataset, unused = _embedding_columns(dataset)
+        if unused:
+            event_queue.put(
+                {
+                    "type": "warning",
+                    "message": f"Training uses the columns {', '.join(dataset.column_names)}. "
+                    f"Not used: {', '.join(unused)}.",
+                    "ts": time.time(),
+                }
+            )
         if csv_text_columns:
-            kept = _drop_empty_pairs(dataset, csv_text_columns, pair_columns)
+            kept = _drop_empty_pairs(dataset, csv_text_columns)
             if len(dataset) and not len(kept):
                 raise ValueError(f"All {len(dataset):,} rows have an empty text cell.")
             if len(kept) < len(dataset):
@@ -6967,12 +7087,14 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                     load_dataset,
                     lambda message: _send_status(event_queue, message),
                 )
+                eval_dataset = _embedding_eval_columns(eval_dataset, dataset, unused)
             elif not hf_dataset and config.get("local_eval_datasets"):
                 eval_dataset = _load_local_embedding_dataset(
                     config["local_eval_datasets"], EVAL_SPLITS
                 )
+                eval_dataset = _embedding_eval_columns(eval_dataset, dataset, unused)
                 if csv_text_columns:
-                    eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns, pair_columns)
+                    eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns)
             else:
                 split_result = split_dataset_for_evaluation(dataset)
                 if split_result is None:

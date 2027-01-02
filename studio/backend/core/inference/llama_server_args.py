@@ -49,6 +49,8 @@ CTX_CHECKPOINT_HOST_BUDGET_FRACTION = 0.05
 CTX_CHECKPOINT_HOST_BUDGET_FLOOR_BYTES = 1024**3
 # Zero forces a full prompt re-ingest after divergence.
 CTX_CHECKPOINTS_MIN_USEFUL = 2
+# With fewer, llama-server b13729 reads the whole chat again after an edit of the last message, with 2 at every new message.
+CTX_CHECKPOINTS_FOR_EDITS = 5
 
 _PARALLEL_FLAGS: frozenset[str] = frozenset({"-np", "--parallel", "--n-parallel"})
 
@@ -429,6 +431,7 @@ _NEUTRAL_SWITCHES: frozenset[str] = frozenset(
 )
 # They change nothing that a plan is about, but today's launch may give more than Auto's: both are compared.
 _FREE_SWITCHES: frozenset[str] = frozenset({"--offline", "--warmup", "--no-warmup"})
+_NO_PICTURES: frozenset[str] = frozenset({"--no-mmproj", "--no-mmproj-auto"})
 
 
 def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
@@ -691,6 +694,11 @@ def _int(text: Optional[str]) -> int:
 def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:
     """The arguments that may keep Auto from its own launch: also a prompt cache size, which Auto then leaves as it is."""
     return split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[0]
+
+
+def args_set_a_launch(args: Optional[Iterable[str]]) -> bool:
+    """Whether an argument plans any part of the launch; pictures switched off do not."""
+    return bool(split_neutral_args(args_set_by_hand(args), _NO_PICTURES, frozenset())[0])
 
 
 def args_beside_auto(args: Optional[Iterable[str]]) -> tuple[list[str], list[str]]:
@@ -1542,12 +1550,11 @@ def _tensor_parallel_matches_loaded(
     return requested == loaded_tensor_parallel
 
 
-_MMPROJ_DISABLE_FLAGS: frozenset[str] = frozenset({"--no-mmproj", "--no-mmproj-auto"})
 _MMPROJ_ENABLE_FLAGS: frozenset[str] = frozenset({"--mmproj-auto"})
 
 
 def extra_args_disable_mmproj(args: Optional[Iterable[str]]) -> bool:
-    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS) is False
+    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _NO_PICTURES) is False
 
 
 def _extra_args_positive_int(
@@ -1595,7 +1602,7 @@ def extra_args_mmproj_auto(
         raw = source_env.get("LLAMA_ARG_MMPROJ_AUTO")
         if raw is not None:
             enabled = str(raw).strip().lower() in _ENV_TRUE_VALUES
-    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS)
+    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _NO_PICTURES)
     return enabled if asked is None else asked
 
 

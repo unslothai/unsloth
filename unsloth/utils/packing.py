@@ -19,6 +19,7 @@ from functools import lru_cache, partial, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
+from torch.overrides import TorchFunctionMode
 
 try:
     from ..out_of_memory import out_of_memory_errors
@@ -419,9 +420,41 @@ def _install_packed_router_aux_mask(model) -> None:
         logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
 
 
+class _RepeatOnOneThread(TorchFunctionMode):
+    """torch.repeat_interleave wakes every OpenMP thread for two rows. Intel's OpenMP (PyTorch for Windows) lets them
+    spin for 200 ms afterwards, so one call per batch keeps all cores busy and slows the launches of a GPU training."""
+
+    def __torch_function__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        if (
+            func in (torch.repeat_interleave, torch.Tensor.repeat_interleave)
+            and not kwargs
+            and len(args) == 2
+            and all(
+                type(x) is torch.Tensor and x.device.type == "cpu" and x.dim() == 1 for x in args
+            )
+        ):
+            return torch.from_numpy(args[0].numpy().repeat(args[1].numpy()))
+        return func(*args, **(kwargs or {}))
+
+
+# The mode costs every torch call of a batch a few microseconds, and PyTorch for Linux gains nothing from it.
+_OPENMP_THREADS_SPIN = sys.platform != "linux"
+
+
+def _quiet_cpu_threads():
+    return _RepeatOnOneThread() if _OPENMP_THREADS_SPIN else contextlib.nullcontext()
+
+
 # Functions of the module, since a spawned dataloader worker gets the collator pickled.
 def _collate_with_lengths(collator, torch_call, sequence_lengths_key, examples: Sequence[dict]):
-    batch = torch_call(examples)
+    with _quiet_cpu_threads():
+        batch = torch_call(examples)
     if examples and isinstance(examples[0], dict):
         seq_lengths: list[int] = []
         for example in examples:
@@ -458,7 +491,8 @@ def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
                 collated[index] = {**example, "seq_lengths": lengths}
             seq_lengths.extend(lengths)
 
-    batch = torch_call(collated)
+    with _quiet_cpu_threads():
+        batch = torch_call(collated)
     if seq_lengths:
         batch["packed_seq_lengths"] = torch.tensor(
             seq_lengths,
@@ -466,6 +500,28 @@ def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
         )
         _mask_padding_free_boundary_labels(batch, collator)
     return batch
+
+
+def _collate_one_row_per_example(padded, packed, examples: Sequence[dict]):
+    # Rows that are already packed need their document boundaries, which only the packed batch has.
+    if any(isinstance(e, Mapping) and e.get("seq_lengths") is not None for e in examples):
+        return packed(examples)
+    return type(padded).torch_call(padded, examples)
+
+
+def one_row_per_example(collator):
+    attributes = getattr(collator, "__dict__", {})
+    wrapped = ("_unsloth_padding_free_lengths_wrapped", "_unsloth_packing_wrapped")
+    if not getattr(collator, "padding_free", False) or not any(map(attributes.get, wrapped)):
+        return None
+    padded = copy.copy(collator)
+    for name in wrapped:
+        padded.__dict__.pop(name, None)
+    padded.padding_free = False
+    if hasattr(padded, "return_position_ids"):
+        padded.return_position_ids = False
+    padded.torch_call = partial(_collate_one_row_per_example, padded, collator)
+    return padded
 
 
 def enable_sample_packing(
@@ -928,6 +984,43 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
     return diff
 
 
+@contextlib.contextmanager
+def hooks_that_step_wait(params):
+    """Step hooks only free gradients; armed in-backward optimizers do not count the forward."""
+
+    def free(p):
+        p.grad = None
+
+    params = list(params)
+    active = getattr(sys.modules.get("unsloth.optimizers.auto_fit"), "_ACTIVE", {})
+    armed = {id(opt): opt for opt in (active.get(id(p)) for p in params) if opt and opt._armed}
+    waiting, handles = [], []
+    try:
+        for opt in armed.values():
+            opt._armed = False
+        for p in params:
+            for name, stand_in in (
+                ("_post_accumulate_grad_hooks", free),
+                ("_backward_hooks", lambda grad: None),
+            ):
+                hooks = getattr(p, name, None) or {}
+                for key, hook in list(hooks.items()):
+                    if not getattr(hook, "_unsloth_only_looks", False):
+                        waiting.append((hooks, key, hook))
+                        hooks[key] = stand_in
+                        if stand_in is not free:
+                            handles.append(p.register_post_accumulate_grad_hook(free))
+        yield
+    finally:
+        for opt in armed.values():
+            opt._armed = True
+        for handle in handles:
+            handle.remove()
+        for hooks, key, hook in waiting:
+            if key in hooks:
+                hooks[key] = hook
+
+
 def packed_texts_stay_apart(
     model,
     input_ids,
@@ -957,7 +1050,11 @@ def packed_texts_stay_apart(
     devices = [device] if device.type == "cuda" else []
     handle = model.get_input_embeddings().register_forward_hook(start_here)
     try:
-        with torch.random.fork_rng(devices = devices), torch.enable_grad():
+        with (
+            torch.random.fork_rng(devices = devices),
+            torch.enable_grad(),
+            hooks_that_step_wait(p for p, _ in trained),
+        ):
             with autocast if autocast is not None else contextlib.nullcontext():
                 states = model(
                     input_ids = input_ids,

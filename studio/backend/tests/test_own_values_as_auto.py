@@ -216,7 +216,7 @@ def test_autos_drafter_by_hand_gets_autos_slots(plans):
         auto, hand, before = on[cell + "auto"], on[cell + name], off[cell + name]
         assert (hand[2], hand[0]["env_added"]) == (auto[2], auto[0]["env_added"])
         assert before[2] != auto[2]
-    assert _facts(on[IQ3_24 + "drafter"])[1:3] == (186112, 1)
+    assert _facts(on[IQ3_24 + "drafter"])[1:3] == (178944, 1)
     for name, slots in (("drafter_4slots", 4), ("drafter_server8", 8)):
         cell = IQ3_24 + name
         assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == slots
@@ -856,6 +856,14 @@ def test_autos_values_with_more_than_one_slot_or_its_drafter(tmp_path):
     on, off = H.plan_variants(
         tmp_path, [(names, {}, RELEASE), (names, {SWITCH: "0"}, RELEASE)], profiles
     )
+    alike = own.pop(NEMO_24)
+    for typed in (on[alike], off[alike]):
+        flags = [
+            {k: v for k, v in _server(row)[0].items() if "--fit-ctx" not in k}
+            for row in (typed, auto[NEMO_24 + "auto"])
+        ]
+        assert flags[0] == flags[1]
+        assert _server(typed)[1:] == _server(auto[NEMO_24 + "auto"])[1:]
     for cell, name in own.items():
         assert _server(on[name]) == _server(auto[cell + "auto"]) != _server(off[name]), cell
         assert _facts(on[name])[2] == _facts(off[name])[2], cell

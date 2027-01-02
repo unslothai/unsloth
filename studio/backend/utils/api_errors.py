@@ -166,6 +166,8 @@ def _summarize_validation_errors(errors) -> tuple:
     first = errors[0]
     if first.get("type") == "json_invalid":
         return "Invalid JSON in request body", None
+    if first.get("type") == "photo_not_supported":
+        return first["msg"], "image"
 
     loc = first.get("loc", ()) or ()
     msg = first.get("msg", "Invalid request")

@@ -290,7 +290,9 @@ class _SkipIndexer:
 
 def _check_indexed_span(module, seg):
     indexer = module.indexer
-    ratio, budget = int(indexer.compress_ratio), int(indexer.token_budget)
+    # transformers >= 5.28 selects in a layer of its own, which holds the budget.
+    budget = int(getattr(indexer, "selector", indexer).token_budget)
+    ratio = int(indexer.compress_ratio)
     span = _seg_max_span(seg)
     if span is None or ratio <= 0 or span // ratio > budget // ratio:
         raise RuntimeError(

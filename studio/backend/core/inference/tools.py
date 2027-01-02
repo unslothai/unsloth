@@ -16548,6 +16548,8 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
 
 MAX_MCP_NOTES_CHARS = 6000
 COMPACT_MCP_NOTES_CHARS = 1200
+MIN_MCP_NOTE_EXCERPT_CHARS = 80
+_CUT_MARK = " [cut]"
 
 
 _MCP_SERVER_NOTES: dict[tuple, tuple[str, str]] = {}
@@ -16570,12 +16572,24 @@ def mcp_server_notes(tools, *, compact: bool = False) -> str:
         name.split("__", 2)[1] for name in names if name.startswith(MCP_TOOL_PREFIX)
     )
     notes, room = [], COMPACT_MCP_NOTES_CHARS if compact else MAX_MCP_NOTES_CHARS
+    oversized = []
     for key in keys:
         display, text = _MCP_SERVER_NOTES.get((current_account_id(), key), ("", ""))
-        note = f"- {display}: {' '.join(text.split())}"
-        if text and len(note) <= room:
+        if not text:
+            continue
+        prefix = f"- {display}: "
+        text = " ".join(text.split())
+        note = prefix + text
+        if len(note) <= room:
             notes.append(note)
             room -= len(note)
+        else:
+            oversized.append((prefix, text))
+    for left, (prefix, text) in zip(range(len(oversized), 0, -1), oversized):
+        limit = room // left - len(prefix) - len(_CUT_MARK)
+        if limit >= MIN_MCP_NOTE_EXCERPT_CHARS:
+            notes.append(prefix + text[:limit].rstrip() + _CUT_MARK)
+            room -= len(notes[-1])
     if not notes:
         return ""
     return (

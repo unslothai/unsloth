@@ -249,7 +249,7 @@ def _comm_device(group, device):
 def _gather_cat(local, dim, group, tp):
     import torch.distributed as dist
 
-    local = local.contiguous()
+    local = tpn._on_wire(local.contiguous(), group)
     pieces = [torch.empty_like(local) for _ in range(tp)]
     dist.all_gather(pieces, local, group = group)
     return torch.cat(pieces, dim = dim)

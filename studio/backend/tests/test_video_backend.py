@@ -1431,7 +1431,7 @@ def test_is_ltx23_checkpoint_safetensors(monkeypatch, tmp_path):
         "model.diffusion_model.transformer_blocks.0.scale_shift_table": (9, 4096),
     }
     safetensors = types.ModuleType("safetensors")
-    safetensors.safe_open = lambda path, framework = None: _FakeSafe(shapes)
+    safetensors.safe_open = lambda path, **_kw: _FakeSafe(shapes)
     monkeypatch.setitem(sys.modules, "safetensors", safetensors)
     path = tmp_path / "ltx23.safetensors"
     path.write_bytes(b"x")
@@ -3576,6 +3576,8 @@ def _plan_api(monkeypatch, repos):
             return _PlanInfo(repos[repo_id])
 
     monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    # A thread that an earlier test left behind can note the real Hub as unreachable; this one answers.
+    monkeypatch.setattr("core.inference.hub_reachability.hub_unreachable", lambda at = None: False)
     # Keep these hermetic from a developer's real Unsloth cache.
     from core.inference.diffusion import DiffusionBackend
 

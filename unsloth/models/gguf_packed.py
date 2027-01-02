@@ -6,6 +6,7 @@
 import contextlib
 import contextvars
 import functools
+import inspect
 import math
 import os
 import re
@@ -136,13 +137,18 @@ def _resolve_ops(eager = False):
         # Off CUDA the zoo decode is an opaque custom op that torch.compile cannot fuse, so auto uses the reference.
         return (forced or packed.is_cuda) and (zoo_types is None or int(ggml_type) in zoo_types)
 
+    def _zoo_decodes(ggml_type, packed):
+        if eager and not forced and _ON_ROCM and packed.is_cuda:
+            return _zoo_unpacks_well(packed.device, ggml_type) and _zoo_has(ggml_type, packed)
+        return _zoo_has(ggml_type, packed)
+
     def dequantize(
         packed,
         ggml_type,
         shape,
         dtype = torch.float32,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.dequantize_gguf(packed, ggml_type, tuple(shape), dtype)
         return _ref.dequantize_gguf(packed, ggml_type, shape, dtype)
 
@@ -153,7 +159,7 @@ def _resolve_ops(eager = False):
         shape,
         bias = None,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             # The zoo's dequantize + F.linear path rejects a bias whose dtype differs from x.
             if bias is not None and bias.dtype != x.dtype:
                 bias = bias.to(x.dtype)
@@ -161,7 +167,7 @@ def _resolve_ops(eager = False):
         return _reference_linear(x, packed, ggml_type, shape, bias)
 
     def linear_backward_input(grad_output, packed, ggml_type, shape):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.gguf_linear_backward_input(
                 grad_output, packed, ggml_type, tuple(shape)
             )
@@ -267,32 +273,65 @@ _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
 # Radeon chips where prompts and evaluation of GGUF models were timed.
 _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
+# Without Triton: chips and formats (Q8_0, Q4_K, Q6_K) that unpack faster in pieces. Q5_K lost 1 to 2%.
+_FASTER_IN_PIECES = {"gfx1151": (8, 12, 14)}
 
 
 @functools.cache
-def _timed_radeon(device):
-    if not _ON_ROCM or device.type != "cuda":
-        return False
-    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
-    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
-
-
-@functools.cache
-def _nvidia_kernels_launch(device):
-    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
-    if _ON_ROCM or device.type != "cuda":
+def _zoo_unpacks_with_triton(device):
+    """Without Triton an older zoo unpacks with PyTorch operations of its own: same bits as _ref, but slower."""
+    if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
         return False
     try:
         from unsloth_zoo.gguf_kernels import gguf_kernels_available
     except ImportError:
         return False
-    return gguf_kernels_available(device)
+    return bool(gguf_kernels_available(device))
 
 
-def _inference_ops(device):
+@functools.cache
+def _zoo_unpacks_in_pieces():
+    """A newer zoo unpacks with _ref in pieces when Triton cannot run: the peak is lower."""
+    try:
+        from unsloth_zoo.gguf_kernels import ops
+    except ImportError:
+        return False
+    return hasattr(ops, "_unpack_in_pieces")
+
+
+def _radeon_chip(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return ""
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower()
+
+
+@functools.cache
+def _faster_in_pieces(device, ggml_type):
+    return ggml_type in _FASTER_IN_PIECES.get(_radeon_chip(device), ()) and _zoo_unpacks_in_pieces()
+
+
+def _zoo_unpacks_well(device, ggml_type):
+    return _zoo_unpacks_with_triton(device) or _faster_in_pieces(device, int(ggml_type))
+
+
+@functools.cache
+def _timed_radeon(device):
+    return _radeon_chip(device) in _TIMED_RADEON
+
+
+@functools.cache
+def _nvidia_kernels_launch(device):
+    return not _ON_ROCM and device.type == "cuda" and _zoo_unpacks_with_triton(device)
+
+
+def _inference_ops(device, ggml_type):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
-    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+    if ops.name == "reference" and (
+        _nvidia_kernels_launch(device)
+        or (_timed_radeon(device) and _zoo_unpacks_well(device, ggml_type))
+    ):
         return gguf_eager_ops()
     return ops
 
@@ -362,7 +401,7 @@ def _cached_matmul(
             inverse,
             bias,
             transposed,
-            _inference_ops(packed.device),
+            _inference_ops(packed.device, ggml_type),
         )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
@@ -381,7 +420,7 @@ def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
     if not compiling and torch.is_inference_mode_enabled():
         return _effective_weight(
-            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device, ggml_type)
         )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
@@ -1630,6 +1669,8 @@ def offload_prepared_gguf_packed(layers):
 @contextlib.contextmanager
 def gguf_offload_planner_view(model):
     """The block-swap planner skips layers whose first frozen weight is off the GPU: show a stride-0 device view."""
+    from ._int8_lora_offload import planner_view
+
     held = []
     try:
         if _GGUF_OFFLOADED_LAYERS:
@@ -1644,7 +1685,8 @@ def gguf_offload_planner_view(model):
                         packed.shape
                     )
                 held.append((packed, host))
-        yield
+        with planner_view(model):
+            yield
     finally:
         with torch.no_grad():
             for packed, host in held:
@@ -3186,11 +3228,17 @@ def _install_gguf_metadata_memo():
         memo = _GGUF_METADATA_MEMO.get()
         if memo is None:
             return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
+        if _SCAN_GGUF_SPLITS.get() and fast is not original:
+            # _TensorsOfEveryPart opens the other parts, in the fast reader only.
+            gguf_checkpoint_path = _first_gguf_part(gguf_checkpoint_path)
+        parts = gguf_checkpoint_path
+        if not isinstance(parts, list):
+            parts = [parts]
         if return_tensors or args or kwargs:
             return fast(gguf_checkpoint_path, return_tensors, *args, **kwargs)
         try:
-            stat = os.stat(gguf_checkpoint_path)
-            key = (os.path.realpath(gguf_checkpoint_path), stat.st_size, stat.st_mtime_ns)
+            stats = [(os.path.realpath(part), os.stat(part)) for part in parts]
+            key = tuple((path, stat.st_size, stat.st_mtime_ns) for path, stat in stats)
         except (OSError, TypeError, ValueError):
             return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
@@ -3198,7 +3246,7 @@ def _install_gguf_metadata_memo():
             with noting_metadata() as notes:
                 parsed = fast(gguf_checkpoint_path, return_tensors)
                 if not notes:  # read by the gguf package's own reader
-                    _open_reader(gguf_checkpoint_path)
+                    _open_reader(parts[0])
             complete_gguf_config(parsed["config"], notes)
             memo[key] = parsed
         # Callers edit the config dict they get: never hand out the kept one.
@@ -3509,11 +3557,14 @@ def _install_adapter_gguf_record():
     if getattr(save, _ADAPTER_GGUF_RECORD, False):
         return
 
+    signature = inspect.signature(save)
+
     @functools.wraps(save)
     def save_pretrained(self, save_directory, *args, **kwargs):
         out = save(self, save_directory, *args, **kwargs)
-        if kwargs.get("is_main_process", True):
-            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        given = signature.bind_partial(self, save_directory, *args, **kwargs).arguments
+        if given.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, given.get("selected_adapters"))
         return out
 
     setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
@@ -4459,7 +4510,7 @@ def _split_aware_gguf_metadata():
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
-        if not _SCAN_GGUF_SPLITS.get():
+        if not _SCAN_GGUF_SPLITS.get() or isinstance(gguf_path, list):  # a list names every part
             return metadata, names
         try:
             paths = gguf_split_paths(gguf_path)
@@ -4489,10 +4540,16 @@ def _split_aware_gguf_metadata():
 _SPLIT_RE = None
 
 
+def _first_gguf_part(path):
+    """transformers >= 5.28 hands its readers a list with every part of a checkpoint, also for one file."""
+    return path[0] if isinstance(path, (list, tuple)) and path else path
+
+
 def gguf_split_paths(path):
     global _SPLIT_RE
     import re
 
+    path = _first_gguf_part(path)
     if _SPLIT_RE is None:
         _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")
     match = _SPLIT_RE.match(os.fspath(path))
@@ -5274,7 +5331,7 @@ _FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
 def _gguf_architecture(path):
     from transformers.integrations.gguf.reader import read_gguf_metadata
 
-    metadata, _ = read_gguf_metadata(path)
+    metadata, _ = read_gguf_metadata(_first_gguf_part(path))
     folded = sorted(k for k in metadata if k.startswith(_FOLDED_TRANSFORM_PREFIXES))
     if folded:
         raise NotImplementedError(
@@ -5599,7 +5656,8 @@ def _gguf_disk_load_files(quantizer, model, checkpoint_file):
         or getattr(model, "_unsloth_gguf_load_args", None) is not None
     ):
         return
-    path = getattr(getattr(quantizer, "header", None), "path", None) or checkpoint_file
+    path = getattr(getattr(quantizer, "header", None), "path", None)
+    path = path or _first_gguf_part(checkpoint_file)
     try:
         path = os.path.abspath(os.fspath(path))
     except TypeError:
@@ -6796,6 +6854,8 @@ def _gguf_packed_patches():
                     )
                 header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
+                if getattr(self, "headers", None):  # transformers >= 5.28 reads these
+                    self.headers = [header]
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
                 if (
@@ -8154,6 +8214,7 @@ def _release_tensors(name, value, model_type):
     if model_type == "glm5_next_text":
         name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
         name = name.replace(".self_attn.forget_gate.", ".self_attn.")
+        name = name.replace(".indexer.selector.", ".indexer.")
         if name.endswith(".self_attn.conv1d.weight"):
             prefix = name[: -len("conv1d.weight")]
             return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]

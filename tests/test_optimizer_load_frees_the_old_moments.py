@@ -36,7 +36,8 @@ import torch
 import bitsandbytes as bnb
 from bitsandbytes.optim import optimizer as O
 
-module("_unsloth_import_fixes", "unsloth", "import_fixes.py").patch_bitsandbytes_paged_optimizer_resume()
+if "radeon" not in sys.argv:  # there bitsandbytes loads after the patch ran and found nothing
+    module("_unsloth_import_fixes", "unsloth", "import_fixes.py").patch_bitsandbytes_paged_optimizer_resume()
 weight = torch.nn.Parameter(torch.randn(128, 64))
 opt = (bnb.optim.AdamW8bit if bits == "8" else bnb.optim.AdamW)([weight], lr = 1e-3)
 weight.grad = torch.randn_like(weight)
@@ -81,8 +82,9 @@ def _run(script, *args):
 
 @pytest.mark.parametrize("bits", ["8", "32"])
 @pytest.mark.parametrize("how", ["same", "another_optimizer"])
-def test_loading_adamw_state_frees_the_moments_of_the_launch_plans(how, bits):
-    _run(_ADAMW, how, bits)
+@pytest.mark.parametrize("card", ["nvidia", "radeon"])
+def test_loading_adamw_state_frees_the_moments_of_the_launch_plans(how, bits, card):
+    _run(_ADAMW, how, bits, card)
 
 
 _LAUNCH = (

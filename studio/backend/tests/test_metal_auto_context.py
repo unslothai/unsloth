@@ -202,6 +202,30 @@ def test_selection_order_and_reserves():
     assert choose(budget = 10).ctx == 8192
 
 
+def _gemma_12b(n, q):
+    need = {1: (8927, 8349), 2: (9320, 8593), 4: (10108, 9080)}[n][q]
+    return (lambda c: need - (32768 - c) * (0.02 if q else 0.04)), 2, 170 if q else 320
+
+
+@pytest.mark.parametrize(
+    "host, before, now",
+    [
+        (11900, (2, False, 2), (2, False, 3)),
+        (11300, (2, False, 2), (2, False, 2)),
+        (10700, (2, False, 1), (2, False, 1)),
+        (20000, (2, False, 2), (2, False, 3)),
+    ],
+)
+def test_a_third_rewind_point_where_there_is_room(host, before, now):
+    def start(points):
+        plan = choose(current = 3328, budget = 9400, host = host, layout = _gemma_12b, points = points)
+        assert plan.ctx == 32768 and plan.cache >= 256
+        return plan.slots, plan.q8, plan.checkpoints
+
+    assert start(3) == now
+    assert start(0) == before
+
+
 def test_q8_needs_a_metal_kernel():
     assert L._metal_q8_shape(512, 512)
     assert L._metal_q8_shape(192, 128)
@@ -235,6 +259,7 @@ def _launch_beside_little_memory(
     launches = None,
     starts = None,
     extra_args = None,
+    **by_hand,
 ):
     from utils.hardware import hardware
 
@@ -277,6 +302,7 @@ def _launch_beside_little_memory(
         kv_per_token = 1024,
         launches = launches,
         extra_args = extra_args,
+        **{"n_parallel_from_default": True, **by_hand},
     )
 
 
@@ -300,6 +326,69 @@ def test_a_typed_size_for_saved_chats_keeps_todays_plan(tmp_path, monkeypatch, t
     cmd = _launch_beside_little_memory(tmp_path, monkeypatch, 0, extra_args = typed)["cmd"]
     size = L._last_flag_value(cmd, L._CACHE_RAM_FLAGS)
     assert (guard._ctx_values(cmd)[-1], size) == (("8192", "256") if longer else ("2048", "8192"))
+
+
+@pytest.mark.parametrize(
+    "by_hand, points",
+    [
+        ({}, 3),
+        ({"n_parallel": 2, "n_parallel_from_default": False}, 0),
+        ({"n_ubatch": 512}, 0),
+        ({"speculative_type": "off"}, 0),
+    ],
+)
+def test_only_automatic_starts_ask_for_three_points(tmp_path, monkeypatch, by_hand, points):
+    asked = []
+    monkeypatch.setattr(L, "_metal_short_context", lambda *a, **k: asked.append(k["points"]))
+    _launch_beside_little_memory(tmp_path, monkeypatch, 0, **by_hand)
+    assert asked == [points]
+
+
+# Muse Glimmer UD-Q4_K_XL with pictures, 24 GB free, four chats set by hand: rewind points per chat (16 / 8 bit) and RAM.
+@pytest.mark.parametrize(
+    "points, host", [((7, 14), 23040), ((15, 29), 21504)], ids = ["48 GB", "96 GB"]
+)
+@pytest.mark.parametrize(
+    "arch, by_default, want",
+    [
+        ("muse-glimmer", False, ("8192", None)),
+        ("muse-glimmer", True, ("26880", "q8_0")),
+        ("gemma4", False, ("26880", "q8_0")),
+    ],
+)
+def test_muse_stays_at_16_bit_when_the_chats_are_set_by_hand(
+    tmp_path, monkeypatch, points, host, arch, by_default, want
+):
+    full, half = _curve((20517, 20928, 21284, 21800)), _curve((20511, 20733, 20937, 21200))
+    chosen = L._metal_short_context
+
+    def layout(n, quant):
+        return (half if quant else full), points[quant], 41.4 if quant else 78
+
+    def choose_by_these(*_a, q8, **_k):
+        return chosen(
+            7424, 65536, 4, budget = 20889, host = host, pressure = 1, fewer = False, q8 = q8, layout = layout
+        )
+
+    monkeypatch.setattr(L, "_metal_short_context", choose_by_these)
+    monkeypatch.setattr(L, "_metal_q8_shape", lambda *a: True)
+    monkeypatch.setattr(L.LlamaCppBackend, "_kv_step_head_dims_ok", lambda self: True)
+    # A property: the load clears what it read from the last model.
+    model = property(lambda self: arch, lambda self, value: None)
+    monkeypatch.setattr(L.LlamaCppBackend, "_architecture", model, raising = False)
+    cmd = _launch_beside_little_memory(
+        tmp_path, monkeypatch, 0, n_parallel = 4, n_parallel_from_default = by_default
+    )["cmd"]
+    assert (guard._ctx_values(cmd)[-1], L._last_flag_value(cmd, {"--cache-type-k"})) == want
+
+
+@pytest.mark.parametrize("planned, by_ram, want", [(3, 2, 3), (1, 2, 1), (5, 2, 3), (3, 8, 3)])
+def test_the_launch_gets_the_planned_rewind_points(tmp_path, monkeypatch, planned, by_ram, want):
+    plan = L._MetalContext(8192, 1, False, planned, 463)
+    monkeypatch.setattr(L, "_metal_short_context", lambda *a, **k: plan)
+    monkeypatch.setattr(L.LlamaCppBackend, "_bounded_ctx_checkpoints", lambda *a, **k: by_ram)
+    cmd = _launch_beside_little_memory(tmp_path, monkeypatch, 0)["cmd"]
+    assert L._last_flag_value(cmd, {"--ctx-checkpoints"}) == str(want)
 
 
 @pytest.mark.parametrize("pressure", [1, 4])

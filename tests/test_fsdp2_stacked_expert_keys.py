@@ -207,7 +207,7 @@ def test_every_stacked_expert_rows_match_the_full_load(name):
     if not hasattr(transformers, name):
         pytest.skip(f"transformers {transformers.__version__} has no {name}")
     tp = _tp()
-    config = getattr(transformers, name)(
+    settings = dict(
         vocab_size = 64,
         hidden_size = 16,
         intermediate_size = 32,
@@ -217,6 +217,13 @@ def test_every_stacked_expert_rows_match_the_full_load(name):
         num_experts_per_tok = 2,
         **FAMILIES[name],
     )
+    try:
+        config = getattr(transformers, name)(**settings)
+    except Exception:
+        if name != "NemotronHConfig":
+            raise
+        settings["layers_block_type"] = ["moe", "attention"]
+        config = getattr(transformers, name)(**settings)
     torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(config, torch_dtype = torch.float32)
     with tempfile.TemporaryDirectory() as d:
