@@ -1078,6 +1078,77 @@ def test_unsloths_own_window_is_out_of_reach(desktop, title):
     assert run({"action": "click", **at(900, 300)}, approved = True).startswith("Done:")
 
 
+CALCULATOR = FrontWindow(
+    app = "Calculator", app_id = "calculatorapp.exe", title = "Calculator", pid = 7, bounds = virtual.WINDOW
+)
+OWN = FrontWindow(
+    app = "Unsloth", app_id = "unsloth.exe", title = "Unsloth", pid = 9, bounds = (0, 0, 1280, 800)
+)
+
+
+def asked_about(
+    desktop,
+    call,
+    window = CALCULATOR,
+):
+    """The question is shown over `window`, and clicking Allow puts Unsloth in front."""
+    desktop.front = window
+    asks = policy.call_asks(call, SESSION)
+    desktop.behind, desktop.front = [window], OWN
+    desktop.events.clear()
+    return asks
+
+
+def done(desktop):
+    return [event[:2] for event in desktop.events if event[0] != "move"]
+
+
+def test_after_allow_the_window_the_question_was_about_comes_back(desktop):
+    look()
+    typing = {"action": "type", "text": "47*23="}
+    assert asked_about(desktop, typing)["apps"] == ["Calculator"]
+    assert run(typing, approved = True).startswith("Done:")
+    assert done(desktop) == [("bring_forward", "Calculator"), ("type", "47*23=")]
+    # It is known to the chat now, and only an answer brings a window back.
+    desktop.front = OWN
+    assert "own window" in run(typing)
+    desktop.front = CALCULATOR
+    assert not policy.needs_confirmation(typing, SESSION)
+
+
+def test_after_allow_a_click_reaches_the_window_unsloth_covers(desktop):
+    desktop.front = CALCULATOR
+    look()
+    click = {"action": "click", **at(*BUTTON)}
+    assert asked_about(desktop, click)["apps"] == ["Calculator"]
+    assert run(click, approved = True).startswith("Done:")
+    assert desktop.presses == 1
+
+
+def test_after_allow_nothing_is_typed_into_a_window_the_user_was_not_asked_about(
+    desktop, monkeypatch
+):
+    look()
+    typing = {"action": "type", "text": "secret"}
+    asked_about(desktop, typing)
+    desktop.front = FrontWindow(app = "Mail", app_id = "mail.exe", title = "To: Bob", pid = 11)
+    monkeypatch.setattr(desktop, "bring_forward", lambda window: None)
+    monkeypatch.setattr(computer_use.tool, "_RETURN_MAX_S", 0.0)
+    refused = run(typing, approved = True)
+    assert refused.startswith("Error:") and "another window came to the front" in refused
+    assert done(desktop) == []
+
+
+def test_a_question_asked_over_unsloth_brings_no_window_back(desktop):
+    look()
+    typing = {"action": "type", "text": "x"}
+    asked_about(desktop, typing)
+    # The user said no; the next question comes while Unsloth is in front.
+    policy.call_asks(typing, SESSION)
+    assert "own window" in run(typing, approved = True)
+    assert done(desktop) == []
+
+
 @pytest.mark.parametrize("title", ["Unsloth Docs - Chrome", "My Unslothed Notes"])
 def test_other_windows_are_not_mistaken_for_unsloth(title):
     assert not policy.is_own_window(FrontWindow(app = "Chrome", title = title))

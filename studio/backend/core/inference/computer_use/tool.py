@@ -34,6 +34,7 @@ _OPEN_APP_MAX_S = 3.0
 # As a share of the picture's longer side: a click this close to the last one aimed at the same thing.
 _SAME_SPOT = 0.03
 _TYPE_CHUNK = 40
+_RETURN_MAX_S = 1.5
 _SECURITY_PROMPT = (
     "an operating system security prompt is there, and only the user can answer it. Ask the "
     "user to deal with it."
@@ -173,6 +174,12 @@ def _near(point: tuple, other: Optional[tuple]) -> bool:
     return other is not None and max(abs(a - b) for a, b in zip(point, other)) <= _CORNER
 
 
+def _same_window(front: FrontWindow, other: FrontWindow) -> bool:
+    if front.handle and other.handle:
+        return front.handle == other.handle
+    return (front.app, front.app_id, front.pid) == (other.app, other.app_id, other.pid)
+
+
 class _UserBack(Exception):
     """A scheduled run's user came back: the whole call answers with policy.USER_IS_BACK."""
 
@@ -196,6 +203,7 @@ class _Run:
         cancel_event: Any,
         allowed: bool,
         halts: int,
+        asked: Optional[FrontWindow] = None,
     ) -> None:
         from state import computer_use as state
 
@@ -216,6 +224,8 @@ class _Run:
         # Counted before the call was authorised, so a switch-off while it waited ends it too.
         self.halts = halts
         self.notes: list[str] = []
+        # The window the user was asked about, until something has been done.
+        self.asked = asked
         self._look_at_pointer()
 
     def _look_at_pointer(self) -> Optional[tuple]:
@@ -288,6 +298,22 @@ class _Run:
                     "control, so computer use has stopped. Do not try again; tell the user."
                 )
 
+    def _return_to_asked(self) -> None:
+        """Clicking Allow put Unsloth in front: the window the question was about comes back."""
+        asked = self.asked
+        if asked is None or _same_window(self.backend.front_window(), asked):
+            return
+        try:
+            self._post(self.backend.bring_forward, asked)
+        except BackendError:
+            return
+        end = time.monotonic() + _RETURN_MAX_S
+        while time.monotonic() < end and self._sleep(0.1):
+            if _same_window(self.backend.front_window(), asked):
+                # Its opening animation would read as a changed screen.
+                self._sleep(0.3)
+                return
+
     def _front(self, action: dict) -> FrontWindow:
         self._failsafe()
         front = self.backend.front_window()
@@ -305,6 +331,12 @@ class _Run:
                 "Unsloth's own window is in front, so the keys would go into this chat. Click "
                 "the window you mean first, or use open_app."
             )
+        if self.asked and not self.done and action["op"] in ("type", "key"):
+            # The user said yes to the other window.
+            if (front.app, front.app_id) != (self.asked.app, self.asked.app_id):
+                raise _Halt(
+                    "another window came to the front while the user was asked. Look again first."
+                )
         return front
 
     def _image_point(self, frame: screen.Frame, x: float, y: float) -> tuple[float, float]:
@@ -580,6 +612,8 @@ class _Run:
         failed: Optional[str] = None
         failed_at = len(self.actions)
         acted = False
+        if self.actions[0]["op"] != "open_app":
+            self._return_to_asked()
         for index, action in enumerate(self.actions):
             if self._stopped():
                 failed, failed_at = "it was stopped.", index
@@ -725,6 +759,8 @@ def execute_computer_tool(
         return f"Error: {policy.USER_IS_BACK}"
     key = state.session_key(session_id)
     halts = state.halts(key[0])
+    session = state.session(key)
+    asked, session.asked = session.asked if approved else None, None
     if state.is_stopped(key) and not approved:
         # Full access asks nothing, so without this the model could carry on after the stop.
         return (
@@ -757,7 +793,7 @@ def execute_computer_tool(
                 state.halts(key[0]) != halts or (cancel_event is not None and cancel_event.is_set())
             )
             try:
-                return _Run(backend, key, actions, cancel_event, allowed, halts).result()
+                return _Run(backend, key, actions, cancel_event, allowed, halts, asked).result()
             finally:
                 backend.cancelled = None
     except _UserBack:

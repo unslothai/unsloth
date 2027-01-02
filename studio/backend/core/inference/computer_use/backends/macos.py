@@ -557,6 +557,21 @@ class MacBackend(Backend):
                 return window
         return None
 
+    def bring_forward(self, window: FrontWindow) -> None:
+        if not window.app_id:
+            return
+        try:
+            subprocess.run(
+                ["/usr/bin/open", "-b", window.app_id],
+                check = False,
+                timeout = 10,
+                stdin = subprocess.DEVNULL,
+                stdout = subprocess.DEVNULL,
+                stderr = subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise BackendError("the window could not be brought back.") from exc
+
     def open_app(self, name: str) -> str:
         # A bare name is looked up among installed applications; a path would run any bundle.
         if name.startswith(("-", ".")) or "/" in name or ":" in name:

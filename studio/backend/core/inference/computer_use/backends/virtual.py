@@ -153,6 +153,11 @@ class VirtualBackend(Backend):
                 (window, window.bounds) for window in (self.front, *self.behind) if window.bounds
             ]
 
+    def bring_forward(self, window: FrontWindow) -> None:
+        with self._lock:
+            self.events.append(("bring_forward", window.app))
+            self.front = window
+
     def open_app(self, name: str) -> str:
         if name.casefold() == "missing":
             raise BackendError(f"no application named {name} was found.")

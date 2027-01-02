@@ -29,6 +29,8 @@ class Session:
     budget: Any = None
     frame: Any = None
     display: Optional[int] = None
+    # The window in front when the last question was put to the user.
+    asked: Any = None
     pointer: Optional[tuple[float, float]] = None
     # Where the user had left it when the chat began, until it is seen elsewhere.
     begun: bool = False

@@ -3,6 +3,7 @@
 
 """Computer use below the tool: keyboard layouts, monitors, pointer placement and window lookups."""
 
+import dataclasses
 import ctypes
 import functools
 import os
@@ -501,6 +502,52 @@ def test_windows_names_a_window_without_waiting_for_the_start_menu(start_menu):
     assert backend._start_names() == {"notes.exe": "Windows Notes"}
     assert backend._app_name(NOTES) == "Windows Notes"
     assert len(start_menu.runs) == 1
+
+
+CALCULATOR_ID = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+SYSTEM_APPS = r"C:\Windows\SystemApps"
+
+
+def _framed(backend, app_pid):
+    """A Store app's window: the frame belongs to ApplicationFrameHost, the app is a child window."""
+    programs = {
+        4: (r"C:\Windows\System32\ApplicationFrameHost.exe", ""),
+        7: (SYSTEM_APPS + r"\CalculatorApp.exe", CALCULATOR_ID),
+        8: (SYSTEM_APPS + r"\SystemSettings.exe", "windows.immersivecontrolpanel_cw5n1h2txyewy!x"),
+    }
+
+    def owner(_hwnd, pid):
+        pid._obj.value = 4
+
+    backend._user32 = types.SimpleNamespace(
+        GetWindowTextW = lambda *_args: 0,
+        GetWindowRect = lambda *_args: 1,
+        GetWindowThreadProcessId = owner,
+    )
+    backend._program = programs.__getitem__
+    backend._framed_process = lambda _hwnd, _host: app_pid
+    return backend._window(77)
+
+
+def test_windows_names_a_store_app_and_not_the_frame_around_it(start_menu):
+    backend = start_menu.backend
+    backend._start_index = (time.monotonic(), {CALCULATOR_ID.lower(): "Calculator"})
+    shown = _framed(backend, 7)
+    assert (shown.app, shown.app_id, shown.pid) == ("Calculator", "calculatorapp.exe", 7)
+    assert shown.handle == 77
+    start_menu.lists["blocked_apps"] = ["Calculator"]
+    assert policy.blocked_window(shown) == "Calculator"
+    assert policy.asks_every_time(*dataclasses.astuple(_framed(backend, 8))[:2])
+    # Not the host's name: allowing that once would allow every Store app.
+    unknown = _framed(backend, 0)
+    assert (unknown.app, unknown.app_id) == ("", "")
+
+
+def test_windows_lists_store_apps_by_their_id(start_menu):
+    backend = start_menu.backend
+    listing = f"Calculator\t{CALCULATOR_ID}\nA web page\thttps://example.com\n"
+    backend._powershell = lambda *_args: types.SimpleNamespace(returncode = 0, stdout = listing)
+    assert backend._start_names() == {CALCULATOR_ID.lower(): "Calculator"}
 
 
 def test_windows_keeps_the_old_start_menu_names_while_it_reads_new_ones(start_menu):

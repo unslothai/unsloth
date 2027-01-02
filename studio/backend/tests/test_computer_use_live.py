@@ -320,6 +320,29 @@ def test_windows_lists_a_shown_window_and_drops_it_once_minimised(windows):
         root.destroy()
 
 
+def test_windows_brings_a_store_app_back_after_a_click_on_another_window(windows, tmp_path):
+    os.startfile("ms-settings:about")
+    try:
+        _wait_for(lambda: windows.front_window().app_id == "systemsettings.exe", 30)
+        settings = windows.front_window()
+        assert settings.app_id == "systemsettings.exe", settings
+        assert settings.app and "Frame Host" not in settings.app and settings.handle
+        with _tk_window(tmp_path):
+            # Another process takes the front, as Unsloth does when Allow is clicked.
+            _wait_for(lambda: windows.front_window().handle != settings.handle, 10)
+            over = next(
+                (hwnd, bounds) for hwnd, bounds in windows.window_stack() if hwnd != settings.handle
+            )
+            windows.click(over[1][0] + over[1][2] / 2, over[1][1] + 12, "left", 1, ())
+            _wait_for(lambda: windows.front_window().handle != settings.handle, 10)
+            assert windows.front_window().handle != settings.handle
+            windows.bring_forward(settings)
+            _wait_for(lambda: windows.front_window().handle == settings.handle, 5)
+            assert windows.front_window().handle == settings.handle
+    finally:
+        subprocess.run(["taskkill", "/f", "/im", "SystemSettings.exe"], capture_output = True)
+
+
 def test_windows_names_an_app_as_the_start_menu_does(windows):
     system = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32")
     assert windows._description(os.path.join(system, "notepad.exe")) == "Notepad"
@@ -337,7 +360,7 @@ def test_windows_reads_a_non_ascii_app_name_back_from_powershell(windows):
 
 def test_windows_names_a_window_by_its_start_menu_entry(windows):
     names = windows._start_names()
-    assert names and all(exe.endswith(".exe") for exe in names), names
+    assert names and all(key.endswith(".exe") or "!" in key for key in names), names
     system = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32")
     if "cmd.exe" in names:
         assert windows._app_name(os.path.join(system, "cmd.exe")) == names["cmd.exe"]
