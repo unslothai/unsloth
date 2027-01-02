@@ -552,7 +552,7 @@ def _auto_pick(te_quant_mode: Any) -> bool:
 
 _CONFIRMED_TTL_S = 300.0
 _confirmed_cache: dict[tuple, tuple[float, bool]] = {}
-_unanswered: set[tuple] = set()  # the keys above that are False for want of an answer
+_unanswered: set[tuple] = set()
 # Collects the components whose question got no answer.
 _SILENT: ContextVar[Optional[list]] = ContextVar("unsloth_te_silent", default = None)
 

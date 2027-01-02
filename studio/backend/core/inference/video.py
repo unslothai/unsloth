@@ -13113,8 +13113,6 @@ class VideoBackend:
                 path = root / "modular_model_index.json"
             else:
                 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
-
-                # Index from mirror, not vendor id; a stale upstream cache never wins.
                 repo = _video_index_repo(base, local_files_only = local_files_only)
                 path = Path(
                     hub_reachability.ask_patiently(

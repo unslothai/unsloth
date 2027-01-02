@@ -1602,7 +1602,6 @@ def _outbound_network_guard():
 
         patch.setattr(hf_http, "time", _NoBackoffClock())
 
-    # Nor the pauses of a load that asks a silent Hub again.
     from core.inference import hub_reachability
 
     patch.setattr(hub_reachability, "PAUSES_SECONDS", ())

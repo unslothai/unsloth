@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A first load asks for the hosted INT8 files; a Hub that does not answer must not turn it into the 16-bit ones.
-
-Real from ``_run_load`` to the files asked for; replaced: the Hub, the graphics card and ``load_pipeline``."""
+"""Real from ``_run_load`` to the files asked for; replaced: the Hub, the graphics card and ``load_pipeline``."""
 
 from __future__ import annotations
 
@@ -174,7 +172,6 @@ def hub(tmp_path, monkeypatch):
 
 @pytest.fixture
 def card(monkeypatch, request):
-    """A 16 GB card (32 GB for the clip model) on which Auto takes INT8."""
     params = getattr(getattr(request.node, "callspec", None), "params", {})
     total = 32_768 if params.get("repo") == WAN else 16_384
     memory = diffusion_memory.DeviceMemory("cuda", "cuda", "discrete_vram", total - 600, total)
@@ -220,7 +217,6 @@ def _backend(monkeypatch, repo):
 
 
 def _load(monkeypatch, repo, **settings):
-    """(what load_pipeline was told, the error the page shows), through the load a click starts"""
     backend, told = _backend(monkeypatch, repo)
     backend.begin_load(repo, **settings)
     end = time.monotonic() + 120
@@ -231,7 +227,6 @@ def _load(monkeypatch, repo, **settings):
 
 
 def _plan(repo, **settings):
-    """(the files the Download button fetches, whether it is refused)"""
     backend = (video_mod.VideoBackend if repo == WAN else diffusion_mod.DiffusionBackend)()
     plan = backend.download_plan(repo, **settings)
     return {name for entry in plan["entries"] for name in entry["files"]}, plan.get("plan_failed")
@@ -271,7 +266,7 @@ def test_the_download_button_fetches_what_the_load_reads(hub, card, repo, hosted
     hub.listings[hosted] = (503, 10_000)
     files, failed = _plan(repo, **settings)
     assert failed and (repo != WAN or not files)
-    assert hub.listed.count(hosted) <= 2 * asked  # a plan does not ask again
+    assert hub.listed.count(hosted) <= 2 * asked
 
 
 def test_the_download_button_does_not_fetch_the_16_bit_encoder(hub, card, monkeypatch):
@@ -452,7 +447,6 @@ def test_two_downloads_at_once_show_the_wait_and_stop_together(hub, card, monkey
 def test_a_load_kept_off_the_hub_never_waits(
     hub, card, monkeypatch, repo, hosted, int8, settings, why
 ):
-    """Also with a file missing: no wait and no advice to try again later."""
     monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (600.0,) * 5)
     hub.listings = dict.fromkeys(REPOS, (httpx.ConnectError, 10_000))
     if why == "offline":
@@ -501,7 +495,7 @@ def test_the_pauses_outlast_a_minute_of_errors_and_end(monkeypatch):
         )
 
     assert asked(0.1, 60) < 65
-    assert asked([600, 1, 1], 602, True) < 620  # a download that broke off after ten minutes
+    assert asked([600, 1, 1], 602, True) < 620
     with pytest.raises(httpx.HTTPStatusError):
         asked(30, 10_000)
     assert now[0] < 130

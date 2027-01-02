@@ -152,8 +152,7 @@ def fetch_denoiser_or_stop(
     repo_id: str,
     cancel: threading.Event,
 ) -> None:
-    """Without the full weights here: ask a silent Hub again, then raise. Retry another failure once while a model is
-    loaded: a load unloads it first."""
+    """Other failures are retried once, only while a model is loaded: a load unloads it first."""
     failed = fetch()
     if failed is None or refused(failed) or weights_here(repos, components):
         return

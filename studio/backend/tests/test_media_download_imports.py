@@ -157,7 +157,6 @@ def _load_video(monkeypatch, fetch):
     }.items():
         monkeypatch.setattr(backend, name, lambda *a, _answer = answer, **k: _answer)
     monkeypatch.setattr(backend, "_predownload_base", fetch)
-    # No Hub here to ask for the INT8 files.
     monkeypatch.setattr(vmod.hub_reachability, "stop_if_silent", lambda: None)
     loads = []
     monkeypatch.setattr(backend, "load_pipeline", lambda **kw: loads.append(kw))
