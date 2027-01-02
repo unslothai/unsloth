@@ -202,6 +202,14 @@ def test_gold_labels_and_probabilities():
     assert _target(noul, {"probabilities": {"true": 0.3}}) == ([pytest.approx(0.7), 0.3], 0)
     assert _target(noul, {"noul": 0.8}) == ([pytest.approx(0.2), 0.8], 1)
     assert _target(team, {"probabilities": {"outage": 3, "billing": 1}}) == ([0.75, 0.25], 0)
+    padded = {"outage": 3, "billing": 1, "login": None}
+    assert _target(team, {"label": "billing", "probabilities": padded}) == ([0.75, 0.25], 1)
+    assert _target(team, {"probabilities": padded}) == ([0.75, 0.25], 0)
+    half = {"probabilities": {"true": 0.3, "false": None}}
+    assert _target(noul, half) == ([pytest.approx(0.7), 0.3], 0)
+    empty = {"noul": 0.8, "label": "true", "probabilities": {"true": None, "false": None}}
+    assert _target(noul, empty) == ([pytest.approx(0.2), 0.8], 1)
+    assert _target(team, {"probabilities": {"outage": 0, "billing": 1}}) == ([0.0, 1.0], 1)
     for label in (True, "TRUE", "True", " true"):
         assert _target(noul, label) == ([0.0, 1.0], 1)
     for label in (2, 2.0, "2", "2.0"):
@@ -219,6 +227,22 @@ def test_gold_labels_and_probabilities():
     for internal, gold in unusable:
         with pytest.raises(DecisionDataError):
             _target(internal, gold)
+
+
+def test_probabilities_that_cannot_be_used_are_counted():
+    team = laya.agent.Agent._to_internal(QUESTIONS["team"])
+    unused = []
+
+    def target(probabilities):
+        gold = {"label": "billing", "probabilities": probabilities}
+        return _target(team, gold, lambda: unused.append(probabilities))
+
+    for fine in ({"outage": 1, "login": None}, {"outage": None}, {}, None):
+        target(fine)
+    assert unused == []
+    bad = [{"outage": "high"}, {"outage": 0, "billing": 0}, {"login": 1.0}, [0.9, 0.1]]
+    assert [target(probabilities) for probabilities in bad] == [([0.0, 1.0], 1)] * 4
+    assert unused == bad
 
 
 def test_temperature_fit_finds_the_temperature_of_the_soft_gold():
@@ -1139,7 +1163,11 @@ def _clef_reference():
 def clef_checkpoint(tmp_path):
     import shutil
 
+    import transformers
     from safetensors.torch import save_file
+
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        pytest.skip("this transformers has no Qwen3.5")
     from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 
     from unsloth.models.clef import JointSchemaHead

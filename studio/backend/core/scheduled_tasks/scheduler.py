@@ -1393,8 +1393,10 @@ def _tool_result(
     if name == "web_search":
         text, images = search_images.split_images_envelope(result)
         return {"text": text, "webImages": images} if images else result
-    if name.startswith(mcp_images.MCP_TOOL_PREFIX):
-        result, ui = _split_mcp_ui(result)
+    if mcp_images.is_image_tool(name):
+        ui = None
+        if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+            result, ui = _split_mcp_ui(result)
         text, images = mcp_images.split_images(result)
         shaped: dict = {"text": text, "images": images} if images else {"text": result}
         if ui is not None:

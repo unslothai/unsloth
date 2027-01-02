@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advisory Hub single-file header evidence (SDXL only); call prefetch_for_pick only for user requests."""
+"""Advisory Hub single-file header evidence (SDXL, MiniMax-H3 GGUF); prefetch only for user requests."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ _GGUF_TABLE_BYTES = 1024 * 1024
 
 # (lowercased repo id, filename) -> (monotonic time, family or None); a refresh replaces, never clears first.
 _HEADER_VERDICTS: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
+_VIDEO_GGUF_HEADERS: dict[tuple[str, str], tuple[float, Any]] = {}
 _LOCK = threading.Lock()
 _MAX_VERDICTS = 1024
 _VERDICT_TTL_S = 600.0
@@ -200,3 +201,61 @@ def hub_checkpoint_loads_as_sdxl(
         and fam.single_file_is_pipeline == bool(whole)
         and fam.name in SAME_ARCH_VARIANTS.get(info.family, frozenset({info.family}))
     )
+
+
+def cached_video_gguf(repo_id: Optional[str], filename: Optional[str]) -> Any:
+    if not repo_id or not filename:
+        return None
+    key = _key(str(repo_id), str(filename))
+    with _LOCK:
+        hit = _VIDEO_GGUF_HEADERS.get(key)
+        if hit is not None and time.monotonic() - hit[0] > _VERDICT_TTL_S:
+            del _VIDEO_GGUF_HEADERS[key]
+            hit = None
+    return hit[1] if hit is not None else None
+
+
+def prefetch_video_pick(
+    repo_id: Optional[str],
+    filename: Optional[str],
+    family_override: Optional[str],
+    hf_token: Any,
+    allow_network: bool = True,
+) -> None:
+    if not allow_network or not is_hub_id(repo_id) or not filename:
+        return
+    repo_id, filename = str(repo_id).strip(), str(filename)
+    if not filename.lower().endswith(".gguf"):
+        return
+    try:
+        import io
+
+        from hub.utils.gguf import is_h3_bundle_repo
+        from hub.utils.hf_tokens import normalize_token
+
+        from .diffusion_compat import _read_gguf_header
+        from .gguf_header_facts import read_facts
+        from .video import _cached_checkpoint_file
+        from .video_families import detect_video_family
+
+        if is_h3_bundle_repo(repo_id) or cached_video_gguf(repo_id, filename) is not None:
+            return
+        fam = detect_video_family(repo_id, family_override) or detect_video_family(
+            f"{repo_id}/{filename}"
+        )
+        if fam is not None and fam.name != "minimax-h3":
+            return
+        if _cached_checkpoint_file(repo_id, filename) is not None:
+            return
+        header = _read_gguf_header(
+            repo_id, filename, normalize_token(hf_token), max_bytes = _GGUF_TABLE_BYTES
+        )
+        facts = read_facts(io.BytesIO(header)) if header else None
+    except Exception:  # noqa: BLE001
+        return
+    if facts is None:
+        return
+    with _LOCK:
+        if len(_VIDEO_GGUF_HEADERS) >= _MAX_VERDICTS:
+            _VIDEO_GGUF_HEADERS.clear()
+        _VIDEO_GGUF_HEADERS[_key(repo_id, filename)] = (time.monotonic(), facts)

@@ -92,6 +92,7 @@ interface ModelRowMenuDelete {
   local?: { path: string; id?: string };
   trainedPath?: string;
   successMessage: string;
+  keepsFiles?: boolean;
   disabled?: boolean;
   /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
   onConfirm: (together: CachedCopyInfo[]) => Promise<LocalDeleteResult | void> | void;
@@ -380,7 +381,7 @@ export function ModelRowMenu({
                   strokeWidth={1.75}
                   className="size-icon"
                 />
-                <span>{t("common.delete")}</span>
+                <span>{t(del.keepsFiles ? "common.remove" : "common.delete")}</span>
               </DropdownMenuItem>
             </>
           )}
@@ -418,6 +419,7 @@ export function ModelRowMenu({
             </>
           }
           deleting={deleting}
+          confirmLabel={del.keepsFiles ? t("common.remove") : undefined}
           {...deleteConfirmGate(deleteImpact)}
           {...(localPlan.blocked ? { blocked: true } : {})}
           onConfirm={() => void handleDeleteConfirm()}

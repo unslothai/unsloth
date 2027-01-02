@@ -202,10 +202,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
         }}
         style={
           {
-            "--normal-bg": "var(--popover)",
+            "--normal-bg": "#ffffff",
             "--normal-text": "var(--popover-foreground)",
-            "--normal-border":
-              "color-mix(in srgb, var(--foreground) 10%, transparent)",
+            "--normal-border": "transparent",
             "--border-radius": "calc(var(--radius-lg) + 2px)",
             "--toast-close-button-start": "auto",
             "--toast-close-button-end": "12px",

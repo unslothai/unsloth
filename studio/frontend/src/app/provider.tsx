@@ -24,7 +24,7 @@ import {
   forgetMeasuredVerdict,
   usePlatformStore,
 } from "@/config/env";
-import { routeNeedsHardware } from "@/config/hardware-verdict";
+import { routeLoadsTorch, routeNeedsHardware } from "@/config/hardware-verdict";
 import { getTauriAuthFailure, tauriAutoAuth } from "@/features/auth";
 import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/resync-inference-status-lazy";
 import { DeepLinkHandler } from "@/features/deep-links";
@@ -74,6 +74,7 @@ import {
 } from "@/lib/desktop-fullscreen";
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
+import { listenForSavedFiles } from "@/lib/saved-file-toast";
 import { useDocumentFlag } from "@/lib/document-flag";
 import {
   CHAT_SETTINGS_INSET_VAR,
@@ -1035,6 +1036,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
       confirmTorch: true,
+      loadTorch: routeLoadsTorch(pathnameRef.current),
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 
@@ -1326,6 +1328,7 @@ export function AppProvider({ children }: AppProviderProps) {
     dismissStartToasts();
   }, [pathname]);
   useEffect(() => installDismissClickStreakGuard(), []);
+  useEffect(() => listenForSavedFiles(), []);
   return (
     <MotionConfig reducedMotion={REDUCED_MOTION_MAP[reduceMotion]}>
       <TooltipProvider>

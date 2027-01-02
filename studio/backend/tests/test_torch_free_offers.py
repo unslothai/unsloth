@@ -237,7 +237,13 @@ def _chat_load(path, step, **fields):
 
 
 @pytest.mark.parametrize("step", ["validate", "load"])
-def test_a_safetensors_chat_model_is_refused_before_anything_else(no_torch, chat_model, step):
+def test_a_safetensors_chat_model_is_refused_before_anything_else(
+    no_torch, chat_model, step, monkeypatch
+):
+    from utils.hardware import hardware
+
+    # MLX on a Mac loads it without PyTorch.
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
     with pytest.raises(HTTPException) as refused:
         _chat_load(chat_model, step)
     assert refused.value.status_code == 400

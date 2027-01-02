@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import types
 
@@ -13,6 +14,9 @@ import pytest
 import core.inference.diffusion_fast_load as fast_load
 import core.inference.diffusion_memory as dm
 import core.inference.windows_card_limit as windows_card_limit
+
+with contextlib.suppress(ImportError):
+    import torch  # noqa: F401 -- its first import fails while a test names another system
 
 VAE = 170
 # family -> image model, text encoder, prefetch window in MiB, from logged INT8 loads

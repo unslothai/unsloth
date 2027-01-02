@@ -350,8 +350,14 @@ def detail_image(
     import numpy as np
     from PIL import Image
 
+    from core.inference.mcp_images import flattened_rgb
+
     started = time.perf_counter()
-    current = np.array(image.convert("RGB"), dtype = np.uint8)
+    # An inpainted cut-out keeps its transparency and colours: only the model sees it flattened.
+    cutout = np.array(image) if image.mode == "RGBA" else None
+    current = np.array(
+        flattened_rgb(image) if cutout is not None else image.convert("RGB"), dtype = np.uint8
+    )
     height, width = current.shape[:2]
     done: list[dict] = []
     # Undersized boxes take no [SEP] prompt, seed or cap slot (Impact-Pack drops them at detection).
@@ -401,7 +407,12 @@ def detail_image(
         rendered = inpaint(crop_up, mask_up, seed, det_prompt, det_negative)
         patch = np.array(rendered.convert("RGB").resize((crop_w, crop_h), Image.LANCZOS))
         alpha = feather_mask(mask, settings.feather)
+        before = current[cy1:cy2, cx1:cx2].astype(np.int16)
         current[cy1:cy2, cx1:cx2] = composite(current[cy1:cy2, cx1:cx2], patch, alpha)
+        if cutout is not None:
+            # Only the change: the flattened colours would apply the transparency twice.
+            part = cutout[cy1:cy2, cx1:cx2, :3]
+            part[:] = (part + (current[cy1:cy2, cx1:cx2] - before)).clip(0, 255)
         entry = {
             "target": det.concept,
             "score": round(float(det.score), 4),
@@ -423,7 +434,7 @@ def detail_image(
         record["skipped"] = skipped
     if len(sized) > MAX_DETECTIONS:
         record["dropped"] = len(sized) - MAX_DETECTIONS
-    return DetailResult(Image.fromarray(current), record)
+    return DetailResult(Image.fromarray(current if cutout is None else cutout), record)
 
 
 def settings_record(settings: DetailerSettings) -> dict:

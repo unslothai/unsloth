@@ -16,7 +16,8 @@ import {
   restoreInputsNote,
   seedMatchResolution,
   seedReferenceResolution,
-  sizeAfterReference,
+  type SizeChange,
+  sizeForModel,
   smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
@@ -224,13 +225,91 @@ test("Reference raises a size below the family's edit resolution once, keeping t
   assert.equal(raiseToEditResolution(512, 512, 512, limits), null);
 });
 
-test("leaving Reference puts back the Create size the raise replaced, unless it was changed", () => {
-  const from = { width: 1024, height: 1024, aspect: "1:1", portrait: false };
-  const raise = { key: "k", raised: { width: 2048, height: 2048 }, from };
-  assert.deepEqual(sizeAfterReference(2048, 2048, raise), from);
-  assert.equal(sizeAfterReference(1536, 1536, raise), null);
-  assert.equal(sizeAfterReference(2048, 2048, { key: "k" }), null);
-  assert.equal(sizeAfterReference(1024, 1024, null), null);
+type Open = Parameters<typeof sizeForModel>[2];
+
+function sizes(start: [number, number]) {
+  let form = { width: start[0], height: start[1], aspect: "own", portrait: false };
+  let change: SizeChange | null = null;
+  let limits = "";
+  return {
+    now: () => [form.width, form.height],
+    from: () => form.aspect,
+    byHand: (width: number, height: number, inReference: boolean) => {
+      form = { width, height, aspect: "own", portrait: false };
+      change = { key: change?.key ?? null, byHand: inReference };
+    },
+    open: (model: Pick<Open, "editOutputResolution" | "limits"> & { name: string }, reference: boolean) => {
+      const pass = () => {
+        const refit = limits !== JSON.stringify(model.limits);
+        limits = JSON.stringify(model.limits);
+        return sizeForModel(form, change, { ...model, key: reference ? model.name : null, refit });
+      };
+      for (let next = pass(), left = 3; next; next = pass()) {
+        assert.ok(left--, "the page settles");
+        ({ change } = next);
+        form = { aspect: "fitted", portrait: false, ...next.size };
+      }
+      return [form.width, form.height];
+    },
+  };
+}
+
+const TO_2048 = { multiple: 16, maxSide: 2048, maxPixels: 2048 * 2048 };
+const QWEN_LIMITS = { multiple: 32, maxSide: 2752, maxPixels: 2400 * 1792 };
+const KLEIN = { name: "klein", editOutputResolution: null, limits: TO_2048 };
+const QWEN = { name: "qwen", editOutputResolution: 2048, limits: QWEN_LIMITS };
+const TURBO = { ...QWEN, name: "turbo" };
+
+test("leaving Reference puts back the Create size, also after another model was loaded there", () => {
+  const large = [2048, 2048];
+  for (const others of [[], [KLEIN], [TURBO], [TURBO, KLEIN], [KLEIN, QWEN], [KLEIN, TURBO, KLEIN]]) {
+    for (const start of [[1024, 1024], [768, 512], [512, 768]] as [number, number][]) {
+      const page = sizes(start);
+      assert.deepEqual(page.open(QWEN, false), start);
+      assert.notDeepEqual(page.open(QWEN, true), start);
+      for (const model of others) {
+        const shown = page.open(model, true);
+        if (model === KLEIN) assert.deepEqual(shown, start);
+        else if (start[0] === start[1]) assert.deepEqual(shown, large);
+      }
+      assert.deepEqual(page.open(others.at(-1) ?? QWEN, false), start);
+      assert.equal(page.from(), "own");
+      assert.notDeepEqual(page.open(QWEN, true), start, "opening Reference again raises it again");
+    }
+  }
+});
+
+test("a size picked by hand in Reference is raised by no other model, and Create keeps it", () => {
+  const page = sizes([1024, 1024]);
+  page.open(QWEN, true);
+  page.byHand(768, 768, true);
+  for (const [model, reference] of [[QWEN, true], [TURBO, true], [KLEIN, true], [QWEN, true], [QWEN, false], [QWEN, true]] as const) {
+    assert.deepEqual(page.open(model, reference), [768, 768], `${model.name} ${reference}`);
+  }
+  const same = sizes([1024, 1024]);
+  same.open(QWEN, true);
+  same.byHand(2048, 2048, true);
+  assert.deepEqual(same.open(QWEN, false), [2048, 2048]);
+});
+
+test("a size that a model's limits changed comes back with a model that takes it", () => {
+  const page = sizes([1040, 768]);
+  page.open(KLEIN, false);
+  assert.deepEqual(page.open(QWEN, false), [1056, 768]);
+  assert.deepEqual(page.open(KLEIN, false), [1040, 768]);
+  assert.equal(page.from(), "own");
+  const wide = sizes([2400, 1792]);
+  wide.open(QWEN, false);
+  assert.deepEqual(wide.open(KLEIN, false), [2048, 1792]);
+  wide.byHand(1024, 1024, false);
+  assert.deepEqual(wide.open(QWEN, false), [1024, 1024]);
+});
+
+test("a reopened page gets the size from before a raise", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /\{ \.\.\.imagePresetParams, width: ownSize\.width, height: ownSize\.height \}/);
+  assert.match(page, /currentParams: imagePresetParams,\s+keptParams,/);
+  assert.match(readSrc("features/generation-presets/use-media-generation-presets.ts"), /currentParams: keptParams,/);
 });
 
 test("the request keeps order, drops empty slots and only sends what the model takes", () => {
@@ -334,8 +413,6 @@ test("the Reference raise starts from the size fitted to the loaded model's limi
   const raised = raiseToEditResolution(fitted.width, fitted.height, 2048, limits);
   assert.ok(raised && raised.width > raised.height, "landscape stays landscape");
   assert.ok(raised.width * raised.height >= 0.9 * 2048 * 2048);
-  const src = readSrc("features/images/images-page.tsx");
-  const fit = src.indexOf("setFittedLimits(limitsKey)");
-  const raise = src.indexOf("raiseToEditResolution(\n      fittedWidth,");
-  assert.ok(fit > 0 && raise > fit, "fit runs before the raise and the raise reads the fitted size");
+  const page = sizes([1040, 768]);
+  assert.deepEqual(page.open({ name: "large", editOutputResolution: 2048, limits }, true), [raised.width, raised.height]);
 });

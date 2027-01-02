@@ -18,8 +18,11 @@ from hub.schemas.datasets import (
     CheckFormatRequest,
     CheckFormatResponse,
     DeleteCachedDatasetResponse,
+    FindDatasetRequest,
+    FindDatasetResponse,
     HubDatasetOptionsRequest,
     HubDatasetOptionsResponse,
+    LinkDatasetRequest,
     LocalDatasetOptionsRequest,
     LocalDatasetOptionsResponse,
     LocalDatasetsResponse,
@@ -59,6 +62,24 @@ def list_local_datasets(
     current_subject: str = Depends(get_current_subject),
 ) -> LocalDatasetsResponse:
     return local.list_local_datasets_response()
+
+
+@router.post("/local/link", response_model = UploadDatasetResponse)
+def link_local_dataset(
+    request: LinkDatasetRequest, current_subject: str = Depends(get_current_subject)
+) -> UploadDatasetResponse:
+    return local.add_local_dataset_response(
+        request.path, request.json_columns, request.csv_delimiter
+    )
+
+
+@router.post("/local/find", response_model = FindDatasetResponse)
+def find_local_dataset(
+    request: FindDatasetRequest, current_subject: str = Depends(get_current_subject)
+) -> FindDatasetResponse:
+    return FindDatasetResponse(
+        path = local.find_local_dataset(request.name, request.size, request.modified_ms)
+    )
 
 
 @router.delete("/local/upload")

@@ -1493,9 +1493,12 @@ def snapshot_is_encoder_companion(
         return False
     try:
         from hub.utils.companion_assets import hosted_supporting_names
+        from hub.utils.model_files_here import holds_one_file_model
 
         hosted = hosted_supporting_names(repo_id)
         if not hosted or snapshot_has_pipeline_index(snapshot):
+            return False
+        if holds_one_file_model(repo_id):
             return False
         if _repo_has_a_dangling_ref(repo_cache_dir):
             return False

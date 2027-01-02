@@ -389,8 +389,12 @@ def test_cpu_export_of_a_vision_adapter_keeps_the_processor(
         (False, True, False, None, [False], False),
     ],
 )
+@pytest.mark.parametrize(
+    "audio_type",
+    [None, "csm", "whisper", "snac", "bicodec", "dac", "audio_vlm", "audio_vlm_multimodal"],
+)
 def test_the_full_load_stays_for_every_other_case(
-    monkeypatch, tmp_path, adapter_only, unused, reads_base, fails, loads, without_base
+    monkeypatch, tmp_path, audio_type, adapter_only, unused, reads_base, fails, loads, without_base
 ):
     seen, state = [], {"inside": False}
 
@@ -417,6 +421,23 @@ def test_the_full_load_stays_for_every_other_case(
             return types.SimpleNamespace(), types.SimpleNamespace()
 
     backend = _backend(monkeypatch, Loader)
+    mod = sys.modules[type(backend).__module__]
+    monkeypatch.setattr(mod, "torch", types.SimpleNamespace(float32 = "float32"))
+    multimodal = audio_type == "audio_vlm_multimodal"
+    detected = "audio_vlm" if multimodal else audio_type
+    monkeypatch.setattr(mod, "detect_audio_type", lambda *a, **k: detected)
+    monkeypatch.setattr(mod, "audio_vlm_multimodal_lm_checked", lambda *a, **k: (multimodal, True))
+    monkeypatch.setattr(mod, "_with_base_processor", lambda tokenizer, *a, **k: tokenizer)
+    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", Loader, raising = False)
+    transformers = types.SimpleNamespace(
+        AutoModelForMultimodalLM = object,
+        CsmForConditionalGeneration = object,
+        WhisperForConditionalGeneration = object,
+    )
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    spark = types.ModuleType("utils.models.spark_tts_adapter")
+    spark.spark_tts_adapter_load_target = lambda path, **kwargs: contextlib.nullcontext(path)
+    monkeypatch.setitem(sys.modules, "utils.models.spark_tts_adapter", spark)
     monkeypatch.setitem(sys.modules, "core.export.adapter_only", module)
     (tmp_path / "adapter_config.json").write_text("{}")
     ok, message = backend.load_checkpoint(str(tmp_path), adapter_only = adapter_only)

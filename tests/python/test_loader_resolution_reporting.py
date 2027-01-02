@@ -144,6 +144,7 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
         # No load_in_fp8 here: the mapped name comes back as it is.
         _adapter_base_in_fp8 = lambda base, mapped, *a, **k: (mapped, None),
         _adapter_base_revision = lambda *a: None,
+        _wanted_labels = lambda *a: {},
         _vllm_will_load_weights = lambda *a: False,
         is_vLLM_available = lambda: False,
     )

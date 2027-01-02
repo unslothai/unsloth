@@ -7,6 +7,8 @@ import test from "node:test";
 
 import type { PromptEntry } from "../src/features/chat/api/prompts-api.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
+import type * as Saved from "../src/features/create/saved-prompts.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
 const { pictureOf, savedAs } = await import(
@@ -87,4 +89,35 @@ test("a complete 499 or 500 character prompt never removes a longer bookmark", (
     assert.equal(savedAs([saved], `${prefix} blue`), undefined);
     assert.equal(savedAs([saved], `${prefix} red`), saved);
   }
+});
+
+test("a named Saved row removes itself, not the first entry with the same words", async () => {
+  const newer = entry("single", { text: "NORTH STAR" });
+  const older = entry("stacked", { text: "NORTH\nSTAR" });
+  const removed: string[] = [];
+  const state = {
+    entries: [newer, older],
+    remove: async (row: PromptEntry) => { removed.push(row.id); },
+  };
+  const { useSavedPrompt } = loadWithStubs<typeof Saved>(
+    new URL("../src/features/create/saved-prompts.ts", import.meta.url),
+    {
+      zustand: {
+        create: () => Object.assign(
+          (pick: (s: typeof state) => unknown) => pick(state),
+          { getState: () => state },
+        ),
+      },
+      "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "signed-out" },
+      "@/features/chat/api/prompts-api": {},
+      "@/features/library/api": {},
+      "@/features/library/audio-items": {},
+      "@/lib/toast": {},
+      "./saved-prompt-list": { savedAs },
+      "./wall-items": {},
+    },
+  );
+  await useSavedPrompt(older.text, undefined, older).toggle("image");
+  await useSavedPrompt(older.text).toggle("image");
+  assert.deepEqual(removed, ["stacked", "single"]);
 });

@@ -75,3 +75,8 @@ def test_grpo_tensor_parallel_custom_rollout_matches_single_process(tmp_path):
             assert max(abs(x - y) for x, y in zip(got, want)) < 1e-5
         assert len(rank["weights"]) == len(single["weights"])
         assert max(abs(x - y) for x, y in zip(rank["weights"], single["weights"])) < 1e-5
+    if "tools" in single:  # both processes read the answers of the first one's tools
+        for rank in (a, b):
+            assert rank["tools"] == single["tools"], rank["tools"]
+        assert single["tools"][0] == ["answer of rank 0", "{'error': 'down'}"], single["tools"]
+        assert single["tools"][2][0].endswith("answer of rank 0")

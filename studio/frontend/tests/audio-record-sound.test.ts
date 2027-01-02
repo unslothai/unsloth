@@ -17,11 +17,12 @@ const MB = 1024 * 1024;
 
 type Item = { id: string; sizeBytes: number; updatedAt?: number; media?: { durationS: number } };
 
-function sounds(item: Item, seconds: number | null, outline = true) {
+function sounds(item: Item, seconds: number | null, outline = true, held?: Promise<void>, pause = async () => true) {
   const did: string[] = [];
   (globalThis as { OfflineAudioContext?: unknown }).OfflineAudioContext = class {
     async decodeAudioData() {
       did.push("decode");
+      await held;
       return { numberOfChannels: 1, sampleRate: 100, getChannelData: () => new Float32Array(200) };
     }
   };
@@ -29,6 +30,7 @@ function sounds(item: Item, seconds: number | null, outline = true) {
     new URL("../src/features/audio/records/record-sound.ts", import.meta.url),
     {
       react,
+      "@/components/file-viewer/file-text": { pause },
       "@/features/library/api": {
         fetchLibraryBlob: async () => {
           did.push("download");
@@ -136,4 +138,55 @@ test("the small player of the other pages reads the outline only, too", async ()
   await drawn.settle();
   assert.equal(drawn.find("Wave")[0].props.length, 240);
   assert.deepEqual(did, ["outline"]);
+});
+
+test("closing a clip midway stops the reading, and one that another card shows goes on", async () => {
+  const clip = { id: "audio:song", sizeBytes: 50 * MB, media: { durationS: 240 } };
+  let decoded = () => {};
+  const held = new Promise<void>((go) => {
+    decoded = go;
+  });
+  const { did, records, full } = sounds(clip, 40, true, held);
+  const card = () => {
+    let sound: Sound.RecordSound | null = null;
+    const view = open(() => {
+      sound = records.useItemSounds([full])[0];
+      return null;
+    });
+    return { ...view, sound: () => sound };
+  };
+  const [first, second] = [card(), card()];
+  await first.settle();
+  await second.settle();
+  assert.deepEqual(did, ["download", "decode"]);
+  first.close();
+  await second.settle();
+  decoded();
+  await second.settle();
+  assert.equal(second.sound()?.seconds, 2);
+  assert.equal(first.sound(), null);
+
+  let go = () => {};
+  const waits = new Promise<void>((done) => {
+    go = done;
+  });
+  const other = sounds(clip, 40, true, waits);
+  let closed: Sound.RecordSound | null = null;
+  const view = open(() => {
+    closed = other.records.useItemSounds([other.full])[0];
+    return null;
+  });
+  await view.settle();
+  view.close();
+  await new Promise((done) => setImmediate(done));
+  const again = open(() => {
+    closed = other.records.useItemSounds([other.full])[0];
+    return null;
+  });
+  await again.settle();
+  assert.deepEqual(other.did, ["download", "decode", "download", "decode"]);
+  go();
+  await again.settle();
+  assert.equal((closed as Sound.RecordSound | null)?.seconds, 2);
+  assert.ok(!other.did.includes("outline"));
 });

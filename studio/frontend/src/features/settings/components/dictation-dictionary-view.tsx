@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isImeKey } from "@/lib/ime-key";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -181,7 +182,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
           value={newEntry}
           onChange={(e) => setNewEntry(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
               e.preventDefault();
               handleAddEntry();
             }

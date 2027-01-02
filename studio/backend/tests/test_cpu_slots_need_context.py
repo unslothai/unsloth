@@ -26,10 +26,15 @@ def test_four_slots_need_a_useful_context(tmp_path):
         profiles[name] = {"avail_mib": mib, "disable_vision": True}
         cells[prefix, mib] = prefix + name
     release = {"LAUNCH_PLAN_RELEASE": "1"}
+    drafter = {"UNSLOTH_AUTO_DRAFT_CTX_FLOOR": "0"}
     ids = list(cells.values())
-    off, on = H.plan_variants(
+    off, on, default = H.plan_variants(
         tmp_path,
-        [(ids, {"UNSLOTH_CPU_MANY_SLOTS_NEED_CTX": "0"}, release), (ids, {}, release)],
+        [
+            (ids, {"UNSLOTH_CPU_MANY_SLOTS_NEED_CTX": "0", **drafter}, release),
+            (ids, drafter, release),
+            (ids, {}, release),
+        ],
         profiles,
     )
 
@@ -37,3 +42,4 @@ def test_four_slots_need_a_useful_context(tmp_path):
         return int(H.flag(plan[2], "-c")), int(H.flag(plan[2], "--parallel"))
 
     assert {k: (facts(off[c]), facts(on[c])) for k, c in cells.items()} == _WANT
+    assert {k: facts(default[c]) for k, c in cells.items()} == {k: v[1] for k, v in _WANT.items()}

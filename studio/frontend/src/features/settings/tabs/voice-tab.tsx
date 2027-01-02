@@ -68,6 +68,7 @@ import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { toast } from "@/lib/toast";
+import { visibleInterval } from "@/lib/visible-interval";
 import { Volume02Icon } from "@/lib/volume-icons";
 import {
   CheckmarkCircle02Icon,
@@ -129,6 +130,7 @@ import {
   type SttDevice,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
+import { isImeKey } from "@/lib/ime-key";
 
 // Languages shared by browser speech recognition and local STT.
 const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
@@ -447,7 +449,11 @@ function SttModelPicker({
             className="h-8 pl-8 text-sm"
             autoFocus={true}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && groupedItems.flat.length > 0) {
+              if (
+                event.key === "Enter" &&
+                groupedItems.flat.length > 0 &&
+                !isImeKey(event.nativeEvent)
+              ) {
                 event.preventDefault();
                 void selectModel(groupedItems.flat[0]);
               }
@@ -1034,6 +1040,7 @@ export function VoiceTab() {
     }
     let cancelled = false;
     let pollTimer: number | null = null;
+    let stopPolling: (() => void) | undefined;
     const schedulePoll = (ms: number) => {
       if (cancelled) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
@@ -1041,6 +1048,10 @@ export function VoiceTab() {
         pollTimer = null;
         if (!cancelled) setStatusNonce((n) => n + 1);
       }, ms);
+    };
+    const clearPolling = () => {
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      stopPolling?.();
     };
     void (async () => {
       // Only surface "checking" on the first poll; background refreshes keep
@@ -1201,7 +1212,8 @@ export function VoiceTab() {
           setSttYieldedGpu(engineStatus.yielded_gpu === true);
           setSttPhase("ready");
           if (engineStatus.keep_alive_seconds > 0) {
-            schedulePoll(
+            stopPolling = visibleInterval(
+              () => setStatusNonce((n) => n + 1),
               Math.max(
                 5000,
                 Math.min(engineStatus.keep_alive_seconds * 1000, 15_000),
@@ -1220,7 +1232,7 @@ export function VoiceTab() {
     })();
     return () => {
       cancelled = true;
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      clearPolling();
     };
   }, [
     isLocalEngine,

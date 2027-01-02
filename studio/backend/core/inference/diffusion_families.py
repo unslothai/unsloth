@@ -136,6 +136,7 @@ class DiffusionFamily:
     single_file_loadable: bool = True
     img2img_pipeline_class: Optional[str] = None
     inpaint_pipeline_class: Optional[str] = None
+    redraws_itself: bool = False
     controlnet_pipeline_class: Optional[str] = None
     controlnet_model_class: Optional[str] = None
     # False for FLUX.2, which scales >1MP inputs to ~1MP, so it cannot drive outpaint.
@@ -517,7 +518,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             for model, guided in (("schnell", False), ("krea-dev", True), ("dev", True))
             for prefix in ("flux.1", "flux1", "flux-1", "flux")
         ),
-        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _FLUX1_REDUCTION_RACE_ARCHS + ("gfx1151",),
         cudnn_benchmark = False,
         pipeline_class = "FluxPipeline",
         uses_negative_prompt = False,
@@ -683,6 +684,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -746,6 +748,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -950,7 +953,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_static_skip = (("qwen/qwen-image", (("default", 2), ("max", 3), ("steps", 20))),),
             rdna_auto_w8a8 = _QWENIMAGE_RDNA_AUTO_W8A8,
         ),
-        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS,
+        filter_reduction_configs_archs = _QWEN_REDUCTION_RACE_ARCHS + ("gfx1151",),
         comfy_flow_shift = 3.1,
         # Qwen-Image-Flash was distilled on its shipped static shift-3 grid.
         comfy_flow_shift_variants = (("qwen-image-flash", None),),
@@ -1128,7 +1131,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",
         ),
-        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151"),
+        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151", "gfx1200"),
         cudnn_benchmark = False,
         comfy_flow_shift = 3.0,
         pipeline_class = "ZImagePipeline",
@@ -1276,6 +1279,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
         cudnn_benchmark = True,
+        filter_reduction_configs_archs = ((8, 9),),
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),
             ("hunyuanimage", ()),
@@ -2188,6 +2192,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
+    ("sd_xl_base", 25, 7.0),
     # Must precede the base repo key.
     (ANIMA_TURBO_KEY, 10, 1.0),
     # Keyed by base repo: a bare "anima" would match Animagine XL (SDXL) files.
@@ -2205,7 +2210,7 @@ _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
-_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "stable-diffusion-xl", "hidream")
+_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "sd_xl", "stable-diffusion-xl", "hidream")
 
 
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
@@ -2366,6 +2371,19 @@ def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
     return fast_name_steps("image", names, _names_model)
 
 
+def fast_build_steps(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> Optional[int]:
+    row = recipe_of_loaded_model(loaded, *identifiers, family = family) or _generation_defaults_row(
+        *identifiers, family = family
+    )
+    if row is not None and fast_guidance(row) is None:
+        return None
+    return _fast_steps(identifiers)
+
+
 def named_generation_params(
     *identifiers: Optional[str], family: Optional[str] = None
 ) -> Optional[tuple[int, float]]:
@@ -2456,6 +2474,10 @@ def family_prequant_repo(
             return None
         base = named.lower()
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+
+        if keeps_own_weights(base_repo, named or getattr(fam, "base_repo", None)):
+            return None
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
@@ -2569,10 +2591,15 @@ _CALLER_SUPPLIED_COMPONENTS = {"HiDreamImagePipeline": frozenset({"text_encoder_
 _UNLOADED_COMPONENTS = {
     "Cosmos3OmniPipeline": COSMOS3_UNUSED_COMPONENTS,
     "Cosmos3OmniDiffusersPipeline": COSMOS3_UNUSED_COMPONENTS,
+    # LTX-2 has no use for it; LTX-2.5 loads it apart from the pipeline.
+    "LTX2Pipeline": frozenset({"latent_upsampler"}),
 }
 _IN_TREE_PORT_LIBRARIES = {
     ("pipeline_moss_image", "MOSSImageTransformer"): "diffusers",
     ("pipeline_moss_image", "MOSSImageScheduler"): "diffusers",
+    ("ltx2", "LTX2TextConnectors"): "diffusers",
+    ("ltx2", "LTX2Vocoder"): "diffusers",
+    ("ltx2", "LTX2VocoderWithBWE"): "diffusers",
 }
 # The load uses variant=None, which cannot open *.fp16.safetensors.
 _LOCAL_PIPELINE_WEIGHT_FORMATS = (
@@ -3245,21 +3272,20 @@ def _picked_text_encoder_quant() -> Optional[str]:
 
 # 9B's 16-bit encoder (15.3 GiB) never stays in these Macs' GPU memory; 4B keeps BF16 (Q8_0 changes its pictures more).
 _SMALL_MAC_MIB = 34 * 1024
+# Nor in the RAM of a PC with 16 GB, where the engine reads it from the disk for every new prompt.
+_SMALL_PC_MIB = 18 * 1024
 
 
-def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
+def _small_computer_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
     if encoders is not _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS:
         return None
+    from .diffusion_small_host import host_ram_mib
     from .sd_cpp_args import apple_silicon_machine
 
-    if not apple_silicon_machine():
+    total, _free = host_ram_mib()
+    if total is None or total > (_SMALL_MAC_MIB if apple_silicon_machine() else _SMALL_PC_MIB):
         return None
-    from .diffusion_memory import _system_memory_mib
-
-    total, _free = _system_memory_mib()
-    if total is None or total > _SMALL_MAC_MIB:
-        return None
-    # A Mac that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
+    # A computer that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
     from .diffusion import DiffusionBackend
 
     repo, large, _kind = encoders[0]
@@ -3456,7 +3482,7 @@ def sd_cpp_text_encoders_for(
         ):
             encoders = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
     return _with_text_encoder_quant(
-        encoders, sd_cpp_text_encoder_quant() or _small_mac_text_encoder_quant(encoders)
+        encoders, sd_cpp_text_encoder_quant() or _small_computer_text_encoder_quant(encoders)
     )
 
 
@@ -3598,9 +3624,9 @@ def _checkpoint_tensor_names(path) -> Optional[list[str]]:
         if name.lower().endswith(".gguf"):
             from gguf import GGUFReader
             return [t.name for t in GGUFReader(name, "r").tensors]
-        from safetensors import safe_open
+        from .prequant_safetensors import open_tensors
 
-        with safe_open(name, "pt") as handle:
+        with open_tensors(name) as handle:
             return list(handle.keys())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return None
@@ -3618,8 +3644,8 @@ def _checkpoint_comfy_declared(path) -> bool:
     if not name.lower().endswith(".safetensors"):
         return False
     try:
-        from safetensors import safe_open
-        with safe_open(name, "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(name) as handle:
             return flux3_comfy_declared(list(handle.keys()), handle.metadata())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return False

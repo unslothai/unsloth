@@ -186,6 +186,8 @@ def _h3_video_load(
     table_name,
     digest = None,
     mem = None,
+    scales = torch.bfloat16,
+    timed = None,
     **other,
 ):
     """[(N, K, rows)] a first H3 video load races on table_name's card, changed by other, mem (GiB), digest"""
@@ -213,11 +215,18 @@ def _h3_video_load(
     monkeypatch.setattr(cut, "race", race)
     # the race's operands: shapes only
     monkeypatch.setattr(torch, "randint", lambda lo, hi, size, **k_: torch.zeros(()).expand(size))
+    if timed is not None:
+        monkeypatch.setattr(
+            pre,
+            "_slower",
+            lambda index, key, dtypes, points: timed.append((key, dtypes, points))
+            or (set(), set(points)),
+        )
     recs = []
     for n, k, has_bias in _H3_VIDEO:
         bias = torch.zeros((), dtype = torch.bfloat16).expand(n) if has_bias else None
         module = type("M", (), {"bias": bias})()
-        recs.append((module, ("v2", None, None, _ShippedW(n, k, torch.bfloat16), True)))
+        recs.append((module, ("v2", None, None, _ShippedW(n, k, scales), True)))
     plan = _video_load(0, recs)
     assert len(plan) == len(_H3_VIDEO)
     seeded = (table.get(pre.provenance_key(ckey)) or {}).get("table")
@@ -233,6 +242,41 @@ _RTX_4060_TI = "geforce_rtx_4060_ti_16g_572b34b08e.json"
 def test_a_first_h3_video_load_on_an_rtx_4060_starts_from_its_table(monkeypatch, card, name):
     raced, seeded = _h3_video_load(monkeypatch, name)
     assert seeded == name and set(raced) == _LEFT_OPEN.get(name, set())
+
+
+@pytest.mark.parametrize("name", ["geforce_rtx_4090_24g_0a8ba44476.json", _RTX_4060])
+def test_weights_with_32_bit_scales_take_the_verdicts_of_the_16_bit_ones(monkeypatch, card, name):
+    timed: list = []
+    raced, seeded = _h3_video_load(monkeypatch, name, scales = torch.float32, timed = timed)
+    assert seeded == name and raced == []
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    for (n, k, _xs, ws_name, bias), dtypes, points in timed:
+        assert ws_name == "torch.float32" and dtypes == (torch.float32, torch.float32)
+        lent = doc["race"][repr(g8._cut_key(n, k, torch.float32, torch.bfloat16, bias))]
+        assert points == {m: v for m, v in lent.items() if type(v) is int}
+
+
+def test_16_bit_weights_store_no_lent_verdict(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _video_load(0, [_rec()])
+    assert list(table[CKEY]) == [SKEY]
+
+
+def test_a_file_with_32_bit_scales_is_served_after_one_with_16_bit_ones(monkeypatch, card):
+    _ship(card, _doc(pre.seed_key(CKEY, 24)))
+    table: dict = {}
+    raced = _load(monkeypatch, table)
+    timed: list = []
+    monkeypatch.setattr(
+        pre, "_slower", lambda index, key, dtypes, points: timed.append(key) or (set(), set(points))
+    )
+    _video_load(0, [_rec()])
+    module = type("M", (), {"bias": None})()
+    _video_load(0, [(module, ("v2", None, None, _ShippedW(64, 32, torch.float32), True))])
+    twin = g8._cut_key(64, 32, torch.float32, torch.float32, False)
+    assert raced == [] and timed == [twin] and table[CKEY][repr(twin)] == SEED_HIT
 
 
 @pytest.mark.parametrize(

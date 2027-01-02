@@ -51,10 +51,10 @@ export function ToolJump({
         onClick={show}
         aria-label="All audio tools"
         title={chord ? `All audio tools (${chord})` : "All audio tools"}
-        className="inline-flex min-h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-wash-5 px-3 py-1 text-ui-13 font-medium text-muted-foreground outline-none transition-colors [-webkit-tap-highlight-color:transparent] hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring @max-[30rem]/header:size-[calc(34px*var(--ui-space-scale,1))] @max-[30rem]/header:justify-center @max-[30rem]/header:px-0"
+        className="inline-flex min-h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-wash-5 px-3 py-1 text-ui-13 font-medium text-muted-foreground outline-none transition-colors [-webkit-tap-highlight-color:transparent] hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring @max-[30rem]/header:size-[calc(34px*var(--ui-space-scale,1))] @max-[30rem]/header:justify-center @max-[30rem]/header:px-0 in-data-window-buttons:@max-[58rem]/header:size-[calc(34px*var(--ui-space-scale,1))] in-data-window-buttons:@max-[58rem]/header:justify-center in-data-window-buttons:@max-[58rem]/header:px-0"
       >
         <HugeiconsIcon icon={GridViewIcon} strokeWidth={1.8} className="size-3.5 shrink-0" />
-        <span className="@max-[30rem]/header:hidden">All tools</span>
+        <span className="@max-[30rem]/header:hidden in-data-window-buttons:@max-[58rem]/header:hidden">All tools</span>
       </button>
 
       <Dialog open={active && open} onOpenChange={setOpen}>

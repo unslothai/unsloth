@@ -1981,7 +1981,10 @@ class _CompileGuard:
                 try:
                     return compiled(*args, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - reraised unless a compile-time failure
-                    if not is_compile_failure(exc) and (
+                    from .diffusion_native_quant import product_refused  # noqa: PLC0415
+
+                    # Eager layers cut a refused int8 product into sizes the card takes.
+                    if not (is_compile_failure(exc) or product_refused(exc)) and (
                         guard.passes_limit or not recompile_limit_hit(exc)
                     ):
                         raise
@@ -2170,7 +2173,8 @@ def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
-        return True
+        # gfx1151 decodes faster eagerly, and block sizes picked by timing let a fresh compile change the image.
+        return compile_config._rocm_gfx_arch() != "gfx1151"
     # H3's fused decoder never calls the blocks, so compiling them would be reported but never run.
     if getattr(getattr(pipe, "vae", None), "_unsloth_decode_blocks_bypassed", False):
         return False

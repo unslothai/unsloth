@@ -12,6 +12,7 @@ import threading
 __all__ = [
     "adapter_must_fit",
     "install_missing_weight_check",
+    "is_output_head",
     "missing_weight_check",
     "no_missing_weight_check",
     "lost_weights",
@@ -41,6 +42,9 @@ _NEW_HEADS = re.compile(
     r"(?:^|\.)(?:score|classifier|classification_head|qa_outputs|pooler|v_head|value_head|position_ids|contact_head)(?:\.|$)"
     r"|cls\.predictions|predictions\.decoder"
 )
+_OUTPUT_HEAD = re.compile(r"(?:^|\.)(?:lm_head|embed_out)\.(?:weight|bias)$")
+# Must match _fp8_adapter.FP8_SOURCE_FILE; the CPU loader loads this file alone and cannot import it.
+_FP8_SOURCE_FILE = "unsloth_fp8_source.json"
 _TASK_CLASS = re.compile(r"(?:Classification|QuestionAnswering|MultipleChoice|RewardModel|Reward)$")
 # Parts a checkpoint may omit whole: a multimodal model's towers, or its prediction layers.
 _OPTIONAL_PART = re.compile(
@@ -62,6 +66,10 @@ _QUANT_SUFFIX = re.compile(
 def _optional_part(name):
     m = _OPTIONAL_PART.match(name)
     return m[1] if m else None
+
+
+def is_output_head(name):
+    return _OUTPUT_HEAD.search(name) is not None
 
 
 def lost_weights(model, missing):
@@ -232,6 +240,9 @@ def _report(check, model, load_config, lost):
         check.warning = _message(model, name, lost, False, stop = False, zeros = True)
         return
     quantized = _repo_is_quantized(name, load_config)
+    if quantized and all(map(is_output_head, lost)):
+        # Our FP8 copy lacks its head only if its 16-bit source does, so report it as that source.
+        quantized = not os.path.isfile(os.path.join(str(name), _FP8_SOURCE_FILE))
     everywhere = [] if quantized else _in_every_decoder_layer(model, lost)
     if quantized or everywhere:
         seen = set(everywhere)
@@ -256,6 +267,8 @@ def install_missing_weight_check():
         checks = _running() if missing else []
         if checks and os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1":
             lost = lost_weights(model, missing)
+            if checks[-1].headless:
+                lost = [name for name in lost if not is_output_head(name)]
             if lost:
                 _report(checks[-1], model, load_config, lost)
             else:
@@ -285,6 +298,9 @@ class missing_weight_check:
     """The check is on, in this thread, from start() to stop(), and at most while `frame`'s call runs."""
 
     warning = _handled = None
+
+    def __init__(self, headless = False):
+        self.headless = headless
 
     def start(self, frame):
         install_missing_weight_check()

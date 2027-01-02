@@ -30,6 +30,7 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "composerModelPicker.npu",
   ],
   modelConfigPage: [
+    "modelConfigPage.actions.reloadModel",
     "modelConfigPage.batch",
     "modelConfigPage.chatTemplate",
     "modelConfigPage.checkpoints",

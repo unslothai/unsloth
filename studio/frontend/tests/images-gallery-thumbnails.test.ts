@@ -90,7 +90,8 @@ test("the run in progress stays in the picture strip, and a click there opens th
   const tile = between(page, "function RunStripTile({", "function GenerateProgressStatus({");
   assert.ok(tile.includes("useRunProgress(progress, stepPreview)"));
   assert.ok(tile.includes("aria-pressed={current}") && tile.includes("onClick={onPick}"));
-  const lead = between(page, "lead={", "examples={IMAGE_EXAMPLES}");
+  assert.match(page, /lead=\{runTile\}\s*examples=\{IMAGE_EXAMPLES\}/);
+  const lead = between(page, "const runTile = useMemo(", "const takePicture");
   assert.ok(lead.includes("livePreviewShown && ("));
   assert.ok(lead.includes("current={stagePreviewShown}"));
   assert.match(
@@ -98,6 +99,7 @@ test("the run in progress stays in the picture strip, and a click there opens th
     /onPick=\{\(\) => \{\s*if \(pickShowsOnly\) previewRequest\.current \+= 1;\s*else editRequest\.current \+= 1;/,
   );
   assert.ok(lead.includes("setPickedDuringRun(false);"));
+  assert.ok(lead.includes("[genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly]"));
   assert.ok(page.includes("onExample && !stagePreviewShown"));
   assert.ok(strip.includes("if (!lead && stacks.length === 0"));
   assert.ok(page.includes(": stagePreviewShown || stageUpload || !selected"));

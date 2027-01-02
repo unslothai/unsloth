@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { playbackSeconds } from "@/features/library/audio-playback";
 import { prefersReducedMotion } from "@/features/settings";
+import { useAudioPageShown } from "../simple/source-context";
 
 /** The number of the word being said, null when nothing is loaded. */
 export function useWordNow<T>(
@@ -14,16 +15,18 @@ export function useWordNow<T>(
   loaded: boolean,
 ): number | null {
   const [now, setNow] = useState<number | null>(null);
-  useEffect(() => {
+  const shown = useAudioPageShown();
+  // Before the page is drawn, so it comes back at the right word.
+  useLayoutEffect(() => {
     const read = () => setNow(loaded && find ? find(words, playbackSeconds()) : null);
     read();
-    if (!playing) return;
+    if (!(playing && shown)) return;
     let frame = requestAnimationFrame(function tick() {
       read();
       frame = requestAnimationFrame(tick);
     });
     return () => cancelAnimationFrame(frame);
-  }, [words, find, playing, loaded]);
+  }, [words, find, playing, loaded, shown]);
   return now;
 }
 

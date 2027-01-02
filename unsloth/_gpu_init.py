@@ -388,6 +388,12 @@ except ModuleNotFoundError:
 except:
     raise
 
+# Before anything compiles: compiled code is made again when the thread count changes.
+from ._cpu_thread_limit import keep_torch_within_the_cpu_limit
+
+keep_torch_within_the_cpu_limit()
+del keep_torch_within_the_cpu_limit
+
 try:
     from .import_fixes import fix_torch_compiler_disable_unless_decode
     fix_torch_compiler_disable_unless_decode()
@@ -544,6 +550,9 @@ from .import_fixes import (
     fix_trl_vllm_ascend,
     fix_peft_transformers_tensor_parallel_import_compat,
     fix_peft_transformers_weight_conversion_import,
+    patch_peft_numbered_expert_adapters,
+    patch_peft_adapter_updates_must_fit,
+    fix_transformers_load_adapter_of_renamed_models,
     patch_peft_weight_converter_compatibility,
     patch_peft_float8_adapter_upcast,
     patch_peft_shared_active_adapter,
@@ -628,6 +637,10 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256.
 fix_rocm_wide_head_sdpa()
 fix_rocm_flash_backward_layout()
+from ._slow_half import float32_products_on_gtx16
+
+# Before the attention patch, which also takes the cards found here.
+float32_products_on_gtx16()
 from ._gtx10_attention import attend_in_float32_on_gtx10
 
 attend_in_float32_on_gtx10()
@@ -670,6 +683,9 @@ fix_accelerate_compiled_region_walks()
 fix_peft_transformers_tensor_parallel_import_compat()
 fix_peft_transformers_weight_conversion_import()
 patch_peft_weight_converter_compatibility()
+patch_peft_numbered_expert_adapters()
+patch_peft_adapter_updates_must_fit()
+fix_transformers_load_adapter_of_renamed_models()
 patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
 patch_peft_lora_only_bias()
@@ -755,7 +771,8 @@ del fix_accelerate_dtensor_check_without_torch_distributed
 del fix_accelerate_compiled_region_walks
 del fix_peft_transformers_tensor_parallel_import_compat
 del fix_peft_transformers_weight_conversion_import
-del patch_peft_weight_converter_compatibility
+del patch_peft_weight_converter_compatibility, patch_peft_numbered_expert_adapters
+del patch_peft_adapter_updates_must_fit, fix_transformers_load_adapter_of_renamed_models
 del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias

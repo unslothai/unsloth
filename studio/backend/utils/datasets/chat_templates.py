@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import os
 import warnings as python_warnings
 
 from .cells import (
@@ -199,21 +200,24 @@ def allow_null_thinking(tokenizer):
         )
 
 
-def with_loader_repairs(tokenizer):
+def with_loader_repairs(tokenizer, loaded = None):
     """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later."""
+    lora = loaded is not None and os.path.isfile(os.path.join(loaded, "adapter_config.json"))
     try:
         if _is_mlx_runtime():
             # tokenizer_utils needs TRL and PEFT, which a Mac does not have.
             from core._chat_template_repairs import repaired_model_template
             template = getattr(tokenizer, "chat_template", None)
             if isinstance(template, str):
-                _set_chat_template(
-                    tokenizer,
-                    repaired_model_template(template, getattr(tokenizer, "name_or_path", None)),
+                # A processor has no name of its own.
+                name = getattr(tokenizer, "name_or_path", None) or getattr(
+                    getattr(tokenizer, "tokenizer", None), "name_or_path", None
                 )
+                _set_chat_template(tokenizer, repaired_model_template(template, name, lora = lora))
             return tokenizer
-        from unsloth.tokenizer_utils import _apply_post_load_template_fixes
-        return _apply_post_load_template_fixes(tokenizer)
+        from unsloth.tokenizer_utils import _apply_post_load_template_fixes, _loads_a_lora
+        with _loads_a_lora(lora):
+            return _apply_post_load_template_fixes(tokenizer)
     except Exception as e:
         logger.warning(f"Could not repair the tokenizer before formatting: {e}")
         return tokenizer

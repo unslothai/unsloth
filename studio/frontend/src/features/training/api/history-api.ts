@@ -76,12 +76,52 @@ export async function listTrainingRuns(
   return parseJson<TrainingRunListResponse>(response);
 }
 
+const MAX_REQUEST_LIMIT = 200;
+
+export async function listNewestTrainingRuns(
+  wanted: number,
+  signal?: AbortSignal,
+): Promise<TrainingRunListResponse> {
+  let runs: TrainingRunSummary[] = [];
+  let total = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    runs = [];
+    let offset = 0;
+    let firstTotal: number | null = null;
+    let shifted = false;
+    while (offset < wanted) {
+      const result = await listTrainingRuns(
+        Math.min(MAX_REQUEST_LIMIT, wanted - offset),
+        offset,
+        signal,
+      );
+      offset += result.runs.length;
+      firstTotal ??= result.total;
+      const seen = new Set(runs.map((run) => run.id));
+      const fresh = result.runs.filter((run) => !seen.has(run.id));
+      shifted ||=
+        result.total !== firstTotal || fresh.length < result.runs.length;
+      runs.push(...fresh);
+      total = result.total;
+      if (result.runs.length === 0 || offset >= result.total) {
+        break;
+      }
+    }
+    if (!shifted) {
+      break;
+    }
+  }
+  return { runs, total };
+}
+
 export async function getTrainingRun(
   runId: string,
   signal?: AbortSignal,
+  options?: { metrics?: boolean },
 ): Promise<TrainingRunDetailResponse> {
+  const query = options?.metrics === false ? "?include_metrics=false" : "";
   const response = await authFetch(
-    `/api/train/runs/${encodeURIComponent(runId)}`,
+    `/api/train/runs/${encodeURIComponent(runId)}${query}`,
     { signal },
   );
   return parseJson<TrainingRunDetailResponse>(response);

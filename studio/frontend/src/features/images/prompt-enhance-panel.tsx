@@ -87,10 +87,12 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 function UpsamplerDownloadNotice({
   status,
+  withImage,
   family,
   onChanged,
 }: {
   status: PromptUpsamplerStatus;
+  withImage: boolean;
   family?: string | null;
   onChanged: () => void;
 }) {
@@ -101,7 +103,7 @@ function UpsamplerDownloadNotice({
   const fraction = upsamplerDownloadFraction(download);
   const downloadBytes = upsamplerDownloadBytes(status);
   const size = downloadBytes > 0 ? formatBytes(downloadBytes) : null;
-  const memoryNote = status.downloaded ? null : upsamplerMemoryNote(status);
+  const memoryNote = status.downloaded ? null : upsamplerMemoryNote(status, withImage);
   const start = async () => {
     setBusy(true);
     try {
@@ -189,6 +191,7 @@ function UpsamplerDownloadNotice({
 
 export function EnhancePromptControls({
   enabled,
+  withImage = false,
   onEnabledChange,
   modelKey,
   unenhancedRuns,
@@ -198,6 +201,7 @@ export function EnhancePromptControls({
   onUseCaption,
 }: {
   enabled: boolean;
+  withImage?: boolean;
   /** MiniMax-H3-Image has its own enhancer model, status and download. */
   family?: string | null;
   /** A model switch or reload warms the upsampler for it. */
@@ -281,7 +285,7 @@ export function EnhancePromptControls({
   };
 
   const needsDownload = enabled && status !== null && upsamplerNeedsDownload(status);
-  const memoryNote = enabled && status?.supported && status.downloaded ? upsamplerMemoryNote(status) : null;
+  const memoryNote = enabled && status?.supported && status.downloaded ? upsamplerMemoryNote(status, withImage) : null;
   const canPreview = status === null || status.downloaded;
   const stale = preview !== null && preview.signature !== previewSignature(previewRequest());
 
@@ -309,7 +313,7 @@ export function EnhancePromptControls({
         </div>
       </div>
       {needsDownload && status ? (
-        <UpsamplerDownloadNotice status={status} family={family} onChanged={refresh} />
+        <UpsamplerDownloadNotice status={status} withImage={withImage} family={family} onChanged={refresh} />
       ) : null}
       {memoryNote ? (
         <p data-testid="prompt-upsampler-memory" className="text-ui-12 leading-snug text-muted-foreground">

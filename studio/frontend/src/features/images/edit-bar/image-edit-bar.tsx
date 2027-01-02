@@ -55,6 +55,7 @@ import {
   clearedFrom,
   croppedPicture,
   cutFlatBackground,
+  flattened,
   grown,
   hasTransparency,
   onWhite,
@@ -83,7 +84,7 @@ import {
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
 import type { ViewerEditDraft } from "@/components/media-viewer-place";
-import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
+import { type EditModel, type EditSource, checkReferences, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
 
@@ -513,11 +514,13 @@ export default function ImageEditBar({
   };
   const sendWith = (model: EditModel) => {
     void attempt(async (ready) => {
+      if (model.kind !== "arriving") checkReferences(model, urls.length);
       const { picture: source, from } = await read();
-      const picture = onWhite(source);
       const drawn = marks.length > 0;
       const marked = drawn || written.length > 0;
-      const image = await toDataUrl(marked ? withMarks(picture, marks, written) : picture);
+      // Marks stay on white: the server compares with the original on white to take copied ones out.
+      const picture = marked ? withMarks(onWhite(source), marks, written) : flattened(source);
+      const image = await toDataUrl(picture);
       const prompt = describePrompt(text, { drawn, pins: written });
       if (stillHere()) set({ mode: null, openPin: null });
       ready();
@@ -560,7 +563,7 @@ export default function ImageEditBar({
         if ((await keep(cleared, "erase", from)) && stillHere()) set({ mode: null, erased: [] });
         return;
       }
-      const picture = onWhite(source);
+      const picture = flattened(source);
       const key = keyColorFor(pixelsOf(picture));
       const image = await toDataUrl(paintedOver(picture, erased, key));
       if (stillHere()) set({ mode: null });
@@ -627,7 +630,7 @@ export default function ImageEditBar({
         return;
       }
       const box = grownBox(picture.width, picture.height, ratio);
-      const larger = grown(onWhite(picture), box);
+      const larger = grown(flattened(picture), box);
       const image = await toDataUrl(larger);
       if (stillHere()) set({ mode: null });
       ready();
@@ -657,7 +660,7 @@ export default function ImageEditBar({
     if (images.length > room) toast.info(t("imageEdit.referenceLimit", { count: maxReferences(model) }));
     for (const file of images.slice(0, Math.max(0, room))) {
       try {
-        const picture = onWhite(await openPicture(file));
+        const picture = flattened(await openPicture(file));
         const scale = Math.min(1, REFERENCE_SIDE / Math.max(picture.width, picture.height));
         const small = document.createElement("canvas");
         small.width = Math.round(picture.width * scale);

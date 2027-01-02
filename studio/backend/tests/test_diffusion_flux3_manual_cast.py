@@ -36,6 +36,28 @@ def _stored_bf16(model, keep = ()):
     return model
 
 
+def _linear_outputs(model, **kw):
+    """The output of each Linear in call order, then the model's own."""
+    seen = []
+    hooks = [
+        m.register_forward_hook(lambda _m, _args, out: seen.append(out))
+        for m in model.modules()
+        if isinstance(m, torch.nn.Linear)
+    ]
+    with torch.no_grad():
+        out = model(**kw)
+    for hook in hooks:
+        hook.remove()
+    return seen, out
+
+
+def _assert_float32_math(got, want):
+    """Equal but for the last bits: MKL without AVX-512 rounds by the address of a buffer. Measured: 1e-6 of
+    the largest value there, and 2.6e-4 or more for one layer that computes in float16 or bfloat16."""
+    assert got.dtype is want.dtype is torch.float32
+    torch.testing.assert_close(got, want, rtol = 0, atol = 1e-5 * want.abs().max().item())
+
+
 def _tiny_flux3():
     fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux3")
     torch.manual_seed(0)
@@ -69,7 +91,7 @@ def _tiny_flux3():
     return model, kw
 
 
-def test_flux3_manual_cast_is_bit_identical_to_the_float32_load():
+def test_flux3_manual_cast_computes_as_the_float32_load():
     import copy
 
     model, kw = _tiny_flux3()
@@ -88,11 +110,11 @@ def test_flux3_manual_cast_is_bit_identical_to_the_float32_load():
             continue
         for p in m.parameters(recurse = False):
             assert p.dtype is torch.float32
-    with torch.no_grad():
-        want = ref_model(**kw)[0]
-        got = cast_model(**kw)[0]
-    assert got.dtype is torch.float32
-    assert torch.equal(got, want)
+    want_layers, want = _linear_outputs(ref_model, **kw)
+    got_layers, got = _linear_outputs(cast_model, **kw)
+    assert len(got_layers) == len(want_layers) >= len(linears)
+    for a, b in zip([*got_layers, got[0]], [*want_layers, want[0]]):
+        _assert_float32_math(a, b)
     info = mc.manual_cast_info(cast_model)
     assert info["kept_bytes"] == kept and info["compute_dtype"] == "torch.float32"
 
@@ -131,13 +153,12 @@ def test_qwen3vl_encoder_manual_cast_matches_float32():
     assert cast.dtype is torch.float32
     assert cast.get_input_embeddings().weight.dtype is torch.bfloat16
     ids = torch.randint(0, 128, (1, 7), generator = torch.Generator().manual_seed(2))
-    with torch.no_grad():
-        want = ref(input_ids = ids, output_hidden_states = True).hidden_states
-        got = cast(input_ids = ids, output_hidden_states = True).hidden_states
-    assert len(got) == len(want)
-    for a, b in zip(got, want):
-        assert a.dtype is torch.float32
-        assert torch.equal(a, b)
+    want_layers, want = _linear_outputs(ref, input_ids = ids, output_hidden_states = True)
+    got_layers, got = _linear_outputs(cast, input_ids = ids, output_hidden_states = True)
+    assert len(got_layers) == len(want_layers) > 0
+    assert len(got.hidden_states) == len(want.hidden_states)
+    for a, b in zip([*got_layers, *got.hidden_states], [*want_layers, *want.hidden_states]):
+        _assert_float32_math(a, b)
 
 
 def test_manual_cast_linear_traces_without_graph_breaks():
@@ -148,7 +169,7 @@ def test_manual_cast_linear_traces_without_graph_breaks():
     x = torch.randn(3, 8)
     compiled = torch.compile(holder, backend = "eager", fullgraph = True)
     with torch.no_grad():
-        assert torch.equal(compiled(x), holder(x))
+        _assert_float32_math(compiled(x), holder(x))
 
 
 def test_manual_cast_leaves_subclassed_linears_alone():

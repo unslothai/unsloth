@@ -588,6 +588,9 @@ if _IS_MLX:
             elif kwargs.get("dtype") is None:
                 kwargs["dtype"] = "float16"
         model, tokenizer = FastMLXModel.from_pretrained(*args, **kwargs)
+        if kwargs.get("fix_tokenizer", True):
+            from ._chat_template_repairs import repair_mlx_tokenizer
+            repair_mlx_tokenizer(model, tokenizer, args[0] if args else kwargs.get("model_name"))
         try:
             from unsloth_zoo.mlx import vllm_utils
         except ImportError:  # a zoo build older than vllm-metal support keeps MLX generation
@@ -2552,6 +2555,18 @@ else:
         from .import_fixes import fix_transformers_lora_of_a_bare_encoder as _fix_encoder_lora
         _fix_encoder_lora()
         del _fix_encoder_lora
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_adapter_tensor_names as _fix_adapter_names
+        _fix_adapter_names()
+        del _fix_adapter_names
+    except Exception:
+        pass
+    try:
+        from ._saved_layouts import install as _install_saved_layouts
+        _install_saved_layouts()
+        del _install_saved_layouts
     except Exception:
         pass
     try:
