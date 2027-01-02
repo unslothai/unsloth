@@ -121,11 +121,11 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 
 | Engine | Release | PyTorch | Lock |
 |---|---|---|---|
-| vLLM | 0.35.0 | 2.14.1 (CUDA 13.0) | `vllm-linux-cu130-torch214.txt` |
-| vLLM | 0.30.0 (fallback) | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
+| vLLM | 0.35.0 (fallback) | 2.14.1 (CUDA 13.0) | `vllm-linux-cu130-torch214.txt` |
+| vLLM | 0.30.0 | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
 | vLLM | 0.26.0 | 2.11.0 (CUDA 13.0) | `vllm-linux-cu130.txt` |
-| SGLang | 1.0.0 | 2.14.1 (CUDA 13.0) | `sglang-linux-cu130-torch214.txt` |
-| SGLang | 0.5.20 (fallback) | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
+| SGLang | 1.0.0 (fallback) | 2.14.1 (CUDA 13.0) | `sglang-linux-cu130-torch214.txt` |
+| SGLang | 0.5.20 | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
 | SGLang | 0.5.17 | 2.11.0 (CUDA 13.0) | `sglang-linux-cu130.txt` |
 | vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
@@ -134,7 +134,8 @@ Unsloth installs the release built on its own PyTorch, so a new install (torch 2
 one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
 (2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
 environment, since no locked release is built on it. Windows hosts install the fallback release
-inside WSL.
+inside WSL. The fallback is on the default install's PyTorch (2.14.1), so those installs get the
+newest locked vLLM and SGLang too.
 
 vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch release with the
 same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
@@ -146,8 +147,9 @@ SGLang 1.0.0 declares `pillow<13` because its Rust server copies how Pillow 12 r
 by default and Unsloth never starts it, so the lock overrides the cap to Pillow 13.
 vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
 Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
-driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
-isolated) instead; Ampere and Ada GPUs share vLLM 0.35.0 from driver 580.
+driver. With an older driver on such a GPU, Unsloth installs the next older release (vLLM 0.30.0,
+isolated) instead; Ampere and Ada GPUs share vLLM 0.35.0 from driver 580. The same check applies
+to the fallback, in WSL too, where it reads the Windows driver.
 
 FlashInfer 0.7 publishes its prebuilt kernels as one wheel per GPU architecture, which
 `flashinfer-kernels.json` does not describe yet, so the vLLM 0.35.0 environment compiles

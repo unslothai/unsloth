@@ -87,10 +87,10 @@ def _stub_lock(
 def test_torch215_studio_without_a_215_lock_gets_the_isolated_fallback(monkeypatch, engine, torch):
     _studio(monkeypatch, torch)
     chosen = install.profile(engine)
-    assert chosen.get("fallback") is True and chosen["torch"] == "2.13.0"
+    assert chosen.get("fallback") is True and chosen["torch"] == "2.14.1"
     plan = install.install_plan(engine)
     assert plan["shared"] is False and plan["provided"] == {}
-    assert "torch==2.13.0" in plan["requirements"]
+    assert "torch==2.14.1" in plan["requirements"]
 
 
 @_LINUX
@@ -106,8 +106,8 @@ def test_a_215_lock_is_picked_and_shares_studio_torch(monkeypatch, tmp_path, eng
     assert "torch==" not in plan["requirements"] and f"{engine}==9.0.0" in plan["requirements"]
     assert "assert torch.version.cuda == '13.2'" in install._smoke_source(engine)
     for other, lock in (
-        ("2.15.1+cu132", "torch213"),
-        ("2.15.0+cu130", "torch213"),
+        ("2.15.1+cu132", "torch214"),
+        ("2.15.0+cu130", "torch214"),
         ("2.13.0+cu130", "torch213"),
     ):
         _studio(monkeypatch, other)

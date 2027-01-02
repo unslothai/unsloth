@@ -51,12 +51,12 @@ PROFILES = {
                 "overrides": ("torch",),
                 # Its FlashAttention 2 ships sm_80 SASS plus PTX; GPUs from Hopper (9.0) on JIT that, needing driver R595.
                 "ptx_driver": (595, 9.0),
+                "fallback": True,
             },
             {
                 "version": "0.30.0",
                 "torch": "2.13.0",
                 "lock": "vllm-linux-cu130-torch213",
-                "fallback": True,
             },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
@@ -115,6 +115,7 @@ PROFILES = {
                 "lock": "sglang-linux-cu130-torch214",
                 # SGLang's pillow<13 is for a Rust server Studio never starts; Pillow 12 has critical flaws.
                 "overrides": ("pillow",),
+                "fallback": True,
                 "omit": (
                     "outlines",
                     "outlines-core",
@@ -127,7 +128,6 @@ PROFILES = {
                 "version": "0.5.20",
                 "torch": "2.13.0",
                 "lock": "sglang-linux-cu130-torch213",
-                "fallback": True,
                 # cuda-tile 1.6.0rc5 is sdist-only and SGLang never imports it.
                 "omit": (
                     "outlines",
@@ -261,8 +261,9 @@ def _flavor(engine: str) -> dict:
 
 
 def _fallback_release(releases: tuple) -> dict:
-    """The release marked "fallback", else the newest; newer locks are only for a Studio on their exact torch."""
-    return next((release for release in releases if release.get("fallback")), releases[0])
+    """The release marked "fallback" (else the newest), or the next older one the driver runs."""
+    start = next((i for i, release in enumerate(releases) if release.get("fallback")), 0)
+    return next((release for release in releases[start:] if _driver_admits(release)), releases[-1])
 
 
 def _release(engine: str) -> dict:
@@ -287,9 +288,12 @@ def _release(engine: str) -> dict:
 
 def _driver_admits(release: dict) -> bool:
     """An unknown driver admits: an install asks support_reason first, which waits for the probe."""
+    from . import wsl_host
+
     gate = release.get("ptx_driver")
-    # Only a Linux x86_64 host installs these locks; elsewhere status polls must not probe the GPU.
-    if not gate or sys.platform != "linux" or platform.machine() != "x86_64":
+    # Only a Linux x86_64 host or the WSL guest installs these locks; elsewhere status polls must not probe the GPU.
+    linux_x86 = sys.platform == "linux" and platform.machine() == "x86_64"
+    if not gate or not (linux_x86 or wsl_host.active()):
         return True
     rows = _driver_rows(None, wait = False)
     if rows is _PENDING or not rows:

@@ -118,7 +118,7 @@ def test_wsl_keeps_the_build_for_the_guests_rocm_7(rocm, monkeypatch):
 def test_nvidia_host_keeps_the_cuda_profile(monkeypatch):
     monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(install, "_studio_packages", lambda: {})
-    assert install.profile("vllm")["lock"] == "vllm-linux-cu130-torch213"
+    assert install.profile("vllm")["lock"] == "vllm-linux-cu130-torch214"
     assert install._index_arguments("vllm") == ["--index-url", "https://pypi.org/simple"]
     smoke = install._smoke_source("vllm")
     assert "import bitsandbytes" in smoke and "torch.version.cuda == '13.0'" in smoke

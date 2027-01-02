@@ -33,11 +33,11 @@ def _studio_torch(monkeypatch, torch):
         ("2.14.1", "0.35.0", "1.0.0"),
         ("2.13.0+cu130", "0.30.0", "0.5.20"),
         ("2.11.0+cu130", "0.26.0", "0.5.17"),
-        # No lock is built for these torches: the 2.13 fallback.
-        ("2.14.0+cu130", "0.30.0", "0.5.20"),
-        ("2.12.1+cu130", "0.30.0", "0.5.20"),
-        ("2.15.0+cu130", "0.30.0", "0.5.20"),
-        (None, "0.30.0", "0.5.20"),
+        # No lock is built for these torches: the 2.14 fallback, in its own environment.
+        ("2.14.0+cu130", "0.35.0", "1.0.0"),
+        ("2.12.1+cu130", "0.35.0", "1.0.0"),
+        ("2.15.0+cu130", "0.35.0", "1.0.0"),
+        (None, "0.35.0", "1.0.0"),
     ],
 )
 @_LINUX
@@ -51,12 +51,44 @@ def test_release_per_studio_torch(monkeypatch, studio_torch, vllm, sglang):
 
 
 @pytest.mark.parametrize("studio_torch", ["2.14.1+cu130", "2.13.0+cu130", None])
-def test_wsl_guest_keeps_the_fallback_release(monkeypatch, studio_torch):
-    # The Windows Studio's torch never reaches the WSL guest, so it never picks the lock.
+def test_wsl_guest_gets_the_fallback_release(monkeypatch, studio_torch):
+    # The Windows Studio's torch never reaches the WSL guest: it gets the fallback, the newest lock.
     _studio_torch(monkeypatch, studio_torch)
     monkeypatch.setattr(wsl_host, "active", lambda: True)
-    assert install.profile("vllm")["lock"] == "vllm-linux-cu130-torch213"
-    assert install.profile("sglang")["lock"] == "sglang-linux-cu130-torch213"
+    assert install.profile("vllm")["lock"] == "vllm-linux-cu130-torch214"
+    assert install.profile("sglang")["lock"] == "sglang-linux-cu130-torch214"
+
+
+@pytest.mark.parametrize(
+    ("rows", "vllm"),
+    [
+        ([["581.57", "12.0"]], "0.30.0"),
+        ([["566.07", "9.0"]], "0.30.0"),
+        ([["581.57", "8.6"]], "0.35.0"),
+        ([["595.71", "12.0"]], "0.35.0"),
+        ([["616.56", "12.0"]], "0.35.0"),
+        (install._PENDING, "0.35.0"),
+        (None, "0.35.0"),
+    ],
+)
+def test_wsl_guest_on_hopper_or_newer_needs_a_595_driver_for_vllm_035(monkeypatch, rows, vllm):
+    # The Windows driver serves the WSL guest, so the vLLM 0.35.0 gate reads it there too.
+    _studio_torch(monkeypatch, "2.14.1+cu130")
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(install.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
+    assert install.profile("vllm")["version"] == vllm
+    assert install.profile("sglang")["version"] == "1.0.0"
+
+
+@pytest.mark.parametrize(("rows", "vllm"), [([["580.82.07", "12.0"]], "0.30.0"), (None, "0.35.0")])
+@_LINUX
+def test_unmatched_torch_fallback_keeps_the_driver_gate(monkeypatch, rows, vllm):
+    _studio_torch(monkeypatch, "2.15.0+cu132")
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
+    assert install.profile("vllm")["version"] == vllm
+    assert install.profile("sglang")["version"] == "1.0.0"
 
 
 def test_both_torch214_locks_share_one_torch_build():
@@ -68,7 +100,8 @@ def test_both_torch214_locks_share_one_torch_build():
     }
     assert releases["vllm"]["torch"] == releases["sglang"]["torch"] == "2.14.1"
     for engine, release in releases.items():
-        assert not release.get("fallback"), engine
+        # Studio's default install is on torch 2.14.1, so its releases are the fallback.
+        assert release.get("fallback") is True, engine
     for engine in ("vllm", "sglang"):
         assert sum(bool(r.get("fallback")) for r in install.PROFILES[engine]["releases"]) == 1
 
