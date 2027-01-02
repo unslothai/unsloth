@@ -3400,6 +3400,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "speculativeType",
   "loadedSpeculativeType",
   "specFallbackReason",
+  "specFallbackContext",
   "loadedPlacement",
   "specDraftNMax",
   "loadedSpecDraftNMax",

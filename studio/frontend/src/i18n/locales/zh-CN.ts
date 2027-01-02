@@ -8461,6 +8461,8 @@ export const zhCN = {
         "开启 MTP 后，此模型有一部分只能在 CPU 上运行，而 MTP 额外状态的开销会超过草稿带来的收益，因此“自动”在本次加载中将其关闭。请为 GPU 腾出容纳所有层的空间来恢复它，或在设置中选择 MTP 强制启用。",
       drafterNoVram:
         "VRAM 在容纳此模型及其上下文后，已放不下 {drafter} 草稿模型，因此“自动”保留了你的上下文窗口，并在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}，但上下文会变小。",
+      drafterOffCard:
+        "{drafter} 草稿模型已关闭：上下文为 {tokens} 个 token 时，它无法与模型一起放进显卡，生成速度会比不用它更慢。不超过 {limit} 个 token 时，两者都放得下。",
       drafterMoeSpill:
         "此模型的部分专家已在系统 RAM 中运行，而 {drafter} 草稿模型占用的 VRAM 会把更多专家挤到那里，解码反而比不用它更慢。“自动”在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}。",
       runtimeError: "{drafter} 无法为此模型启动，因此当前未使用推测解码。降低上下文长度或并行槽位数可以为它腾出空间。",

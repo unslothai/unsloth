@@ -8650,6 +8650,8 @@ export const ptBR = {
         "Com o MTP ativado, parte deste modelo teria que rodar na CPU, onde o estado extra do MTP custa mais do que o rascunho recupera, então o Automático o desativou neste carregamento. Libere espaço na GPU para todas as camadas para tê-lo de volta ou escolha MTP em Configurações para forçá-lo.",
       drafterNoVram:
         "A VRAM não tem espaço para o drafter {drafter} junto com este modelo e o contexto dele, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
+      drafterOffCard:
+        "O modelo de rascunho {drafter} está desativado: com um contexto de {tokens} tokens ele não cabe na placa junto com o modelo, e a escrita ficaria mais lenta do que sem ele. Até {limit} tokens, os dois cabem.",
       drafterMoeSpill:
         "Parte dos especialistas deste modelo já roda a partir da RAM do sistema, e a VRAM do drafter {drafter} moveria ainda mais deles para lá, o que deixaria a decodificação mais lenta do que sem ele. O Automático desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo.",
       runtimeError:

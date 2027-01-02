@@ -527,6 +527,7 @@ export interface InferenceStatusResponse {
   n_moe_layers?: number;
   spec_drafter_kind?: string | null;
   spec_fallback_reason?: string | null;
+  spec_fallback_context?: number | null;
   spec_fallback_binary_changed?: boolean | null;
   spec_probe_retry_pending?: boolean | null;
   spec_dflash_retry_pending?: boolean | null;

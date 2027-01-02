@@ -9063,6 +9063,8 @@ export const pl = {
         "Przy włączonym MTP część tego modelu musiałaby działać na CPU, gdzie dodatkowy stan MTP kosztuje więcej, niż daje szkicowanie, więc tryb automatyczny wyłączył je dla tego wczytania. Zwolnij na GPU miejsce na wszystkie warstwy, aby je przywrócić, albo wybierz MTP w Ustawieniach, aby je wymusić.",
       drafterNoVram:
         "W VRAM nie ma miejsca na model szkicujący {drafter} obok tego modelu i jego kontekstu, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
+      drafterOffCard:
+        "Model szkicujący {drafter} jest wyłączony: przy kontekście {tokens} tokenów nie mieści się na karcie obok modelu, a pisanie byłoby wolniejsze niż bez niego. Do {limit} tokenów mieszczą się oba.",
       drafterMoeSpill:
         "Część ekspertów tego modelu działa już z systemowej pamięci RAM, a VRAM potrzebny na model szkicujący {drafter} przeniósłby tam kolejnych, przez co dekodowanie byłoby wolniejsze niż bez niego. Tryb automatyczny wyłączył {drafter} dla tego wczytania. Aby wymusić działanie, wybierz {drafter} w Ustawieniach.",
       runtimeError:

@@ -7512,6 +7512,75 @@ def _plan_again_whole_on_card(load: Callable):
     return wrapped
 
 
+class _NoDrafterPlan(Exception):
+    """Plan again without the drafter, which pushed layers of a dense model with a typed context off the card."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        on: bool = True,
+        both_ctx: int = 0,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.on = on
+        # Longest context that holds model and drafter; 0 = unknown.
+        self.both_ctx = both_ctx
+
+    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+        if self.on and (spilled or plan.ctx < self.today.ctx):
+            raise _NoDrafterPlan(self.today, on = False)
+
+
+_NO_DRAFTER_PLAN = threading.local()
+# 0 keeps the drafter although layers of the model then run on the processor.
+_NO_DRAFTER_PLAN_ENV = "UNSLOTH_DRAFTER_GIVES_WAY"
+_PICKED_DRAFTER_MODES = frozenset({"mtp", "mtp+ngram", "dspark", "dflash"})
+
+
+def _largest_step(
+    holds: Callable[[int], bool],
+    below: int,
+    step: int = 256,
+) -> int:
+    """Largest multiple of ``step`` below ``below`` that holds, 0 if none does."""
+    low, high = 0, max(0, below - 1) // step
+    while low < high:
+        mid = (low + high + 1) // 2
+        if holds(mid * step):
+            low = mid
+        else:
+            high = mid - 1
+    return low * step
+
+
+def _plan_again_without_drafter(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            # The load again for the CPU runs inside this one.
+            _NO_DRAFTER_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _NoDrafterPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while planning without the drafter")
+                            return False
+                        _NO_DRAFTER_PLAN.plan = again
+            finally:
+                _NO_DRAFTER_PLAN.plan = None
+
+    return wrapped
+
+
 # For context alone the projector may take RAM from the saved chats, but not below this.
 _SMALL_MMPROJ_KEEPS_PROMPT_CACHE_MIB = 1024
 
@@ -8752,6 +8821,7 @@ def _trial_backend(backend):
         _SCORE_TABLE_PLAN,
         _LEAST_CTX_PLAN,
         _WHOLE_CARD_PLAN,
+        _NO_DRAFTER_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
         _ONE_CARD_PLAN,
@@ -31684,6 +31754,7 @@ class LlamaCppBackend:
         self._dflash_small_for: Optional[tuple[str, str]] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
+        self._spec_fallback_context: Optional[int] = None
         self._spec_mtp_dropped_for_cache = False
 
         # Projector recovery at startup: cpu_offload keeps vision; other reasons mean a deliberate text-only retry.
@@ -32410,6 +32481,10 @@ class LlamaCppBackend:
     @property
     def spec_fallback_reason(self) -> Optional[str]:
         return self._spec_fallback_reason
+
+    @property
+    def spec_fallback_context(self) -> Optional[int]:
+        return self._spec_fallback_context
 
     @property
     def mmproj_fallback_reason(self) -> Optional[str]:
@@ -57099,6 +57174,7 @@ class LlamaCppBackend:
     @_plan_again_after_gpu_oom
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_without_drafter
     @_plan_again_without_metal_context
     @_plan_again_with_score_table
     @_plan_again_with_least_ctx
@@ -57238,6 +57314,10 @@ class LlamaCppBackend:
         )
         _floor_spec = _as_auto_try.floor_spec if _as_auto_trial else ""
         speculative_type = _floor_spec or intent.speculative_type
+        _no_drafter_plan = getattr(_NO_DRAFTER_PLAN, "plan", None)
+        _drafter_gave_way = _no_drafter_plan is not None and _no_drafter_plan.on
+        if _drafter_gave_way:
+            speculative_type = "off"
         spec_draft_n_max = intent.spec_draft_n_max
         # Auto's trial plans without the user's draft count, but must not launch or compare another one.
         self._draft_count_set = (
@@ -57490,6 +57570,7 @@ class LlamaCppBackend:
                 and _unused_head_plan is None
                 and _shared_table_plan is None
                 and _whole_card_plan is None
+                and _no_drafter_plan is None
                 and _small_mmproj_plan is None
                 and _projector_plan is None
                 and _least_ctx_plan is None
@@ -58480,6 +58561,7 @@ class LlamaCppBackend:
                 self._mtp_draft_suppressed_reason = None
                 self._inkling_hip_w1_old_path = None
                 self._spec_fallback_reason = None
+                self._spec_fallback_context = None
                 self._spec_mtp_dropped_for_cache = False
                 self._spec_drafter_kind = None
                 # A transient sidecar failure during discovery can set this for a drafterless server.
@@ -73263,6 +73345,61 @@ class LlamaCppBackend:
                         and _shared_host_room() is not None
                     ):
                         raise _ScoreTablePlan(_this_plan, bool(explicit_ctx))
+                    if _no_drafter_plan is not None:
+                        _no_drafter_plan.settle(_this_plan, bool(use_fit))
+                    elif (
+                        # Layers on the processor cost more than drafts win: 33 against 51 tokens/s (RTX 4090, Qwen3.8-27B).
+                        use_fit
+                        and requested_ctx > 0
+                        and _this_plan.ctx > 0
+                        and _this_plan.drafter
+                        and _canonicalize_spec_mode(intent.speculative_type)
+                        in _PICKED_DRAFTER_MODES
+                        and self._architecture is not None
+                        and (self._n_experts or 0) <= 1
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and len(_detected_gpus) == 1
+                        and not _shared_gpu_ids
+                        and not _as_auto_trial
+                        and not _within_commit
+                        and _commit_cut() is None
+                        and not intent.cpu_fallback
+                        and not launch_set_by_hand(
+                            replace(intent, n_ctx = 0, speculative_type = None, spec_draft_n_max = None),
+                            os.environ,
+                            # What a context this long gets by itself.
+                            own = {"cache_type_kv": "q8_0"},
+                        )
+                        and not _env_switch_off(_NO_DRAFTER_PLAN_ENV)
+                    ):
+
+                        def _holds_both(ctx: int) -> bool:
+                            return not self._slots_that_fit_on_gpu(
+                                n_parallel,
+                                ctx,
+                                gpus,
+                                total_by_idx,
+                                model_size_fit - _compute_buffer_pipeline,
+                                cache_type_kv,
+                                _pin_fraction,
+                                _pipeline_overhead_bytes,
+                                1,
+                                _effective_ubatch,
+                                swa_full = swa_full,
+                                kv_unified = planned_kv_unified,
+                                flash_attn = planned_flash_attn,
+                                ubatch_for_slots = _ubatch_for_slots,
+                                mtp_bytes_for_slots = lambda s, ub: _mtp_bytes(ctx, s, ub),
+                                ctx_compute_for_slots = lambda s: _cc_bytes(ctx, slots = s),
+                                include_requested = True,
+                            )[1]
+
+                        raise _NoDrafterPlan(
+                            _this_plan,
+                            both_ctx = _largest_step(_holds_both, _this_plan.ctx)
+                            if self._can_estimate_kv()
+                            else 0,
+                        )
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
@@ -73702,6 +73839,31 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
+                elif _drafter_gave_way:
+                    # Repeat Apply must match the request and the drafter we chose not to run.
+                    self._requested_spec_mode = _canonicalize_spec_mode(intent.speculative_type)
+                    self._spec_drafter_kind = self._requested_spec_mode.split("+")[0]
+                    self._spec_fallback_context = _no_drafter_plan.both_ctx or None
+                    self._spec_fallback_reason = (
+                        "drafter_off_card" if self._spec_fallback_context else "drafter_no_vram"
+                    )
+                    self._spec_mtp_dropped_for_cache = True
+                    self._spec_draft_n_max = (
+                        int(spec_draft_n_max) if spec_draft_n_max is not None else None
+                    )
+                    _suppressed_draft_path = {
+                        "dspark": intent.dspark_draft_path,
+                        "dflash": intent.dflash_draft_path,
+                    }.get(self._spec_drafter_kind, intent.mtp_draft_path)
+                    launch_mtp_draft_path = None
+                    logger.warning(
+                        "The draft model is off: with %d tokens it does not fit on the card beside "
+                        "the model, and layers on the processor cost more speed than drafts win. Up "
+                        "to %d tokens both fit (%s=0 keeps it).",
+                        effective_ctx,
+                        _no_drafter_plan.both_ctx,
+                        _NO_DRAFTER_PLAN_ENV,
+                    )
                 elif _floor_spec:
                     # Repeat Apply must match the Auto request and the sidecar we chose not to run.
                     self._requested_spec_mode = "auto"
@@ -81779,6 +81941,7 @@ class LlamaCppBackend:
         self._spec_draft_n_max = None
         self._speculative_type = None
         self._spec_fallback_reason = None
+        self._spec_fallback_context = None
         # load_model re-sets it after this call only when that plan dropped the drafter for the cache.
         self._spec_mtp_dropped_for_cache = False
         # A drafter trained with the fine-tune and exported beside this GGUF (drafter.json).
@@ -82724,6 +82887,7 @@ class LlamaCppBackend:
             self._mtp_draft_suppressed_reason = None
             self._inkling_hip_w1_old_path = None
             self._spec_fallback_reason = None
+            self._spec_fallback_context = None
 
             self._mmproj_fallback_reason = None
             self._capability_probe_inconclusive = False

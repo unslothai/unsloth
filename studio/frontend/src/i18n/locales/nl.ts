@@ -9079,6 +9079,8 @@ export const nl = {
         "Met MTP aan zou een deel van dit model op de CPU moeten draaien, waar de extra status van MTP meer kost dan het draften oplevert. Daarom heeft Auto het voor deze laadbeurt uitgeschakeld. Maak op de GPU ruimte voor alle lagen om het terug te krijgen, of kies MTP in Instellingen om het af te dwingen.",
       drafterNoVram:
         "Het VRAM heeft naast dit model en de context geen ruimte voor de {drafter}-drafter. Daarom heeft Auto je contextvenster behouden en {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen, met een kleinere context.",
+      drafterOffCard:
+        "Het {drafter}-conceptmodel staat uit: met een context van {tokens} tokens past het niet naast het model op de kaart, en schrijven zou langzamer gaan dan zonder. Tot {limit} tokens passen beide.",
       drafterMoeSpill:
         "Een deel van de experts van dit model draait al vanuit het systeem-RAM, en het VRAM van de {drafter}-drafter zou er nog meer daarheen verplaatsen, waardoor decoderen trager wordt dan zonder. Auto heeft {drafter} voor deze laadbeurt uitgeschakeld. Kies {drafter} in Instellingen om het af te dwingen.",
       runtimeError:
