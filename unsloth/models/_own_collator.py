@@ -74,3 +74,42 @@ def let_processor_pad(collator):
     held = getattr(collator, "tokenizer", None)
     if not hasattr(held, "pad") and hasattr(held, "tokenizer"):
         collator.tokenizer = _PaddingProcessor(held)
+
+
+def loss_is_masked_later(
+    collator,
+    args,
+    train_dataset,
+    eval_dataset = None,
+):
+    """Rows without `labels` whose prompts are masked only when TRL prepares them. TRL's own collator keeps those
+    masks. Transformers' `DataCollatorForLanguageModeling` trains every token, the prompt too."""
+    from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
+
+    from ._utils import _unsloth_dataset_column_names
+
+    if not isinstance(collator, DataCollatorForSeq2Seq) and not (
+        isinstance(collator, DataCollatorForLanguageModeling) and not collator.mlm
+    ):
+        return False
+    train = _unsloth_dataset_column_names(train_dataset)
+    evals = eval_dataset.values() if isinstance(eval_dataset, dict) else [eval_dataset]
+    evals = [_unsloth_dataset_column_names(rows) for rows in evals if rows is not None]
+    if "labels" in train or any({"image", "images"} & set(names) for names in (train, *evals)):
+        return False
+    completion_only = getattr(args, "completion_only_loss", None)
+    if completion_only is None:  # as in TRL, the training rows decide for the evaluation too
+        completion_only = "prompt" in train and "completion" in train
+    skips = bool((getattr(args, "dataset_kwargs", None) or {}).get("skip_prepare_dataset"))
+
+    def masked(columns):
+        if "labels" in columns:
+            return True
+        if "input_ids" in columns:
+            return "assistant_masks" in columns or completion_only and "completion_mask" in columns
+        pairs = "prompt" in columns and "completion" in columns
+        return not skips and (
+            completion_only and pairs or getattr(args, "assistant_only_loss", False)
+        )
+
+    return any(masked(names) for names in (train, *evals))

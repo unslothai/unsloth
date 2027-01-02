@@ -131,6 +131,99 @@ def test_the_batches_come_from_the_users_collator(collator, stored, tmp_path):
         assert trainer.state.global_step == 1
 
 
+_TALKS = [("Name a bird:", " Hawk"), ("Name a big sea animal:", " A blue whale")]
+
+
+def _tokenized(tokenizer, **columns):
+    rows = []
+    for prompt, answer in _TALKS:
+        start = tokenizer(prompt)["input_ids"]
+        ids = start + tokenizer(answer + tokenizer.eos_token)["input_ids"]
+        mask = [0] * len(start) + [1] * (len(ids) - len(start))
+        labels = [token if bit else -100 for token, bit in zip(ids, mask)]
+        made = {"completion_mask": mask, "assistant_masks": mask, "labels": labels}
+        rows.append({"input_ids": ids, **{name: made[name] for name in columns}})
+    return rows
+
+
+def _rows(kind, tokenizer):
+    if kind == "pairs":
+        return [{"prompt": prompt, "completion": answer} for prompt, answer in _TALKS]
+    if kind == "text":
+        return [{"text": prompt + answer + tokenizer.eos_token} for prompt, answer in _TALKS]
+    return _tokenized(tokenizer, **{name: True for name in kind.split()})
+
+
+_BOTH = (True, True)
+
+
+@pytest.mark.parametrize("stock", [DataCollatorForSeq2Seq, DataCollatorForLanguageModeling])
+@pytest.mark.parametrize(
+    "train, evals, answers_only, config, batch_size",
+    [
+        ("pairs", "pairs", _BOTH, {}, 1),
+        ("pairs", "pairs", _BOTH, {}, 2),
+        ("pairs", "pairs", _BOTH, {"completion_only_loss": True}, 1),
+        ("pairs", "pairs", (False, False), {"completion_only_loss": False}, 1),
+        ("completion_mask", "completion_mask", _BOTH, {"completion_only_loss": True}, 2),
+        ("assistant_masks", "assistant_masks", _BOTH, {}, 1),
+        ("assistant_masks", "assistant_masks", _BOTH, {}, 2),
+        ("text", "labels", (False, True), {}, 1),
+        ("text", "pairs", (False, False), {}, 1),  # the training rows decide for the evaluation
+        ("text", "text", (False, False), {}, 2),
+    ],
+)
+def test_a_stock_collator_never_trains_a_masked_prompt(
+    tmp_path, train, evals, answers_only, config, stock, batch_size
+):
+    from datasets import Dataset
+    import trl
+    from unsloth.models import llama
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llama, "get_current_device", lambda: "cpu")
+        model, tokenizer = _tiny_lora()
+        kwargs = {"mlm": False} if stock is DataCollatorForLanguageModeling else {}
+        trainer = trl.SFTTrainer(
+            model = model,
+            processing_class = tokenizer,
+            train_dataset = Dataset.from_list(_rows(train, tokenizer)),
+            eval_dataset = Dataset.from_list(_rows(evals, tokenizer)),
+            data_collator = stock(tokenizer, **kwargs),
+            args = trl.SFTConfig(
+                output_dir = str(tmp_path),
+                per_device_train_batch_size = batch_size,
+                per_device_eval_batch_size = batch_size,
+                max_steps = 1,
+                max_length = 128,
+                report_to = "none",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                **config,
+            ),
+        )
+        wanted = {
+            tuple(row["input_ids"]): row["labels"] for row in _tokenized(tokenizer, labels = True)
+        }
+        loaders = trainer.get_train_dataloader(), trainer.get_eval_dataloader()
+        for loader, only in zip(loaders, answers_only):
+            seen = set()
+            for batch in loader:
+                for ids, mask, labels in zip(
+                    batch["input_ids"], batch["attention_mask"], batch["labels"]
+                ):
+                    tokens = tuple(ids[mask.bool()].tolist())
+                    assert labels[mask.bool()].tolist() == (
+                        wanted[tokens] if only else list(tokens)
+                    )
+                    assert (labels[mask == 0] == -100).all()
+                    seen.add(tokens)
+            assert seen == wanted.keys()
+        if answers_only == (False, False):  # these batches are as before
+            assert type(trainer.data_collator) is DataCollatorForLanguageModeling
+
+
 class PreferenceSeq2Seq(DataCollatorForSeq2Seq):
     def __call__(
         self,
