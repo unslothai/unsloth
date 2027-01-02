@@ -137,6 +137,7 @@ from ..utils.packing import (
     build_sdpa_packed_attention_mask,
     get_packed_info_from_kwargs,
     longest_known_row,
+    rows_cut_message,
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
@@ -1764,10 +1765,17 @@ def LlamaModel_fast_forward(
     if hasattr(self, "max_seq_length") and not allow_overlength:
         if seq_length > self.max_seq_length:
             shape = input_ids.shape if input_ids is not None else inputs_embeds.shape
-            logger.warning_once(
-                f"Unsloth: Input IDs of shape {shape} with length {seq_length} > the model's max sequence length of {self.max_seq_length}.\n"
-                "We shall truncate it ourselves. It's imperative if you correct this issue first."
-            )
+            logger.warning_once(rows_cut_message(shape, seq_length, self.max_seq_length))
+            seq_length = seq_length_with_past = self.max_seq_length
+            window = getattr(causal_mask, "_window_size", None)
+            if window is not None:
+                causal_mask = BlockDiagonalCausalMask.from_seqlens(
+                    [seq_length] * batch_size
+                ).make_local_attention(window_size = window)
+            if position_ids is not None:
+                position_ids = position_ids[..., :seq_length]
+            if attention_mask is not None and attention_mask.dim() == 4:
+                attention_mask = attention_mask[..., :seq_length, :seq_length]
         if input_ids is not None:
             input_ids = input_ids[:, : self.max_seq_length]
         elif inputs_embeds is not None:
@@ -2473,6 +2481,23 @@ def _run_backbone(self, **kwargs):
         model._unsloth_head_reads_final_norm = False
 
 
+def _cut_labels_to_rows(labels, shift_labels, q_len, kwargs):
+    given = labels if shift_labels is None else shift_labels
+    if given is None or given.shape[-1] <= q_len:
+        return labels, shift_labels
+    if shift_labels is None:
+        dropped, labels = labels[..., q_len:], labels[..., :q_len]
+    else:
+        # The last kept token's target is a cut token.
+        dropped, shift_labels = shift_labels[..., q_len - 1 :], shift_labels[..., :q_len].clone()
+        shift_labels[..., -1] = -100
+    dropped = int((dropped != -100).sum())
+    for name in ("num_items_in_batch", "n_items"):
+        if kwargs.get(name) is not None:
+            kwargs[name] = max(kwargs[name] - dropped, 1)
+    return labels, shift_labels
+
+
 def _decode_logits(self, hidden_states):
     """The decode branch of CausalLM_fast_forward's head (q_len == 1, no labels), for captured steps."""
     lm_head, lm_head_meta = output_head_weight(self.lm_head)
@@ -2613,6 +2638,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             num_logits_to_keep = max(num_logits_to_keep or 0, logits_to_keep or 0)
 
         hidden_states = hidden_states.to(lm_head_device)
+        labels, shift_labels = _cut_labels_to_rows(labels, shift_labels, q_len, kwargs)
         if labels is not None:
             labels = labels.to(lm_head_device)
         if shift_labels is not None:

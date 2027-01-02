@@ -8122,7 +8122,9 @@ class _PadTargetMaskingIterator:
         return self
 
     def __next__(self):
-        return _mask_pad_predicted_targets(next(self._iterator), self._trainer)
+        from ..utils.packing import cut_batch_to_rows
+        batch = cut_batch_to_rows(next(self._iterator), self._trainer)
+        return _mask_pad_predicted_targets(batch, self._trainer)
 
 
 def _trains_shifted_causal_labels(trainer):

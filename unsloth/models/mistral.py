@@ -43,6 +43,7 @@ from .llama import (
     _cache_as_legacy_tuple,
     _cached_decode_position_ids,
     _cached_prefill_defaults,
+    _cut_labels_to_rows,
     _run_backbone,
     _scoring_output_hidden_states,
     logits_to_keep_tensor,
@@ -352,6 +353,7 @@ def MistralForCausalLM_fast_forward(
     lm_head_device = output_head_device(lm_head_meta, hidden_states)
 
     hidden_states = hidden_states.to(lm_head_device)
+    labels, shift_labels = _cut_labels_to_rows(labels, shift_labels, q_len, kwargs)
     if labels is not None:
         labels = labels.to(lm_head_device)
     if shift_labels is not None:

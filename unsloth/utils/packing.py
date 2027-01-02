@@ -232,6 +232,58 @@ def allow_overlength(*models):
                     del state["_unsloth_allow_packed_overlength"]
 
 
+def rows_cut_message(shape, seq_length, limit):
+    return (
+        f"Unsloth: Input IDs of shape {shape} with length {seq_length} > the model's max sequence length of {limit}.\n"
+        "We shall truncate it ourselves. It's imperative if you correct this issue first."
+    )
+
+
+def cut_batch_to_rows(batch, trainer):
+    """Cut a padded batch like LlamaModel_fast_forward, before Trainer counts an accumulated step's labels."""
+    model = getattr(trainer, "model", None)
+    limit = getattr(model, "max_seq_length", None)
+    if not isinstance(batch, Mapping) or not isinstance(limit, int) or limit <= 0:
+        return batch
+    ids, mask = batch.get("input_ids"), batch.get("attention_mask")
+    if not isinstance(ids, torch.Tensor) or ids.dim() != 2 or ids.shape[1] <= limit:
+        return batch
+    if (
+        not isinstance(mask, torch.Tensor)
+        or mask.shape != ids.shape
+        or "packed_seq_lengths" in batch
+        or batch.get("prefix_seg_info") is not None
+        or any(
+            getattr(getattr(type(trainer), name, None), "_unsloth_rl_scoring_overlength", False)
+            for name in ("training_step", "compute_loss", "get_batch_loss_metrics")
+        )
+    ):
+        return batch
+    from ..models.llama import LlamaModel_fast_forward, logger, runs_fast_forward
+
+    backbones = _fast_backbones([model])
+    if (
+        len(backbones) != 1
+        or not runs_fast_forward(backbones[0], LlamaModel_fast_forward)
+        or backbones[0].max_seq_length != limit
+        or getattr(backbones[0], "_unsloth_allow_packed_overlength", False)
+        or ids.shape[1] <= getattr(backbones[0], "_unsloth_rows_rounded_to", 0)
+    ):
+        return batch
+    logger.warning_once(rows_cut_message(ids.shape, ids.shape[1], limit))
+    for key, value in list(batch.items()):
+        if not isinstance(value, torch.Tensor):
+            continue
+        if key == "position_ids":  # may be one row shared by the batch
+            batch[key] = value[..., :limit]
+        elif value.shape[:2] == ids.shape:
+            batch[key] = value[:, :limit]
+    if isinstance(batch.get("shift_labels"), torch.Tensor):
+        batch["shift_labels"] = batch["shift_labels"].clone()
+        batch["shift_labels"][:, -1] = -100
+    return batch
+
+
 def longest_known_row(kwargs, seq_length):
     """Longest row of a forward, 0 when only a GPU sync could tell."""
     if kwargs.get("prefix_seg_info") is not None:

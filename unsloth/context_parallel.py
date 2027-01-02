@@ -2803,7 +2803,9 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             )
         if manager is None:
             return original_prediction_step(self, model, inputs, *args, **kwargs)
-        inputs = self._prepare_inputs(inputs)
+        from .utils.packing import cut_batch_to_rows
+
+        inputs = cut_batch_to_rows(self._prepare_inputs(inputs), self)
         manager._prepare_inputs(inputs)
         shift_labels = inputs.get("shift_labels")
         if not isinstance(shift_labels, torch.Tensor):
