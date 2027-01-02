@@ -120,9 +120,15 @@ function* withMatrix(
   let ctm: Matrix = [1, 0, 0, 1, 0, 0];
   for (const [i, fn] of fnArray.entries()) {
     const args = argsArray[i];
-    if (fn === OPS.save) stack.push(ctm);
-    else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) ctm = stack.pop() ?? ctm;
-    else if (fn === OPS.transform) ctm = multiply(ctm, args as Matrix);
+    if (fn === OPS.save) {
+      stack.push(ctm);
+      continue;
+    }
+    if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) {
+      ctm = stack.pop() ?? ctm;
+      continue;
+    }
+    if (fn === OPS.transform) ctm = multiply(ctm, args as Matrix);
     else if (fn === OPS.paintFormXObjectBegin) {
       stack.push(ctm);
       ctm = compose(ctm, args?.[0]);
@@ -148,17 +154,29 @@ function paintsPageImage(
   const images = placementOnly
     ? new Set([OPS.transform, OPS.paintFormXObjectBegin, OPS.beginAnnotation])
     : new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
+  const minArea = (right - left) * (top - bottom) * share;
   for (const [fn, , ctm] of withMatrix(OPS, fnArray, argsArray)) {
     if (!images.has(fn)) continue;
     if (share === 0) return true;
-    const xs = [ctm[4], ctm[0] + ctm[4], ctm[2] + ctm[4], ctm[0] + ctm[2] + ctm[4]];
-    const ys = [ctm[5], ctm[1] + ctm[5], ctm[3] + ctm[5], ctm[1] + ctm[3] + ctm[5]];
-    const width = Math.min(right, Math.max(...xs)) - Math.max(left, Math.min(...xs));
-    const height = Math.min(top, Math.max(...ys)) - Math.max(bottom, Math.min(...ys));
-    if (width > 0 && height > 0 && width * height >= (right - left) * (top - bottom) * share) {
+    const x1 = ctm[4];
+    const x2 = ctm[0] + x1;
+    const x3 = ctm[2] + x1;
+    const x4 = x2 + ctm[2];
+    const y1 = ctm[5];
+    const y2 = ctm[1] + y1;
+    const y3 = ctm[3] + y1;
+    const y4 = y2 + ctm[3];
+    const minX = Math.min(x1, x2, x3, x4);
+    const maxX = Math.max(x1, x2, x3, x4);
+    const minY = Math.min(y1, y2, y3, y4);
+    const maxY = Math.max(y1, y2, y3, y4);
+    const width = Math.min(right, maxX) - Math.max(left, minX);
+    const height = Math.min(top, maxY) - Math.max(bottom, minY);
+    if (width > 0 && height > 0 && width * height >= minArea) {
       if (!label) return true;
-      const axis = label.sideways ? xs : ys;
-      if (Math.max(...axis) < label.low || Math.min(...axis) > label.high) return true;
+      const axisMin = label.sideways ? minX : minY;
+      const axisMax = label.sideways ? maxX : maxY;
+      if (axisMax < label.low || axisMin > label.high) return true;
     }
   }
   return false;
@@ -777,21 +795,21 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         );
         if (text[index]!.trim().length < SCANNED_PAGE_MAX_CHARS || !body.length) return [{ index, label: undefined }];
 
-        // A few lines just inside one margin may label an inset scan.
-        // Skip landscape slides and ordinary text pages before decoding any pictures.
+        // Skip landscape slides and body text before decoding pictures.
         const width = sideways ? view[3]! - view[1]! : view[2]! - view[0]!;
         if (width >= high - low) return [];
-        let [first, last, em] = [high, low, 0];
-        for (const item of body) {
-          first = Math.min(first, baseline(item));
-          last = Math.max(last, baseline(item));
-          em = Math.max(em, item.height);
-        }
-        if (first < high - 2 * margin && last > low + 2 * margin) return [];
         // Keep titles on a background image local, allowing for descenders.
         const reversed = rotate === 90 || rotate === 180;
-        const label = { sideways, low: first - (reversed ? em : em / 4), high: last + (reversed ? em / 4 : em) };
-        return [{ index, label }];
+        let [first, last, labelLow, labelHigh] = [high, low, high, low];
+        for (const item of body) {
+          const pos = baseline(item);
+          first = Math.min(first, pos);
+          last = Math.max(last, pos);
+          labelLow = Math.min(labelLow, pos - (reversed ? item.height : item.height / 4));
+          labelHigh = Math.max(labelHigh, pos + (reversed ? item.height / 4 : item.height));
+        }
+        if (first < high - 2 * margin && last > low + 2 * margin) return [];
+        return [{ index, label: { sideways, low: labelLow, high: labelHigh } }];
       }),
     ).then((indexes) => indexes.flat());
     if (candidates.length) {
@@ -811,8 +829,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
       let pictured: typeof pdf | undefined;
       try {
         for (const { index, label } of candidates) {
-          // Even without pictures pdf.js keeps their transforms. Only decode
-          // pictures if a placement could fit a scan outside the label.
+          // pdf.js keeps transforms with maxImageSize=0; decode pictures only if a placement fits.
           if (label && !(await check(pdf, index, label))) continue;
           pictured ??= await open();
           hasScannedPage = await check(pictured, index, label);

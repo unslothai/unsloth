@@ -151,8 +151,7 @@ for (const [edge, y] of [["footer", 5], ["header", 190]] as const) {
   });
 }
 
-// A Letter page printed with one-inch margins. The heading is below the
-// top tenth of the page, but above the image, which covers 54% of the page.
+// Letter page with 1-inch margins: heading inside top 10-20%, scan covering 54%.
 function expensePdf(y: number, pageLabel?: number) {
   const stamp = pageLabel ? ` BT /F1 9 Tf 290 ${pageLabel} Td (Page 1) Tj ET` : "";
   const page = {
@@ -239,6 +238,43 @@ test("a failed scan below a heading keeps the heading and marks the missing text
     "## Page 1\n\nAugust expense receipts\n\n[Some scanned pages could not be read, so their text is missing here.]",
   );
 });
+
+for (const [name, content] of [
+  [
+    "a large title with a small subtitle above a scan",
+    "q 468 0 0 550 72 125 cm /Im1 Do Q BT /F1 36 Tf 72 700 Td (INVOICE RECEIPTS) Tj ET BT /F1 10 Tf 72 682 Td (August 2026 Office Supplies) Tj ET",
+  ],
+  [
+    "a small caption above a large footer below a scan",
+    "q 468 0 0 560 72 126 cm /Im1 Do Q BT /F1 10 Tf 72 110 Td (Receipt scan caption text) Tj ET BT /F1 36 Tf 72 85 Td (EXPENSE REPORT) Tj ET",
+  ],
+] as const) {
+  test(`${name} is read by the server`, async () => {
+    const requests = serve({ text: "Amount due $223.00", truncated: false });
+    const page = { content, resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>" };
+    const file = new File([pdf([page], [FONT, IMAGE], "612 792")], "mixed-heading.pdf", { type: "application/pdf" });
+    assert.equal(await extractPdfAttachmentText(file), "Amount due $223.00");
+    assert.equal(requests.length, 1);
+  });
+}
+
+for (const [name, picture, sent] of [
+  ["a rotated portrait scan below a typed heading", "563 0 0 468 103 72", 1],
+  ["a rotated portrait title over a full-page background", "792 0 0 612 0 0", 0],
+] as const) {
+  test(`${name} is read ${sent ? "by the server" : "in the browser"}`, async () => {
+    const requests = serve({ text: "Amount due $223.00", truncated: false });
+    const page = {
+      content: `q ${picture} cm /Im1 Do Q BT /F1 18 Tf 0 1 -1 0 88.5 72 Tm (August expense receipts) Tj ET`,
+      resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
+      rotate: 90,
+    };
+    const file = new File([pdf([page], [FONT, IMAGE], "792 612")], "rotated.pdf", { type: "application/pdf" });
+    const text = await extractPdfAttachmentText(file);
+    assert.equal(text.includes("223.00"), sent === 1);
+    assert.equal(requests.length, sent);
+  });
+}
 
 test("a landscape scan's footer along the rotated page edge is still read by the server", async () => {
   const requests = serve({ filename: "landscape.pdf", text: "Invoice total", truncated: false });
