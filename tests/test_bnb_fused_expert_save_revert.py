@@ -168,7 +168,12 @@ def test_patched_revert_keeps_the_converter_of_a_dense_stack():
 def _packed_saved(saved, state_dict, prefix):
     for key, value in state_dict.items():
         if key.startswith(prefix):
-            assert torch.equal(saved[_saved_name(key)], value), key
+            # As bytes: packed bfloat16 can read as NaN.
+            got = saved[_saved_name(key)]
+            assert got.dtype == value.dtype, key
+            assert torch.equal(
+                got.flatten().view(torch.uint8), value.flatten().view(torch.uint8)
+            ), key
 
 
 def test_a_dense_sibling_sharing_the_stack_prefix_does_not_keep_the_converter():
@@ -201,31 +206,45 @@ def test_an_aliased_packed_stack_is_skipped_under_every_name():
     _packed_saved(saved, state_dict, "model.language_model.experts.gate_up_proj")
 
 
-def _model_with_joined_experts():
-    """unsloth_zoo joins experts the file stores one by one: a column of bytes for each, [experts, n, 1]."""
+def _model_with_joined_experts(storage):
+    """unsloth_zoo joins experts the file stores one by one: a column for each, [experts, n, 1]."""
     model = _Model(quantized = True)
     param = model.model.language_model.experts.gate_up_proj
-    param.data = param.data.view(4, -1, 1)
+    param.data = param.data.flatten().view(storage).view(4, -1, 1)
     return model
 
 
-def test_joined_experts_count_as_packed():
-    model = _model_with_joined_experts()
+# bfloat16: bnb_4bit_quant_storage, as FSDP needs it.
+_storages = pytest.mark.parametrize("storage", [torch.uint8, torch.bfloat16])
+
+
+@_storages
+def test_joined_experts_count_as_packed(storage):
+    model = _model_with_joined_experts(storage)
     name = "model.language_model.experts.gate_up_proj"
     assert name not in _dense_param_names(model, {name}, _state_dict(model))
     # A dense stack whose experts have one column.
-    assert name in _dense_param_names(model, {name}, {name: torch.zeros(4, 64, 1)})
+    assert name in _dense_param_names(model, {name}, {name: torch.zeros(4, 64, 1, dtype = storage)})
 
 
-def test_joined_experts_are_saved_as_they_are():
+@_storages
+def test_joined_experts_are_saved_packed(storage):
     cml = _modules()
     fix_transformers_bnb_prequantized_save()
-    model = _model_with_joined_experts()
+    model = _model_with_joined_experts(storage)
     model._weight_conversions = _conversions(cml)
     state_dict = _state_dict(model)
     saved = cml.revert_weight_conversion(model, dict(state_dict))
     assert set(saved) == {_saved_name(k) for k in state_dict}
-    _packed_saved(saved, state_dict, "model.language_model.experts.gate_up_proj")
+    name = "model.language_model.experts.gate_up_proj"
+    # unsloth_zoo loads a 3-D float stack as dense, so that one is written flat.
+    shape = (
+        (4, state_dict[name].shape[1], 1)
+        if storage == torch.uint8
+        else (state_dict[name].numel(), 1)
+    )
+    assert tuple(saved[_saved_name(name)].shape) == shape
+    _packed_saved(saved, state_dict, name)
 
 
 def test_a_supplied_dense_state_dict_keeps_the_converter():
