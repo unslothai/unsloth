@@ -161,6 +161,7 @@ export interface VideoLoadProgress {
     | null;
   downloaded_bytes: number;
   expected_bytes?: number | null;
+  waiting_for_hub?: boolean;
   error?: string | null;
   error_code?: string | null;
 }

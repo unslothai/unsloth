@@ -4881,6 +4881,10 @@ export const ko = {
       fineTuneExport: "채팅을 학습 데이터로 사용",
       fineTuneExportDescription:
         "채팅으로 파인튜닝용 JSONL 데이터셋을 만듭니다. 학습에서 불러오거나, 레시피에서 다듬거나, 그대로 내보낼 수 있습니다.",
+      fineTuneIncludes:
+        "추론, 도구 호출과 그 결과가 포함되지만 사용 가능한 도구 목록은 포함되지 않습니다.",
+      fineTuneLimits:
+        "많은 모델은 채팅의 마지막 답변에만 추론을 남깁니다. 긴 도구 결과는 컨텍스트 길이를 넘을 수 있으며 나머지는 잘립니다. 학습의 '토큰 보기'에서 무엇이 학습되는지 확인할 수 있습니다.",
       fineTuneExportAction: "JSONL 내보내기",
       fineTuneRunAction: "실행",
       fineTuneExportingAction: "내보내는 중...",

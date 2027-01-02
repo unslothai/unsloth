@@ -385,3 +385,51 @@ def test_split_layers_without_checkpointing_all_run_the_compiled_block():
     Layer.forward = _checkpointing(compiled)
     assert torch.equal(model(x), expected)
     assert blocks == list(model)
+
+
+def _with_unsloths_rotary(layers, cards, monkeypatch):
+    from unsloth.models import llama
+
+    monkeypatch.setattr(llama, "get_current_device", lambda: "cpu")
+    model = nn.ModuleList(layers)
+    model.append(llama.LlamaRotaryEmbedding(dim = 8, max_position_embeddings = 16, device = "cpu"))
+    for index, module in enumerate(model):
+        offload_module_lib.offload_module(module, torch.device("cpu"), torch.device("cpu"))
+        if module is not model[-1]:
+            for cache in (module._parameters, module._buffers):
+                cache.onload_device = cache.offload_device = torch.device("cuda", index % cards)
+    return model
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+def test_unsloths_rotary_answers_on_the_device_of_its_input(cards, monkeypatch):
+    from unsloth.models.llama import LlamaRotaryEmbedding
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    model = _with_unsloths_rotary([nn.Linear(4, 4) for _ in range(2)], cards, monkeypatch)
+    assert _remove_same_device_compressed_tensors_offload(model) == 3
+    # A wrapper would move the input to the CPU, where its constants are, and the answer with it.
+    assert model[-1].forward.__func__ is LlamaRotaryEmbedding.forward
+
+
+def test_layers_beside_unsloths_rotary_run_the_compiled_block_on_one_card(monkeypatch):
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    class Layer(nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    model = _with_unsloths_rotary([Layer() for _ in range(4)], 1, monkeypatch)
+    assert _remove_same_device_compressed_tensors_offload(model) == 5
+    stock, blocks = Layer.forward, []
+
+    def compiled(self, x):
+        blocks.append(self)
+        return stock(self, x)
+
+    Layer.forward = compiled
+    x = torch.zeros(1)
+    for layer in model[:-1]:
+        x = layer(x)
+    assert x.item() == 4
+    assert blocks == list(model[:-1])

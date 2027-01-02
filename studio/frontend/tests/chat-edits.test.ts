@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, keepSameEdits, lineDiff, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
@@ -146,4 +146,20 @@ test("a change with no lines to show is still listed", () => {
   const files = editsIn([call(edit("a.bin", "a", "b"))]);
   const [file] = stillChanged(withNetChanges(files, [{ path: "a.bin", status: "modified", added: 0, removed: 0, diff: null, truncated: false }]));
   assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["a.bin", null, 0]);
+});
+
+test("files whose comparison did not change stay the same objects, so their rows are not drawn again", () => {
+  const files = () => editsByFile(found, "project-p1");
+  const messages = [{ id: "u1", role: "user", content: [] }, { id: "a1", role: "assistant", content: [call(edit("a.py", "a", "b")), call(edit("b.py", "a", "b"))] }];
+  const found = foundEdits(messages);
+  const net = (diff: string) => [
+    { path: "a.py", status: "modified" as const, added: 1, removed: 1, diff: "same", truncated: false },
+    { path: "b.py", status: "modified" as const, added: 1, removed: 1, diff, truncated: false },
+  ];
+  const first = withNetChanges(files(), net("one"));
+  assert.equal(keepSameEdits(first, withNetChanges(files(), net("one"))), first);
+  const next = keepSameEdits(first, withNetChanges(files(), net("two")));
+  assert.deepEqual(next.map((file) => [file.path, file.net?.diff, first.includes(file)]), [["b.py", "two", false], ["a.py", "same", true]]);
+  assert.notEqual(keepSameEdits(first, files())[0], first[0]);
+  assert.deepEqual(keepSameEdits(first, []), []);
 });

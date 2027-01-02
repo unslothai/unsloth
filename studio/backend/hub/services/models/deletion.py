@@ -49,6 +49,7 @@ from hub.utils.hf_cache_state import (
     iter_repo_cache_dirs,
     purge_partial_repo,
     purge_repo_cache_dirs,
+    repo_cache_dir_has_incomplete_blobs,
     resolve_delete_target_root,
     snapshot_selection_key,
 )
@@ -65,6 +66,7 @@ from hub.services.models.common import (
     _is_main_gguf_filename,
     _is_mmproj_filename,
 )
+from utils.gguf_names import in_tagged_quant_folder
 from utils.paths.path_utils import is_appledouble_metadata
 
 logger = get_logger(__name__)
@@ -232,6 +234,7 @@ def _remove_empty_variant_dirs(
     variant_key = (
         variant.lower() if qualified else (extract_quant_token(variant) or variant).lower()
     )
+    variant_folder = variant.lower().replace("\\", "/").rpartition("/")[0]
     removed = 0
     failures: list[str] = []
     for target_repo in target_repos:
@@ -259,7 +262,7 @@ def _remove_empty_variant_dirs(
                     folder_quant = quant_token_with_bpw(sub.name)
                     matches = (
                         folder_quant is not None and folder_quant.lower() == variant_key
-                    ) or sub.name.lower() == variant.lower()
+                    ) or sub.name.lower() in (variant.lower(), variant_folder)
                     if not matches or any(sub.iterdir()):
                         continue
                 except OSError:
@@ -378,8 +381,204 @@ def _variant_keys_to_delete(
     if wanted in keys:
         return {wanted}
     # H3 bare quants span partitions, so don't use is_qualified_gguf_variant_key here.
-    aliased = {key for key in keys if "/" in key and bare_quant_alias(key).lower() == wanted}
+    aliased = {
+        key
+        for key in keys
+        if "/" in key
+        and bare_quant_alias(key).lower() == wanted
+        # Deleting Q4_K_M must not take the Q4_K_M-Paired build.
+        and not in_tagged_quant_folder(key)
+    }
     return aliased if len(aliased) == 1 else {wanted}
+
+
+_IDEOGRAM_PAIR_SCOPES = frozenset({"@hub-assets", "@diffusion"})
+
+
+def _may_have_ideogram_pair(repo_id: str) -> bool:
+    if "ideogram" not in repo_id.lower() or os.environ.get("UNSLOTH_IDEOGRAM4_DELETE_PAIR") == "0":
+        return False
+    from core.inference.diffusion_families import IDEOGRAM4_FAMILY_NAME, detect_family
+    return getattr(detect_family(repo_id), "name", None) == IDEOGRAM4_FAMILY_NAME
+
+
+def _has_active_repo_download(repo_id: str, variant: str) -> bool:
+    registry = downloads.registry
+    if registry.has_active_peer_variant(repo_id, variant):
+        return True
+    active_refs = getattr(registry, "active_job_refs", None)
+    if active_refs is not None and active_refs(repo_id):
+        return True
+    lock = getattr(registry, "_lock", None)
+    owners = getattr(registry, "_repository_owners", None)
+    if lock is None or owners is None:
+        return False
+    repo_key = download_registry.normalize_repo_key(repo_id)
+    with lock:
+        return repo_key in owners
+
+
+def _manifest_matches_ideogram_pair(
+    manifest: download_manifest.Manifest,
+    repo_dir: Path,
+    matches: list[tuple[Path, Optional[Path], str]],
+    names: frozenset[str],
+) -> bool:
+    if (
+        not manifest.metadata_derived
+        or not manifest.commit_hash
+        or manifest.older_copies
+        or len(manifest.expected_files) != 2
+    ):
+        return False
+    expected_by_path = {f.path: f for f in manifest.expected_files}
+    if len(expected_by_path) != 2 or set(expected_by_path) != names:
+        return False
+    if any(f.size <= 0 for f in manifest.expected_files):
+        return False
+    snapshot = repo_dir / "snapshots" / manifest.commit_hash
+    try:
+        if snapshot.is_symlink() or not snapshot.is_dir():
+            return False
+        if not snapshot.resolve().is_relative_to(repo_dir.resolve() / "snapshots"):
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    for snap, blob, name in matches:
+        if not _is_own_snapshot_entry(snap, repo_dir):
+            return False
+        expected_snap = snapshot / name
+        try:
+            if (
+                snap.parent.resolve() != expected_snap.parent.resolve()
+                or snap.name != expected_snap.name
+            ):
+                return False
+        except (OSError, RuntimeError):
+            return False
+        if snap.is_symlink():
+            own_blob = _own_blob_link(blob, repo_dir)
+            if own_blob is None:
+                return False
+            if own_blob.is_symlink() and shared_blob_target is not None:
+                if not any(
+                    shared_blob_target(own_blob, root) is not None
+                    for root in dict.fromkeys((own_blob.parent.parent.parent, repo_dir.parent))
+                ):
+                    return False
+            expected_sha = expected_by_path[name].sha256
+            if expected_sha:
+                blob_hash = _blob_hash_from_path(own_blob)
+                if not blob_hash or blob_hash.lower() != expected_sha.lower():
+                    return False
+    return download_manifest.verify_against_disk(manifest, snapshot).ok
+
+
+def _prune_empty_snapshot_subdirs(snap: Path, repo_dir: Optional[Path]) -> None:
+    if repo_dir is None:
+        return
+    try:
+        snapshots = (repo_dir / "snapshots").resolve()
+        parent = snap.parent
+        while (
+            not parent.is_symlink()
+            and parent.resolve().is_relative_to(snapshots)
+            and parent.parent.resolve() != snapshots
+            and parent.resolve() != snapshots
+        ):
+            parent.rmdir()
+            parent = parent.parent
+    except OSError:
+        return
+
+
+def _staged_ideogram_pair_info(
+    target_repo,
+    variant: str,
+    preferred_path: Optional[str] = None,
+) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The two towers are one checkpoint, even when the second has a different quant."""
+    repo_id = str(getattr(target_repo, "repo_id", ""))
+    if not _may_have_ideogram_pair(repo_id) or not getattr(target_repo, "repo_path", None):
+        return frozenset(), ()
+    # A different build can need the same tower; require exact manifest ownership with no other state.
+    matches = _repo_file_matches(target_repo, _is_gguf_filename)
+    if len(matches) != 2 or _has_active_repo_download(repo_id, variant):
+        return frozenset(), ()
+    from core.inference.diffusion_ideogram4 import is_unconditional_file
+
+    picked = [match for match in matches if not is_unconditional_file(match[2])]
+    if len(picked) != 1:
+        return frozenset(), ()
+    picked_snap, _picked_blob, picked_name = picked[0]
+    variant_key = (variant or "").strip().lower()
+    wanted_keys = _variant_keys_to_delete(target_repo, variant, preferred_path)
+    main_keys = _main_gguf_variant_keys(target_repo, preferred_path)
+    if (
+        _main_key(picked_snap, main_keys) not in wanted_keys
+        and gguf_variant_key(picked_name).lower() != variant_key
+    ):
+        return frozenset(), ()
+    repo_dir = Path(target_repo.repo_path)
+    hub_cache = repo_dir.parent
+    if (
+        repo_cache_dir_has_incomplete_blobs(repo_dir)
+        or download_manifest.read_manifest("model", repo_id, None, hub_cache = hub_cache) is not None
+        or download_manifest.has_cancel_marker("model", repo_id, None, hub_cache = hub_cache)
+        or any(
+            True
+            for _ in download_manifest.iter_variant_markers("model", repo_id, hub_cache = hub_cache)
+        )
+    ):
+        return frozenset(), ()
+    names = frozenset(name for _, _, name in matches)
+    matched_scopes: list[str] = []
+    for manifest_variant, _manifest_path in download_manifest.iter_variant_manifests(
+        "model", repo_id, hub_cache = hub_cache
+    ):
+        scope_key = manifest_variant.strip().lower()
+        manifest = download_manifest.read_manifest(
+            "model", repo_id, manifest_variant, hub_cache = hub_cache
+        )
+        if manifest is None:
+            return frozenset(), ()
+        if scope_key in _IDEOGRAM_PAIR_SCOPES:
+            if not _manifest_matches_ideogram_pair(manifest, repo_dir, matches, names):
+                return frozenset(), ()
+            matched_scopes.append(manifest_variant)
+            continue
+        if scope_key == variant_key or scope_key in wanted_keys:
+            expected_paths = {f.path for f in manifest.expected_files}
+            if expected_paths and expected_paths.issubset(names):
+                continue
+        return frozenset(), ()
+    if not matched_scopes:
+        return frozenset(), ()
+    from core.inference.diffusion_content import inspect_checkpoint
+    from core.inference.diffusion_families import IDEOGRAM4_FAMILY_NAME
+
+    if all(inspect_checkpoint(str(snap)).family == IDEOGRAM4_FAMILY_NAME for snap, _, _ in matches):
+        return names, tuple(matched_scopes)
+    return frozenset(), ()
+
+
+def _staged_ideogram_pair(
+    target_repo,
+    variant: str,
+    preferred_path: Optional[str] = None,
+) -> frozenset[str]:
+    return _staged_ideogram_pair_info(target_repo, variant, preferred_path)[0]
+
+
+def _variant_package_scope(
+    target_repo,
+    variant: str,
+    preferred_path: Optional[str] = None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    pair = _staged_ideogram_pair(target_repo, variant, preferred_path)
+    if pair:
+        return pair, frozenset()
+    return _audio_cpp_package_scope(target_repo, variant)
 
 
 def _audio_cpp_package_scope(target_repo, variant: str) -> tuple[frozenset[str], frozenset[str]]:
@@ -435,12 +634,19 @@ def _delete_gguf_variant_from_repos(
     deleted_blobs = 0
     completed_hashes: set[str] = set()
     selected_families: set[str] = set()
+    paired_scopes: list[tuple[Optional[Path], str]] = []
 
     for target_repo in target_repos:
         repo_dir = Path(target_repo.repo_path) if getattr(target_repo, "repo_path", None) else None
         wanted_keys = _variant_keys_to_delete(target_repo, variant, preferred_path)
         main_keys = _main_gguf_variant_keys(target_repo, preferred_path)
-        package_files, protected = _audio_cpp_package_scope(target_repo, variant)
+        pair_files, pair_scopes = _staged_ideogram_pair_info(target_repo, variant, preferred_path)
+        if pair_files:
+            package_files, protected = pair_files, frozenset()
+            if repo_dir is not None:
+                paired_scopes.extend((repo_dir.parent, scope) for scope in pair_scopes)
+        else:
+            package_files, protected = _audio_cpp_package_scope(target_repo, variant)
         matched = [
             match
             for match in _repo_file_matches(
@@ -460,7 +666,10 @@ def _delete_gguf_variant_from_repos(
 
         for snap, _blob, name in matched:
             try:
-                removed_snapshots += _unlink_snapshot_entry(snap, repo_dir)
+                removed_now = _unlink_snapshot_entry(snap, repo_dir)
+                removed_snapshots += removed_now
+                if removed_now and pair_files:
+                    _prune_empty_snapshot_subdirs(snap, repo_dir)
             except OSError as e:
                 failures.append(f"{name}: {e}")
 
@@ -541,7 +750,10 @@ def _delete_gguf_variant_from_repos(
     ):
         exact_family = next(iter(selected_families)) if len(selected_families) == 1 else None
         cleanup_variant = (
-            exact_family if exact_family is not None and exact_family != variant.lower() else None
+            exact_family
+            if exact_family is not None
+            and (exact_family != variant.lower() or in_tagged_quant_folder(variant))
+            else None
         )
         if manifest is not None and manifest.commit_hash:
             protected_revisions.add(manifest.commit_hash)
@@ -578,6 +790,9 @@ def _delete_gguf_variant_from_repos(
         if cleanup_variant is not None
         else False
     )
+    for scope_root, scope in dict.fromkeys(paired_scopes):
+        if download_manifest.purge_state("model", repo_id, scope, hub_cache = scope_root):
+            state_purged = True
     removed_dirs, dir_failures = (
         _remove_empty_variant_dirs(target_repos, cleanup_variant)
         if cleanup_variant is not None
@@ -1017,7 +1232,11 @@ def _loaded_id_matches_repo(loaded_id: str, repo_id: str) -> bool:
 
 
 def _loaded_repo_variant_blocks_delete(
-    loaded_id: str, repo_id: str, delete_variant: Optional[str], loaded_variant: Optional[str]
+    loaded_id: str,
+    repo_id: str,
+    delete_variant: Optional[str],
+    loaded_variant: Optional[str],
+    loaded_file: Optional[str] = None,
 ) -> bool:
     if not _loaded_id_matches_repo(loaded_id, repo_id):
         return False
@@ -1025,7 +1244,22 @@ def _loaded_repo_variant_blocks_delete(
         return True
     if not loaded_variant:
         return True
-    return loaded_variant.lower() == delete_variant.lower()
+    wanted = delete_variant.replace("\\", "/").lower()
+    if loaded_file and in_tagged_quant_folder(wanted):
+        # A saved Q4_K_M can have loaded the Q4_K_M-Paired file.
+        # Its folder may be a link; the file itself links to a blob, so only the folder is resolved.
+        folder, name = os.path.split(loaded_file)
+        path = os.path.join(os.path.realpath(folder), name).replace("\\", "/")
+        if os.path.isabs(repo_id):
+            root = os.path.realpath(repo_id).replace("\\", "/")
+            _, found, inside = path.partition(f"{root}/")
+        else:
+            _, found, inside = path.rpartition("/snapshots/")
+            inside = inside.partition("/")[2]
+        # A file link from elsewhere does not tell which build it is.
+        if not found or gguf_variant_key(inside).lower() == wanted:
+            return True
+    return loaded_variant.lower() == wanted
 
 
 _LOAD_STATE_UNVERIFIABLE_DETAIL = (
@@ -1055,6 +1289,7 @@ def _llama_cpp_blocks_delete(repo_id: str, variant: Optional[str]) -> bool:
                 repo_id,
                 variant,
                 getattr(backend, "hf_variant", None),
+                getattr(backend, "gguf_path", None),
             ):
                 return True
     return False
@@ -1497,7 +1732,8 @@ async def delete_cached_model_response(
     await _refuse_if_in_use()
 
     repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
-    reserved_keys = [(repo_key, variant)]
+    # Another scoped download could adopt either tower after the last-build check.
+    reserved_keys = [(repo_key, None if variant and _may_have_ideogram_pair(repo_id) else variant)]
     for other, scope in [(mirror_id, variant), *((name, None) for name in group)]:
         if other:
             key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")

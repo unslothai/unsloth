@@ -2167,8 +2167,21 @@ def _unsloth_model(model):
         seen.add(id(model))
         if getattr(model, "_unsloth_full_finetuning", None) is not None:
             return True
+        first = model[0] if isinstance(model, torch.nn.Sequential) and len(model) else None
+        if hasattr(first, "auto_model"):
+            return _sentence_encoder_rounds(first.auto_model)
         model = getattr(model, "module", None)
     return False
+
+
+def _sentence_encoder_rounds(encoder):
+    full_finetuning = getattr(encoder, "_unsloth_full_finetuning", None)
+    if full_finetuning is None:
+        return False
+    return full_finetuning or any(
+        p.requires_grad and p.dtype == torch.bfloat16 and not any(k in name for k in _ADAPTER_KEYS)
+        for name, p in encoder.named_parameters()
+    )
 
 
 def _turned_off_in_optim_args(args):

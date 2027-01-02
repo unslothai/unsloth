@@ -26,6 +26,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.windows_power import full_speed_without_window
 
@@ -920,14 +921,16 @@ class MtmdSttSidecar:
             # A file, never a pipe: an undrained pipe blocks llama-server once its output fills the buffer.
             log_handle = _open_server_log(port)
             try:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
-                    stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
-                    stdin = subprocess.DEVNULL,
-                    env = env,
-                    # Die with Unsloth, so a crash never orphans a server on the GPU.
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        cmd,
+                        stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
+                        stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        # Die with Unsloth, so a crash never orphans a server on the GPU.
+                        **child_popen_kwargs(),
+                    )
                 )
             finally:
                 if log_handle is not None:

@@ -206,13 +206,11 @@ import {
   notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
-import {
-  readLastPrompt,
-  saveLastPrompt,
-} from "@/lib/last-prompt";
+import { readLastPrompt } from "@/lib/last-prompt";
 
 import { NATIVE_GPU_HINT, useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
 import { useOfferedPrecision } from "@/hooks/use-offered-precision";
@@ -713,6 +711,15 @@ function loadFraction(p: VideoLoadProgress): number | null {
 
 
 function loadStatus(p: VideoLoadProgress) {
+  if (p.waiting_for_hub) {
+    return {
+      title: "Waiting for Hugging Face…",
+      brief: "Waiting for Hugging Face",
+      message: "Hugging Face does not answer. Trying again for a few minutes.",
+      progressPercent: null,
+      progressLabel: null,
+    };
+  }
   if (p.phase === "saving_chat_context") {
     return {
       title: "Saving chat context…",
@@ -1159,6 +1166,7 @@ type PendingH3Load = {
   source: ModelSelectorChangeMeta["source"];
   token: number;
   familyOverrideRequired: boolean;
+  allowOversized?: boolean;
 };
 
 const H3_BF16_REPO = "MiniMaxAI/MiniMax-H3";
@@ -2790,7 +2798,7 @@ function VideoGenerator({
         void refreshStatus();
         return;
       }
-      const sig = `${p.phase}:${p.downloaded_bytes}:${p.expected_bytes ?? 0}`;
+      const sig = `${p.phase}:${p.waiting_for_hub ?? false}:${p.downloaded_bytes}:${p.expected_bytes ?? 0}`;
       if (sig !== lastLoadSig.current) {
         lastLoadSig.current = sig;
         loadToast.update(p);
@@ -3526,6 +3534,18 @@ function VideoGenerator({
           }
         }
         if (thrown) throw thrown;
+        if (plan.h3_task_open && !plan.incompatible_reason) {
+          pickToast.dismiss(pickToastId);
+          setPendingH3Load({
+            repoId,
+            opts,
+            source,
+            token,
+            familyOverrideRequired,
+            allowOversized: advanced.allow_oversized_load,
+          });
+          return true;
+        }
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
@@ -3843,18 +3863,23 @@ function VideoGenerator({
         restored.step = "passed";
         applyVideoModelDefaults(pending.opts.displayRepoId ?? pending.repoId, undefined, pending.repoId);
       }
-      void loadOrStage(
-        pending.repoId,
-        { ...pending.opts, h3Task: task },
-        pending.source,
-        pending.token,
-        pending.familyOverrideRequired,
-      ).then((started) => {
-        if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
-          revertPick(revert);
-          quantRevert.current = null;
-        }
-      });
+      oversizedLoadOnce.current = pending.allowOversized === true;
+      try {
+        void loadOrStage(
+          pending.repoId,
+          { ...pending.opts, h3Task: task },
+          pending.source,
+          pending.token,
+          pending.familyOverrideRequired,
+        ).then((started) => {
+          if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
+            revertPick(revert);
+            quantRevert.current = null;
+          }
+        });
+      } finally {
+        oversizedLoadOnce.current = false;
+      }
     },
     [applyVideoModelDefaults, loadOrStage, pendingH3Load, pickGuard, revertPick],
   );
@@ -4519,7 +4544,6 @@ function VideoGenerator({
       setGuidance(defaultGuidance);
       toast.info(fixedNote, { id: "video-fixed-recipe" });
     }
-    saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
       const rest = partlyTaken(runs, taken);
@@ -5159,6 +5183,7 @@ function VideoGenerator({
     prompt,
     setPrompt,
   });
+  useKeptPrompts("", useMemo(() => ({ video: prompt }), [prompt]), ideas.writing);
   const describe = (picture: string) => void ideas.write({ picture });
   const describeTarget: DropTarget = { id: "describe", label: "Write its prompt", icon: ScanImageIcon };
   const dropTargets: DropTarget[] = supportsReferences

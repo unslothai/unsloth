@@ -261,6 +261,243 @@ def test_real_trl_vllm_generation_sync_weights_keeps_base_exact():
     generation.enable_sleep_mode = False
     generation.accelerator = fake.accelerator
     generation._dist = fake._dist
+    generation.is_fsdp_enabled = False  # TRL 0.28 - 1.0
     generation.llm = fake.llm
     generation.engine = fake.engine
     _assert_no_drift_and_exact(generation, model)
+    assert generation._unsloth_vllm_out_of_place_syncs == 8
+
+
+@pytest.mark.parametrize("main_process", [True, False])
+def test_real_trl_server_sync_before_iter_named_params(main_process):
+    """TRL 0.28 - 1.10 to a vLLM server: only the main process has a client."""
+    vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
+    from unsloth.models.rl_replacements import vllm_generation_init_patch
+
+    vllm_generation_init_patch()
+    cls = vllm_generation.VLLMGeneration
+    if hasattr(cls, "_iter_named_params"):
+        pytest.skip("this TRL has _iter_named_params")
+    model = _tiny_lora()
+    base = _base_weights(model)
+    sent, resets = {}, []
+    generation = cls.__new__(cls)
+    generation.model = model
+    generation.mode = "server"
+    generation.enable_sleep_mode = False
+    generation.is_fsdp_enabled = False
+    generation.accelerator = types.SimpleNamespace(
+        state = types.SimpleNamespace(deepspeed_plugin = None, fsdp_plugin = None),
+        is_main_process = main_process,
+    )
+    generation._dist = types.SimpleNamespace(is_fsdp = False, gather_params = lambda p: nullcontext())
+    if main_process:
+        generation.vllm_client = types.SimpleNamespace(
+            update_named_param = lambda name, tensor: sent.update({name: tensor.clone()}),
+            reset_prefix_cache = lambda: resets.append(1),
+        )
+    generation.sync_weights()
+    for name, param in model.named_parameters():
+        assert name not in base or torch.equal(param, base[name]), name
+    want = _reference(model) if main_process else {}
+    assert sorted(sent) == sorted(want) and len(resets) == main_process
+    for name, tensor in want.items():
+        assert torch.equal(sent[name], tensor), name
+
+
+@pytest.mark.parametrize("bits", ["is_loaded_in_4bit", "is_loaded_in_8bit"])
+@pytest.mark.parametrize("stale", ["0", "1"])
+def test_real_trl_sync_never_merges_into_a_quantized_base(monkeypatch, bits, stale):
+    vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
+    from unsloth.models.rl_replacements import (
+        _unsloth_vllm_trl_dequantizes,
+        vllm_generation_init_patch,
+    )
+
+    monkeypatch.setenv("UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS", stale)
+    vllm_generation_init_patch()
+    cls = vllm_generation.VLLMGeneration
+    own = getattr(cls, "_iter_named_params", None)
+    if bits == "is_loaded_in_4bit" and _unsloth_vllm_trl_dequantizes(
+        getattr(own, "__wrapped__", own)
+    ):
+        pytest.skip("this TRL sends 4-bit weights dequantized")
+    model = _tiny_lora()
+    setattr(model, bits, True)
+    merges = []
+    monkeypatch.setattr(model, "merge_adapter", lambda *a, **k: merges.append(1), raising = False)
+    fake = _TrlGeneration(model)
+    generation = cls.__new__(cls)
+    generation.model = model
+    generation.mode = "colocate"
+    generation.enable_sleep_mode = False
+    generation.is_fsdp_enabled = False
+    generation.accelerator, generation._dist, generation.llm = (
+        fake.accelerator,
+        fake._dist,
+        fake.llm,
+    )
+    if stale == "1":
+        generation.sync_weights()
+    else:
+        with pytest.raises(RuntimeError, match = "fast_inference = True"):
+            generation.sync_weights()
+    assert merges == [] and fake.engine.calls == 0
+
+
+def _packed_pair(kind, targets):
+    peft = pytest.importorskip("peft")
+    generator = torch.Generator().manual_seed(0)
+    packed, plain = torch.nn.Module(), torch.nn.Module()
+    for name in ("q_proj", "o_proj"):
+        if kind == "fp8":
+            fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
+            base = fp8.FP8Linear(64, 64, block_size = (32, 32))
+            values = (torch.randn(64, 64, generator = generator) * 64).to(torch.float8_e4m3fn)
+            base.weight.data, base.weight_scale_inv.data = values, torch.full((2, 2), 2.0**-10)
+            weight = values.float() * 2.0**-10
+        elif kind == "mxfp4":
+            from unsloth.models.mxfp4_compressed_linear import make_mxfp4_packed_linear
+
+            base = make_mxfp4_packed_linear(64, 64)
+            base.weight_packed.data.random_(0, 256, generator = generator)
+            base.weight_scale.data.random_(118, 124, generator = generator)
+            weight = base.dequantize_weight()
+        elif kind == "int4":
+            from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
+
+            base = Int4PackedLinear.__new__(Int4PackedLinear)
+            torch.nn.Module.__init__(base)
+            base.in_features = base.out_features = 64
+            base.bias, weight = None, (torch.randn(64, 64, generator = generator) * 0.05).bfloat16()
+            words = torch.zeros(64, 8, dtype = torch.int32)
+            base.weight_packed = torch.nn.Parameter(words, requires_grad = False)
+            base.weight_scale = torch.nn.Parameter(torch.ones(64, 2), requires_grad = False)
+            base.dequantize_weight = weight.clone
+            base.__dict__["_int4_bits"], base.__dict__["_int4_group_size"] = 4, 32
+        else:
+            from unsloth.kernels import gguf_reference as ref
+            from unsloth.models.gguf_packed import UnslothGGUFLinear
+
+            q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
+            blocks = torch.randint(
+                0, 256, (64, ref.row_bytes(q8_0, 64)), generator = generator, dtype = torch.uint8
+            )
+            blocks[:, ::34], blocks[:, 1::34] = 0, 0x14
+            base = UnslothGGUFLinear.from_packed(blocks, q8_0, 64, 64, compute_dtype = torch.bfloat16)
+            weight = ref.dequantize_gguf(blocks, q8_0, (64, 64), torch.float32)
+        packed.add_module(name, base)
+        dense = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16)
+        dense.weight.data.copy_(weight)
+        plain.add_module(name, dense)
+    models = []
+    for model in (packed, plain):
+        torch.manual_seed(1)
+        lora = peft.LoraConfig(r = 4, target_modules = targets, use_dora = kind == "gguf")
+        model = peft.get_peft_model(model, lora)
+        generator = torch.Generator().manual_seed(2)
+        for name, param in model.named_parameters():
+            if "lora_A" in name or "lora_B" in name:
+                param.data = torch.randn(param.shape, generator = generator) * 0.1
+        models.append(model)
+    return models
+
+
+@pytest.mark.parametrize("engine", ["server", "colocate", "quantized colocate"])
+@pytest.mark.parametrize("targets", [["q_proj", "o_proj"], ["q_proj"]])
+@pytest.mark.parametrize("kind", ["fp8", "mxfp4", "int4", "gguf"])
+def test_real_trl_sync_of_a_base_that_the_merge_unpacks(monkeypatch, kind, targets, engine):
+    vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
+    from unsloth.models.rl_replacements import vllm_generation_init_patch
+
+    monkeypatch.delenv("UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS", raising = False)
+    vllm_generation_init_patch()
+    cls = vllm_generation.VLLMGeneration
+    if hasattr(cls, "_iter_named_params"):
+        pytest.skip("this TRL has _iter_named_params")
+    model, plain = _packed_pair(kind, targets)
+    sent, want = {}, {}
+    for target, out in ((model, sent), (plain, want)):
+        fake = _TrlGeneration(target)
+        generation = cls.__new__(cls)
+        generation.model = target
+        generation.mode = "server" if engine == "server" else "colocate"
+        generation.enable_sleep_mode = generation.is_fsdp_enabled = False
+        generation.accelerator, generation._dist = fake.accelerator, fake._dist
+        if engine == "quantized colocate":
+            generation._unsloth_vllm_engine_quantization = "fp8"
+        keep = lambda name, tensor, out = out: out.update({name: tensor.clone()})  # noqa: E731
+        if engine == "server":
+            generation.vllm_client = types.SimpleNamespace(
+                update_named_param = keep, reset_prefix_cache = lambda: None
+            )
+        else:
+            generation.llm = fake.llm
+            fake.engine.load_weights = lambda pairs, keep = keep: [keep(*pair) for pair in pairs]
+        before = {n: (id(p), p.detach().clone()) for n, p in target.named_parameters()}
+        if target is model and (len(targets) == 1 or engine == "quantized colocate"):
+            with pytest.raises(RuntimeError, match = "16-bit base"):
+                generation.sync_weights()
+            assert sent == {}
+        else:
+            generation.sync_weights()
+        after = dict(target.named_parameters())
+        assert list(after) == list(before)
+        assert all(torch.equal(after[n], p) for n, (_, p) in before.items())
+    if sent:
+        assert sorted(sent) == sorted(want) == ["o_proj.weight", "q_proj.weight"]
+        for name, tensor in want.items():
+            assert sent[name].dtype == tensor.dtype == torch.bfloat16
+            torch.testing.assert_close(sent[name], tensor, rtol = 0.01, atol = 1e-4)
+
+
+@pytest.mark.parametrize("case", ["lora", "zero3", "fsdp", "4bit", "quantization_config"])
+def test_only_an_unsharded_16bit_base_is_merged_by_unsloth(monkeypatch, case):
+    from unsloth.models import rl_replacements
+
+    sent = []
+    monkeypatch.setattr(rl_replacements, "_unsloth_vllm_sync_peft_merged", sent.append)
+    model = _tiny_lora()
+    generation = _TrlGeneration(model, sharded = case == "zero3")
+    if case == "fsdp":
+        generation.accelerator.state.fsdp_plugin = types.SimpleNamespace(fsdp_version = 2)
+    elif case == "4bit":
+        model.is_loaded_in_4bit = True
+    elif case == "quantization_config":
+        model.config.quantization_config = {"quant_method": "gptq"}
+    if case in ("4bit", "quantization_config"):
+        assert not rl_replacements._unsloth_vllm_generation_merges_out_of_place(generation)
+        return
+    merged = rl_replacements._unsloth_vllm_generation_sync_merged(generation)
+    assert merged == bool(sent) == (case == "lora")
+
+
+def test_unrelated_mode_attribute_does_not_stop_the_sync():
+    """TRL 0.18 trainers have no vllm_mode; a subclass may use `mode` for something else."""
+    from unsloth.models.rl_replacements import _unsloth_vllm_sync_peft_merged
+
+    model = _tiny_lora()
+    trainer = _TrlGeneration(model)
+    trainer.mode = "train"
+    _unsloth_vllm_sync_peft_merged(trainer)
+    want = _reference(model)
+    assert sorted(trainer.engine.state) == sorted(want)
+    for name, tensor in want.items():
+        assert torch.equal(trainer.engine.state[name], tensor), name
+
+
+def test_one_sync_walks_the_model_once_per_question(monkeypatch):
+    from unsloth.models import rl_replacements
+
+    model = _tiny_lora()
+    trainer = _TrlGeneration(model)
+    walks, modules = [], model.modules
+    monkeypatch.setattr(model, "modules", lambda: walks.append(1) or modules(), raising = False)
+    for sync in (1, 2):
+        rl_replacements._unsloth_vllm_sync_peft_merged(trainer)
+        assert len(walks) == 5 * sync  # nothing is kept for the next sync
+    assert rl_replacements._unsloth_vllm_sync_walks is None
+    monkeypatch.setattr(trainer.engine, "load_weights", lambda weights: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        rl_replacements._unsloth_vllm_sync_peft_merged(trainer)
+    assert rl_replacements._unsloth_vllm_sync_walks is None

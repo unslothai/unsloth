@@ -167,6 +167,7 @@ export function toHfModelResult(raw: unknown): HfModelResult | null {
     gguf?: { total?: number; architecture?: string };
     tags?: string[];
     config?: { quantization_config?: { quant_method?: string } };
+    sha?: string;
   };
 
   if (!model.name) return null;
@@ -211,6 +212,7 @@ export function toHfModelResult(raw: unknown): HfModelResult | null {
     downloadsAllTime: finiteNumber(model.downloadsAllTime),
     libraryName: model.library_name,
     quantMethod: model.config?.quantization_config?.quant_method,
+    ...(typeof model.sha === "string" && model.sha ? { revision: model.sha } : {}),
   };
 }
 

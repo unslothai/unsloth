@@ -443,6 +443,26 @@ export function withNetChanges(
   });
 }
 
+const sameFile = (a: EditedFile, b: EditedFile): boolean =>
+  a.created === b.created &&
+  a.added === b.added &&
+  a.removed === b.removed &&
+  a.madeIn === b.madeIn &&
+  a.net?.status === b.net?.status &&
+  a.net?.diff === b.net?.diff &&
+  a.edits.length === b.edits.length &&
+  a.edits.every((edit, at) => edit === b.edits[at]);
+
+export function keepSameEdits(last: EditedFile[], next: EditedFile[]): EditedFile[] {
+  const place = (file: EditedFile) => `${file.madeIn ?? ""}\u0000${file.path}`;
+  const known = new Map(last.map((file) => [place(file), file]));
+  const kept = next.map((file) => {
+    const was = known.get(place(file));
+    return was && sameFile(was, file) ? was : file;
+  });
+  return kept.length === last.length && kept.every((file, at) => file === last[at]) ? last : kept;
+}
+
 export function stillChanged(files: readonly EditedFile[]): EditedFile[] {
   return files.filter((file) => file.net?.status !== "unchanged");
 }

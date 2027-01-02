@@ -28,6 +28,7 @@ from loggers import get_logger
 from core.inference import torch_free
 from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
+from utils.image_files import has_transparency
 from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
@@ -395,7 +396,7 @@ def prepare_reference(image: Any, num_references: int) -> bytes:
     from .image_color import condition_srgb
 
     image = ImageOps.exif_transpose(image)
-    if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
+    if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and has_transparency(image)):
         rgba = condition_srgb(image.convert("RGBA"), in_place = True)
         image = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
         image = image.convert("RGB")

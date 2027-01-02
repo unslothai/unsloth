@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useCanBeSeen } from "@/hooks/use-can-be-seen";
 import { withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
-import { type PointerEvent, type ReactElement, useId, useState } from "react";
+import {
+  type PointerEvent,
+  type ReactElement,
+  memo,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { axisTimes, chartSpanMs } from "./time-axis";
 
 export interface ChartSeries {
@@ -80,6 +88,112 @@ function seriesPaths(
   return { line, area };
 }
 
+interface DrawingProps {
+  canBeSeen: boolean;
+  times: readonly number[];
+  gaps?: readonly (boolean | undefined)[];
+  series: readonly ChartSeries[];
+  end: number;
+  windowMs: number;
+  max: number;
+  gridLines: number;
+}
+
+const Drawing = memo(
+  function Drawing({
+    times,
+    gaps,
+    series,
+    end,
+    windowMs,
+    max,
+    gridLines,
+  }: DrawingProps): ReactElement {
+    const gradientId = useId();
+    return (
+      <svg
+        viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+        preserveAspectRatio="none"
+        className="absolute inset-0 size-full overflow-visible"
+        aria-hidden={true}
+      >
+        <defs>
+          {series.map((entry, index) => (
+            <linearGradient
+              key={entry.label}
+              id={`${gradientId}-${index}`}
+              x1="0"
+              x2="0"
+              y1="0"
+              y2="1"
+            >
+              <stop
+                offset="0%"
+                stopColor={entry.color}
+                stopOpacity={0.28}
+              />
+              <stop offset="100%" stopColor={entry.color} stopOpacity={0} />
+            </linearGradient>
+          ))}
+        </defs>
+        {Array.from({ length: gridLines }, (_, index) => {
+          const y = (VIEW_H / (gridLines + 1)) * (index + 1);
+          return (
+            <line
+              // biome-ignore lint/suspicious/noArrayIndexKey: fixed, ordered grid.
+              key={index}
+              x1={0}
+              x2={VIEW_W}
+              y1={y}
+              y2={y}
+              className="stroke-border"
+              strokeDasharray="3 5"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+        {series.map((entry, index) => {
+          const { line, area } = seriesPaths(
+            times,
+            entry.values,
+            end,
+            windowMs,
+            max,
+            gaps,
+          );
+          return (
+            <g key={entry.label}>
+              {entry.fill !== false && area && (
+                <path d={area} fill={`url(#${gradientId}-${index})`} />
+              )}
+              {line && (
+                <path
+                  d={line}
+                  fill="none"
+                  stroke={entry.color}
+                  strokeWidth={1.75}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    );
+  },
+  (before, next) =>
+    !next.canBeSeen ||
+    (before.times === next.times &&
+      before.gaps === next.gaps &&
+      before.series === next.series &&
+      before.end === next.end &&
+      before.windowMs === next.windowMs &&
+      before.max === next.max &&
+      before.gridLines === next.gridLines),
+);
+
 export function TimeSeriesChart({
   times,
   gaps,
@@ -103,7 +217,8 @@ export function TimeSeriesChart({
   formatTime?: (t: number) => string;
   ariaLabel: string;
 }): ReactElement {
-  const gradientId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const canBeSeen = useCanBeSeen(root);
   const [hover, setHover] = useState<number | null>(null);
   const end = times.length > 0 ? times[times.length - 1] : Date.now();
   const windowMs = chartSpanMs(times, maxWindowMs);
@@ -133,6 +248,7 @@ export function TimeSeriesChart({
 
   return (
     <div
+      ref={root}
       role="img"
       aria-label={ariaLabel}
       className={cn(
@@ -156,76 +272,16 @@ export function TimeSeriesChart({
             axis.length > 0 && "[@container(min-height:3rem)]:bottom-6",
           )}
         >
-          <svg
-            viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-            preserveAspectRatio="none"
-            className="absolute inset-0 size-full overflow-visible"
-            aria-hidden={true}
-          >
-            <defs>
-              {series.map((entry, index) => (
-                <linearGradient
-                  key={entry.label}
-                  id={`${gradientId}-${index}`}
-                  x1="0"
-                  x2="0"
-                  y1="0"
-                  y2="1"
-                >
-                  <stop
-                    offset="0%"
-                    stopColor={entry.color}
-                    stopOpacity={0.28}
-                  />
-                  <stop offset="100%" stopColor={entry.color} stopOpacity={0} />
-                </linearGradient>
-              ))}
-            </defs>
-            {Array.from({ length: gridLines }, (_, index) => {
-              const y = (VIEW_H / (gridLines + 1)) * (index + 1);
-              return (
-                <line
-                  // biome-ignore lint/suspicious/noArrayIndexKey: fixed, ordered grid.
-                  key={index}
-                  x1={0}
-                  x2={VIEW_W}
-                  y1={y}
-                  y2={y}
-                  className="stroke-border"
-                  strokeDasharray="3 5"
-                  vectorEffect="non-scaling-stroke"
-                />
-              );
-            })}
-            {series.map((entry, index) => {
-              const { line, area } = seriesPaths(
-                times,
-                entry.values,
-                end,
-                windowMs,
-                max,
-                gaps,
-              );
-              return (
-                <g key={entry.label}>
-                  {entry.fill !== false && area && (
-                    <path d={area} fill={`url(#${gradientId}-${index})`} />
-                  )}
-                  {line && (
-                    <path
-                      d={line}
-                      fill="none"
-                      stroke={entry.color}
-                      strokeWidth={1.75}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  )}
-                </g>
-              );
-            })}
-          </svg>
+          <Drawing
+            canBeSeen={canBeSeen}
+            times={times}
+            gaps={gaps}
+            series={series}
+            end={end}
+            windowMs={windowMs}
+            max={max}
+            gridLines={gridLines}
+          />
           {hoverX !== null && hover !== null && formatValue && (
             <>
               <div

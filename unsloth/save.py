@@ -157,6 +157,12 @@ def _unload_changes_base(tuner):
     return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
 
 
+def _whole_q_galore_weights(model):
+    q_galore = sys.modules.get("unsloth.optimizers.q_galore_adamw")
+    if q_galore is not None and isinstance(model, torch.nn.Module):
+        q_galore.restore_whole_weights(model)
+
+
 def _mark_peft_unloads():
     for name in ("merge_and_unload", "unload"):
         original = getattr(BaseTuner, name)
@@ -171,6 +177,7 @@ def _mark_peft_unloads():
             _merges = name == "merge_and_unload",
             **kwargs,
         ):
+            _whole_q_galore_weights(self)
             merged = _merges or _unload_changes_base(self)
             model = _original(self, *args, **kwargs)
             model._unsloth_peft_unloaded = True
@@ -1979,6 +1986,7 @@ def _model_parallel_refuses_save(method):
         def wrapper(*args, **kwargs):
             model = args[0] if args else kwargs.get("model", kwargs.get("self"))
             whole_layers_for_export(model)
+            _whole_q_galore_weights(model)
             if model is not None and _is_unsloth_pipeline_parallel(model):
                 # UNSLOTH_PP_SIZE: the whole model is put back on every rank and rank 0 exports; refused otherwise.
                 _refuse_model_parallel_export(model, method)
@@ -3659,6 +3667,11 @@ def save_to_gguf(
     if n_cpus is None:
         n_cpus = 1
     n_cpus *= 2
+    from ._cpu_thread_limit import cpu_limit
+
+    thread_limit = cpu_limit()
+    if thread_limit is not None:
+        n_cpus = thread_limit
 
     if not is_gpt_oss:
         base_gguf = initial_files[0]
@@ -3851,7 +3864,7 @@ def save_to_gguf(
                 print(
                     f"Unsloth: [2] Converting GGUF {first_conversion_dtype} into {quant_method}. This might take 10 minutes..."
                 )
-                quantized_files.append(_quantize_one(quant_method))
+                quantized_files.append(_quantize_one(quant_method, thread_limit))
 
         made = {**already_made, **dict(zip(methods_to_quantize, quantized_files))}
         quantized_files = [made[m] for m in second_pass_methods]
@@ -6490,8 +6503,25 @@ def _torchao_gather_options(model, arguments):
 
 
 def _shard_bytes(max_shard_size):
-    from transformers.utils.hub import convert_file_size_to_int
-    return convert_file_size_to_int(max_shard_size)
+    if isinstance(max_shard_size, str):
+        found = re.fullmatch(
+            r"(\d+(?:\.\d+)?)\s*(?:([KMGT])(I?)B)?", max_shard_size.strip(), flags = re.IGNORECASE
+        )
+        if found is None:
+            raise ValueError(
+                f"Unsloth: `max_shard_size = {max_shard_size!r}` is not a size. Use an integer or e.g. '5GB'."
+            )
+        number, unit, binary = found.groups()
+        power = " KMGT".index(unit.upper()) if unit else 0
+        max_shard_size = float(number) * (1024 if binary else 1000) ** power
+    return int(max_shard_size or 0) or 5 * 10**9
+
+
+def _quantized_shard_bytes(merge_kwargs):
+    """The merge streams only if told "5GB"."""
+    size = _shard_bytes(merge_kwargs.get("max_shard_size"))
+    merge_kwargs["max_shard_size"] = "5GB" if size == 5 * 10**9 else size
+    return size
 
 
 # The dense writer reads the model's own weights, so a supplied state dict would be ignored.
@@ -7053,6 +7083,7 @@ def _move_aside_lora_adapter(save_directory):
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,
+        "unsloth_lora_init.json",
         "frozen_tables.json",
         "mtp_head.safetensors",
         "mtp_head.json",
@@ -8407,9 +8438,13 @@ def _lora_gguf_converter_input(
             r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
+    # gpt-oss bnb-4bit holds one Linear per expert, which the converter cannot map.
+    split_oss = getattr(getattr(model, "config", None), "model_type", None) == "gpt_oss" and any(
+        ".experts.gate_up_projs." in k or ".experts.down_projs." in k for k in weights
+    )
     # Reuse the saved folder only if llama.cpp applies exactly these factors, even once it reads use_rslora.
     if (
-        not (rewritten_base or rslora or alphas or conv1d)
+        not (rewritten_base or rslora or alphas or conv1d or split_oss)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
@@ -8419,6 +8454,8 @@ def _lora_gguf_converter_input(
     for key in conv1d & weights.keys():
         a = key[: -len("B.weight")] + "A.weight"
         weights[a], weights[key] = weights[key].T, weights[a].T
+    if split_oss:
+        _stack_gpt_oss_linear_lora(weights, model.config.num_local_experts)
     # Write to a fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -8512,6 +8549,37 @@ def _gguf_lora_mapped_experts(model_type):
     if len(leaves) != 2:
         return None, False
     return leaves["gate_up_proj"] + leaves["down_proj"], renamed
+
+
+def _stack_gpt_oss_linear_lora(weights, experts):
+    """Stacks gpt-oss bnb-4bit's LoRA, one pair per expert Linear, as llama.cpp reads it (scales already folded in)."""
+    stacks = {}
+    for key in list(weights):
+        match = re.fullmatch(
+            r"(.+)\.mlp\.experts\.(gate_up|down)_projs\.(\d+)\.(lora_[AB])\.weight", key
+        )
+        if match:
+            layer, proj, index, side = match.groups()
+            pairs = stacks.setdefault((layer, proj), {})
+            pairs.setdefault(int(index), {})[side] = weights.pop(key)
+    gate, up, down = _GGUF_LORA_STACKED_EXPERT_NAMES["gpt_oss"]
+    while stacks:  # Frees each stack's pairs once written.
+        (layer, proj), pairs = stacks.popitem()
+        first = next(iter(pairs.values()))
+        rank = max(pair["lora_A"].shape[0] for pair in pairs.values())
+        # Untrained experts stay zero.
+        A = first["lora_A"].new_zeros(experts, rank, first["lora_A"].shape[1])
+        B = first["lora_B"].new_zeros(experts, first["lora_B"].shape[0], rank)
+        for index, pair in pairs.items():
+            r = pair["lora_A"].shape[0]
+            A[index, :r] = pair["lora_A"]
+            # llama.cpp divides by the stack's rank.
+            B[index, :, :r] = pair["lora_B"] * (rank / r)
+        # The Linear's output alternates gate and up. Safetensors refuses a shared A.
+        leaves = (gate, up) if proj == "gate_up" else (down,)
+        for i, leaf in enumerate(leaves):
+            weights[f"{layer}.{leaf}.lora_A.weight"] = A.clone() if i else A
+            weights[f"{layer}.{leaf}.lora_B.weight"] = B[:, i :: len(leaves)].contiguous()
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
@@ -10603,6 +10671,15 @@ def unsloth_generic_save(
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
+            # The 16-bit merge keeps the files of the base model. An older unsloth_zoo has no such argument.
+            import inspect
+
+            merge_parameters = inspect.signature(merge_and_overwrite_lora).parameters
+            shard_size = (
+                {"max_shard_size": _shard_bytes(max_shard_size)}
+                if in_place and "max_shard_size" in merge_parameters
+                else {}
+            )
             with (
                 relative,
                 _unmerge_flags_on_error(streamed),
@@ -10620,6 +10697,7 @@ def unsloth_generic_save(
                     output_dtype = dtype,
                     low_disk_space_usage = True,
                     use_temp_file = False,
+                    **shard_size,
                 )
             if reuse_gguf:
                 # A new folder, as the temporary one is readable by its owner only.
@@ -12177,6 +12255,7 @@ def _unsloth_save_compressed_tensors(
     # Only the main process exports; other ranks return at once rather than race on dirs or run pip installs.
     if not is_main_process:
         return None
+    shard_bytes = _quantized_shard_bytes(merge_kwargs)
     if needs_calibration:
         from unsloth._compressed_quantize import refuse_unloadable_experts
         refuse_unloadable_experts(model)
@@ -12363,6 +12442,7 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
+        cmd += ["--max-shard-size", str(shard_bytes)]
         free_merge = os.environ.get("UNSLOTH_EXPORT_FREE_MERGE", "1").strip().lower()
         if free_merge not in ("0", "false", "no", "off") and (
             work_tmp is not None or _TEMPORARY_MERGE.get() == os.path.realpath(local_dir)
@@ -12542,6 +12622,7 @@ def _unsloth_save_torchao(
 
     if not is_main_process:
         return None
+    shard_bytes = _quantized_shard_bytes(merge_kwargs)
     if _attached_mtp_head(model) is not None:
         # The reload below drops native MTP tensors.
         print(
@@ -12693,7 +12774,11 @@ def _unsloth_save_torchao(
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         with _replaces_the_other_layout(out_dir):
-            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+            quantized_model.save_pretrained(
+                out_dir,
+                safe_serialization = safe_serialization,
+                max_shard_size = shard_bytes,
+            )
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(

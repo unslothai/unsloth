@@ -5,11 +5,12 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 from safetensors.torch import save_file
 
-from core.inference import diffusion_lora, video_lora
+from core.inference import diffusion_lora, video_lora, video_ltx2
 from core.inference import video as video_mod
 from core.inference.video_families import detect_video_family
 
@@ -407,10 +408,53 @@ def test_an_ltx_model_whose_name_does_not_tell_is_left_to_the_load(names, size):
         assert bool(said) is (size is not None and made_for != "both" and made_for not in size)
 
 
+def _ltx_gguf(
+    folder,
+    rows,
+    name = "ltx-2-19b-dev-Q4_K_M.gguf",
+):
+    import gguf
+
+    folder.mkdir(exist_ok = True)
+    writer = gguf.GGUFWriter(folder / name, "ltxv")
+    writer.add_tensor(
+        "model.diffusion_model.transformer_blocks.0.scale_shift_table",
+        np.zeros((rows, 4096), np.float32),
+    )
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return str(folder), name
+
+
+def test_a_gguf_in_the_users_folder_tells_its_ltx_size(monkeypatch, tmp_path):
+    fam, reads, real = detect_video_family(LTX), [], video_ltx2.read_checkpoint_header
+    monkeypatch.setattr(
+        video_ltx2, "read_checkpoint_header", lambda path: reads.append(path) or real(path)
+    )
+    small = _ltx_gguf(tmp_path / "a", 6)
+    assert [video_lora.ltx_size(fam, *small) for _ in range(3)] == [video_lora.LTX_19B] * 3
+    assert len(reads) == 1
+    # The file decides, not its name.
+    assert video_lora.ltx_size(fam, *_ltx_gguf(tmp_path / "b", 9)) == video_lora.LTX_22B
+    assert video_lora.ltx_size(fam, *_ltx_gguf(tmp_path / "c", 5)) is None
+    (tmp_path / "c" / "broken.gguf").write_bytes(b"GGUF")
+    assert video_lora.ltx_size(fam, str(tmp_path / "c"), "broken.gguf") is None
+
+    reads.clear()
+    assert video_lora.ltx_size(fam, "unsloth/LTX-2-GGUF", small[1]) == video_lora.LTX_19B
+    assert video_lora.ltx_size(detect_video_family(WAN), *small) is None
+    assert reads == [], "a model of the Hub and another family read no file"
+
+
+@pytest.mark.parametrize("own_folder", [False, True])
 @pytest.mark.parametrize("offline", [False, True])
 def test_the_loaded_ltx_model_stays_when_the_lora_is_of_another_size(
-    monkeypatch, tmp_path, offline
+    monkeypatch, tmp_path, offline, own_folder
 ):
+    model = _ltx_gguf(tmp_path / "models", 6)[0] if own_folder else "unsloth/LTX-2-GGUF"
+
     class _TakenDown(Exception):
         pass
 
@@ -436,4 +480,4 @@ def test_the_loaded_ltx_model_stays_when_the_lora_is_of_another_size(
     for layer, error in ((GATE, diffusion_lora.LoraSelectionError), (SHARED[0], _TakenDown)):
         save_file({k: torch.zeros(v) for k, v in _ltx_file((layer, 4096, 32)).items()}, str(path))
         with pytest.raises(error):
-            video_mod.VideoBackend().load_pipeline("unsloth/LTX-2-GGUF", **ask)
+            video_mod.VideoBackend().load_pipeline(model, **ask)

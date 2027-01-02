@@ -4136,6 +4136,11 @@ RL_PRE_ITEMS["online_dpo_trainer"].append(_ROW_TOOLS_IMPORT)
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name == "_generate_and_score_completions":
+        return function.replace(
+            'maybe_apply_chat_template(example, self.processing_class)["prompt"] for example in inputs',
+            'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+        )
     if function_name != "_generate_single_turn":
         return function
     return function.replace(
@@ -4401,6 +4406,18 @@ def grpo_trainer__generate(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate)
+
+
+def grpo_trainer_rollout_func_lora(function_name, function):
+    if function_name == "__init__":
+        return function
+    return re.sub(r"\bself\.rollout_func\(", "_unsloth_call_rollout_func(self, ", function)
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_rollout_func_lora)
+RL_PRE_ITEMS["grpo_trainer"].append(
+    "from unsloth.models._rollout_lora import call_rollout_func as _unsloth_call_rollout_func\n"
+)
 
 
 def rloo_trainer_truncation_check(function_name, function):
@@ -5925,12 +5942,44 @@ def grpo_trainer__tool_regen_one_per_sample(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tool_regen_one_per_sample)
 
 
+# Model walks shared within one _unsloth_vllm_sync_peft_merged call, None outside it: each visits every module.
+_unsloth_vllm_sync_walks = None
+
+
+def _unsloth_vllm_once_per_sync(walk):
+    @functools.wraps(walk)
+    def shared(model):
+        walks = _unsloth_vllm_sync_walks
+        if walks is None:
+            return walk(model)
+        key = (walk, id(model))
+        if key not in walks:
+            walks[key] = walk(model)
+        return walks[key]
+
+    return shared
+
+
+def _unsloth_vllm_shares_walks(sync):
+    @functools.wraps(sync)
+    def shared(trainer):
+        global _unsloth_vllm_sync_walks
+        _unsloth_vllm_sync_walks = {}
+        try:
+            return sync(trainer)
+        finally:
+            _unsloth_vllm_sync_walks = None
+
+    return shared
+
+
 def _unsloth_vllm_gguf_packed(module):
     return getattr(module, "_unsloth_gguf_packed_linear", False) and isinstance(
         getattr(module, "_parameters", {}).get("weight_packed"), torch.Tensor
     )
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_gguf_modules(model):
     """Keyed by id(weight_packed), since a packed GGUF base's `weight` is a new tensor on every read."""
     return {
@@ -5954,6 +6003,7 @@ _UNSLOTH_VLLM_GGUF_EVICTED = (
 )
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_gguf_experts(model):
     return {
         id(param): param
@@ -6032,6 +6082,7 @@ def _unsloth_vllm_quantized(model):
     return False
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_lora_layers(model):
     return [
         module
@@ -6186,6 +6237,7 @@ def _unsloth_vllm_modules_to_save(model):
     return wrappers
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_plain_lora(model):
     """True when every PEFT piece is plain LoRA that _unsloth_vllm_sync_peft_merged fully syncs."""
     configs = getattr(model, "peft_config", None) or {}
@@ -6378,6 +6430,7 @@ def _unsloth_vllm_merged_weight(module, weight):
     return (weight.float() + merged).to(weight.dtype)
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_tuner_groups(model):
     """{id(base param): (real base module, [tuner layers wrapping it])} for PEFT's own merge."""
     from peft.tuners.tuners_utils import BaseTunerLayer
@@ -6441,6 +6494,7 @@ def _unsloth_vllm_peft_merge_of_copies(base, layers):
                 layer._caches.update(caches)
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_adapter_param_ids(model):
     """Adapter tensors: every parameter under a tuner layer except its base layer's own."""
     ids = set()
@@ -6814,6 +6868,11 @@ def _unsloth_vllm_iter_peft_merged(
 
 
 def _unsloth_vllm_persistent_buffers(model):
+    return iter(_unsloth_vllm_persistent_buffer_list(model))
+
+
+@_unsloth_vllm_once_per_sync
+def _unsloth_vllm_persistent_buffer_list(model):
     """Persistent buffers (Gemma 4 layer_scalar, e_score_correction_bias): vLLM loads them as weights."""
     adapter = set()
     # Adapter state (VeRA's shared projections) is not a base weight; a tuner layer's base keeps its own.
@@ -6822,12 +6881,14 @@ def _unsloth_vllm_persistent_buffers(model):
             base_ids = {id(buffer) for buffer in module.get_base_layer().buffers()}
             adapter.update(id(b) for b in module.buffers() if id(b) not in base_ids)
     # Not deduplicated across modules: a buffer two modules share is a weight under each name.
+    found = []
     for module_name, module in model.named_modules():
         skip = getattr(module, "_non_persistent_buffers_set", ())
         for name, buffer in module._buffers.items():
             if buffer is None or name in skip or id(buffer) in adapter:
                 continue
-            yield (f"{module_name}.{name}" if module_name else name), buffer
+            found.append((f"{module_name}.{name}" if module_name else name, buffer))
+    return found
 
 
 @torch.no_grad()
@@ -6913,14 +6974,15 @@ def _unsloth_vllm_iter_runtime(
         yield name, _unsloth_vllm_full_tensor(buffer), None
 
 
+@_unsloth_vllm_shares_walks
 @torch.no_grad()
 def _unsloth_vllm_sync_peft_merged(trainer):
     """TRL's PEFT sync (merged weights under the base-layer names), without mutating the model."""
     model = trainer.model
-    # TRL 0.18 has no vllm_mode: its in-process engine is the colocated one.
-    mode = getattr(trainer, "vllm_mode", None) or (
-        "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
-    )
+    # VLLMGeneration calls it `mode`. TRL 0.18 has neither: its in-process engine is the colocated one.
+    mode = getattr(trainer, "vllm_mode", None) or getattr(trainer, "mode", None)
+    if mode not in ("server", "colocate"):
+        mode = "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
     is_main = getattr(trainer.accelerator, "is_main_process", True)
     # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
     if mode == "server" and not is_main:
@@ -7014,6 +7076,62 @@ def _unsloth_vllm_generation_merges_out_of_place(generation):
     return ok
 
 
+def _unsloth_vllm_trl_merge_unpacks(generation):
+    model = getattr(generation, "model", None)
+    if (
+        not getattr(model, "peft_config", None)
+        or generation.__dict__.get("_unsloth_vllm_engine_quantization") is not None
+    ):
+        return False
+    from peft.tuners.lora.layer import Linear as LoraLinear
+
+    from .lora_merge import _fp8_classes, _fp8_scale_name
+
+    state = getattr(getattr(generation, "accelerator", None), "state", None)
+    if (
+        getattr(state, "fsdp_plugin", None) is not None
+        or getattr(getattr(state, "deepspeed_plugin", None), "zero_stage", 0) == 3
+        or _unsloth_vllm_offloaded(model) is not None
+    ):
+        return False
+    fp8_classes, unpacked = _fp8_classes(), set()
+    for layer in model.modules():
+        if not isinstance(layer, LoraLinear) or type(layer).merge is not LoraLinear.merge:
+            continue
+        base = layer.get_base_layer()
+        if any(adapter in layer.lora_A for adapter in layer.active_adapters) and (
+            getattr(base, "_unsloth_int4_packed_linear", False)
+            or getattr(base, "_unsloth_mxfp4_packed_linear", False)
+            or (_unsloth_vllm_gguf_packed(base) and base._parameters["weight_packed"].dim() == 2)
+            or (isinstance(base, fp8_classes) and _fp8_scale_name(base) is not None)
+        ):
+            unpacked.add(id(base))
+    return bool(unpacked) and not any(
+        not param.is_floating_point()
+        or param.element_size() == 1
+        or type(param).__name__ in ("Params4bit", "Int8Params")
+        or getattr(param, "packed_format", None) is not None
+        for module in model.modules()
+        if id(module) not in unpacked
+        for param in module._parameters.values()
+        if param is not None
+    )
+
+
+def _unsloth_vllm_generation_sync_merged(generation):
+    if not _unsloth_vllm_generation_merges_out_of_place(generation):
+        # Our unmerge restores the layers our merge unpacks, so TRL's sync is safe.
+        if _unsloth_vllm_trl_merge_unpacks(generation):
+            return False
+        # Must run before TRL merges: a bitsandbytes merge changes the base for good.
+        return _unsloth_vllm_generation_refuses_quantized(generation, None)
+    _unsloth_vllm_sync_peft_merged(generation)
+    generation._unsloth_vllm_out_of_place_syncs = (
+        getattr(generation, "_unsloth_vllm_out_of_place_syncs", 0) + 1
+    )
+    return True
+
+
 def _unsloth_vllm_trl_dequantizes(original):
     """True when TRL's own _iter_named_params sends bitsandbytes 4-bit weights dequantized (TRL #8269, 1.19)."""
     try:
@@ -7051,6 +7169,15 @@ def _unsloth_bind_adapter_request(model):
         patch_peft_fast_inference(model)
 
 
+def _unsloth_vllm_keeps_expanded_prompts():
+    """TRL-built engines need this too: TRL's token ids already hold every picture token."""
+    try:
+        from unsloth_zoo.vllm_utils import patch_vllm_expanded_prompts
+    except Exception:
+        return False  # older or broken unsloth_zoo: the engine must still start
+    return patch_vllm_expanded_prompts()
+
+
 def _unsloth_trl_vllm_engine_check(generation, model):
     """TRL >= 1.19 sends dequantized weights, which a pre-quantized bitsandbytes engine cannot load: record it."""
     llm = getattr(generation, "llm", None)
@@ -7077,7 +7204,15 @@ def _unsloth_trl_vllm_engine_check(generation, model):
 def _unsloth_vllm_generation_refuses_quantized(generation, original):
     """TRL 0.28-1.18 sends a quantized base's packed bytes; from 1.19 a quantized colocated engine can't take 4-bit."""
     model = getattr(generation, "model", None)
-    if model is None or not _unsloth_vllm_quantized(model):
+    if model is None:
+        return False
+    if _unsloth_vllm_gguf_modules(model):
+        raise RuntimeError(
+            "Unsloth: this packed GGUF model cannot be synced into vLLM here (sharded "
+            "training, offloaded layers, or an adapter other than plain LoRA). Train it on "
+            "one process with a plain LoRA adapter, or load a 16-bit base."
+        )
+    if not _unsloth_vllm_quantized(model):
         return False
     engine_quantization = generation.__dict__.get("_unsloth_vllm_engine_quantization")
     if (
@@ -7103,8 +7238,8 @@ def _unsloth_vllm_generation_refuses_quantized(generation, original):
         )
     else:
         reason = (
-            f"TRL {trl_version_raw} sends the packed quantized storage, not weights, so vLLM cannot "
-            "load it."
+            f"TRL {trl_version_raw} merges the LoRA into the packed quantized storage and sends that, so "
+            "vLLM gets little of the LoRA or cannot load it, and the base model changes."
         )
     raise RuntimeError(
         "Unsloth: GRPO with use_vllm = True but fast_inference = False cannot sync a quantized "
@@ -7149,12 +7284,6 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
     def _unsloth_iter_named_params_sources(self):
         """Yields (name, tensor, source parameter or None)."""
         if not _unsloth_vllm_generation_merges_out_of_place(self):
-            if _unsloth_vllm_gguf_modules(getattr(self, "model", None) or torch.nn.Module()):
-                raise RuntimeError(
-                    "Unsloth: this packed GGUF model cannot be synced into vLLM here (sharded "
-                    "training, offloaded layers, or an adapter other than plain LoRA). Train it on "
-                    "one process with a plain LoRA adapter, or load a 16-bit base."
-                )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
             # Native FSDP2 is not TRL's FSDP (`_dist.is_fsdp` is False): TRL yields DTensors.
@@ -11189,6 +11318,16 @@ def openenv_vllm_reload_weights():
         # Older TRL versions may keep sleep/wake logic in the public dispatcher.
         patch_target_name = "generate_rollout_completions"
         patch_target = getattr(openenv_utils, patch_target_name)
+    if getattr(patch_target, "_unsloth_rollout_lora", False):
+        return
+
+    def install(function):
+        from ._rollout_lora import openenv_with_lora
+
+        function = openenv_with_lora(function)
+        setattr(openenv_utils, patch_target_name, function)
+        if patch_target_name == "generate_rollout_completions":
+            openenv.generate_rollout_completions = function
 
     # TRL 0.29.1+ ships some openenv helpers without source, so inspect.getsource raises OSError.
     try:
@@ -11202,6 +11341,7 @@ def openenv_vllm_reload_weights():
             f"issue if you see redundant reload_weights or partial wake_up "
             f"on openenv GRPO with this TRL build."
         )
+        install(patch_target)
         return
     src = textwrap.dedent(src)
     original_src = src
@@ -11226,16 +11366,12 @@ def openenv_vllm_reload_weights():
 
     if original_src == src:
         logger.warning("Unsloth: Warning - regex did not match, patch may have failed")
+        install(patch_target)
         return
 
     local_ns = {}
     exec(compile(src, "<unsloth>", "exec"), openenv_utils.__dict__, local_ns)
-    patched_func = local_ns[patch_target_name]
-
-    # The parent module holds its own alias of the dispatcher, so update it too.
-    setattr(openenv_utils, patch_target_name, patched_func)
-    if patch_target_name == "generate_rollout_completions":
-        openenv.generate_rollout_completions = patched_func
+    install(local_ns[patch_target_name])
     logger.info(f"Unsloth: Patched trl openenv {patch_target_name}")
 
 
@@ -11428,6 +11564,7 @@ def vllm_generation_init_patch():
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
                 f"{indent}        self.return_sampling_mask = False\n"
                 f"{indent}else:\n"
+                f"{indent}    _unsloth_vllm_keeps_expanded_prompts()\n"
                 f"{indent}    try:\n"
                 + textwrap.indent(llm_block, indent + "        ")
                 + "\n"
@@ -11449,6 +11586,7 @@ def vllm_generation_init_patch():
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
         vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
+        vllm_generation._unsloth_vllm_keeps_expanded_prompts = _unsloth_vllm_keeps_expanded_prompts
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 
@@ -11500,15 +11638,22 @@ def vllm_generation_init_patch():
         )
         if n_loops:
             vllm_generation._unsloth_vllm_sync_colocate = _unsloth_vllm_sync_colocate
+        if not hasattr(vllm_generation.VLLMGeneration, "_iter_named_params"):
+            patched_src, n_merges = re.subn(
+                r"^([ \t]*)if is_peft_model\(model\):\n",
+                r"\1if _unsloth_vllm_generation_sync_merged(self):\n\1    return\n\1if is_peft_model(model):\n",
+                patched_src,
+                count = 1,
+                flags = re.MULTILINE,
+            )
+            if n_merges:
+                vllm_generation._unsloth_vllm_generation_sync_merged = (
+                    _unsloth_vllm_generation_sync_merged
+                )
         return patched_src
 
     # generate is deliberately not source-patched: its anchors drifted, which silently dropped the LoRA.
     _UNSLOTH_GENERATE_WRAPPED = "_unsloth_vllm_generation_lora_wrapped"
-
-    # Per-device name, as in rl.py, so two ranks on one node do not race on one adapter directory.
-    lora_name = "vllm_gen_lora"
-    if "CUDA_VISIBLE_DEVICES" in os.environ:
-        lora_name += "_" + os.environ.get("CUDA_VISIBLE_DEVICES", "0").replace(",", "")
 
     def _accepts_detokenize(sampling_params_cls):
         try:
@@ -11517,6 +11662,8 @@ def vllm_generation_init_patch():
             return False
 
     def install_generate_wrapper():
+        from ._rollout_lora import engine_methods, with_lora, without_reload
+
         original_generate = getattr(vllm_generation.VLLMGeneration, "generate", None)
         if original_generate is None:
             logger.info("Unsloth: Could not find VLLMGeneration.generate")
@@ -11534,51 +11681,6 @@ def vllm_generation_init_patch():
                 return original_generate(self, *args, **kwargs)
 
             load_lora = getattr(self, "_unsloth_load_lora", None)
-            saved = []
-
-            def override(name, make_replacement):
-                bound = getattr(llm, name, None)
-                if bound is None:
-                    return
-                had_own = name in getattr(llm, "__dict__", {})
-                try:
-                    setattr(llm, name, make_replacement(bound))
-                except (AttributeError, TypeError):
-                    return
-                saved.append((name, had_own, bound))
-
-            def caller_already_bound_lora(bound, args, kwargs):
-                """A keyword lora_request = None does not count: on a shared engine it means base-model rollouts."""
-                if kwargs.get("lora_request", None) is not None:
-                    return True
-                try:
-                    positional = inspect.signature(bound).bind_partial(*args).arguments
-                except (TypeError, ValueError):
-                    # The callable cannot be introspected, so injecting the adapter is the safe default.
-                    return False
-                return "lora_request" in positional
-
-            def wrap_generation_call(bound):
-                def unsloth_generation_call(*args, **kwargs):
-                    # The shared engine holds the base weights and sync_weights is a no-op, so pass the adapter explicitly.
-                    if load_lora is not None and not caller_already_bound_lora(bound, args, kwargs):
-                        kwargs["lora_request"] = load_lora(lora_name, load_tensors = True)
-                    return bound(*args, **kwargs)
-
-                return unsloth_generation_call
-
-            def wrap_collective_rpc(bound):
-                def unsloth_collective_rpc(method, *args, **kwargs):
-                    # The engine shares the live training weights; reload_weights would restore the original checkpoint.
-                    if method == "reload_weights":
-                        return None
-                    return bound(method, *args, **kwargs)
-
-                return unsloth_collective_rpc
-
-            override("generate", wrap_generation_call)
-            override("chat", wrap_generation_call)
-            override("collective_rpc", wrap_collective_rpc)
             # TRL >= 0.28 builds SamplingParams inside this call, so swap the class for this call only.
             user_sampling_params = getattr(self, "_unsloth_vllm_sampling_params", None)
             original_sampling_params = vllm_generation.__dict__.get("SamplingParams", None)
@@ -11606,19 +11708,17 @@ def vllm_generation_init_patch():
                 vllm_generation.SamplingParams = unsloth_sampling_params
             else:
                 original_sampling_params = None
+            add_lora = functools.partial(with_lora, load_lora = load_lora)
             try:
-                return original_generate(self, *args, **kwargs)
+                # sync_weights is a no-op on a shared engine, so pass the adapter explicitly.
+                with engine_methods(
+                    llm,
+                    {"generate": add_lora, "chat": add_lora, "collective_rpc": without_reload},
+                ):
+                    return original_generate(self, *args, **kwargs)
             finally:
                 if original_sampling_params is not None:
                     vllm_generation.SamplingParams = original_sampling_params
-                for name, had_own, bound in reversed(saved):
-                    try:
-                        if had_own:
-                            setattr(llm, name, bound)
-                        else:
-                            delattr(llm, name)
-                    except AttributeError:
-                        pass
 
         generate.__name__ = getattr(original_generate, "__name__", "generate")
         generate.__qualname__ = getattr(

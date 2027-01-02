@@ -292,6 +292,149 @@ def test_alpaca_input_keeps_multi_turn_responses_that_repeat_the_instruction():
         assert build(labelled, "kto")[0][0]["completion"] == good[1:]
 
 
+def _user_prompts(
+    rows,
+    method,
+    settings = None,
+):
+    build = _pref().build_preference_dataset
+    if method == "kto labels":
+        rows = [{**{k: v for k, v in r.items() if k != "rejected"}, "label": True} for r in rows]
+        rows = [{("completion" if k == "chosen" else k): v for k, v in r.items()} for r in rows]
+    mapped, cols = build(_dataset(rows), method.split()[0], settings)
+    step = 2 if method == "kto" else 1
+    return [p[-1]["content"] for p in list(mapped["prompt"])[::step]], cols
+
+
+_METHODS = ("dpo", "orpo", "kto", "kto labels")
+
+
+@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("asked", ["question", "query", "instruction"])
+@pytest.mark.parametrize(
+    "name", ["context", "passage", "article", "paragraph", "document", "Context"]
+)
+def test_a_question_keeps_the_text_it_is_about(method, name, asked):
+    pair = {"chosen": "A", "rejected": "B"}
+    rows = [
+        {**pair, "question": " Who won?", name: "A beat B.\n"},
+        {**pair, "question": "A beat B.\nWho won?", name: "A beat B."},
+        {**pair, "question": "Who won?", name: None},
+        {**pair, "question": "Who won?", name: " "},
+        {**pair, "question": "", name: "A beat B."},
+    ]
+    rows = [{asked if k == "question" else k: v for k, v in row.items()} for row in rows]
+    prompts, cols = _user_prompts(rows, method)
+    assert prompts == ["A beat B.\n\nWho won?", "A beat B.\nWho won?", "Who won?", "Who won?"]
+    assert cols["context"] == name
+    prompts, cols = _user_prompts(rows[:1], method, {"prompt_column": asked})
+    assert prompts == ["Who won?"] and "context" not in cols
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"context": "Original text.", "passage": "Read this."},
+        {"passage": "Read this.", "article": "Other text."},
+        {"passage": "Read this.", "paragraph": "Other text."},
+        {"paragraph": "Read this.", "article": "Other text."},
+        {"paragraph": "Read this.", "goal": "Other text."},
+        {"context": "\u5317\u4eac\u662f\u9996\u90fd\u3002"},
+        {"context": ["Read", "this."]},
+        {"context": None},
+        {"document": "Read this."},
+        {"document": "Read this.", "paragraph": "Other text."},
+        {"document": "Read this.", "passage": "Other text."},
+        {"passage": "Read this.", "context": ["a"]},
+    ],
+)
+def test_preference_and_grpo_show_a_question_the_same_text(row):
+    from core.training import grpo
+    for asked in ("question", "query", "instruction"):
+        row = {asked: "Who won?", **row}
+        rows = _dataset([{**row, "answer": "A"}])
+        expected = grpo.build_prompt_dataset(rows)[0][0]["prompt"][-1]["content"]
+        for method in _METHODS:
+            pairs = [{**row, "chosen": "A", "rejected": "B"}]
+            assert _user_prompts(pairs, method)[0] == [expected]
+        row = {k: v for k, v in row.items() if k != asked}
+
+
+@pytest.mark.parametrize("method", _METHODS)
+def test_a_short_text_that_changes_the_reply_stays_in_the_question(method):
+    def pairs(reply):
+        return [
+            {
+                "question": "Who won?",
+                "context": f"{w} won",
+                "chosen": reply(w),
+                "rejected": "nobody",
+            }
+            for w in ("Alice", "Betty") * 3
+        ]
+
+    prompts, cols = _user_prompts(pairs(str), method)
+    assert prompts[:2] == ["Alice won\n\nWho won?", "Betty won\n\nWho won?"]
+    assert "context" not in _user_prompts(pairs(lambda w: "Alice"), method)[1]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+@pytest.mark.parametrize("name", ["context", "article"])
+def test_a_rejected_reply_is_never_shown_in_the_question(method, name):
+    rows = [
+        {"question": "Who won?", "chosen": "Alice won.", name: f"Nobody won, {i}."}
+        for i in range(4)
+    ]
+    prompts, cols = _user_prompts(rows, method, {"rejected_column": name})
+    assert "context" not in cols and set(prompts) == {"Who won?"}
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"question": "Hi.", "context": "biology"},
+        {"instruction": "Hi.", "context": "public health"},
+        {"query": "Hi.", "document": "doc_12"},
+        {"question": "Hi.", "context": "https://example.com/a"},
+        {"question": "Hi.", "context": 7},
+        {"question": "Hi.", "context": {"id": "a b"}},
+        {"question": [{"role": "user", "content": "Hi."}], "context": "Some text."},
+        {"prompt": "Hi.", "question": "Other", "context": "Some text."},
+    ],
+)
+@pytest.mark.parametrize("method", _METHODS)
+def test_a_context_column_that_is_no_reading_text_is_left_out(row, method):
+    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}] * 3, method)
+    assert prompts == ["Hi."] * 3 and "context" not in cols
+
+
+def test_a_passage_the_system_message_holds_is_not_shown_twice():
+    build = _pref().build_preference_dataset
+    passage, question = "A beat B.", {"role": "user", "content": "Who won?"}
+    system = {"role": "system", "content": f"Answer from this text: {passage}"}
+
+    def talk(reply):
+        return [system, question, {"role": "assistant", "content": reply}]
+
+    row = {"question": "Who won?", "context": passage}
+    inside = {**row, "chosen": talk("A"), "rejected": talk("B")}
+    column = {**row, "system": system["content"], "chosen": "A", "rejected": "B"}
+    for pairs in (inside, column):
+        for method in ("dpo", "orpo", "kto"):
+            mapped = build(_dataset([pairs]), method)[0][0]
+            assert mapped["prompt"] == [system, question]
+    labelled = _dataset([{**row, "completion": talk("A"), "label": True}])
+    mapped = build(labelled, "kto")[0][0]
+    assert mapped["prompt"] == [system, question]
+    assert mapped["completion"] == [{"role": "assistant", "content": "A"}]
+
+
+def test_a_context_column_used_as_the_response_stays_out_of_the_question():
+    rows = _dataset([{"question": "Who won?", "context": "It was A.", "label": True}])
+    mapped, _ = _pref().build_preference_dataset(rows, "kto", {"completion_column": "context"})
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Who won?"}]
+
+
 def test_preference_uses_the_row_system_message():
     build = _pref().build_preference_dataset
     rows = [
@@ -2206,6 +2349,9 @@ def _preference_trainer_harness(
         def _update_progress(self, **kw):
             self.progress.append(kw)
 
+        def _record_warning(self, message):
+            self.progress.append({"warning": message})
+
         def _create_progress_callback(self):
             return "progress-callback"
 
@@ -2230,6 +2376,7 @@ def _preference_trainer_harness(
         "text_tokenizer": pref.text_tokenizer,
         "tool_call_rendering": pref.tool_call_rendering,
         "total_preference_steps": pref.total_preference_steps,
+        "long_prompt_warning": pref.long_prompt_warning,
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
@@ -2285,6 +2432,20 @@ def test_total_steps_count_the_rows_the_trainer_kept(
         num_epochs = 1,
     )
     assert {p["total_steps"] for p in host.progress if p.get("total_steps")} == {total_steps}
+    warnings = [p["warning"] for p in host.progress if "warning" in p]
+    assert len(warnings) == (dropped_rows > 0)
+    assert all(text.startswith("Left out 2 of ") for text in warnings)
+
+
+def test_a_run_names_the_prompts_trl_cut():
+    warn = _pref().long_prompt_warning
+    rows = _dataset([{"prompt_input_ids": [1] * length} for length in (7, 8, 9, 12)])
+    config = {"max_length": 16, "max_prompt_length": 8}
+    assert warn(4, rows, config).startswith("The start of 2 of 4 prompts is cut off")
+    assert warn(1, rows.select([0]), config) is None
+    assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), {"max_length": 16}) is None
+    assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), config) is None
+    assert warn(4, rows.to_iterable_dataset(), config) is None
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):

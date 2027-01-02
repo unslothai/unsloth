@@ -928,6 +928,7 @@ def _pre_detect_training_model(
         local_files_only = local_files_only,
         model_revision = model_revision,
         load_in_4bit = _pre_detect_load_in_4bit(config, model_load_name, hf_token),
+        resume_from_checkpoint = config.get("resume_from_checkpoint"),
     )
     _check_finetune_targets_after_detect(trainer, config)
     _apply_diffusion_lm_overrides(trainer, config)
@@ -2805,6 +2806,17 @@ def _mlx_zoo_collates_video():
     return "all_videos" in inspect.signature(mlx_utils._processor_vlm_inputs).parameters
 
 
+def _mlx_zoo_masks_token_ids():
+    import inspect
+
+    from unsloth_zoo.mlx import trainer as mlx_trainer
+
+    create_batches = getattr(mlx_trainer, "_create_labeled_batches", None)
+    return create_batches is not None and (
+        "keep_labels" in inspect.signature(create_batches).parameters
+    )
+
+
 def _mlx_video_preflight(dataset):
     if _mlx_zoo_collates_video():
         return
@@ -3942,6 +3954,7 @@ def _run_mlx_training(
             from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
             if from_recipe:
                 custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
+            train_dataset = dataset
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -3981,6 +3994,7 @@ def _run_mlx_training(
                     split_name = "eval",
                     raw_text_column = info.get("raw_text_column"),
                     prefer_native_alpaca = prefer_native_alpaca,
+                    train_dataset = train_dataset,
                 )
                 if ev.get("success", True):
                     eval_dataset = ev.get("dataset", eval_dataset)
@@ -4235,35 +4249,50 @@ def _run_mlx_training(
         config.get("train_on_completions", False)
         and dataset_final_format == "pretokenized"
         and not has_custom_labels(dataset)
+        and not _mlx_zoo_masks_token_ids()
     ):
-        # zoo's MLX masker re-tokenizes text, so token-id rows have nothing it can mask (CUDA masks input_ids).
         _send(
             "warning",
             message = (
                 "'Train on completions' is not available for pre-tokenized datasets on Mac: "
-                "training will run on full sequences. Add a labels column to choose the trained tokens."
+                "training will run on full sequences. Update unsloth-zoo, or add a labels column to choose "
+                "the trained tokens."
             ),
         )
     if (
         config.get("train_on_completions", False)
         and not raw_text_mode
-        and dataset_final_format not in ("raw_text", "pretokenized")
+        and dataset_final_format != "raw_text"
+        and (
+            dataset_final_format != "pretokenized"
+            or (not has_custom_labels(dataset) and _mlx_zoo_masks_token_ids())
+        )
     ):
         _send("status", status_message = "Configuring response-only training...")
-        # No catch: an exception here is a real masking failure and must fail the run.
         from utils.datasets.completion_masking import apply_completion_masking
 
-        trainer, masking_applied = apply_completion_masking(
-            trainer,
-            model_name,
-            train_on_responses_only,
-            notify = lambda level, message: (
-                _send("warning", message = message)
-                if level == "objective_warning"
-                else _send("status", status_message = message)
-            ),
-            dataset_template = dataset_template,
-        )
+        mask_rows, not_masked = train_on_responses_only, None
+        if dataset_final_format == "pretokenized":
+            from utils.datasets.pretokenized import AnswerMask
+            mask_rows = AnswerMask(mask_rows, dataset, eval_dataset, max_seq_length)
+        try:
+            trainer, masking_applied = apply_completion_masking(
+                trainer,
+                model_name,
+                mask_rows,
+                notify = lambda level, message: (
+                    _send("warning", message = message)
+                    if level == "objective_warning"
+                    else _send("status", status_message = message)
+                ),
+                dataset_template = dataset_template,
+            )
+        except Exception as e:
+            # Falls back to full sequences only if masking never started.
+            if getattr(mask_rows, "started", True):
+                raise
+            masking_applied = False
+            not_masked = f"{e} Training will run on full sequences (prompts included)."
         if masking_applied and not (is_vlm or dataset_streaming):
             # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
             if len(trainer.train_dataset) < len(dataset):
@@ -4271,7 +4300,8 @@ def _run_mlx_training(
         if not masking_applied:
             _send(
                 "warning",
-                message = (
+                message = not_masked
+                or (
                     f"'Train on completions' could not be applied for {model_name}: no "
                     f"instruction/response markers were found. Training will run on full "
                     f"sequences (prompts included)."
@@ -6697,7 +6727,34 @@ def _embedding_scores(dataset, eval_dataset):
     if eval_dataset is not None:
         eval_column, _ = _embedding_score_column(eval_dataset)
         # Few rows can look different: all scores equal, or class numbers without the third class.
-        if column not in eval_dataset.column_names if column else eval_column and not warning:
+        if column and column in eval_dataset.column_names:
+            eval_column = column
+        elif column and not eval_column and len(eval_dataset.column_names) == 3:
+            names = [c for c in _EMBEDDING_SCORE_COLUMNS if c in eval_dataset.column_names]
+            # A class number is no score: 1 can mean "not_entailment".
+            classes = names and getattr(eval_dataset.features[names[0]], "names", None)
+            if (
+                names
+                and not classes
+                and len(eval_dataset.select_columns(names[:1]).unique(names[0])) == 1
+            ):
+                eval_column = names[0]
+        if column and eval_column and column != eval_column:
+            highest, eval_highest = (
+                # unique() copies all columns of filtered rows, so select only this one.
+                max(abs(score) for score in rows.select_columns([name]).unique(name))
+                for rows, name in ((dataset, column), (eval_dataset, eval_column))
+            )
+            low, high = sorted((max(1, highest), max(1, eval_highest)))
+            if high >= 2 * low:
+                eval_dataset = None
+                warnings.append(
+                    f"The training scores in '{column}' go up to {highest:g}, but the evaluation scores in "
+                    f"'{eval_column}' go up to {eval_highest:g}, which looks like another scale. Training "
+                    "will continue without evaluation. If both files use the same scale, give the two "
+                    "columns the same name."
+                )
+        elif not warning and bool(column) != bool(eval_column):
             eval_dataset = None
             warnings.append(
                 f"Only the {'training' if column else 'evaluation'} data has scores in a "

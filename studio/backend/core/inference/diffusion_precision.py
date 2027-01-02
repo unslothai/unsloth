@@ -268,6 +268,25 @@ def _torchao_missing(needed: Any, probe: bool) -> bool:
     return importlib.util.find_spec("torchao") is None
 
 
+def rocm_fp16_target(target: Any) -> bool:
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", None) != "rocm":
+        return False
+    try:
+        import torch
+        return getattr(target, "dtype", None) is torch.float16 and hasattr(torch, "float8_e4m3fn")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def fp8_te_on_request(target: Any, requested: Optional[str]) -> bool:
+    """ROCm without bf16: fp8 is storage only, widened to fp16 per layer. Auto and int8 never turn into it."""
+    return (
+        not te_quant_picked_automatically(requested)
+        and normalize_te_quant(requested) == TE_QUANT_FP8
+        and rocm_fp16_target(target)
+    )
+
+
 def te_quant_supported(
     target: Any,
     mode: str,
@@ -360,6 +379,7 @@ def _quantize_text_encoders(
     encoders: Optional[tuple[str, ...]] = None,
 ) -> TEQuantOutcome:
     picked_automatically = te_quant_picked_automatically(mode)
+    on_request = fp8_te_on_request(target, mode)
     mode = normalize_te_quant(mode)
     attrs = tuple(a for a in _TEXT_ENCODER_ATTRS if encoders is None or a in encoders)
     if mode is None:
@@ -484,7 +504,7 @@ def _quantize_text_encoders(
         and not te_quant_supported(target, mode)
     ):
         return TEQuantOutcome(TE_QUANT_FP8, "hosted fp8 text encoder", RESOLVED_APPLIED)
-    if not te_quant_supported(target, mode):
+    if not on_request and not te_quant_supported(target, mode):
         _note(logger, f"text-encoder '{mode}' is not supported on this device; left dense")
         return TEQuantOutcome(
             None,

@@ -12,6 +12,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocale, useT } from "@/i18n";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { keepSame } from "@/lib/keep-same";
 import { openExternalLink } from "@/lib/open-link";
 import { titleWhenCut } from "@/lib/title-when-cut";
 import { toast } from "@/lib/toast";
@@ -40,6 +41,7 @@ import {
 import {
   type GraphEdge,
   type GraphRow,
+  ageStep,
   commitGraph,
   shortDate,
 } from "../lib/commit-graph";
@@ -210,6 +212,8 @@ const CommitRow = memo(function CommitRow({
   graph: GraphRow | undefined;
   lanes: number;
   github: string | null;
+  /** Unused here: memo redraws the row when this changes, i.e. when its date may read differently. */
+  age: number;
   onPick: (commit: GitCommit) => void;
   onUndo?: (commit: GitCommit) => void;
 }) {
@@ -362,7 +366,7 @@ export function GitHistory({
     const loaded = last?.of === of ? last.commits.length : 0;
     const limit = Math.min(MOST_AT_ONCE, Math.max(PAGE, loaded));
     gitLog(projectId, { skip: 0, limit, query, every }, controller.signal).then(
-      (read) => setLog({ ...read, of }),
+      (read) => setLog((was) => keepSame(was, { ...read, of })),
       (error) => {
         if (controller.signal.aborted || loaded) return;
         setLog({
@@ -508,6 +512,7 @@ export function GitHistory({
               graph={searched ? undefined : rows[index]}
               lanes={Math.min(lanes, MAX_LANES)}
               github={log.github}
+              age={ageStep(commit.date * 1000)}
               onPick={onPick}
               onUndo={
                 state?.last?.undoable &&

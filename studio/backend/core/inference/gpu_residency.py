@@ -925,7 +925,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         estimate_safetensors_dense_mib,
     )
     from core.inference.diffusion_own_files import own_file_for, own_file_load
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.mac_native_route import gguf_outgrows_torch, memory_is_picked
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX, ENGINE_SD_CPP
     from core.inference.torch_free import torch_absent
 
@@ -959,7 +959,9 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         load_blocker = blocker,
         allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
         allow_network = False,
+        local_only = bool(getattr(request, "local_files_only", False)),
         gpu_ordinal = gpu_ordinal,
+        memory_picked = memory_is_picked(request),
     )
     engine = predict_engine(
         fam,

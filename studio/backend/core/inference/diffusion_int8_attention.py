@@ -2460,6 +2460,9 @@ def verdict(
                 }
                 _VERDICTS[key] = found
             if found is None:
+                if impl == "triton":
+                    from .diffusion_bg_compile import join_triton_key
+                    join_triton_key()
                 with torch.cuda.device(index):
                     found = _adopt_verdict(index, dtype, hd, key)
                     if found is None:

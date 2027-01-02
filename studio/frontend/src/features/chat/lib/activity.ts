@@ -220,7 +220,7 @@ export function describeCall(
         kind: creates ? "create" : "edit",
         subject: path,
         path: str(args, "path").replace(/\\/g, "/").replace(/^\.\//, ""),
-        delta: creates ? undefined : editDelta(edits),
+        delta: creates || result === undefined ? undefined : editDelta(edits),
       };
     }
     case "python":

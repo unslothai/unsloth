@@ -133,6 +133,7 @@ export function useSelectedModelView({
           localUpdatedAt: selectedLocalRow.updatedAt,
           tags: selectedDiscoverRow.result.tags,
           quantMethod: selectedDiscoverRow.result.quantMethod,
+          revision: selectedHfResult?.revision ?? selectedDiscoverRow.result.revision,
         };
       }
 
@@ -222,6 +223,7 @@ export function useSelectedModelView({
         createdAt: selectedDiscoverRow.result.createdAt,
         tags: selectedDiscoverRow.result.tags,
         quantMethod: selectedDiscoverRow.result.quantMethod,
+        revision: selectedDiscoverRow.result.revision,
       };
     }
 
@@ -297,6 +299,7 @@ export function useSelectedModelView({
         createdAt: selectedHfResult?.createdAt,
         tags: mergedTags,
         quantMethod: mergedQuantMethod,
+        revision: selectedHfResult?.revision,
       };
     }
 
@@ -384,6 +387,7 @@ export function useSelectedModelView({
           localUpdatedAt: selectedLocalRow.updatedAt,
           tags: mergedTags,
           quantMethod: mergedQuantMethod,
+          revision: selectedHfResult?.revision,
         };
       }
 
@@ -439,6 +443,7 @@ export function useSelectedModelView({
         localUpdatedAt: selectedLocalRow.updatedAt,
         tags: mergedTags,
         quantMethod: mergedQuantMethod,
+        revision: localHubMetadata?.revision,
       };
     }
 

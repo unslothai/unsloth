@@ -4707,6 +4707,10 @@ export const it = {
       fineTuneExport: "Usa le chat come dati di addestramento",
       fineTuneExportDescription:
         "Crea un dataset JSONL di fine-tuning dalle tue chat. Caricalo in Addestra, perfezionalo in Ricette oppure esportalo.",
+      fineTuneIncludes:
+        "Include il ragionamento, le chiamate agli strumenti e i loro risultati, ma non l'elenco degli strumenti disponibili.",
+      fineTuneLimits:
+        "Molti modelli conservano il ragionamento solo nell'ultima risposta di una chat. I risultati lunghi degli strumenti possono superare la lunghezza del contesto e il resto viene tagliato. Vedi i token in Addestra mostra cosa viene addestrato.",
       fineTuneExportAction: "Esporta JSONL",
       fineTuneRunAction: "Esegui",
       fineTuneExportingAction: "Esportazione...",

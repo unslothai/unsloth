@@ -3309,6 +3309,11 @@ class FastSentenceTransformer(FastModel):
             keep_rope_out_of_ddp(st_model)
             _apply_max_seq_length(st_model, max_seq_length)
             _mark_full_finetuning(st_model[0].auto_model, full_finetuning)
+            if full_finetuning:
+                from ..optimizers.bf16_stochastic_rounding import (
+                    patch_trainer_bf16_stochastic_rounding,
+                )
+                patch_trainer_bf16_stochastic_rounding(transformers.Trainer)
             st_model._compile_mode = compile_mode
             st_model._dtype = dtype
             st_model._load_in_4bit = load_in_4bit
@@ -3902,6 +3907,15 @@ def _patch_sentence_transformer_trainer():
         _original_init(self, *args, **kwargs)
         _check_live_placement(self)
 
+        from ..optimizers.bf16_stochastic_rounding import (
+            _unsloth_model,
+            patch_trainer_bf16_stochastic_rounding,
+        )
+
+        # The encoder path skips FastModel, which installs this patch for other models.
+        if _unsloth_model(getattr(self, "model", None)):
+            patch_trainer_bf16_stochastic_rounding(transformers.Trainer)
+
         # Read from the model: UNSLOTH_FORCE_FLOAT32 is process wide and the fast encoder route never resets it.
         from ._utils import _model_forced_float32
 
@@ -3936,6 +3950,15 @@ def _patch_sentence_transformer_trainer():
     from ._sentence_transformer_prefetch import patch_train_dataloader
 
     patch_train_dataloader(SentenceTransformerTrainer)
+
+
+def _takes_state_of(module, fresh):
+    """Has weights, and they are all that can differ from `fresh`."""
+    shapes, settings = (
+        [{k: v.shape for k, v in m.state_dict().items()} for m in (module, fresh)],
+        [getattr(m, "get_config_dict", dict)() for m in (module, fresh)],
+    )
+    return bool(shapes[0]) and shapes[0] == shapes[1] and settings[0] == settings[1]
 
 
 def _patch_st_trainer_load_from_checkpoint():
@@ -4048,6 +4071,11 @@ def _patch_st_trainer_load_from_checkpoint():
             fresh = module_cls.load(module_dir)
             if not isinstance(fresh, module_cls):
                 raise RuntimeError(f"Unsloth: Module {idx} reload returned wrong type.")
+            # A second train() keeps its optimizer, which holds the parameters of the module that is there.
+            if _takes_state_of(module, fresh):
+                module.load_state_dict(fresh.state_dict())
+                restored.add(idx)
+                continue
             # Parameterless modules (Pooling, Normalize) make next(module.parameters()) raise StopIteration.
             try:
                 fresh.to(self.model.device)

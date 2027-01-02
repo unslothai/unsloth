@@ -22,6 +22,12 @@ from fastapi.testclient import TestClient
 import routes.settings as settings
 
 
+@pytest.fixture(autouse = True)
+def _only_the_test_cache(monkeypatch):
+    from core.inference import model_cache_search
+    monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *_: None)
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(settings, "validate_embedding_model", lambda v: v)
@@ -942,11 +948,11 @@ def test_the_cached_snapshot_probe_uses_the_same_filename_family(monkeypatch, tm
     monkeypatch.setattr(utils, "hf_cache_snapshot_dir", lambda m: snapshot)
     monkeypatch.setattr(utils, "hf_cache_snapshot_dir_for_repo", lambda m: snapshot)
     assert settings._cached_snapshot_has_st_weights("org/partial") is False
-    assert settings._cached_st_weight_names("org/partial") == []
+    assert settings._cached_st_weight_names(snapshot) == []
 
     (snapshot / "model.safetensors").write_bytes(b"ST")
     assert settings._cached_snapshot_has_st_weights("org/partial") is True
-    assert settings._cached_st_weight_names("org/partial") == ["model.safetensors"]
+    assert settings._cached_st_weight_names(snapshot) == ["model.safetensors"]
 
 
 def test_a_cached_alias_names_the_namespace_it_is_filed_under(client, monkeypatch, tmp_path):
@@ -964,7 +970,7 @@ def test_a_cached_alias_names_the_namespace_it_is_filed_under(client, monkeypatc
     monkeypatch.setattr(settings, "_st_backend_available", lambda: True)
     monkeypatch.setattr(settings, "_st_weight_files", lambda m, t: None)
 
-    assert utils.cached_st_repo("all-MiniLM-L6-v2") == "sentence-transformers/all-MiniLM-L6-v2"
+    assert utils.cached_st_source("all-MiniLM-L6-v2")[0] == "sentence-transformers/all-MiniLM-L6-v2"
     assert settings._safetensors_plan("all-MiniLM-L6-v2", None) == (
         "sentence-transformers/all-MiniLM-L6-v2",
         ["model.safetensors"],

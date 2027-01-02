@@ -806,6 +806,10 @@ export function EditsPanel() {
   const [picked, setPicked] = useState<Scope | null>(null);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [commit, setCommit] = useState<GitCommit | null>(null);
+  const pickCommit = useCallback((entry: GitCommit) => {
+    setCommit(entry);
+    setPicked(`commit:${entry.sha}`);
+  }, []);
   const [ticked, setTicked] = useState<Record<string, boolean | undefined>>({});
   const workingFolder = projects.find(
     ({ id }) => id === projectId,
@@ -1163,10 +1167,7 @@ export function EditsPanel() {
           state={git}
           refresh={refresh}
           running={running}
-          onPick={(entry) => {
-            setCommit(entry);
-            setPicked(`commit:${entry.sha}`);
-          }}
+          onPick={pickCommit}
         />
       ) : files.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
