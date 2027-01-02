@@ -4443,6 +4443,8 @@ export const ja = {
         "通知がブロックされています。ブラウザーまたはシステムの設定で Unsloth の通知を許可してから、もう一度お試しください。",
       replyNotificationKeywords:
         "通知 アラート 完了 終了 準備完了 応答 バックグラウンド 最小化 notify notification alert done finished reply background",
+      replyChime: "応答完了時にサウンドを再生",
+      replyChimeDescription: "応答が完了すると、Unsloth が表示されているかどうかにかかわらず、短いチャイムを鳴らします。",
       approvalNotification: "承認が必要なときに通知",
       approvalNotificationDescription:
         "Unsloth が最小化またはバックグラウンドにあるときに、ツールまたはブラウザ操作が承認を待っていると、システム通知を表示します。",

@@ -4499,6 +4499,9 @@ export const ru = {
         "Уведомления заблокированы. Разрешите их для Unsloth в настройках браузера или системы и попробуйте снова.",
       replyNotificationKeywords:
         "уведомление оповещение готово завершено ответ фон свернут notify notification alert done finished reply background",
+      replyChime: "Звуковой сигнал, когда ответ готов",
+      replyChimeDescription:
+        "Проигрывать короткий звуковой сигнал, когда ответ готов, даже если Unsloth сейчас на экране.",
       approvalNotification: "Уведомлять, когда нужно подтверждение",
       approvalNotificationDescription:
         "Показывать системное уведомление, когда инструмент или управление браузером ждёт вашего подтверждения, а Unsloth свернут или в фоне.",

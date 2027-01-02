@@ -4770,6 +4770,9 @@ export const nl = {
         "Meldingen zijn geblokkeerd. Sta ze toe voor Unsloth in je browser- of systeeminstellingen en probeer het opnieuw.",
       replyNotificationKeywords:
         "melden melding waarschuwing klaar voltooid gereed antwoord reactie achtergrond geminimaliseerd bureaublad geluid notify notification alert done reply",
+      replyChime: "Geluid afspelen wanneer een antwoord klaar is",
+      replyChimeDescription:
+        "Een kort belsignaal afspelen wanneer een antwoord klaar is, of Unsloth nu in beeld is of niet.",
       approvalNotification: "Melden wanneer goedkeuring nodig is",
       approvalNotificationDescription:
         "Een systeemmelding tonen wanneer een tool of browsergebruik op je goedkeuring wacht terwijl Unsloth geminimaliseerd is of op de achtergrond draait.",

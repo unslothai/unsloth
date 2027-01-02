@@ -4412,6 +4412,8 @@ export const zhCN = {
         "通知已被阻止。请在浏览器或系统设置中允许 Unsloth 发送通知，然后重试。",
       replyNotificationKeywords:
         "通知 提醒 完成 结束 就绪 回复 后台 最小化 notify notification alert done finished reply background",
+      replyChime: "回复完成时播放提示音",
+      replyChimeDescription: "回复完成后播放一声简短的提示音，无论 Unsloth 是否在前台。",
       approvalNotification: "需要批准时通知",
       approvalNotificationDescription: "当 Unsloth 最小化或在后台时，如果工具或浏览器操作正在等待你的批准，显示系统通知。",
       approvalChime: "需要批准时播放提示音",

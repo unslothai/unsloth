@@ -4728,6 +4728,9 @@ export const vi = {
         "Thông báo đang bị chặn. Hãy cho phép thông báo của Unsloth trong cài đặt trình duyệt hoặc hệ thống, rồi thử lại.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound thông báo cảnh báo xong hoàn tất sẵn sàng trả lời chạy nền thu nhỏ âm thanh",
+      replyChime: "Phát âm thanh khi trả lời xong",
+      replyChimeDescription:
+        "Phát một tiếng chuông ngắn khi một câu trả lời hoàn tất, dù Unsloth có đang hiển thị hay không.",
       approvalNotification: "Thông báo khi cần phê duyệt",
       approvalNotificationDescription:
         "Hiển thị thông báo hệ thống khi một công cụ hoặc thao tác dùng trình duyệt đang chờ bạn phê duyệt trong lúc Unsloth đang thu nhỏ hoặc chạy nền.",

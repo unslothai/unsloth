@@ -4547,6 +4547,8 @@ export const zhTW = {
         "通知已遭封鎖。請在瀏覽器或系統設定中允許 Unsloth 傳送通知，然後再試一次。",
       replyNotificationKeywords:
         "通知 提醒 完成 就緒 回應 回覆 背景 最小化 桌面 音效 notify notification alert done finished complete ready response reply background minimized desktop sound",
+      replyChime: "回覆完成時播放提示音",
+      replyChimeDescription: "回覆完成後播放一聲簡短的提示音，無論 Unsloth 是否在前景。",
       approvalNotification: "需要核准時通知",
       approvalNotificationDescription: "當 Unsloth 縮到最小或在背景執行時，如果工具或瀏覽器操作正在等待您的核准，顯示系統通知。",
       approvalChime: "需要核准時播放提示音",

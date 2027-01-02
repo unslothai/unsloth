@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The approval chime, made with Web Audio so no sound file ships. No strings: the chat index
-// exports it for the Settings preview without pulling approval-alert.ts's strings into startup.
+// The approval and reply chimes, made with Web Audio so no sound file ships. No strings: the chat
+// index exports them for the Settings previews without pulling approval-alert.ts's into startup.
 
-// Two soft sine notes, A5 then E6, each fading out within a third of a second.
-const CHIME_NOTES: readonly (readonly [frequency: number, offset: number])[] = [
+type Notes = readonly (readonly [frequency: number, offset: number])[];
+
+// Two soft sine notes, each fading out within a third of a second: A5 then E6 rises like a
+// question, and a finished reply falls back from E6 to A5.
+const APPROVAL_NOTES: Notes = [
   [880, 0],
   [1318.51, 0.12],
+];
+const REPLY_NOTES: Notes = [
+  [1318.51, 0],
+  [880, 0.12],
 ];
 const CHIME_PEAK_GAIN = 0.12;
 const CHIME_NOTE_SECONDS = 0.35;
@@ -29,7 +36,16 @@ function audioContextConstructor(): AudioContextConstructor | null {
 }
 
 /** Play the approval chime. Also the preview when its switch turns on. */
-export async function playApprovalChime(stillWanted = () => true): Promise<void> {
+export function playApprovalChime(stillWanted = () => true): Promise<void> {
+  return playChime(APPROVAL_NOTES, stillWanted);
+}
+
+/** Play the finished reply's chime. Also the preview when its switch turns on. */
+export function playReplyChime(stillWanted = () => true): Promise<void> {
+  return playChime(REPLY_NOTES, stillWanted);
+}
+
+async function playChime(notes: Notes, stillWanted: () => boolean): Promise<void> {
   const Context = audioContextConstructor();
   if (!Context) return;
   try {
@@ -56,7 +72,7 @@ export async function playApprovalChime(stillWanted = () => true): Promise<void>
     unlocked = true;
     const start = context.currentTime + 0.01;
     let last: OscillatorNode | null = null;
-    for (const [frequency, offset] of CHIME_NOTES) {
+    for (const [frequency, offset] of notes) {
       const at = start + offset;
       const oscillator = context.createOscillator();
       const gain = context.createGain();

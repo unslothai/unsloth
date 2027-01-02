@@ -4503,6 +4503,9 @@ export const en = {
         "Notifications are blocked. Allow them for Unsloth in your browser or system settings, then try again.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound",
+      replyChime: "Play a sound when a reply finishes",
+      replyChimeDescription:
+        "Play a short chime when a reply finishes, whether or not Unsloth is in view.",
       approvalNotification: "Notify when approval is needed",
       approvalNotificationDescription:
         "Show a system notification when a tool or Browser use is waiting for your approval while Unsloth is minimized or in the background.",

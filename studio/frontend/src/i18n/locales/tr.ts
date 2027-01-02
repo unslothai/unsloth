@@ -4728,6 +4728,9 @@ export const tr = {
         "Bildirimler engellenmiş. Tarayıcınızın veya sisteminizin ayarlarından Unsloth için bildirimlere izin verin, ardından yeniden deneyin.",
       replyNotificationKeywords:
         "bildir bildirim uyarı bitti tamamlandı hazır yanıt cevap arka plan simge durumu masaüstü ses notification",
+      replyChime: "Yanıt tamamlandığında ses çal",
+      replyChimeDescription:
+        "Unsloth ekranda olsun ya da olmasın, bir yanıt tamamlandığında kısa bir uyarı sesi çalın.",
       approvalNotification: "Onay gerektiğinde bildir",
       approvalNotificationDescription:
         "Unsloth simge durumundayken veya arka plandayken bir araç ya da tarayıcı kullanımı onayınızı beklediğinde sistem bildirimi gösterin.",

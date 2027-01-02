@@ -4555,6 +4555,9 @@ export const he = {
         "ההתראות חסומות. יש לאפשר אותן ל-Unsloth בהגדרות הדפדפן או המערכת ולנסות שוב.",
       replyNotificationKeywords:
         "notify notification alert done finished reply background minimized התראה הודעה הסתיים מוכן תשובה רקע ממוזער",
+      replyChime: "השמעת צליל כשתשובה מסתיימת",
+      replyChimeDescription:
+        "השמעת צליל קצר כשתשובה מסתיימת, בין אם Unsloth מוצג על המסך ובין אם לא.",
       approvalNotification: "התראה כשנדרש אישור",
       approvalNotificationDescription:
         "הצגת התראת מערכת כשכלי או שימוש בדפדפן ממתינים לאישור שלך בזמן ש-Unsloth ממוזער או ברקע.",

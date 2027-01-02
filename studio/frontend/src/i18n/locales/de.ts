@@ -4532,6 +4532,9 @@ export const de = {
         "Benachrichtigungen sind blockiert. Erlaube sie für Unsloth in den Browser- oder Systemeinstellungen und versuche es erneut.",
       replyNotificationKeywords:
         "Benachrichtigung benachrichtigen Hinweis fertig abgeschlossen bereit Antwort Hintergrund minimiert notify notification alert done finished reply background",
+      replyChime: "Ton abspielen, wenn eine Antwort fertig ist",
+      replyChimeDescription:
+        "Spielt einen kurzen Signalton, wenn eine Antwort fertig ist, egal ob Unsloth gerade sichtbar ist oder nicht.",
       approvalNotification: "Benachrichtigen, wenn eine Freigabe nötig ist",
       approvalNotificationDescription:
         "Zeigt eine Systembenachrichtigung, wenn ein Tool oder die Browsersteuerung auf deine Freigabe wartet, während Unsloth minimiert oder im Hintergrund ist.",

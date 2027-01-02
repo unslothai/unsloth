@@ -24,6 +24,7 @@ const STORE = new URL(
 type Env = {
   tauri: boolean;
   enabled: boolean;
+  chime?: boolean;
   hidden?: boolean;
   focused?: boolean;
   permission?: "absent" | "default" | "granted" | "denied";
@@ -39,6 +40,42 @@ type Control = {
   requests: number;
   backend?: boolean;
 };
+
+/** Notes started, in order; `wake` holds the context's resume(). */
+type Audio = { notes: number[]; wake: Promise<void>; waking: number };
+
+function audioContextStub(audio: Audio) {
+  return class {
+    state = "suspended";
+    currentTime = 0;
+    destination = {};
+    createOscillator() {
+      const frequency = { value: 0 };
+      return {
+        type: "",
+        frequency,
+        onended: null,
+        connect() {},
+        start: () => void audio.notes.push(frequency.value),
+        stop() {},
+      };
+    }
+    createGain() {
+      return {
+        gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect() {},
+      };
+    }
+    async resume() {
+      audio.waking += 1;
+      await audio.wake;
+      this.state = "running";
+    }
+    async suspend() {
+      this.state = "suspended";
+    }
+  };
+}
 
 let generation = 0;
 
@@ -68,6 +105,7 @@ async function load(env: Env) {
   const {
     tauri,
     enabled,
+    chime = false,
     hidden = true,
     focused = !hidden,
     permission = "absent",
@@ -78,11 +116,13 @@ async function load(env: Env) {
   const created: { title: string; options?: NotificationOptions }[] = [];
   const storage = memoryStorage();
   define("localStorage", storage);
+  const audio: Audio = { notes: [], wake: Promise.resolve(), waking: 0 };
   const windowStub: Record<string, unknown> = {
     location: { protocol: tauri ? "tauri:" : "http:" },
     localStorage: storage,
     focus() {},
     addEventListener() {},
+    AudioContext: audioContextStub(audio),
   };
   if (tauri) {
     windowStub.__TAURI_INTERNALS__ = {};
@@ -118,14 +158,17 @@ async function load(env: Env) {
 
   generation += 1;
   const store = await import(`${STORE}?bust=${generation}`);
-  store.useChatPreferencesStore.setState({ notifyWhenReplyFinishes: enabled });
+  store.useChatPreferencesStore.setState({
+    notifyWhenReplyFinishes: enabled,
+    chimeWhenReplyFinishes: chime,
+  });
   const mod = (await import(`${MODULE}?bust=${generation}`)) as {
     notifyReplyFinished: () => void;
     cancelReplyFinishedNotification: () => void;
     requestReplyFinishedPermission: () => Promise<boolean>;
     REPLY_SETTLE_MS: number;
   };
-  return { mod, control, created };
+  return { mod, control, created, audio, store: store.useChatPreferencesStore };
 }
 
 mock.timers.enable({ apis: ["setTimeout"] });
@@ -370,6 +413,100 @@ test("turning the switch on asks for permission and reports the answer", async (
     pluginGranted: true,
   });
   assert.equal(await desktop.mod.requestReplyFinishedPermission(), true);
+});
+
+const REPLY_CHIME = [1318.51, 880];
+const ALERTS_OFF = { tauri: true, enabled: false, pluginGranted: true };
+
+test("the chime is off by default and plays once a reply settles, in view or not", async () => {
+  const { useChatPreferencesStore } = await import(`${STORE}?bust=default`);
+  assert.equal(useChatPreferencesStore.getInitialState().chimeWhenReplyFinishes, false);
+  for (const tauri of [true, false]) {
+    for (const hidden of [true, false]) {
+      const { mod, control, created, audio } = await load({
+        ...ALERTS_OFF,
+        tauri,
+        hidden,
+        chime: true,
+        permission: "granted",
+      });
+      mod.notifyReplyFinished();
+      mock.timers.tick(mod.REPLY_SETTLE_MS - 1);
+      assert.equal(audio.waking, 0, "not before the reply settles");
+      await settle(() => audio.notes.length, 2);
+      assert.deepEqual(audio.notes, REPLY_CHIME);
+      assert.equal(control.sent.length + created.length, 0, "the notification has its own switch");
+    }
+  }
+});
+
+test("with both on, a reply in view only chimes and one in the background does both", async () => {
+  for (const hidden of [false, true]) {
+    const { mod, control, audio } = await load({
+      ...ALERTS_OFF,
+      enabled: true,
+      chime: true,
+      hidden,
+    });
+    mod.notifyReplyFinished();
+    await settle(() => audio.notes.length + control.sent.length, hidden ? 3 : 2);
+    assert.equal(audio.notes.length, 2);
+    assert.equal(control.sent.length, hidden ? 1 : 0);
+  }
+});
+
+test("a run that starts inside the window, or while the audio wakes, drops the chime", async () => {
+  const { mod, audio } = await load({ ...ALERTS_OFF, chime: true });
+  mod.notifyReplyFinished();
+  mock.timers.tick(1_000);
+  mod.cancelReplyFinishedNotification();
+  mock.timers.tick(mod.REPLY_SETTLE_MS);
+  assert.equal(audio.waking, 0);
+
+  let wake = () => {};
+  audio.wake = new Promise((resolve) => {
+    wake = resolve;
+  });
+  mod.notifyReplyFinished();
+  mock.timers.tick(mod.REPLY_SETTLE_MS);
+  assert.equal(audio.waking, 1);
+  mod.cancelReplyFinishedNotification();
+  wake();
+  await settle();
+  assert.deepEqual(audio.notes, []);
+
+  mod.notifyReplyFinished();
+  await settle(() => audio.notes.length, 2);
+  assert.deepEqual(audio.notes, REPLY_CHIME, "the run that settles still chimes");
+});
+
+test("replies finishing together chime once, and turning the switch off in the window silences it", async () => {
+  const { mod, audio, store } = await load({ ...ALERTS_OFF, chime: true });
+  mod.notifyReplyFinished();
+  mock.timers.tick(500);
+  mod.notifyReplyFinished();
+  await settle(() => audio.notes.length, 2);
+  assert.equal(audio.notes.length, 2);
+  mod.notifyReplyFinished();
+  store.setState({ chimeWhenReplyFinishes: false });
+  await settle();
+  assert.equal(audio.notes.length, 2);
+});
+
+test("the sound is a searchable switch under the reply notification that previews itself", async () => {
+  const tab = readSrc("features/settings/tabs/chat-tab.tsx");
+  const at = tab.indexOf('label={t("settings.chat.replyChime")}');
+  assert.ok(at > tab.indexOf('label={t("settings.chat.replyNotification")}'));
+  const row = tab.slice(at, tab.indexOf("</SettingsRow>", at));
+  assert.match(row, /checked=\{chimeWhenReplyFinishes\}/);
+  assert.match(row, /if \(checked\) playReplyChime\(\)/);
+  const { SETTINGS_SEARCH_INDEX } = await import(
+    new URL("../src/features/settings/settings-search.ts", import.meta.url).href
+  );
+  assert.ok(SETTINGS_SEARCH_INDEX.chat.includes("settings.chat.replyChime"));
+  // It follows the account, unlike the notification, which needs this device's permission.
+  const sync = readSrc("features/settings/hooks/use-device-settings-sync.ts");
+  assert.doesNotMatch(sync, /chimeWhenReplyFinishes/);
 });
 
 test("the run adapter cancels on start and notifies once after the stream ends, never on a stop", () => {

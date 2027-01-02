@@ -178,6 +178,7 @@ function olderTabSaves(storage: Storage, change: object) {
   const saved = JSON.parse(storage.getItem(KEY)!);
   delete saved.state.notifyWhenApprovalNeeded;
   delete saved.state.chimeWhenApprovalNeeded;
+  delete saved.state.chimeWhenReplyFinishes;
   storage.setItem(KEY, JSON.stringify({ ...saved, state: { ...saved.state, ...change } }));
 }
 
@@ -194,6 +195,20 @@ test("a setting changed in an older tab keeps both alerts on, a reload included"
   storage.setItem(KEY, JSON.stringify({ state: { ...stored, chimeWhenApprovalNeeded: false }, version: 1 }));
   fire({ key: KEY });
   assert.equal(store.useChatPreferencesStore.getState().chimeWhenApprovalNeeded, false);
+});
+
+test("a tab that knows the approval alerts but not the reply chime keeps it on, a reload included", async () => {
+  const { store, storage, fire } = await load({ chime: true });
+  store.useChatPreferencesStore.setState({ chimeWhenReplyFinishes: true });
+  const older = JSON.parse(storage.getItem(KEY)!).state;
+  delete older.chimeWhenReplyFinishes;
+  storage.setItem(KEY, JSON.stringify({ state: { ...older, chimeWhenApprovalNeeded: false }, version: 1 }));
+  fire({ key: KEY });
+  const stored = JSON.parse(storage.getItem(KEY)!).state;
+  for (const state of [store.useChatPreferencesStore.getState(), stored]) {
+    assert.equal(state.chimeWhenReplyFinishes, true);
+    assert.equal(state.chimeWhenApprovalNeeded, false, "what the older tab does know still applies");
+  }
 });
 
 test("an account switch in another tab never gets this account's alerts", async () => {

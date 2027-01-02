@@ -177,6 +177,14 @@ def test_the_approval_chime_follows_the_account_but_its_notification_stays_local
     )
 
 
+def test_the_reply_chime_follows_the_account(client):
+    for on in (True, False):
+        chat = {"chimeWhenReplyFinishes": on}
+        client.put("/api/settings/client-preferences", json = {"chat": chat})
+        saved = client.get("/api/settings/client-preferences").json()["chat"]
+        assert saved["chimeWhenReplyFinishes"] is on
+
+
 def test_the_global_system_prompt_follows_the_account(client):
     prompt = {"systemPrompt": "Answer in British English.", "systemVariables": '{"a": 1}'}
     client.put("/api/settings/client-preferences", json = {"globalSystemPrompt": prompt})

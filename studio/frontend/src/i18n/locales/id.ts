@@ -4730,6 +4730,9 @@ export const id = {
         "Notifikasi diblokir. Izinkan notifikasi untuk Unsloth di pengaturan browser atau sistem Anda, lalu coba lagi.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound notifikasi pemberitahuan selesai balasan latar belakang suara",
+      replyChime: "Putar suara saat balasan selesai",
+      replyChimeDescription:
+        "Putar bunyi singkat saat balasan selesai, baik Unsloth sedang terlihat maupun tidak.",
       approvalNotification: "Beri tahu saat persetujuan diperlukan",
       approvalNotificationDescription:
         "Tampilkan notifikasi sistem saat alat atau penggunaan browser menunggu persetujuan Anda ketika Unsloth diperkecil atau berada di latar belakang.",

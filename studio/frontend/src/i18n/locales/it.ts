@@ -4267,6 +4267,9 @@ export const it = {
         "Le notifiche sono bloccate. Consentile per Unsloth nelle impostazioni del browser o del sistema, poi riprova.",
       replyNotificationKeywords:
         "notifica avvisare avviso finito completato pronto risposta background ridotto notify notification alert done finished reply background",
+      replyChime: "Riproduci un suono quando una risposta è finita",
+      replyChimeDescription:
+        "Riproduce un breve segnale acustico quando una risposta finisce, che Unsloth sia in vista o no.",
       approvalNotification: "Avvisa quando serve un'approvazione",
       approvalNotificationDescription:
         "Mostra una notifica di sistema quando uno strumento o l'uso del browser attende la tua approvazione mentre Unsloth è ridotto a icona o in background.",

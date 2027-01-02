@@ -4646,6 +4646,9 @@ export const sv = {
         "Aviseringar är blockerade. Tillåt dem för Unsloth i webbläsarens eller systemets inställningar och försök igen.",
       replyNotificationKeywords:
         "avisering notis meddelande klar färdig svar bakgrund minimerad notify notification alert done finished reply background",
+      replyChime: "Spela upp ett ljud när ett svar är klart",
+      replyChimeDescription:
+        "Spela upp en kort ljudsignal när ett svar blir klart, oavsett om Unsloth syns eller inte.",
       approvalNotification: "Avisera när godkännande behövs",
       approvalNotificationDescription:
         "Visa en systemavisering när ett verktyg eller webbläsarstyrningen väntar på ditt godkännande medan Unsloth är minimerat eller i bakgrunden.",

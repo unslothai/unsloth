@@ -4745,6 +4745,9 @@ export const cs = {
         "Oznámení jsou blokována. Povolte je pro Unsloth v nastavení prohlížeče nebo systému a zkuste to znovu.",
       replyNotificationKeywords:
         "oznámení upozornění hotovo dokončeno připraveno odpověď pozadí minimalizováno zvuk notify notification alert done finished complete ready response reply background minimized desktop sound",
+      replyChime: "Přehrát zvuk, když se odpověď dokončí",
+      replyChimeDescription:
+        "Přehrát krátký zvukový signál, když se odpověď dokončí, ať už Unsloth právě vidíte, nebo ne.",
       approvalNotification: "Upozornit, když je potřeba schválení",
       approvalNotificationDescription:
         "Zobrazit systémové oznámení, když nástroj nebo Ovládání prohlížeče čeká na vaše schválení, zatímco je Unsloth minimalizovaný nebo na pozadí.",

@@ -4480,6 +4480,9 @@ export const ar = {
         "الإشعارات محظورة. اسمح بها لـ Unsloth في إعدادات المتصفح أو النظام، ثم حاول مرة أخرى.",
       replyNotificationKeywords:
         "إشعار تنبيه انتهى اكتمل جاهز رد خلفية مصغر notify notification alert done finished reply background",
+      replyChime: "تشغيل صوت عند انتهاء الرد",
+      replyChimeDescription:
+        "تشغيل نغمة قصيرة عند انتهاء الرد، سواء كان Unsloth ظاهرًا أمامك أم لا.",
       approvalNotification: "الإشعار عند الحاجة إلى موافقة",
       approvalNotificationDescription:
         "إظهار إشعار من النظام عندما تنتظر أداة أو استخدام المتصفح موافقتك بينما يكون Unsloth مصغرًا أو في الخلفية.",

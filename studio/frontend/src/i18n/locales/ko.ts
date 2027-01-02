@@ -4449,6 +4449,8 @@ export const ko = {
         "알림이 차단되어 있습니다. 브라우저 또는 시스템 설정에서 Unsloth의 알림을 허용한 후 다시 시도하세요.",
       replyNotificationKeywords:
         "알림 통지 완료 끝 준비 응답 백그라운드 최소화 notify notification alert done finished reply background",
+      replyChime: "응답이 끝나면 소리 재생",
+      replyChimeDescription: "Unsloth가 화면에 보이는지와 관계없이 응답이 끝나면 짧은 알림음을 재생합니다.",
       approvalNotification: "승인이 필요하면 알림",
       approvalNotificationDescription:
         "Unsloth가 최소화되었거나 백그라운드에 있을 때 도구나 브라우저 사용이 승인을 기다리면 시스템 알림을 표시합니다.",

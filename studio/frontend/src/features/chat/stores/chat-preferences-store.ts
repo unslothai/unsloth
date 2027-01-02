@@ -71,6 +71,9 @@ export interface ChatPreferencesState {
   setAutoScrollWhileGenerating: (value: boolean) => void;
   notifyWhenReplyFinishes: boolean;
   setNotifyWhenReplyFinishes: (value: boolean) => void;
+  /** Chime when a reply finishes, in view or not. */
+  chimeWhenReplyFinishes: boolean;
+  setChimeWhenReplyFinishes: (value: boolean) => void;
   /** System notification when a tool or the browser agent waits on Allow / Deny in the background. */
   notifyWhenApprovalNeeded: boolean;
   setNotifyWhenApprovalNeeded: (value: boolean) => void;
@@ -114,8 +117,8 @@ function normalisePastedTextMinChars(value: unknown): number {
 }
 
 /** A tab from before these settings saves without them: missing is not off. */
-function approvalAlert(
-  key: "notifyWhenApprovalNeeded" | "chimeWhenApprovalNeeded",
+function savedAlert(
+  key: "chimeWhenReplyFinishes" | "notifyWhenApprovalNeeded" | "chimeWhenApprovalNeeded",
   saved: Partial<ChatPreferencesState> | undefined,
   current: ChatPreferencesState,
 ): boolean {
@@ -176,6 +179,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       notifyWhenReplyFinishes: false,
       setNotifyWhenReplyFinishes: (notifyWhenReplyFinishes) =>
         set({ notifyWhenReplyFinishes }),
+      chimeWhenReplyFinishes: false,
+      setChimeWhenReplyFinishes: (chimeWhenReplyFinishes) =>
+        set({ chimeWhenReplyFinishes }),
       notifyWhenApprovalNeeded: false,
       setNotifyWhenApprovalNeeded: (notifyWhenApprovalNeeded) =>
         set({ notifyWhenApprovalNeeded }),
@@ -245,8 +251,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           autoScrollWhileGenerating: saved?.autoScrollWhileGenerating ?? true,
           notifyWhenReplyFinishes: saved?.notifyWhenReplyFinishes === true,
-          notifyWhenApprovalNeeded: approvalAlert("notifyWhenApprovalNeeded", saved, current),
-          chimeWhenApprovalNeeded: approvalAlert("chimeWhenApprovalNeeded", saved, current),
+          chimeWhenReplyFinishes: savedAlert("chimeWhenReplyFinishes", saved, current),
+          notifyWhenApprovalNeeded: savedAlert("notifyWhenApprovalNeeded", saved, current),
+          chimeWhenApprovalNeeded: savedAlert("chimeWhenApprovalNeeded", saved, current),
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
@@ -266,10 +273,11 @@ syncAcrossWindows(useChatPreferencesStore);
 // Put back what such a tab left out, or a reload forgets it. Not during an account switch: that is another user's.
 // Without browser storage there is no `persist`.
 useChatPreferencesStore.persist?.onFinishHydration((state) => {
-  if (!(state.notifyWhenApprovalNeeded || state.chimeWhenApprovalNeeded)) return;
+  if (!(state.chimeWhenReplyFinishes || state.notifyWhenApprovalNeeded || state.chimeWhenApprovalNeeded)) return;
   const { name = "", storage } = useChatPreferencesStore.persist.getOptions();
   const stored = storage?.getItem(name) as { state?: object } | null | undefined;
-  if (stored?.state && !("chimeWhenApprovalNeeded" in stored.state) && !accountTransitionPending()) {
+  // The newest of these settings, so any tab that left one out is missing it.
+  if (stored?.state && !("chimeWhenReplyFinishes" in stored.state) && !accountTransitionPending()) {
     useChatPreferencesStore.setState({});
   }
 });

@@ -4493,6 +4493,9 @@ export const hi = {
         "सूचनाएँ ब्लॉक हैं। ब्राउज़र या सिस्टम सेटिंग्स में Unsloth के लिए इन्हें अनुमति दें, फिर दोबारा कोशिश करें।",
       replyNotificationKeywords:
         "सूचना अलर्ट पूरा तैयार जवाब बैकग्राउंड notify notification alert done finished reply background",
+      replyChime: "जवाब पूरा होने पर आवाज़ बजाएँ",
+      replyChimeDescription:
+        "जवाब पूरा होने पर एक छोटी आवाज़ बजाएँ, चाहे Unsloth सामने हो या न हो।",
       approvalNotification: "स्वीकृति चाहिए होने पर सूचना दें",
       approvalNotificationDescription:
         "जब Unsloth छोटा किया हुआ हो या बैकग्राउंड में हो और कोई टूल या ब्राउज़र उपयोग आपकी स्वीकृति का इंतज़ार कर रहा हो, तब सिस्टम सूचना दिखाएँ।",

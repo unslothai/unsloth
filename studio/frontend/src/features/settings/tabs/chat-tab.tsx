@@ -19,6 +19,7 @@ import {
   type PlusMenuItemId,
   normaliseDisplayVisibility,
   playApprovalChime,
+  playReplyChime,
   requestReplyFinishedPermission,
   useChatPreferencesStore,
   useChatRuntimeStore,
@@ -464,6 +465,12 @@ export function ChatTab() {
   const setNotifyWhenReplyFinishes = useChatPreferencesStore(
     (state) => state.setNotifyWhenReplyFinishes,
   );
+  const chimeWhenReplyFinishes = useChatPreferencesStore(
+    (state) => state.chimeWhenReplyFinishes,
+  );
+  const setChimeWhenReplyFinishes = useChatPreferencesStore(
+    (state) => state.setChimeWhenReplyFinishes,
+  );
   const notifyWhenApprovalNeeded = useChatPreferencesStore(
     (state) => state.notifyWhenApprovalNeeded,
   );
@@ -777,6 +784,20 @@ export function ChatTab() {
                 setNotifyWhenReplyFinishes(false);
                 toast.error(t("settings.chat.replyNotificationBlocked"));
               });
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.replyChime")}
+          description={t("settings.chat.replyChimeDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.replyChime")}
+            checked={chimeWhenReplyFinishes}
+            onCheckedChange={(checked) => {
+              setChimeWhenReplyFinishes(checked);
+              // A preview, played inside the click so the webview lets audio start.
+              if (checked) playReplyChime();
             }}
           />
         </SettingsRow>

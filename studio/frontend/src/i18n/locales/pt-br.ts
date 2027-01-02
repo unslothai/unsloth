@@ -4502,6 +4502,9 @@ export const ptBR = {
         "As notificações estão bloqueadas. Permita-as para o Unsloth nas configurações do navegador ou do sistema e tente novamente.",
       replyNotificationKeywords:
         "notificação avisar alerta terminou concluído pronto resposta segundo plano minimizado notify notification alert done finished reply background",
+      replyChime: "Tocar um som quando uma resposta terminar",
+      replyChimeDescription:
+        "Toca um som curto quando uma resposta termina, com o Unsloth à vista ou não.",
       approvalNotification: "Avisar quando for preciso aprovar",
       approvalNotificationDescription:
         "Mostra uma notificação do sistema quando uma ferramenta ou o uso do navegador aguarda sua aprovação enquanto o Unsloth está minimizado ou em segundo plano.",

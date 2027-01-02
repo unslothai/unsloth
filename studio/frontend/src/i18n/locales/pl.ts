@@ -4766,6 +4766,9 @@ export const pl = {
         "Powiadomienia są zablokowane. Zezwól na nie dla Unsloth w ustawieniach przeglądarki lub systemu i spróbuj ponownie.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound powiadomienie alert gotowe zakończone odpowiedź tło zminimalizowany dźwięk",
+      replyChime: "Odtwarzaj dźwięk po zakończeniu odpowiedzi",
+      replyChimeDescription:
+        "Odtwarzaj krótki sygnał dźwiękowy, gdy odpowiedź się zakończy, niezależnie od tego, czy Unsloth jest widoczny.",
       approvalNotification: "Powiadamiaj, gdy potrzebna jest zgoda",
       approvalNotificationDescription:
         "Pokazuj powiadomienie systemowe, gdy narzędzie lub korzystanie z przeglądarki czeka na Twoją zgodę, a Unsloth jest zminimalizowany lub w tle.",
