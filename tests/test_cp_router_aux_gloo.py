@@ -21,11 +21,13 @@ _AUX = dict(arch = "qwen3_moe", aux_coef = 0.5)
 _NO_FUSED_FORWARD = {"UNSLOTH_FUSED_FORWARD": "0"}
 
 
+# target_modules = "all-linear" reaches fused experts and routers from PEFT 0.20 on.
+_ROUTER_LORA = Version(importlib.metadata.version("peft")) >= Version("0.20")
+
+
 def _needs_router_lora(mode):
-    """target_modules = "all-linear" reaches fused experts and routers from PEFT 0.20 on."""
-    peft = importlib.metadata.version("peft")
-    if mode == "lora" and Version(peft) < Version("0.20"):
-        pytest.skip(f"PEFT {peft} puts no LoRA on the routers here")
+    if mode == "lora" and not _ROUTER_LORA:
+        pytest.skip("refused under cp without LoRA on the experts, which needs PEFT >= 0.20 here")
 
 
 @_cp_moe_needs_fused_experts
@@ -60,7 +62,8 @@ def _needs_router_lora(mode):
 )
 def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
     """Aux loss is per micro-batch: the reference counts dp replicas as accumulation."""
-    _needs_router_lora(mode)
+    if env.get("UNSLOTH_FSDP2") == "1":
+        _needs_router_lora(mode)
     cp, dp = 2, world // 2
     ref_kw = {k: v for k, v in kw.items() if k != "gc"}
     ref_env = {k: v for k, v in env.items() if k == "UNSLOTH_FUSED_FORWARD"}
@@ -82,7 +85,8 @@ def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
         if env.get("UNSLOTH_FUSED_FORWARD") == "0":
             assert not res["aux_scaler"]
         routers = [k for k in res["grads"] if ".mlp.gate." in k or k.endswith(".mlp.gate.weight")]
-        assert routers and all(res["grads"][k].abs().sum() > 0 for k in routers), routers
+        if mode == "full" or _ROUTER_LORA:
+            assert routers and all(res["grads"][k].abs().sum() > 0 for k in routers), routers
         if kw.get("gc"):
             assert res["memory"] == "unsloth_offload" and res["gc"]["checkpoint_calls"] > 0, res[
                 "gc"

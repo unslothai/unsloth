@@ -117,14 +117,16 @@ pp_env.pipeline_row_length = graph_bucket_length
         ("llama", "", {}),
         ("llama", "", dict(padding_free = True, packing = False, per_device_train_batch_size = 12)),
         ("qwen3_moe", ROUTER, dict(router_aux_loss_coef = 0.5)),
-        # Rounding reaches 2.5e-5 with transformers 5.5.
-        ("qwen3_moe", ROUTER + NO_MASK, dict(router_aux_loss_coef = 0.5, limit = 4e-5)),
+        ("qwen3_moe", ROUTER + NO_MASK, dict(router_aux_loss_coef = 0.5)),
     ],
     ids = ["padded", "packed", "router", "router_no_mask"],
 )
 def test_rows_at_a_graph_length_train_the_same(family, both, args, tmp_path, monkeypatch):
     from unsloth.models._block_compile import graph_bucket_length
 
+    transformers = pytest.importorskip("transformers")
+    if NO_MASK in both and transformers.__version__.startswith("5.5."):
+        args = dict(args, limit = 4e-5)  # rounding reaches 2.5e-5 there
     driver = _driver(tmp_path, monkeypatch, family = family, both = both, stages = GRAPH_ROWS, **args)
     assert driver["ran"] == [1] * 3, driver
     assert [graph_bucket_length(n) for n in driver["widths"]] == driver["widths"], driver

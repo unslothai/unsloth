@@ -377,13 +377,15 @@ def check_family_run(reference, arch, kind, run):
 
 
 def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run):
-    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
-        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     if kind == "sft" and arch.startswith("mm:"):
         transformers = pytest.importorskip("transformers")
         name = (needs or "Gemma3Config").removesuffix("Config") + "ForConditionalGeneration"
-        # Transformers 5.5 means Gemma 3 and 4 losses over one shard's tokens: refused under cp.
-        if "CrossEntropyLoss" in inspect.getsource(getattr(transformers, name).forward):
+        qwen_moe = arch.startswith("mm:qwen") and arch in _MOE and _trl_below_1()
+        if qwen_moe and "router_aux_loss_coef" in run.get("args", {}):
+            pytest.skip(reason = "TRL < 1 fails on these models' router loss in one process too")
+        # Refused under cp: Qwen's mixtures of experts with TRL < 1, and Gemma 3 and 4 with
+        # Transformers 5.5, which means their loss over one shard's tokens.
+        if qwen_moe or "CrossEntropyLoss" in inspect.getsource(getattr(transformers, name).forward):
             with pytest.raises(AssertionError, match = "whose forward accepts loss kwargs"):
                 check(reference, kind, arch, world, layout, world // dp, 1, dp, **run)
             return
