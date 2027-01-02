@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import types
 
 import pytest
 
@@ -176,3 +177,33 @@ def test_codes_are_never_taken_for_weights(tmp_path, base):
     file, _whole = _quantized(state, "int8")
     with pytest.raises(ValueError, match = "quantised"):
         split_anima_checkpoint(dict(file))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_the_memory_estimate_counts_quantized_layers_widened(tmp_path, monkeypatch, dtype):
+    import core.inference.diffusion as d
+
+    monkeypatch.setattr(d, "comfy_int8_backend", lambda *a, **k: "torchao")
+    mark = json.dumps({"format": "int8_tensorwise"}).encode()
+    header, at = {}, len(mark)
+    for i in range(4):
+        name = f"net.blocks.{i}.self_attn.q_proj"
+        for leaf, tag, shape, size in (
+            ("comfy_quant", "U8", [len(mark)], 0),
+            ("weight", "I8", [4096, 4096], 4096 * 4096),
+            ("weight_scale", "F32", [4096, 1], 4 * 4096),
+        ):
+            span = [at, at + size] if size else [0, len(mark)]
+            header[f"{name}.{leaf}"] = {"dtype": tag, "shape": shape, "data_offsets": span}
+            at += size
+    raw = json.dumps(header).encode()
+    path = tmp_path / "header_only.safetensors"
+    path.write_bytes(len(raw).to_bytes(8, "little") + raw + mark)
+    target = types.SimpleNamespace(device = "cuda", dtype = dtype)
+    fam = d.detect_family("circlestone-labs/Anima")
+    assert d.is_anima_family(fam)
+    for fp8_storage in (False, True):
+        mib = d.DiffusionBackend._comfy_single_file_resident_mib(
+            str(path), fam, target, None, fp8_storage = fp8_storage
+        )
+        assert mib == 4 * 32 + 1

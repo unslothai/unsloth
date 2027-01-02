@@ -2248,3 +2248,61 @@ def test_convrot_int8_marks_without_a_format_load_like_marks_with_one(comfy_file
     }
     with pytest.raises(ValueError, match = "no format"):
         cq.refuse_comfy_quant(_save(tmp_path / "unknown.safetensors", unknown))
+
+
+def test_a_malformed_scale_entry_is_refused_and_never_raises(tmp_path):
+    for n, entry in enumerate(
+        (
+            {"dtype": "F32", "shape": [1]},
+            {"dtype": "F32", "shape": [1], "data_offsets": None},
+            {"dtype": ["F32"], "shape": [1], "data_offsets": [0, 4]},
+            {"dtype": "F32", "shape": [1], "data_offsets": [2**70, 2**70 + 4]},
+            {"dtype": "F32", "shape": [1], "data_offsets": [9999, 10003]},
+            {"dtype": "F32", "shape": [1 << 20], "data_offsets": [0, 4 << 20]},
+        )
+    ):
+        header = {
+            "scaled_fp8": {"dtype": "F8_E4M3", "shape": [0], "data_offsets": [0, 0]},
+            "a.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]},
+            "a.scale_weight": entry,
+        }
+        raw = json.dumps(header).encode()
+        path = tmp_path / f"{n}.safetensors"
+        path.write_bytes(len(raw).to_bytes(8, "little") + raw + bytes(64))
+        scan = cq.scan_comfy_quant(str(path))
+        assert scan.problems and not scan.unquantized
+
+
+def test_two_marks_of_one_kind_for_a_layer_stay_refused(tmp_path):
+    q, s = _int8(torch.randn(8, GROUP), GROUP)
+    name = "model.diffusion_model.a"
+    rotated = {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": GROUP}
+    plain = {"format": "int8_tensorwise"}
+    weights = {f"{name}.weight": q, f"{name}.weight_scale": s}
+    for own in (_conf(**rotated), torch.rand(16)):
+        marks = {f"{name}.comfy_quant": own, "a.comfy_quant": _conf(**plain)}
+        with pytest.raises(ValueError, match = "no a.weight|unreadable"):
+            cq.refuse_comfy_quant(_save(tmp_path / "marks.safetensors", {**weights, **marks}))
+    table = {cq.QUANT_METADATA_KEY: json.dumps({"layers": {"a": plain, name: rotated}})}
+    with pytest.raises(ValueError, match = "no a.weight"):
+        cq.refuse_comfy_quant(_save(tmp_path / "table.safetensors", weights, metadata = table))
+
+
+def test_a_rotated_fp8_mark_on_an_unquantized_weight_stays_refused(tmp_path):
+    tensors = {
+        "a.weight": torch.zeros(4, GROUP, dtype = torch.bfloat16),
+        "a.comfy_quant": _conf(format = "float8_e4m3fn", convrot = True, convrot_groupsize = GROUP),
+    }
+    with pytest.raises(ValueError, match = "weight stored as BF16"):
+        cq.refuse_comfy_quant(_save(tmp_path / "rotated.safetensors", tensors))
+
+
+def test_widening_a_component_drops_the_unit_scales_of_its_unquantized_layers(tmp_path):
+    # LTX connectors load strictly, so a scale left behind fails the load.
+    path, _without, kept = _partly_fp8_file(tmp_path, torch.bfloat16)
+    state = safetensors_torch.load_file(path)
+    scan = cq.refuse_comfy_quant(path)
+    cq.widen_component(state, path, scan, lambda key: key.startswith("blocks.1"), torch.bfloat16)
+    left = {k.removesuffix(".scale_weight") for k in state if k.endswith(".scale_weight")}
+    assert left and all(name.startswith("blocks.0") for name in left)
+    assert set(kept) - left == {"blocks.1.qkv", "blocks.1.adaLN_modulation.0"}

@@ -148,9 +148,14 @@ def _floats(raw: bytes, dtype: Any) -> Optional[list]:
 
 def _read_json_tensor(path: str, entry: dict, base: int) -> Any:
     raw = _read_small_tensor(path, entry, base)
-    # A converter that casts every tensor turned the text's bytes into numbers; each byte is exact in 16 bits.
-    numbers = _floats(raw, entry.get("dtype"))
-    return json.loads((raw if numbers is None else bytes(map(_byte, numbers))).decode("utf-8"))
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except ValueError:
+        # A converter that casts every tensor turned the text's bytes into numbers.
+        numbers = _floats(raw, entry.get("dtype"))
+        if numbers is None:
+            raise
+        return json.loads(bytes(map(_byte, numbers)).decode("utf-8"))
 
 
 def _byte(number: float) -> int:
@@ -237,7 +242,7 @@ def _stored_unquantized(path: str, name: str, header: dict, base: int) -> bool:
             return False
         try:
             values = _floats(_read_small_tensor(path, scale, base), scale.get("dtype"))
-        except (OSError, ValueError):
+        except Exception:  # noqa: BLE001 -- a malformed entry proves no scale
             return False
         if not values or any(value != 1.0 for value in values):
             return False
@@ -378,6 +383,7 @@ def scan_comfy_quant(
     metadata = header.pop("__metadata__", None) or {}
     keys = set(header)
     declared: dict = {}
+    tabled: set = set()
     unreadable: list = []
     scan = ComfyQuantScan()
     for key, entry in header.items():
@@ -394,6 +400,7 @@ def scan_comfy_quant(
         try:
             table = json.loads(raw_meta).get("layers") or {}
             declared.update({str(k): v for k, v in table.items()})
+            tabled = set(map(str, table))
         except Exception:  # noqa: BLE001
             scan.problems.append(f"unreadable {QUANT_METADATA_KEY} header")
     marker_key = legacy_marker_key(keys)
@@ -420,13 +427,17 @@ def scan_comfy_quant(
 
     for name in [n for n in declared if n + ".weight" not in keys]:
         for prefix in _DECLARATION_PREFIXES:
-            # only the header's table omits the prefix, so this also replaces the layer's own mark
-            if prefix + name + ".weight" in keys:
-                declared[prefix + name] = declared.pop(name)
+            full = prefix + name
+            # Only the header's table replaces a layer's own mark; two marks of one kind stay refused.
+            if full + ".weight" in keys and (
+                full not in declared or (name in tabled and full not in tabled)
+            ):
+                declared[full] = declared.pop(name)
+                if name in tabled:
+                    tabled.add(full)
                 break
-    # The header's table wins, so only a layer that it does not name needs its own mark.
     scan.problems.extend(
-        f"{name}: unreadable comfy_quant declaration" for name in unreadable if name not in declared
+        f"{name}: unreadable comfy_quant declaration" for name in unreadable if name not in tabled
     )
     scaled = {
         key[: -len(suffix)] for key in keys for suffix in _SCALE_SUFFIXES if key.endswith(suffix)
@@ -456,7 +467,11 @@ def scan_comfy_quant(
         raw = _formatless_int8(raw, weight)
         fmt, convrot, group = _layer_conf(raw)
         why = None
-        if fmt in FP8_FORMATS and _stored_unquantized(str(path), name, header, base):
+        if (
+            fmt in FP8_FORMATS
+            and not convrot
+            and _stored_unquantized(str(path), name, header, base)
+        ):
             scan.unquantized.append(name)
             continue
         if fmt in GROUPED_BITS:
@@ -1634,6 +1649,10 @@ def widen_component(
     layers = (
         [layer for layer in scan.layers.values() if keep(layer.name + ".weight")] if scan else []
     )
+    for name in scan.unquantized if scan else ():
+        if keep(name + ".weight"):
+            for suffix in (COMFY_QUANT_SUFFIX, *_SCALE_SUFFIXES):
+                state.pop(name + suffix, None)
     if not layers:
         return 0
     per_stored = {layer.name + ".weight": _widened_per_stored(layer) for layer in layers}
