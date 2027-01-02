@@ -229,6 +229,8 @@ def _fake_nvidia_smi(
             if isinstance(caps, Exception):
                 raise caps
             return type("R", (), {"stdout": caps, "returncode": returncode})()
+        if "-L" in cmd:
+            return type("R", (), {"stdout": "GPU 0: NVIDIA (UUID: GPU-0)\n", "returncode": 0})()
         return type("R", (), {"stdout": "CUDA Version: 12.6", "returncode": 0})()
 
     monkeypatch.setattr(M.platform, "system", lambda: "Linux")
@@ -2181,6 +2183,7 @@ def _fake_host(
     *,
     vendors = (),
     smi = False,
+    smi_gpus = True,
     cuda = None,
     proc_nvidia = False,
 ):
@@ -2196,6 +2199,10 @@ def _fake_host(
         lambda pattern: sorted(str(p) for p in (tmp_path / "drm").glob("card*/device/vendor")),
     )
     monkeypatch.setattr(M.shutil, "which", lambda name: "/usr/bin/nvidia-smi" if smi else None)
+    listing = "GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-0)\n" if smi_gpus else ""
+    monkeypatch.setattr(
+        M.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": listing, "returncode": 0})()
+    )
     monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: cuda)
     monkeypatch.setattr(M, "_nvidia_has_prebuilt_arch", lambda: None)
     real_listdir = M.os.listdir
@@ -2218,11 +2225,25 @@ def _fake_host(
         (dict(vendors = ("0x1002",), smi = True, cuda = (12, 8)), "cuda"),
         (dict(vendors = ("0x1002",), smi = True), "cpu"),
         (dict(vendors = ("0x1002",), proc_nvidia = True), "cpu"),
+        # nvidia-smi left behind with no card (driver kept, GPU removed): still Vulkan.
+        (dict(vendors = ("0x1002",), smi = True, smi_gpus = False), "vulkan"),
     ],
 )
 def test_linux_amd_gpu_is_detected_as_vulkan(monkeypatch, tmp_path, host, expected):
     _fake_host(monkeypatch, tmp_path, **host)
     assert M.detect_accelerator() == expected
+
+
+def test_a_hung_nvidia_smi_listing_keeps_the_cpu_build(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(M.shutil, "which", lambda name: "C:/Windows/System32/nvidia-smi.exe")
+
+    def hung(*a, **k):
+        raise subprocess.TimeoutExpired("nvidia-smi", 15)
+
+    monkeypatch.setattr(M.subprocess, "run", hung)
+    assert M._nvidia_gpu_present() is True
 
 
 def test_windows_amd_gpu_is_detected_from_the_registry(monkeypatch):

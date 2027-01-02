@@ -246,6 +246,7 @@ def test_nvidia_hidden_by_rocm_torch_keeps_rocm(monkeypatch):
         has_physical_nvidia = True,
         has_usable_nvidia = True,
         nvidia_smi = "/usr/bin/nvidia-smi",
+        nvidia_gpu_seen = True,
         compute_caps = ["89"],
         physical_compute_caps = ["89"],
     )
@@ -253,6 +254,18 @@ def test_nvidia_hidden_by_rocm_torch_keeps_rocm(monkeypatch):
         backend = None, published_repo = FORK, published_release_tag = "", host = host
     )
     assert route.host.has_rocm is True
+
+
+def test_an_nvidia_smi_that_lists_no_gpu_does_not_block_rdna4_vulkan():
+    # The driver keeps nvidia-smi on PATH after the card is gone.
+    host = _host(nvidia_smi = "/usr/bin/nvidia-smi")
+    assert ilp._should_prefer_vulkan_for_amd_rdna4_linux(host) is True
+
+
+def test_a_listed_nvidia_gpu_without_caps_keeps_rdna4_on_rocm():
+    # ROCm torch cleared has_physical_nvidia and the driver reported no compute_cap.
+    host = _host(nvidia_smi = "/usr/bin/nvidia-smi", nvidia_gpu_seen = True)
+    assert ilp._should_prefer_vulkan_for_amd_rdna4_linux(host) is False
 
 
 def test_no_amd_vulkan_driver_keeps_rocm(monkeypatch):
