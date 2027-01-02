@@ -13,6 +13,7 @@ from core.inference.context_window import (
     newest_users_group,
     window_groups,
 )
+from core.inference.mcp_image import strip_attached_image_note
 from core.inference.mcp_images import _is_image_turn_note
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
@@ -87,14 +88,16 @@ def _text_of(message: dict) -> str:
     # The date note and named lines would pad a short turn past the bar.
     content = _without_named_lines(message.get("content"))
     if isinstance(content, str):
-        return strip_current_date_update_note(content)
+        return strip_current_date_update_note(strip_attached_image_note(content))
     if isinstance(content, list):
         parts = []
         for part in content:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 # Image notes hold file names, not the user's words.
                 if not _is_image_turn_note(part["text"]):
-                    parts.append(part["text"])
+                    text = strip_attached_image_note(part["text"])
+                    if text or not part["text"]:
+                        parts.append(text)
         return strip_current_date_update_note("\n".join(parts))
     return ""
 
