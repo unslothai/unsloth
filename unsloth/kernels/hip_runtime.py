@@ -235,11 +235,16 @@ def function(kernels, key, index, name, source, defines):
             wait_for_room()
             data = _build(source, options)
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
-            load, arguments = hip.hipModuleLoadData, (ctypes.byref(module), ctypes.c_char_p(data))
-            check(load_on_a_full_card(lambda: load(*arguments)), "hipModuleLoadData")
-            check(
-                hip.hipModuleGetFunction(ctypes.byref(found), module, name.encode()),
-                "hipModuleGetFunction",
-            )
+
+            def load():
+                # The driver may load the kernel only when it is looked up, so a full card can show in both.
+                code = hip.hipModuleLoadData(ctypes.byref(module), ctypes.c_char_p(data))
+                if code == 0:
+                    code = hip.hipModuleGetFunction(ctypes.byref(found), module, name.encode())
+                    if code:
+                        hip.hipModuleUnload(module)
+                return code
+
+            check(load_on_a_full_card(load), "a kernel load")
             kernels[key] = found
     return found

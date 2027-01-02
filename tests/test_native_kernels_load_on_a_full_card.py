@@ -34,15 +34,34 @@ def card(monkeypatch):
     return card
 
 
+@pytest.fixture(params = ["load", "lookup"])
+def stage(request):
+    """Where a full card shows: drivers that load lazily ask for the memory when the kernel is looked up."""
+    return request.param
+
+
 @pytest.fixture(
     params = [(cuda_runtime, "cu", "CUDA"), (hip_runtime, "hip", "HIP")], ids = ["cuda", "hip"]
 )
-def driver(request, card, monkeypatch):
+def driver(request, card, stage, monkeypatch):
     runtime, prefix, card.vendor = request.param
+    card.loaded = 0
+
+    def load(*args):
+        code = card.codes.pop(0) if stage == "load" else 0
+        card.loaded += code == 0
+        return code
+
+    def unload(*args):
+        card.loaded -= 1
+
     library = types.SimpleNamespace(
         **{
-            f"{prefix}ModuleLoadData": lambda *args: card.codes.pop(0),
-            f"{prefix}ModuleGetFunction": lambda *args: 0,
+            f"{prefix}ModuleLoadData": load,
+            f"{prefix}ModuleGetFunction": lambda *args: (
+                card.codes.pop(0) if stage == "lookup" else 0
+            ),
+            f"{prefix}ModuleUnload": unload,
         }
     )
     monkeypatch.setattr(runtime, "library", lambda name: library)
@@ -56,7 +75,7 @@ def driver(request, card, monkeypatch):
 def test_a_kernel_loads_again_once_pytorch_gave_its_unused_memory_back(driver):
     driver.codes[:] = [FULL, 0]
     assert driver.load() is driver.load() is driver.kernels["key"]
-    assert len(driver.emptied) == 1
+    assert len(driver.emptied) == 1 and driver.loaded == 1
 
 
 def test_a_card_that_stays_full_is_asked_three_times(driver):
@@ -72,7 +91,7 @@ def test_a_card_that_stays_full_is_asked_three_times(driver):
     assert (
         type(raised.value) is RuntimeError
     )  # the callers switch the kernel off, with their message
-    assert len(driver.emptied) == 3 and not driver.codes
+    assert len(driver.emptied) == 3 and not driver.codes and not driver.loaded
 
 
 def test_a_kernel_works_again_once_memory_is_free(driver):
@@ -138,5 +157,5 @@ def test_a_call_without_room_takes_the_slower_way_and_keeps_the_kernel(
     monkeypatch.setattr(module, inner, _raises(NoRoomForKernel("full")))
     monkeypatch.setattr(module, "_FAILED", type(module._FAILED)())
     assert call(module) is slower and not module._FAILED
-    monkeypatch.setattr(module, inner, _raises(RuntimeError("CUDA error 2 in cuModuleLoadData")))
+    monkeypatch.setattr(module, inner, _raises(RuntimeError("CUDA error 2 in a kernel load")))
     assert call(module) is slower and len(module._FAILED) == 1

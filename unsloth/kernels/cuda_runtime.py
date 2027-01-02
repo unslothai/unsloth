@@ -238,12 +238,16 @@ def function(kernels, key, index, name, source, defines):
             wait_for_room()
             data = _build(source, options_for(arch(index), defines))
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
-            load, arguments = cuda.cuModuleLoadData, (ctypes.byref(module), ctypes.c_char_p(data))
-            code = load_on_a_full_card(lambda: load(*arguments))
-            launch_failed(code, load, arguments, "cuModuleLoadData")
-            check(
-                cuda.cuModuleGetFunction(ctypes.byref(found), module, name.encode()),
-                "cuModuleGetFunction",
-            )
+
+            def load():
+                # The driver may load the kernel only when it is looked up, so a full card can show in both.
+                code = cuda.cuModuleLoadData(ctypes.byref(module), ctypes.c_char_p(data))
+                if code == 0:
+                    code = cuda.cuModuleGetFunction(ctypes.byref(found), module, name.encode())
+                    if code:
+                        cuda.cuModuleUnload(module)
+                return code
+
+            launch_failed(load_on_a_full_card(load), load, (), "a kernel load")
             kernels[key] = found
     return found
