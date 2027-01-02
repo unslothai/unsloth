@@ -32470,7 +32470,7 @@ class LlamaCppBackend:
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
 
-    def _confirm_gpu_ids(self, process, binary: str) -> None:
+    def _confirm_gpu_ids(self, process) -> None:
         """Only a mask applied to this child can narrow an unknown CHAT claim."""
         self._confirmed_gpu_mask = None
         launched = getattr(self, "_process_env", None)
@@ -32478,6 +32478,15 @@ class LlamaCppBackend:
         if not ids or not launched or launched[0] is not process or self._process is not process:
             return
         env = launched[1]
+        argv = getattr(process, "args", None)
+        # RPC servers allocate outside the local child's CUDA mask.
+        if (
+            not isinstance(argv, (list, tuple))
+            or not argv
+            or env.get("LLAMA_ARG_RPC")
+            or _extra_args_device(argv, self._ARGV_RPC) is not None
+        ):
+            return
         # An unmappable inherited mask can survive a requested pin. HIP can also
         # renumber devices after applying ROCR_VISIBLE_DEVICES.
         if (
@@ -32492,7 +32501,15 @@ class LlamaCppBackend:
             return
         try:
             from utils.llama_cpp_path_settings import binary_gpu_backends
-            backends = binary_gpu_backends(_resolve_llama_binary(binary))
+
+            # A custom wrapper can rewrite both the environment and arguments.
+            if not Path(argv[0]).is_absolute():
+                return
+            binary = _resolve_llama_binary(argv[0], template_only = True)
+            with binary.open("rb") as f:
+                if not f.read(4).startswith((b"\x7fELF", b"MZ")):
+                    return
+            backends = binary_gpu_backends(binary)
         except Exception:  # noqa: BLE001 -- optional placement evidence must not fail a load
             return
         if backends == {"cuda"}:
@@ -81971,7 +81988,7 @@ class LlamaCppBackend:
                     or _integrated_gpus
                     or _shared_gpu_ids
                 ):
-                    self._confirm_gpu_ids(healthy_process, binary)
+                    self._confirm_gpu_ids(healthy_process)
                 self._start_idle_clock_watch(
                     binary,
                     _detected_gpus,

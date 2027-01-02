@@ -347,23 +347,23 @@ def test_unpriced_image_load_on_another_gpu_keeps_chat(cores, policy):
 
 
 @pytest.fixture
-def pinned_chat(cores, monkeypatch):
+def pinned_chat(cores, monkeypatch, tmp_path):
     import routes.inference as inf
     import utils.hardware.hardware as hardware
     from core.inference.llama_cpp import LlamaCppBackend
 
     # The parent sees physical cards 3, 2 in that order. Chat runs on card 2.
     monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [3, 2])
-    proc = types.SimpleNamespace(poll = lambda: None)
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"\x7fELF")
+    (tmp_path / "libggml-cuda.so").touch()
+    proc = types.SimpleNamespace(args = [str(binary)], poll = lambda: None)
     llama = LlamaCppBackend()
     monkeypatch.setattr(llama, "_process", proc)
     llama._healthy = llama._gpu_offload_active = True
     llama._child_gpu_physical_ids = (2,)
     llama._process_env = (proc, {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "2"})
-    monkeypatch.setattr(
-        "utils.llama_cpp_path_settings.binary_gpu_backends", lambda binary: {"cuda"}
-    )
-    llama._confirm_gpu_ids(proc, "llama-server")
+    llama._confirm_gpu_ids(proc)
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: llama)
     monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
     placement = inf._LoadPlacement([2], [2], False, False)
@@ -416,7 +416,7 @@ def test_unknown_chat_stays_protected(cores, pinned_chat, monkeypatch, case):
     elif case == "both":
         llama._child_gpu_physical_ids = (2, 3)
         llama._process_env[1]["CUDA_VISIBLE_DEVICES"] = "2,3"
-        llama._confirm_gpu_ids(llama._process, "llama-server")
+        llama._confirm_gpu_ids(llama._process)
 
     with pytest.raises(arb.MultiModelAlwaysRefusal):
         arb.acquire_for(arb.DIFFUSION, lambda: None, policy = "always", gpu_ids = target)
