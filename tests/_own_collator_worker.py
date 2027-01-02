@@ -182,7 +182,7 @@ _BOTH = (True, True)
         ("assistant_masks", "assistant_masks", _BOTH, {}, 1),
         ("assistant_masks", "assistant_masks", _BOTH, {}, 2),
         ("text", "labels", (False, True), {}, 1),
-        ("text", "pairs", (False, False), {}, 1),  # the training rows decide for the evaluation
+        ("text", "pairs", (False, False), {}, 1),
         ("text", "text", (False, False), {}, 2),
     ],
 )
@@ -236,7 +236,7 @@ def test_a_masked_prompt_is_never_trained(
         if used is not KeepsLabels and answers_only == (
             False,
             False,
-        ):  # these batches are as before
+        ):
             assert type(trainer.data_collator) is DataCollatorForLanguageModeling
 
 

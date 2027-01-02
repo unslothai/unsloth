@@ -54,7 +54,6 @@ class _Labelled(_StandIn):
         return type(self), (self._own, self._completion_only)
 
     def _labels_from_masks(self, rows):
-        """Older TRL hands over masks and its own collator makes the labels. Newer TRL hands over labels."""
         names = (
             ("completion_mask", "assistant_masks")
             if self._completion_only
@@ -129,8 +128,7 @@ def loss_is_masked_later(
     train_dataset,
     eval_dataset = None,
 ):
-    """Rows without `labels` whose prompts are masked only when TRL prepares them. TRL's own collator keeps those
-    masks. Transformers' `DataCollatorForLanguageModeling` trains every token, the prompt too."""
+    """TRL masks prompts when it prepares the rows, so defer to it: transformers' LM collator would train them."""
     from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
 
     from ._utils import _unsloth_dataset_column_names
