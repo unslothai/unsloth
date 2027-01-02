@@ -170,6 +170,7 @@ from .preference import (
     build_preference_dataset,
     fit_rows_with_tools,
     is_preference_log,
+    long_prompt_warning,
     method_label,
     preference_config_kwargs,
     preference_metrics_from_logs,
@@ -6245,6 +6246,11 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
+            warning = long_prompt_warning(
+                len(train_dataset), self.trainer.train_dataset, config_args
+            )
+            if warning:
+                self._record_warning(warning)
             # The trainer's own rows: TRL drops those whose prompt fills max_length.
             total_steps = total_preference_steps(
                 len(self.trainer.train_dataset),
