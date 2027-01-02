@@ -1284,6 +1284,8 @@ _DTYPE_BYTES = {
     "F6_E2M3": 0.75, "F6_E3M2": 0.75, "F4": 0.5,
 }  # fmt: skip
 _PACKED = ("U8", "I8")
+# On-the-fly FP4 bytes per weight: 4-bit codes + one FP8 scale per 16 (nvfp4) / one E8M0 scale per 32 (mxfp4).
+_FP4_BYTES = {"nvfp4": 0.5 + 1 / 16, "mxfp4": 0.5 + 1 / 32}
 
 
 def _with_variant(filename, variant):
@@ -1473,8 +1475,9 @@ def _off_gpu_table_keys(tensors, full_finetuning = False):
 
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
                         dtype_bytes = 2, lora_rank = _LORA_RANK, skip_modules = None,
-                        hidden_size = None, fp8 = "kept"):  # fmt: skip
-    """(loaded weight bytes, trainable parameter count); quantizing on load needs the loader's `skip_modules`."""
+                        hidden_size = None, fp8 = "kept", fp4 = None, fp4_experts = None):  # fmt: skip
+    """(loaded weight bytes, trainable parameter count); quantizing on load needs the loader's `skip_modules`.
+    `fp4` / `fp4_experts`: on-the-fly format of the linears / 3-D expert stacks; None keeps them dense."""
     packed = any(dt in _PACKED for _, dt, _ in tensors)
     # The loader turns bitsandbytes off for an FP8 checkpoint unless it is armed for NF4.
     fp8_checkpoint = any(dt.startswith("F8") for _, dt, _ in tensors)
@@ -1485,7 +1488,10 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
         and not full_finetuning
         and (load_in_4bit or load_in_8bit)
     )
-    if quantize and skip_modules is None:
+    # On-the-fly FP4 quantizes 16-bit checkpoints only: a pre-quantized one loads as stored.
+    if packed or fp8_checkpoint or full_finetuning:
+        fp4 = fp4_experts = None
+    if (quantize or fp4 or fp4_experts) and skip_modules is None:
         raise ValueError("quantizing on load is not sized without the loader's skip modules")
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
@@ -1543,6 +1549,11 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
             )
             if quantize and not dense and not any(m in module for m in skip_modules):
                 weights += int(numel * per_quant)
+                continue
+            fmt = fp4_experts if stacked else fp4
+            # onthefly_quant._name_skipped: a skip key matches whole dotted components.
+            if fmt in _FP4_BYTES and not any(f".{m}." in f".{module}." for m in skip_modules):
+                weights += int(numel * _FP4_BYTES[fmt])
                 continue
         weights += numel * loaded
     trainable = numel_total if full_finetuning else lora
@@ -1889,6 +1900,8 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
     if experts is None:
         return
     why = _ep_load_refusal(call, base)
+    if why is None and sizing.get("fp4"):
+        why = f"load_in_4bit = '{sizing['fp4']}' is not checked with expert parallel's experts-only loading"
     family = next((t for t in model_types if t in _EP_AUTO_FAMILIES), None)
     if why is None and family is None:
         why = f"no expert parallel parity run covers {model_types[0] if model_types else 'this model'}"
@@ -2089,6 +2102,18 @@ def resolve_for_load(loader, args, kwargs):
             fp32_master = loaded != "bfloat16" or call.get("float32_mixed_precision") is True
             dtype_bytes = 4 if fp32_master else 2
         quantize = (load_in_4bit or load_in_8bit) and not load_in_16bit
+        from .models.onthefly_quant import _experts_format, onthefly_fp4_active
+
+        # onthefly_lowbit_load, outside this load, turned load_in_4bit = "nvfp4" / "mxfp4" into False.
+        fp4 = onthefly_fp4_active()
+        fp4_experts = None
+        if fp4 is not None:
+            try:  # onthefly_quant._prepare: the expert stacks stay 16 bit without the zoo's quantizer
+                from unsloth_zoo import packed_experts
+                if hasattr(packed_experts, "quantize_moe_expert_stacks"):
+                    fp4_experts = _experts_format(fp4)
+            except Exception:
+                pass
         if full and any(dt in _PACKED for _, dt, _ in tensors):
             raise ValueError("full finetuning a pre-quantized checkpoint dequantizes it; not sized")
         fp8 = "kept"
@@ -2108,9 +2133,11 @@ def resolve_for_load(loader, args, kwargs):
             load_in_8bit = load_in_8bit and not load_in_16bit,
             full_finetuning = full,
             dtype_bytes = dtype_bytes,
-            skip_modules = _quant_skip_modules(model_types) if quantize else None,
+            skip_modules = _quant_skip_modules(model_types) if quantize or fp4 else None,
             hidden_size = _hidden_size(name, call, revision),
             fp8 = fp8,
+            fp4 = fp4,
+            fp4_experts = fp4_experts,
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
         if forced:
