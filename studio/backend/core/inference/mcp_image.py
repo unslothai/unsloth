@@ -219,11 +219,26 @@ def settle_image_call(
 
 
 IMAGE_NOTE_PREFIX = "[The user attached an image to this message."
-_IMAGE_NOTE_INSTRUCTION = " You cannot see it. To use it, call "
+_IMAGE_NOTE_UNSEEN = " You cannot see it."
+_IMAGE_NOTE_PASS = " Only if the request calls for it, pass the image to "
+_IMAGE_NOTE_SUFFIX = "; other tools do not receive it.]"
+_LEGACY_IMAGE_NOTE_INSTRUCTION = " You cannot see it. To use it, call "
+_IMAGE_PART_TYPES = frozenset({"image", "image_url", "input_image"})
 
 
 def _is_attached_image_note(text: str) -> bool:
-    return text.startswith(IMAGE_NOTE_PREFIX + _IMAGE_NOTE_INSTRUCTION) and text.endswith(".]")
+    if "\n" in text:
+        return False
+    if text.startswith(
+        (
+            IMAGE_NOTE_PREFIX + _IMAGE_NOTE_UNSEEN + _IMAGE_NOTE_PASS,
+            IMAGE_NOTE_PREFIX + _IMAGE_NOTE_PASS,
+        )
+    ) and text.endswith(_IMAGE_NOTE_SUFFIX):
+        return True
+    return text.startswith(IMAGE_NOTE_PREFIX + _LEGACY_IMAGE_NOTE_INSTRUCTION) and text.endswith(
+        ".]"
+    )
 
 
 def strip_attached_image_note(text: str) -> str:
@@ -240,12 +255,16 @@ def note_attached_image(messages: list, targets: list[tuple[str, str]]) -> list:
     calls = " or ".join(
         f"{name} with {json.dumps({field: ATTACHED_IMAGE})}" for name, field in targets
     )
-    note = f"{IMAGE_NOTE_PREFIX}{_IMAGE_NOTE_INSTRUCTION}{calls}.]"
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         content = message.get("content")
+        seen = isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
+        )
+        unseen = "" if seen else _IMAGE_NOTE_UNSEEN
+        note = f"{IMAGE_NOTE_PREFIX}{unseen}{_IMAGE_NOTE_PASS}{calls}{_IMAGE_NOTE_SUFFIX}"
         if isinstance(content, list):
             content = [*content, {"type": "text", "text": note}]
         else:

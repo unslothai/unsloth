@@ -359,13 +359,35 @@ def test_the_model_is_told_the_image_is_attached_and_where_it_goes():
     ]
     noted = note_attached_image(history, [("mcp__srv1__lookup", "image")])
     assert noted[:2] == history[:2] and history[2]["content"] == "what anime is this?"
-    assert noted[2]["content"].startswith("what anime is this?\n\n[The user attached an image")
-    assert 'call mcp__srv1__lookup with {"image": "attached_image"}.]' in noted[2]["content"]
+    assert noted[2]["content"] == (
+        "what anime is this?\n\n[The user attached an image to this message. You cannot see it. "
+        "Only if the request calls for it, pass the image to mcp__srv1__lookup with "
+        '{"image": "attached_image"}; other tools do not receive it.]'
+    )
     parts = [{"type": "text", "text": "which anime?"}]
     noted = note_attached_image([{"role": "user", "content": parts}], [("t", "f")])
-    assert (
-        noted[0]["content"][0] == parts[0] and "attached an image" in noted[0]["content"][1]["text"]
+    assert noted[0]["content"][0] == parts[0]
+    assert "You cannot see it." in noted[0]["content"][1]["text"]
+    for part_type in ("image", "image_url", "input_image"):
+        visible_parts = [{"type": part_type}, {"type": "text", "text": "same place, in winter"}]
+        visible_noted = note_attached_image(
+            [{"role": "user", "content": visible_parts}],
+            [("mcp__srv1__generate_video", "picture")],
+        )
+        assert visible_noted[0]["content"][2]["text"] == (
+            "[The user attached an image to this message. Only if the request calls for it, pass "
+            'the image to mcp__srv1__generate_video with {"picture": "attached_image"}; other '
+            "tools do not receive it.]"
+        )
+    multi = note_attached_image(
+        [{"role": "user", "content": "check"}],
+        [("mcp__s__a", "img"), ("mcp__s__b", "pic")],
     )
+    assert (
+        'pass the image to mcp__s__a with {"img": "attached_image"} '
+        'or mcp__s__b with {"pic": "attached_image"}; other tools do not receive it.]'
+    ) in multi[0]["content"]
+    assert tools_mod._last_user_text(multi) == "check"
     assert note_attached_image(history, []) is history
 
 
@@ -452,28 +474,74 @@ def test_a_call_whose_arguments_were_cut_off_never_carries_the_image(mapped_serv
 
 
 def test_retrieval_queries_ignore_the_note():
+    from core.inference import checkpoint, instruction_pin, turn_record
+
     noted = note_attached_image(
         [{"role": "user", "content": "what is this?"}], [("mcp__srv1__lookup", "image")]
     )
     assert tools_mod._last_user_text(noted) == "what is this?"
+    assert not instruction_pin.is_substantive(noted[0])
+    prior = {
+        "role": "user",
+        "content": (
+            "Compare the winter lighting and shadow angles across all northern mountain photos."
+        ),
+    }
+    assert turn_record.request_text([prior, {"role": "assistant", "content": "ok"}, *noted]) == (
+        prior["content"]
+    )
     parts = note_attached_image(
-        [{"role": "user", "content": [{"type": "text", "text": "what is this?"}]}], [("t", "f")]
+        [
+            {
+                "role": "user",
+                "content": [{"type": "image"}, {"type": "text", "text": "what is this?"}],
+            }
+        ],
+        [("t", "f")],
     )
     assert tools_mod._last_user_text(parts) == "what is this?"
+    photo_only = note_attached_image(
+        [{"role": "user", "content": [{"type": "image"}]}], [("mcp__srv1__lookup", "image")]
+    )
+    carried = checkpoint.carried_forward_items(
+        [*photo_only, {"role": "assistant", "content": "It is a mountain."}]
+    )
+    assert carried == []
+    named_with_date = (
+        "[Current date: 2027-01-02]\n\n"
+        "\n<attachment_lines name=a.py>\nLine 1:\nx = 1\n</attachment_lines>"
+    )
+    named_noted = note_attached_image(
+        [{"role": "user", "content": named_with_date}], [("mcp__srv1__lookup", "image")]
+    )
+    assert instruction_pin._text_of(named_noted[0]) == ""
+    assert not instruction_pin.is_substantive(named_noted[0])
+    legacy = (
+        "what is this?\n\n[The user attached an image to this message. You cannot see it. "
+        'To use it, call mcp__srv1__lookup with {"image": "attached_image"}.]'
+    )
+    assert tools_mod._last_user_text([{"role": "user", "content": legacy}]) == "what is this?"
+    assert not instruction_pin.is_substantive({"role": "user", "content": legacy})
 
 
 def test_retrieval_queries_keep_a_literal_note_prefix_from_the_user():
-    text = (
-        "Explain this literal text: [The user attached an image to this message. "
-        "It came from a log."
-    )
-    assert tools_mod._last_user_text([{"role": "user", "content": text}]) == text
-    noted = note_attached_image(
-        [{"role": "user", "content": text}], [("mcp__srv1__lookup", "image")]
-    )
-    assert tools_mod._last_user_text(noted) == text
-    parts = [{"type": "text", "text": text}]
-    assert tools_mod._last_user_text([{"role": "user", "content": parts}]) == text
+    for text in (
+        (
+            "Explain this literal text: [The user attached an image to this message. "
+            "It came from a log."
+        ),
+        (
+            "[The user attached an image to this message. You cannot see it. Only if the request "
+            "calls for it, pass the image to foo\nWhy end with; other tools do not receive it.]"
+        ),
+    ):
+        assert tools_mod._last_user_text([{"role": "user", "content": text}]) == text
+        noted = note_attached_image(
+            [{"role": "user", "content": text}], [("mcp__srv1__lookup", "image")]
+        )
+        assert tools_mod._last_user_text(noted) == text
+        parts = [{"type": "text", "text": text}]
+        assert tools_mod._last_user_text([{"role": "user", "content": parts}]) == text
 
 
 def _one_call_turns():
@@ -585,7 +653,7 @@ def test_safetensors_loop_tells_the_model_about_the_image(mapped_server):
                 mcp_image = image,
             )
         )
-    assert 'call mcp__srv1__lookup with {"image": "attached_image"}' in prompts[0]
+    assert 'pass the image to mcp__srv1__lookup with {"image": "attached_image"}' in prompts[0]
     assert prompts[1] == "what anime is this?"
 
 
