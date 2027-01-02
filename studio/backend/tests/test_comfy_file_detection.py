@@ -204,8 +204,6 @@ def test_header_classification(rel):
 
 
 def test_a_model_built_from_a_video_model_is_not_taken_for_it(tmp_path):
-    """An upscaler, an audio-video pair and an audio half keep the layer names of the model they come from."""
-
     def real(family, key):
         return next(
             r["shapes"]
