@@ -1110,13 +1110,18 @@ export function AudioPage({
     [transitionWorkflow, runBusy, writeInCreate],
   );
   const restoreRecipe = useRef<((clip: AudioGalleryClip, withScript?: boolean) => void) | null>(null);
-  const [remaking, setRemaking] = useState<AudioGalleryClip | null>(null);
+  const [remaking, setRemaking] = useState<{
+    clip: AudioGalleryClip;
+    withScript?: boolean;
+    asked?: true | "sent";
+  } | null>(null);
   const handleUseTextAgain = useCallback(
     (clip: AudioGalleryClip) => {
       const target = clipWorkflow(clip);
       if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;
       setAsk(target, null);
+      setRemaking(null);
       if (target === "convert") reuseConvertInputs(clip);
       else if (target === "edit")
         replaceEditDraft(() => useAudioEditStore.setState(editRecipe(clip)));
@@ -1154,50 +1159,50 @@ export function AudioPage({
         return focusText("speak");
       } else if (
         target === "speak" &&
-        ttsWorkflow === "speak" &&
         status?.active_model === clip.model &&
         busy !== "loading" &&
         !["story", "talk", "long"].includes(clip.role ?? "")
       ) {
-        // The open model can apply the recipe now. Undo both text fields together.
-        setRemaking(null);
-        takeOpenModel.current();
-        restoreRecipe.current?.(clip, true);
+        if (ttsWorkflow === "speak") {
+          takeOpenModel.current();
+          restoreRecipe.current?.(clip, true);
+        } else {
+          setRemaking({ clip, withScript: true });
+        }
         return focusText(target);
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? ""))
-          setStoryOpen(clip.role === "talk" ? "podcast" : "story");
+        setStoryOpen(clip.role === "talk" ? "podcast" : "story");
       else {
-        if (target === "speak") setRemaking(clip);
+        if (target === "speak") setRemaking({ clip });
         focusText(target);
       }
     },
     [transitionWorkflow, runBusy, ttsWorkflow, writeInCreate, setPrompt, setAudioInstructions, status?.active_model, busy],
   );
   useEffect(() => {
-    if (!remaking || clipWorkflow(remaking) !== ttsWorkflow || busy === "loading") return;
-    if (status?.active_model === remaking.model) {
+    if (!remaking || toolKey !== "speak" || busy === "loading") return;
+    const { clip, withScript, asked } = remaking;
+    if (status?.active_model === clip.model) {
       setAsk("speak", null);
       takeOpenModel.current();
-      restoreRecipe.current?.(remaking);
+      restoreRecipe.current?.(clip, withScript);
       setRemaking(null);
-    } else if (!remaking.settings?.asked) {
-      const clip = remaking;
+    } else if (!asked) {
       setRemaking(null);
+      if (withScript) writeInCreate(clip.prompt);
       if (!MODELS.some(({ id }) => id === clip.model)) return;
       toast.info(`Made with ${pickLabel(audioModelLabel(clip.model))}`, {
         description: "Load it to get the same voice and settings back.",
         action: {
           label: "Load it",
           onClick: () => {
-            setRemaking({ ...clip, settings: { ...clip.settings, asked: true } });
+            setRemaking({ clip, asked: true });
             void Promise.resolve(pickRecommendedModel(clip.model)).finally(() =>
               window.setTimeout(
                 () =>
                   setRemaking((now) =>
-                    now?.id === clip.id
-                      ? { ...now, settings: { ...now.settings, asked: "sent" } }
-                      : now,
+                    now?.clip.id === clip.id ? { ...now, asked: "sent" } : now,
                   ),
                 3000,
               ),
@@ -1206,7 +1211,7 @@ export function AudioPage({
         },
       });
     } else if (
-      remaking.settings.asked === "sent" &&
+      asked === "sent" &&
       busy === null &&
       ttsDownload === null &&
       ttsNext === null
@@ -1214,12 +1219,13 @@ export function AudioPage({
       setRemaking(null);
   }, [
     remaking,
-    ttsWorkflow,
+    toolKey,
     busy,
     ttsDownload,
     ttsNext,
     status?.active_model,
     pickRecommendedModel,
+    writeInCreate,
   ]);
   const sayMoreAs = useRef<((voice: { id: string; name: string }) => void) | null>(null);
   const handleSayMore = useCallback(
@@ -2424,21 +2430,30 @@ export function AudioPage({
       return;
     }
     if (withScript) {
-      const had = toolValues["speak-voice"] as SpeakVoiceValue | undefined;
-      const voiceId = had?.voiceId ?? had?.builtin;
+      const voiceKey = (value?: SpeakVoiceValue) =>
+        value?.source === "saved"
+          ? value.voiceId
+            ? `saved:${value.voiceId}`
+            : null
+          : (value?.builtin ?? null);
+      const had = voiceKey(toolValues["speak-voice"] as SpeakVoiceValue | undefined);
+      const next = voiceKey(recipe.voice);
+      const panels =
+        status?.audio_family === "supertonic"
+          ? ([
+              ["speak-voice", recipe.voice],
+              ["supertonic-language", recipe.language],
+            ] as const)
+          : ([["speak-voice", recipe.voice]] as const);
       replaceText(
         {
           before: prompt,
           text: clip.prompt,
           put: (words) => setPrompt(words, "speak"),
-          lostVoice: !!voiceId && voiceId !== (recipe.voice.voiceId ?? recipe.voice.builtin),
+          lostVoice: had !== null && had !== "" && had !== next,
           onUndo: () => {
-            // These belong to this model. A later pick is kept.
             const store = useAudioCloneStore.getState();
-            for (const [panel, used] of [
-              ["speak-voice", recipe.voice],
-              ["supertonic-language", recipe.language],
-            ] as const) {
+            for (const [panel, used] of panels) {
               const key = toolValueKey(clip.model, "speak", panel);
               if (store.toolValues[key] === used) store.setToolValue(key, toolValues[panel]);
             }

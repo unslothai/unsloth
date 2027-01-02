@@ -21,8 +21,8 @@ export function replaceText(
     action: {
       label: "Undo",
       onClick: () => {
-        for (const { before, put, onUndo } of fields) {
-          put(before);
+        for (const { before, text, put, onUndo } of fields) {
+          if (before !== text) put(before);
           onUndo?.();
         }
       },
