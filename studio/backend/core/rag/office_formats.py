@@ -284,25 +284,29 @@ _FORMAT_DURATION = re.compile(
 )
 
 
-def _format_kind(format_id: int, code: str) -> str | None:
+def _format_kind(format_id: int, code: str) -> tuple[str, int] | None:
     if not code:
         if format_id in _BUILTIN_DURATION_FORMATS:
-            return "duration"
-        return "date" if format_id in _BUILTIN_DATE_FORMATS else None
+            return "duration", 0
+        return ("date", 0) if format_id in _BUILTIN_DATE_FORMATS else None
     code = _FORMAT_STRIP.sub("", code).split(";")[0]
-    if _FORMAT_DURATION.search(code):
-        return "duration"
-    return "date" if re.search(r"(?<![_\\])[dmhysDMHYS]", code) else None
+    if match := _FORMAT_DURATION.search(code):
+        return "duration", len(match[0].partition(".")[2])
+    return ("date", 0) if re.search(r"(?<![_\\])[dmhysDMHYS]", code) else None
 
 
-def _serial_text(serial: float, kind: str, date1904: bool) -> str:
+def _serial_text(serial: float, format_kind: tuple[str, int], date1904: bool) -> str:
+    kind, precision = format_kind
     if kind == "duration":
+        scale = 10**precision
         try:
-            seconds = round(serial * 86_400)
+            ticks = round(serial * 86_400 * scale)
         except OverflowError:
             return _number(serial)
-        hours, rest = divmod(abs(seconds), 3600)
-        return f"{'-' if seconds < 0 else ''}{hours}:{rest // 60:02}:{rest % 60:02}"
+        seconds, fraction = divmod(abs(ticks), scale)
+        hours, rest = divmod(seconds, 3600)
+        suffix = f".{fraction:0{precision}d}" if precision else ""
+        return f"{'-' if ticks < 0 else ''}{hours}:{rest // 60:02}:{rest % 60:02}{suffix}"
     day, fraction = divmod(serial, 1)
     clock = dt.timedelta(milliseconds = round(fraction * 86_400_000))
     if 0 <= serial < 1 and clock.days == 0:
