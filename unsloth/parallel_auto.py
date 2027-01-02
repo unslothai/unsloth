@@ -1156,7 +1156,6 @@ def _resolve_ep(
 
 
 def _ep_later(ep, entries):
-    """Expert-parallel sizing for the Trainer; the load assumed LoRA on every layer, experts too."""
     if not ep or "frozen" not in ep or not all("total" in e for e in entries):
         return None
     return dict(
@@ -2114,10 +2113,8 @@ def resolve_for_load(loader, args, kwargs):
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
         if forced:
-            # Frozen weights stay float16; norms load in float32: 2 extra bytes per element.
             weights += 2 * _norm_numel(tensors)
             probe["share"] = _FORCED_FLOAT32_ACTIVATIONS * _ACTIVATION_SHARE
-            # Two T4s: 7% slower to 5% faster than FSDP2, and Gemma 4 E4B, mostly embeddings, found no plan.
             probe["refusal"] = (
                 probe["refusal"] or "training in float32 streams layers no faster than FSDP2"
             )
