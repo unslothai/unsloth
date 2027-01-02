@@ -9511,6 +9511,17 @@ class DiffusionBackend:
                 f"pass family_override with that family name. (Video models and image models "
                 f"whose diffusers transformer has no single-file loader are not supported.)"
             )
+        if kind == "gguf" and fam.name == "minimax-h3-image":
+            from .diffusion_compat import _local_gguf_path
+            from .gguf_header_facts import pick_facts, reshaped_refusal
+
+            refusal = reshaped_refusal(
+                gguf_filename,
+                pick_facts(_local_gguf_path(repo_id, gguf_filename), repo_id, gguf_filename),
+                f"Pick another GGUF file of this model, or load '{fam.base_repo}'.",
+            )
+            if refusal:
+                raise ValueError(refusal)
         # Prequant repos have no model_index.json; a same-named local dir is a real pipeline.
         if (
             kind == "pipeline"

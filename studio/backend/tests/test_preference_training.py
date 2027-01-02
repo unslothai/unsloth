@@ -310,8 +310,11 @@ _METHODS = ("dpo", "orpo", "kto", "kto labels")
 
 
 @pytest.mark.parametrize("method", _METHODS)
-@pytest.mark.parametrize("name", ["context", "passage", "article", "paragraph", "Context"])
-def test_a_question_keeps_the_text_it_is_about(method, name):
+@pytest.mark.parametrize("asked", ["question", "query", "instruction"])
+@pytest.mark.parametrize(
+    "name", ["context", "passage", "article", "paragraph", "document", "Context"]
+)
+def test_a_question_keeps_the_text_it_is_about(method, name, asked):
     pair = {"chosen": "A", "rejected": "B"}
     rows = [
         {**pair, "question": " Who won?", name: "A beat B.\n"},
@@ -320,10 +323,11 @@ def test_a_question_keeps_the_text_it_is_about(method, name):
         {**pair, "question": "Who won?", name: " "},
         {**pair, "question": "", name: "A beat B."},
     ]
+    rows = [{asked if k == "question" else k: v for k, v in row.items()} for row in rows]
     prompts, cols = _user_prompts(rows, method)
     assert prompts == ["A beat B.\n\nWho won?", "A beat B.\nWho won?", "Who won?", "Who won?"]
     assert cols["context"] == name
-    prompts, cols = _user_prompts(rows[:1], method, {"prompt_column": "question"})
+    prompts, cols = _user_prompts(rows[:1], method, {"prompt_column": asked})
     assert prompts == ["Who won?"] and "context" not in cols
 
 
@@ -331,7 +335,6 @@ def test_a_question_keeps_the_text_it_is_about(method, name):
     "row",
     [
         {"context": "Original text.", "passage": "Read this."},
-        {"context": "biology", "passage": "Read this."},
         {"passage": "Read this.", "article": "Other text."},
         {"passage": "Read this.", "paragraph": "Other text."},
         {"paragraph": "Read this.", "article": "Other text."},
@@ -340,24 +343,29 @@ def test_a_question_keeps_the_text_it_is_about(method, name):
         {"context": ["Read", "this."]},
         {"context": None},
         {"document": "Read this."},
+        {"document": "Read this.", "paragraph": "Other text."},
+        {"document": "Read this.", "passage": "Other text."},
+        {"passage": "Read this.", "context": ["a"]},
     ],
 )
 def test_preference_and_grpo_show_a_question_the_same_text(row):
     from core.training import grpo
-
-    row = {"question": "Who won?", **row}
-    rows = _dataset([{**row, "answer": "A"}])
-    expected = grpo.build_prompt_dataset(rows)[0][0]["prompt"][-1]["content"]
-    if row.get("context") == "biology":
-        expected = "Read this.\n\nWho won?"
-    for method in _METHODS:
-        assert _user_prompts([{**row, "chosen": "A", "rejected": "B"}], method)[0] == [expected]
+    for asked in ("question", "query", "instruction"):
+        row = {asked: "Who won?", **row}
+        rows = _dataset([{**row, "answer": "A"}])
+        expected = grpo.build_prompt_dataset(rows)[0][0]["prompt"][-1]["content"]
+        for method in _METHODS:
+            pairs = [{**row, "chosen": "A", "rejected": "B"}]
+            assert _user_prompts(pairs, method)[0] == [expected]
+        row = {k: v for k, v in row.items() if k != asked}
 
 
 @pytest.mark.parametrize(
     "row",
     [
         {"question": "Hi.", "context": "biology"},
+        {"instruction": "Hi.", "context": "public health"},
+        {"query": "Hi.", "document": "doc_12"},
         {"question": "Hi.", "context": "https://example.com/a"},
         {"question": "Hi.", "context": 7},
         {"question": "Hi.", "context": {"id": "a b"}},
@@ -367,8 +375,8 @@ def test_preference_and_grpo_show_a_question_the_same_text(row):
 )
 @pytest.mark.parametrize("method", _METHODS)
 def test_a_context_column_that_is_no_reading_text_is_left_out(row, method):
-    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}], method)
-    assert prompts == ["Hi."] and "context" not in cols
+    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}] * 3, method)
+    assert prompts == ["Hi."] * 3 and "context" not in cols
 
 
 def test_a_passage_the_system_message_holds_is_not_shown_twice():

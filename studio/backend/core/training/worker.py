@@ -3943,6 +3943,7 @@ def _run_mlx_training(
             from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
             if from_recipe:
                 custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
+            train_dataset = dataset
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -3982,6 +3983,7 @@ def _run_mlx_training(
                     split_name = "eval",
                     raw_text_column = info.get("raw_text_column"),
                     prefer_native_alpaca = prefer_native_alpaca,
+                    train_dataset = train_dataset,
                 )
                 if ev.get("success", True):
                     eval_dataset = ev.get("dataset", eval_dataset)
