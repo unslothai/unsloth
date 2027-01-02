@@ -235,21 +235,32 @@ function importForm() {
   const saved: Record<string, string> = {};
   const actions: (() => void)[] = [];
   const notices: string[] = [];
+  const dismissed: Array<string | number> = [];
+  let nextToastId = 1;
   const block = "a lighthouse\nNegative prompt: blur\nSteps: 20, Seed: 381, Size: 768x512, Model: Example";
   const record = (title: string, options?: { action?: { onClick: () => void } }) => {
+    const id = nextToastId++;
     notices.push(title);
     if (options?.action) actions.push(options.action.onClick);
+    return id;
   };
   Object.assign(known, metadata, {
     restoreSettings: restore,
     latestPrompts: { current: words },
     usedPrompts: used,
+    promptUndo: { current: {} },
     saveLastPrompt: (key: string, text: string) => { saved[key] = text; },
     useImageWorkflowStore: { getState: () => ({ workflow: "create" }) },
     setPromptFor: (id: string, next: string | ((now: string) => string)) => {
       words[id] = typeof next === "function" ? next(words[id]) : next;
     },
-    toast: Object.assign(record, { success: record, warning: record }),
+    toast: Object.assign(record, {
+      success: record,
+      warning: record,
+      dismiss: (id?: string | number) => {
+        if (id != null) dismissed.push(id);
+      },
+    }),
     importSeq: { current: 0 },
     statusRef: { current: undefined },
     loadedModelKey: () => null,
@@ -265,7 +276,7 @@ function importForm() {
   const paste = handler<(text: string) => Promise<boolean>>(page, "importSettingsFromText", known);
   const file = handler<(bytes: Uint8Array) => Promise<void>>(page, "importSettingsFromFile", known);
 
-  return { words, used, saved, actions, notices, state, known, paste, file, block, restore };
+  return { words, used, saved, actions, notices, dismissed, state, known, paste, file, block, restore };
 }
 
 test("pasting parameters offers Undo after the model notice and keeps the size and seed", async () => {
@@ -330,6 +341,39 @@ test("empty, identical, already used and unreadable text do not offer Undo", asy
   assert.equal(await paste("Steps: 20, Seed: 7, Size: 768x512"), true);
   assert.deepEqual([words.create, used.current.create], ["keep these words", "a lighthouse"]);
   assert.equal(actions.length, 0);
+
+  words.create = "";
+  assert.equal(await paste("Steps: 20, Seed: 7, Size: 768x512"), true);
+  assert.deepEqual([words.create, used.current.create], ["", "a lighthouse"]);
+  assert.equal(actions.length, 0);
+});
+
+test("a superseded Undo notice is dismissed and cannot overwrite a newer draft or resurrect a cleared one", async () => {
+  const { words, used, actions, dismissed, paste, restore, block } = importForm();
+  await paste(block);
+  assert.equal(actions.length, 1);
+  words.create = "second draft";
+  await paste(block);
+  assert.equal(actions.length, 2);
+  assert.equal(dismissed.length, 1);
+  actions[0]();
+  assert.deepEqual([words.create, used.current.create], ["a lighthouse", "a lighthouse"]);
+  actions[1]();
+  assert.deepEqual([words.create, used.current.create], ["second draft", "a lighthouse"]);
+
+  const picture = { prompt: "a lighthouse", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "txt2img" };
+  restore(picture, false, "restore");
+  const priorUndo = actions.at(-1)!;
+  words.create = "";
+  restore(picture, false, "restore");
+  priorUndo();
+  assert.equal(words.create, "a lighthouse");
+
+  words.create = "third draft";
+  restore(picture, false, "restore");
+  const beforeSwitch = dismissed.length;
+  restore({ ...picture, prompt: "a canyon" }, false, "restore");
+  assert.equal(dismissed.length, beforeSwitch + 1);
 });
 
 test("Restore and Vary offer Undo for unsent words, not for words that were already sent", async () => {

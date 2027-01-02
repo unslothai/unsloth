@@ -2032,21 +2032,29 @@ export function ImagesPage({
       setPromptFor(useImageWorkflowStore.getState().workflow, next),
     [setPromptFor],
   );
+  const promptUndo = useRef<Partial<Record<WorkflowId, { seq: number; toastId?: string | number }>>>({});
   const replacePrompt = useCallback(
-    (id: WorkflowId, next: string, alsoUndo?: () => void) => {
+    (id: WorkflowId, next: string, alsoUndo?: () => void, offerUndo = true) => {
       const before = latestPrompts.current[id];
       setPromptFor(id, next);
-      if (!before.trim() || before === next) return;
-      toast("Your text was replaced", {
+      if (before === next) return;
+      const prev = promptUndo.current[id];
+      const seq = (prev?.seq ?? 0) + 1;
+      if (prev?.toastId != null) toast.dismiss?.(prev.toastId);
+      promptUndo.current[id] = { seq };
+      if (!offerUndo || !before.trim()) return;
+      const toastId = toast("Your text was replaced", {
         action: {
           label: "Undo",
           onClick: () => {
-            if (latestPrompts.current[id] !== next) return;
+            if (promptUndo.current[id]?.seq !== seq || latestPrompts.current[id] !== next) return;
+            promptUndo.current[id] = { seq: seq + 1 };
             setPromptFor(id, (now) => (now === next ? before : now));
             alsoUndo?.();
           },
         },
       });
+      promptUndo.current[id] = { seq, toastId };
     },
     [setPromptFor],
   );
@@ -2057,11 +2065,11 @@ export function ImagesPage({
         usedPrompts.current = { ...usedPrompts.current, [tool]: text };
         saveLastPrompt(`images:${tool}`, text);
       };
-      if (latestPrompts.current[tool].trim() === used.trim()) setPromptFor(tool, next);
-      else replacePrompt(tool, next, () => keepUsed(used));
-      if (sent) keepUsed(next);
+      const unsent = latestPrompts.current[tool].trim() !== used.trim();
+      replacePrompt(tool, next, () => keepUsed(used), unsent);
+      if (sent && next.trim()) keepUsed(next);
     },
-    [replacePrompt, setPromptFor],
+    [replacePrompt],
   );
   const [negativeChoice, setNegativeChoice] = useState<NegativeChoice>(null);
   const [negativeOpen, setNegativeOpen] = useState(false);
